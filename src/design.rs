@@ -1,6 +1,7 @@
 //! F7 pins the rendered camera ray. Remote pins need a server-granted editing session.
 //! The optional stdio MCP companion owns the private mailbox and launches the game.
 use super::super::{Controls, browser, main_menu, settings};
+use super::super::surface_pick;
 use super::{EditorSession, LevelEditor, Player, Range};
 use crate::client::hud_style::Button;
 use crate::net::{
@@ -166,7 +167,14 @@ struct CaptureJob {
 #[derive(Resource, Default)]
 pub(in super::super) struct Capture {
     job: Option<CaptureJob>,
+    preview:Option<Range>,
     stash: Option<Stash>,
+}
+
+impl Capture {
+    pub(in super::super) fn rendered(&self)->Option<&Range>{
+        self.job.as_ref().and(self.preview.as_ref())
+    }
 }
 
 /// The player's camera, lens and weapon visibility while a capture holds.
@@ -280,7 +288,7 @@ pub(in super::super) fn hold_capture(
     >,
     world: Res<super::scene::WorldImage>,
 ) {
-    let Capture { job, stash } = &mut *capture;
+    let Capture { job, stash, .. } = &mut *capture;
     let Some(active) = job.as_mut() else {
         return;
     };
@@ -440,6 +448,7 @@ pub(in super::super) struct Studio {
     pending: Option<(Instant, Option<u64>)>,
     online: bool,
     saving: Option<Instant>,
+    save_request:Option<u64>,
     detached: bool,
     offline: Live,
     preview: Option<(Patch, Option<Plan>)>,
@@ -484,6 +493,7 @@ impl Default for Studio {
             pending: None,
             online: false,
             saving: None,
+            save_request:None,
             detached: false,
             offline: default(),
             preview: None,
@@ -647,7 +657,8 @@ impl Studio {
         let surface = self.hit.map_or(usize::MAX, |h| h.surface);
         let mut label = format!("Wall #{}", surface);
         if let Some(patch) = edit.as_mut() {
-            if let Some(action) = &patch.action {
+            if patch.operation.is_some(){label="Object edit".into();}
+            else if let Some(action) = &patch.action {
                 label = match action {
                     Action::Building => "Add guardhouse",
                     Action::Chair => "Add chair",
@@ -695,9 +706,10 @@ impl Studio {
             if self.pending.is_some() {
                 return Err("Waiting for the server".into());
             }
+            let assembly=edit.as_ref().is_some_and(|p|p.operation.is_some());
             client.propose(
                 self.revision.ok_or("Missing server revision")?,
-                eye,
+                if assembly {player.feet} else {eye},
                 dir,
                 surface,
                 edit,
@@ -757,6 +769,7 @@ impl Studio {
     fn finish(&mut self, map: &Range, s: &EditorSession) {
         self.revision = map.4;
         self.pose["revision"] = json!(map.4);
+        self.pose["surface"]=Value::Null;
         self.pose["scene_object"] = json!(
             pinned_object(&s.file.scene_objects, self.hit)
                 .map(|(id, object)| json!({"id":id,"label":object.label}))
@@ -888,6 +901,7 @@ fn nearby(
     let mut props = Vec::new();
     let mut others = Vec::new();
     for (i, p) in file.decorations.iter().enumerate() {
+        if file.design.removed.decorations.contains(&i){continue;}
         let pos = Vec3::from_array(p.pos);
         let from_anchor = anchor.map_or(f32::INFINITY, |a| a.distance(pos));
         let added = i >= baseline[1];
@@ -899,7 +913,7 @@ fn nearby(
     }
     props.sort_by(|a, b| a.0.total_cmp(&b.0));
     others.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let decorations:Vec<_>=props.into_iter().take(128).map(|(_,i,p,added)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"rot":p.rot,"color":p.material.color,"texture":p.material.texture,"opacity":p.material.opacity,"added":added})).collect();
+    let decorations:Vec<_>=props.into_iter().take(128).map(|(_,i,p,added)|json!({"id":surface_pick::id(file,crate::sim::maps::DecalTarget::Decoration(i)),"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"rot":p.rot,"color":p.material.color,"texture":p.material.texture,"opacity":p.material.opacity,"added":added})).collect();
     // Read-only context: foliage and details out of modify's reach.
     let other_details:Vec<_>=others.into_iter().take(64).map(|(d,i,p,added)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"color":p.material.color,"foliage":p.sway.is_some(),"distance_m":d,"added":added})).collect();
     let mut plants: Vec<_> = file
@@ -921,8 +935,8 @@ fn nearby(
     let mut objects = Vec::new();
     for (i, s) in file.solids.iter().enumerate() {
         let d = eye.distance(Vec3::from_array(s.pos));
-        if s.distance_to(eye) <= 18. && !s.collision_only {
-            objects.push((s.distance_to(eye),json!({"index":i,"indices":object_ids(file,i),"name":s.name,"pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),"texturable":s.texturable(),"wall":editable(s),"added":i>=baseline[0]})));
+        if s.distance_to(eye) <= 18. && !s.collision_only && !file.design.removed.solids.contains(&i) {
+            objects.push((s.distance_to(eye),json!({"id":surface_pick::id(file,crate::sim::maps::DecalTarget::Solid(i)),"index":i,"indices":object_ids(file,i),"name":s.name,"pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),"texturable":s.texturable(),"wall":editable(s),"added":i>=baseline[0]})));
         }
     }
     let mut models = Vec::new();
@@ -1218,10 +1232,12 @@ pub(in super::super) fn update(
     mut save: SaveControls,
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
-    (time, mut capture, lens): (
+    (time, mut capture, lens, meshes, rendered): (
         Res<Time<Real>>,
         ResMut<Capture>,
         Query<&Projection, With<Camera3d>>,
+        Option<Res<Assets<Mesh>>>,
+        Query<(&surface_pick::DetailIndex,&Mesh3d)>,
     ),
 ) {
     use KeyCode::*;
@@ -1343,7 +1359,18 @@ pub(in super::super) fn update(
                 .ray(cam.translation, *cam.forward(), 250.)
                 .map(|h| h.point);
             let pin = studio.anchor.filter(|_| editor.session.is_some());
-            let pose = capture_pose(&view, cam, fov, pin, aim)?;
+            let mut independent=*cam;
+            if allowed && studio.pose["independent"]==true {
+                independent.translation=serde_json::from_value(studio.pose["eye"].clone()).map_err(|e|e.to_string())?;
+            }
+            let pose = capture_pose(&view, &independent, fov, pin, aim)?;
+            capture.preview=None;
+            if allowed && studio.revision==map.4 && let Some((patch,_))=&studio.preview && let Some(session)=editor.session.as_ref(){
+                capture.preview=Some(crate::net::editing::preview(session,&map,&player,
+                    serde_json::from_value(studio.pose["eye"].clone()).map_err(|e|e.to_string())?,
+                    serde_json::from_value(studio.pose["forward"].clone()).map_err(|e|e.to_string())?,
+                    studio.hit.map_or(usize::MAX,|h|h.surface),patch)?);
+            }
             if pose.is_some() && !allowed {
                 return Err("Moving the screenshot camera online needs /edit on".to_owned());
             }
@@ -1361,7 +1388,7 @@ pub(in super::super) fn update(
                 started: Instant::now(),
                 info: json!({"map":map.5.name,"revision":map.4,"eye":eye.to_array(),"forward":forward.to_array(),
                     "fov_deg":fov.to_degrees(),"pin":pin.map(|p|p.to_array()),"player_view":pose.is_none(),
-                    "staged_preview":studio.preview.is_some(),"selection":studio.ticket}),
+                    "staged_preview":capture.preview.is_some(),"selection":studio.ticket}),
             })
         })();
         match started {
@@ -1384,6 +1411,12 @@ pub(in super::super) fn update(
         );
         return;
     }
+    let independent=if op=="pin" && let Some(view)=request.as_ref().and_then(|r|r.view.as_ref()){
+        let Some((eye,dir))=view.eye.zip(view.look_at).and_then(|(p,q)|(q-p).try_normalize().map(|d|(p,d))).filter(|(p,d)|p.is_finite() && p.abs().max_element()<=crate::sim::maps::MAX_COORD && d.is_finite()) else{
+            let _=studio.reply(request.as_ref().unwrap().id,json!({"error":"Choose a valid eye and distinct look_at"}));return;
+        };
+        Some((eye,dir))
+    }else{None};
     let recall = !editor.designing
         && keys.just_pressed(F7)
         && (studio.detached || keys.pressed(ShiftLeft) || keys.pressed(ShiftRight));
@@ -1440,8 +1473,7 @@ pub(in super::super) fn update(
             }
         }
         if let Some(s) = editor.session.as_ref() {
-            let origin = cam.translation;
-            let dir = *cam.forward();
+            let (origin,dir)=independent.unwrap_or((cam.translation,*cam.forward()));
             let hit = map.ray(origin, dir, 250.);
             studio.preview = None;
             if studio.revision != map.4 || studio.pose["map"].as_str() != Some(&map.5.name) {
@@ -1449,9 +1481,13 @@ pub(in super::super) fn update(
             }
             studio.hit = hit;
             studio.revision = map.4;
-            studio.detached = false;
+            studio.detached = independent.is_some();
             studio.conversation.clear();
             studio.pose = view(&map, &player, origin, dir, hit);
+            studio.pose["independent"]=json!(independent.is_some());
+            if let Some(meshes)=meshes.as_deref(){
+                studio.pose["surface"]=json!(surface_pick::pick(&s.file,origin,dir,meshes,&rendered));
+            }
             let aimed = crate::net::editing::aimed_detail(
                 &s.file,
                 origin,
@@ -1486,8 +1522,9 @@ pub(in super::super) fn update(
                 "Try add a building nearby or add a chair"
             }
             .into();
-            editor.open = true;
-            editor.designing = true;
+            studio.detached=independent.is_some();
+            editor.open = !studio.detached;
+            editor.designing = !studio.detached;
         }
     }
     #[cfg(target_os = "macos")]
@@ -1571,6 +1608,9 @@ pub(in super::super) fn update(
             studio.status = "No save confirmation. Check server before retrying.".into();
             studio.saving = None;
         }
+    }
+    if studio.saving.is_none() && let Some(id)=studio.save_request.take(){
+        let _=studio.reply(id,if studio.status.starts_with("Server saved "){json!({"saved":studio.status})}else{json!({"error":studio.status})});
     }
     let can_save = studio.pending.is_none()
         && studio.preview.is_none()
@@ -1728,16 +1768,45 @@ pub(in super::super) fn update(
         }
     }
     if let Some(r) = request {
+        if r.op=="save" && r.selection==Some(studio.ticket) && can_save && allowed && studio.revision==map.4 && let Some(client)=link.as_deref_mut(){
+            client.save_live_map();
+            studio.save_request=Some(r.id);
+            studio.saving=Some(Instant::now());
+            return;
+        }
         let prior = studio.brief.clone();
         let change = match r.op.as_str() {
-            "pin" | "inspect" | "nearby" => Ok(()),
+            "pin" | "inspect" | "nearby" | "catalog" => Ok(()),
             "edit" | "stage" | "confirm" | "clarify" if r.selection != Some(studio.ticket) => {
                 Err("Stale selection. Inspect again.".into())
             }
+            "save"|"checkpoint"|"restore"|"cancel" if r.selection!=Some(studio.ticket) || studio.revision!=map.4=>Err("Stale selection".into()),
+            "cancel"=>{studio.preview=None;studio.ticket+=1;Ok(())}
+            "save" if can_save && allowed && link.is_none()=>s.save_to(&s.path).map(|_|{studio.status="Saved offline".into();}).map_err(|e|e.to_string()),
+            "save"|"checkpoint"|"restore" if !can_save || !allowed=>Err("Finish or discard pending work before saving".into()),
+            "checkpoint"|"restore"=>(||{
+                let name=r.message.as_deref().ok_or("Missing checkpoint name")?;
+                if !crate::sim::maps::design_data::valid_id(name) || !crate::sim::maps::valid_slug(&s.file.id){return Err("Invalid checkpoint name".into());}
+                let dir=PathBuf::from("map-saves").join("checkpoints").join(&s.file.id);
+                let path=dir.join(format!("{name}.json"));
+                if r.op=="checkpoint" {
+                    fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+                    if path.exists(){return Err("Checkpoint already exists".into());}
+                    s.save_to(&path).map_err(|e|e.to_string())?;
+                    studio.status=format!("Saved checkpoint {name}");
+                } else {
+                    let old=EditorSession::open(s.level,path).map_err(|e|e.to_string())?;
+                    let op=crate::net::editing::assembly::restore(&s.file,&old.file)?;
+                    studio.preview=Some((Patch{operation:Some(op),..default()},None));
+                    studio.ticket+=1;
+                    studio.status=format!("Restore checkpoint {name} / Enter apply");
+                }
+                Ok(())
+            })(),
             "clarify" if !studio.brief.is_empty() => {
                 studio.ticket += 1;
                 studio.status = r
-                    .message
+                    .message.as_deref()
                     .unwrap_or_default()
                     .chars()
                     .filter(|c| !c.is_control())
@@ -1746,6 +1815,15 @@ pub(in super::super) fn update(
                 studio.brief.clear();
                 Ok(())
             }
+            "stage" if r.patch.as_ref().is_some_and(|p|p.operation.is_some())=>(||{
+                let patch=r.patch.unwrap();
+                crate::net::editing::preview(s,&map,&player,player.feet,Vec3::NEG_Z,usize::MAX,&patch)?;
+                studio.preview=Some((patch,None));
+                studio.ticket+=1;
+                studio.brief.clear();
+                studio.status="Object edit / Capture to inspect / Enter apply".into();
+                Ok(())
+            })(),
             "stage" | "edit" if r.patch.as_ref().is_some_and(|p| p.remove_object.is_some()) => {
                 studio.stage_removal(r.patch.unwrap(), &s.file, &map)
             }
@@ -1846,6 +1924,7 @@ pub(in super::super) fn update(
                         json!({"site":plan.site,"parts":plan.parts.len(),"indices":indices})
                     } else if let Some(id) = &patch.remove_object {
                         json!({"kind":"remove","object_id":id})
+                    } else if patch.operation.is_some(){json!({"kind":"object"})
                     } else if patch.tile.is_some() {
                         json!({"kind":"texture","index":patch.texture_index.or(studio.hit.map(|h|h.surface))})
                     } else {
@@ -1855,11 +1934,19 @@ pub(in super::super) fn update(
                 let scene_object = pinned_object(&s.file.scene_objects, studio.hit)
                     .map(|(id, object)| json!({"id":id,"label":object.label}));
                 let mut result = json!({
-                   "selection":studio.ticket, "scene_object":scene_object, "conversation":studio.conversation, "timeline":{"steps":studio.log,"cursor":studio.cursor},
+                   "status":studio.status,"selection":studio.ticket, "scene_object":scene_object, "conversation":studio.conversation, "timeline":{"steps":studio.log,"cursor":studio.cursor},
                    "preview":preview, "pose":studio.pose, "profile":studio.profile,"auto_apply":!agent.review,
                    "index":studio.target, "solid":studio.target.and_then(|i|s.file.solids.get(i)), "brief":studio.brief,
                    "aimed_detail":studio.aimed
                 });
+                if r.op=="catalog"{
+                    let start=r.message.as_deref().and_then(|s|s.parse::<usize>().ok()).unwrap_or_default();
+                    let f=&s.file;
+                    result=json!({"selection":studio.ticket,"offset":start,
+                        "assemblies":f.design.objects.iter().skip(start).take(16).map(|(id,g)|json!({"id":id,"solids":g.solids.iter().take(128).collect::<Vec<_>>(),"decorations":g.decorations.iter().take(128).collect::<Vec<_>>(),"count":g.solids.len()+g.decorations.len()})).collect::<Vec<_>>(),
+                        "decals":f.decals.iter().enumerate().skip(start).take(16).map(|(i,d)|json!({"index":i,"value":d})).collect::<Vec<_>>(),
+                        "finishes":f.design.finishes.iter().map(|(id,m)|json!({"id":id,"texture":m.texture,"custom":m.jpeg.is_some(),"roughness":m.roughness,"metallic":m.metallic})).collect::<Vec<_>>()});
+                }
                 if r.op == "nearby"
                     && let Ok(eye) = serde_json::from_value(studio.pose["eye"].clone())
                 {
@@ -1875,7 +1962,7 @@ pub(in super::super) fn update(
             studio.status = e.to_string();
         }
     }
-    if !visible && capture.job.is_none() {
+    if capture.rendered().is_some() || (!visible && capture.job.is_none()) {
         return;
     }
     if let Some((_, Some(plan))) = &studio.preview {

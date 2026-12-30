@@ -1804,7 +1804,9 @@ pub(super) fn scenery(
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
     mut sky_tex: ResMut<SkyTexture>,
+    capture:Option<Res<super::level_editor::design::Capture>>,
 ) {
+    let map=capture.as_deref().and_then(|c|c.rendered()).unwrap_or(&map);
     for (entity, level) in &current {
         if level.0 == map.3 && level.1 == map.4 {
             return;
@@ -1818,7 +1820,13 @@ pub(super) fn scenery(
             && parent.parent() == entity
         {
             match change {
-                VisualChange::Details => {
+                VisualChange::Assembly | VisualChange::Details => {
+                    if matches!(change,VisualChange::Assembly) {
+                        commands.entity(geometry).despawn_children().with_children(|children|{
+                            spawn_solids(children,&map,&mut meshes,&mut materials,&mut images,&assets);
+                        });
+                        if let Some(seed)=&mut base.0{seed.refresh_walls(&map.0);}
+                    }
                     commands
                         .entity(layer)
                         .despawn_children()
@@ -2435,6 +2443,7 @@ fn spawn_solids(
         });
     let mut tiles = std::collections::HashMap::new();
     for (&index, tile) in &map.5.surface_tiles {
+        if map.0[index].disabled {continue;}
         let s = &map.0[index];
         let Ok(img) = crate::sim::maps::surface_tile(tile) else {
             continue;
@@ -2767,7 +2776,7 @@ fn painting_uv(row: f32) -> bevy::math::Affine2 {
     )
 }
 
-fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
+pub(super) fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
     use crate::sim::maps::Texture;
     match tex {
         Texture::Soil => "fc-ground.jpg",
@@ -3760,6 +3769,7 @@ fn spawn_details(
         }
     }
     for (index, prop) in visuals.decorations.iter().enumerate() {
+        if visuals.design.removed.decorations.contains(&index){continue;}
         let receiver = receivers.get_mut(&index);
         let rule = prop.material.texture.as_ref().and_then(|texture| {
             visuals
@@ -4168,6 +4178,7 @@ fn spawn_details(
             switch_distance,
         });
         let mut entity = commands.spawn((
+            super::surface_pick::DetailIndex(index),
             Mesh3d(mesh),
             Transform::from_translation(Vec3::from_array(prop.pos))
                 .with_rotation(Quat::from_array(prop.rot))
@@ -4211,7 +4222,7 @@ fn spawn_details(
             entity.insert(super::rustle::Rustle::new(prop, sway));
         }
     }
-    super::decals::spawn(commands, meshes, materials, images, map, &receivers);
+    super::decals::spawn(commands, meshes, materials, images, map, assets, &receivers);
     varied.finish(commands.commands_mut(), materials);
     instances.finish(commands.commands_mut(), materials);
     if let Some(cells) = &mut cells {
@@ -4255,7 +4266,7 @@ fn anti_tile(path: &str) -> bool {
     ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
 }
 
-fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
+pub(super) fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     load_tiled_image(assets, path, true)
 }
 

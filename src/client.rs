@@ -123,6 +123,8 @@ mod parallax;
 mod raw_mouse;
 #[path = "scene.rs"]
 mod scene;
+#[path="surface_pick.rs"]
+mod surface_pick;
 #[path = "scenery_tiles.rs"]
 mod scenery_tiles;
 #[path = "scoreboard.rs"]

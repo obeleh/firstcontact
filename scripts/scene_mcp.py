@@ -40,6 +40,9 @@ proxy. Match the visible object using nearby decoration positions, sizes, local
 rotations (quaternion XYZW), colours and textures. A solid ID, a decoration ID
 and a model anchor are different things. Recheck IDs after every change.
 
+Use pose.surface and preview_object for assemblies, replacement, per-face finishes
+and grime or runoff decals. Check design_catalog first. design_view can select
+away from the player. A staged change is private until confirmed.
 Choose an operation by what should change:
 - For walkable or blocking geometry use create with solid boxes in
   world coordinates. Make openings from separate jambs and a lintel. For a
@@ -52,7 +55,7 @@ Choose an operation by what should change:
 - Use modify on existing visible details. Group matching panels, spare unrelated
   trim. Combine shape, dimensions, flat_face, tint, texture and opacity. Use a
   capped half of a curved primitive for a flat side with a rounded back.
-- For cosmetic wear on a fixed model, use details. Build a muted translucent
+- For imported geometry without a decal receiver, use details. Build a muted translucent
   textured stain, smaller dark centre and scattered chips. Align thin parts with
   the hit surface, vary offsets along that plane and avoid coplanar layers.
   This changes appearance only. Never claim to have edited imported vertices.
@@ -185,6 +188,7 @@ class Bridge(socketserver.StreamRequestHandler):
                 "clarify",
                 "confirm",
                 "nearby",
+                "save", "checkpoint", "restore", "cancel", "catalog",
                 "capture",
             ):
                 return
@@ -263,7 +267,7 @@ def local_rpc(op, **fields):
             return {"error": "Split this request into smaller edits"}
         tmp.write_bytes(data)
         tmp.replace(request)
-        deadline = time.monotonic() + {"pin": 30, "capture": 15}.get(op, 4)
+        deadline = time.monotonic() + {"pin": 30, "capture": 15, "save": 15, "restore": 15}.get(op, 4)
         try:
             while time.monotonic() < deadline:
                 if game.poll() is not None:
@@ -289,7 +293,7 @@ def capture_view(
     show_weapon: bool = False,
     max_size: int = Field(default=1280, ge=256, le=2048),
 ):
-    """Screenshot the rendered world without HUD or F7 panel. The pin marker and any staged preview outline are drawn. With no arguments it shows the player's view. Orbit the pin (or look_at, else the crosshair hit): orbit_yaw_deg turns around world Y from the player's side (positive is counterclockwise seen from above), orbit_pitch_deg is elevation, distance_m the range. Or give eye with optional look_at, world metres within 40 m of the player. The camera returns to the player afterwards. Online this needs /edit on for moved views. Use it to check silhouettes, joints and ground contact before and after commit_preview."""
+    """Screenshot the rendered world without HUD or F7 panel. Staged changes render in a private preview. With no arguments it shows the player's view. Orbit the pin (or look_at, else the crosshair hit): orbit_yaw_deg turns around world Y from the player's side (positive is counterclockwise seen from above), orbit_pitch_deg is elevation, distance_m the range. Or give eye with optional look_at, world metres within 40 m of the player. The camera returns to the player afterwards. Online this needs /edit on for moved views. Use it to check silhouettes, joints and ground contact before and after commit_preview."""
     view = {
         "look_at": look_at,
         "eye": eye,
@@ -347,8 +351,8 @@ async def wait_for_instruction(timeout_seconds: int = 20) -> dict:
 
 
 @app.tool()
-def set_new_texture(selection: int, filename: str, index: int | None = None) -> dict:
-    """Stage a PNG or JPEG from ~/FirstContactTextures on the pinned solid or a nearby texturable index from inspect_selection. Apply using commit_preview with the returned selection."""
+def set_new_texture(selection: int, filename: str, index: int | None = None, finish_id: str | None = None) -> dict:
+    """Set finish_id instead of index to register a shared per-face tile. Stage a PNG or JPEG from ~/FirstContactTextures on the pinned solid or a nearby texturable index from inspect_selection. Apply using commit_preview with the returned selection."""
     if index is not None and not 0 <= index < 2**32:
         return {"error": "Use a solid index from inspect_selection"}
     from PIL import Image, ImageOps
@@ -371,6 +375,11 @@ def set_new_texture(selection: int, filename: str, index: int | None = None) -> 
                     buffer = io.BytesIO()
                     tile.save(buffer, format="JPEG", quality=quality, optimize=True)
                     if buffer.tell() <= 21000:
+                        if finish_id:
+                            if index is not None:
+                                return {"error": "Choose a finish ID or solid index"}
+                            finish = {"jpeg": base64.b64encode(buffer.getvalue()).decode(), "roughness": 0.8, "metallic": 0.}
+                            return rpc("stage", selection=selection, patch={"operation": {"kind": "finish", "id": finish_id, "value": finish}})
                         result = rpc(
                             "stage",
                             selection=selection,
@@ -458,6 +467,130 @@ class Edit(BaseModel):
 
 
 Material = Literal["wood", "brick", "concrete", "metal", "stone"]
+
+
+@app.tool()
+def design_view(eye: list[float], look_at: list[float]) -> dict:
+    """Replace the pin from a world-space camera anywhere on this map. Returns pose.surface with target, face, offset, point and normal. Leaves the player where they are. Online requires active admin editing. Never use to retry a stale pin."""
+    return rpc("pin", view={"eye": eye, "look_at": look_at})
+
+
+@app.tool()
+def design_catalog(offset: int = Field(default=0, ge=0)) -> dict:
+    """List assemblies, decals (16 of each per page) and shared finishes. Use inspect_selection for spatial queries around a design_view pin."""
+    return rpc("catalog", message=str(offset))
+
+
+class Members(Edit):
+    solids: list[int] = Field(default_factory=list)
+    decorations: list[int] = Field(default_factory=list)
+
+
+class Group(Edit):
+    kind: Literal["group"]
+    id: str
+    members: Members
+
+
+class ObjectAction(Edit):
+    kind: Literal["delete", "ungroup"]
+    id: str
+
+
+class ObjectTransform(Edit):
+    kind: Literal["transform"]
+    id: str
+    translation: list[float] = Field(default_factory=lambda: [0., 0., 0.], min_length=3, max_length=3)
+    yaw_deg: float = 0
+    scale: float = Field(default=1., ge=0.1, le=4.)
+    duplicate_as: str | None = None
+
+
+class SolidPart(Edit):
+    name: Material
+    pos: list[float]
+    size: list[float]
+    rot: list[float] = Field(default_factory=lambda: [0., 0., 0., 1.])
+    color: int = Field(ge=0, le=0xFFFFFF)
+
+
+class DetailMaterial(Edit):
+    color: int = Field(ge=0, le=0xFFFFFF)
+    roughness: float = 0.8
+    metallic: float = 0.
+    texture: DetailTexture | None = None
+    opacity: float | None = None
+
+
+class VisualPart(Edit):
+    shape: Literal["box", "sphere", "cylinder", "rounded_cylinder", "cone", "wedge"]
+    pos: list[float]
+    size: list[float]
+    rot: list[float] = Field(default_factory=lambda: [0., 0., 0., 1.])
+    material: DetailMaterial
+
+
+class Replace(Edit):
+    kind: Literal["replace"]
+    id: str
+    solids: list[SolidPart] = Field(default_factory=list)
+    decorations: list[VisualPart] = Field(default_factory=list)
+
+
+class Mark(Edit):
+    target: dict[Literal["solid", "decoration"], int]
+    face: Literal["front", "back", "left", "right", "top", "bottom"]
+    size: list[float] = Field(min_length=2, max_length=2)
+    offset: list[float] = Field(default_factory=lambda: [0., 0.], min_length=2, max_length=2)
+    pattern: Literal["solid", "grime", "runoff"]
+    color: int = Field(default=0xFFFFFF, ge=0, le=0xFFFFFF)
+    opacity: float = Field(default=1., ge=0, le=1)
+    finish: str | None = None
+    repeat: list[float] = Field(default_factory=lambda: [1., 1.], min_length=2, max_length=2)
+    uv_offset: list[float] = Field(default_factory=lambda: [0., 0.], min_length=2, max_length=2)
+    rotation_deg: float = 0.
+
+
+class Decal(Edit):
+    kind: Literal["decal"]
+    index: int | None = Field(default=None, ge=0)
+    value: Mark | None = None
+
+
+class FinishValue(Edit):
+    texture: DetailTexture
+    roughness: float = 0.8
+    metallic: float = 0.
+
+
+class Finish(Edit):
+    kind: Literal["finish"]
+    id: str
+    value: FinishValue | None = None
+
+
+@app.tool()
+def preview_object(
+    selection: int,
+    operation: Group | ObjectAction | ObjectTransform | Replace | Decal | Finish,
+) -> dict:
+    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Replace in absolute coordinates. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    data = operation.model_dump(exclude_none=True)
+    return rpc("stage", selection=selection, patch={"operation": data})
+
+
+@app.tool()
+def discard_preview(selection: int) -> dict:
+    """Discard a pending local preview, keeping the pin."""
+    return rpc("cancel", selection=selection)
+
+
+@app.tool()
+def map_checkpoint(selection: int, action: Literal["checkpoint", "restore", "save"], name: str | None = None) -> dict:
+    """Checkpoint writes a named local copy. Restore stages a reversible change from that copy, subject to transfer limits. Save explicitly persists the current live map on the server or offline map file. Only save when authorized."""
+    if action != "save" and not name:
+        return {"error": "Choose a checkpoint name"}
+    return rpc(action, selection=selection, message=name)
 
 
 class ArrayPattern(Edit):

@@ -65,6 +65,8 @@ pub const QUAT_NORM_TOL: f32 = 1.0e-3;
 
 #[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct MapFile {
+    #[serde(default, skip_serializing_if="design_data::Design::empty")]
+    pub design: design_data::Design,
     pub schema: u32,
     pub id: String,
     pub spawns: Vec<SpawnData>,
@@ -151,6 +153,14 @@ pub enum DecalTarget {
 /// Visual overlay in metres relative to the centre of a local bounding face.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecalData {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub finish: Option<String>,
+    #[serde(default="design_data::once",skip_serializing_if="design_data::is_once")]
+    pub repeat:[f32;2],
+    #[serde(default,skip_serializing_if="design_data::origin")]
+    pub uv_offset:[f32;2],
+    #[serde(default,skip_serializing_if="design_data::zero")]
+    pub rotation_deg:f32,
     pub target: DecalTarget,
     pub face: DecalFace,
     pub offset: [f32; 2],
@@ -188,6 +198,7 @@ impl DecalFace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecalPattern {
+    Solid,
     Grime,
     Runoff,
 }
@@ -1272,6 +1283,7 @@ pub struct MinimapData {
 }
 
 pub enum VisualChange {
+    Assembly,
     Details,
     Growth(Vec<usize>),
     SceneObjects,
@@ -1280,6 +1292,7 @@ pub enum VisualChange {
 
 #[derive(Default)]
 pub struct MapDetails {
+    pub design: design_data::Design,
     pub foliage: super::Foliage,
     /// Only a live delta against this exact scene can reuse its other layers.
     pub live_edit: Option<(Option<[u8; 32]>, VisualChange)>,
@@ -1530,6 +1543,7 @@ pub fn surface_tile(encoded: &str) -> io::Result<image::RgbaImage> {
 
 impl MapFile {
     pub fn validate(&self, level: Level) -> io::Result<()> {
+        self.design.validate(self)?;
         if self.surface_tiles.len() > 12 {
             return Err(io::Error::other("At most twelve custom surfaces per map"));
         }
@@ -1778,7 +1792,7 @@ impl MapFile {
             .ok_or_else(|| invalid(format!("decal {i} needs an opaque static surface")))?;
             let (right, up) = decal.face.axes();
             let size = Vec3::from_array(size);
-            if !decal.size.iter().all(|&v| bounded(v, 0.01, 32.))
+            if !decal.size.iter().all(|&v| bounded(v, 0.01, if decal.finish.is_some(){MAX_SIZE}else{32.}))
                 || !bounded(decal.opacity, 0., 1.)
                 || decal.color > 0xffffff
                 || ![right, up]
@@ -2176,6 +2190,7 @@ impl MapFile {
             signs: self.signs.clone(),
             fountains: self.fountains.clone(),
             murals: self.murals.clone(),
+            design: self.design.clone(),
             decals: self.decals.clone(),
             surface_tiles: self.surface_tiles.clone(),
             spinners: Vec::new(),
@@ -2198,6 +2213,10 @@ impl MapFile {
                 disabled: false,
                 collider: Collider::cuboid(size.x, size.y, size.z),
             });
+        }
+        for &i in &self.design.removed.solids {
+            range.0[i].disabled = true;
+            range.0[i].collision_only = true;
         }
         for object in self.scene_objects.values().filter(|object| object.removed) {
             range.0[object.solid].disabled = true;
@@ -5864,3 +5883,6 @@ mod package_tests {
         ));
     }
 }
+
+#[path="design_data.rs"]
+pub mod design_data;

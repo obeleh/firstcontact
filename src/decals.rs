@@ -16,6 +16,7 @@ fn mask(pattern: DecalPattern) -> Image {
             let grain = fbm(uv * 72., 2);
             let cloud = fbm(uv * 5., 5);
             let stain = match pattern {
+                DecalPattern::Solid => 1.,
                 DecalPattern::Grime => 1. - p.length() + (cloud - 0.5) * 1.6,
                 DecalPattern::Runoff => {
                     let streak = fbm(uv * Vec2::new(37., 1.8), 4);
@@ -109,11 +110,13 @@ pub(super) fn spawn(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     map: &Range,
+    assets:&AssetServer,
     receivers: &HashMap<usize, Option<Handle<Mesh>>>,
 ) {
     let mut masks = HashMap::new();
+    let mut finishes=HashMap::<&str,Handle<Image>>::new();
     for decal in &map.5.decals {
-        let (mesh, pose) = match decal.target {
+        let (mut mesh, pose) = match decal.target {
             DecalTarget::Solid(index) => {
                 let Some(solid) = map.0.get(index).filter(|s| !s.disabled) else {
                     continue;
@@ -155,9 +158,31 @@ pub(super) fn spawn(
                 )
             }
         };
-        let texture = masks
-            .entry(decal.pattern)
-            .or_insert_with(|| images.add(mask(decal.pattern)));
+        let mut roughness=0.94;
+        let mut metallic=0.;
+        let texture=if let Some(id)=decal.finish.as_deref(){
+            let finish=&map.5.design.finishes[id];
+            roughness=finish.roughness;
+            metallic=finish.metallic;
+            if let Some(bevy::mesh::VertexAttributeValues::Float32x2(points))=mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0){
+                let rotation=Mat2::from_angle(decal.rotation_deg.to_radians());
+                for p in points {
+                    *p=(rotation*((Vec2::from(*p)-Vec2::splat(0.5))*Vec2::from(decal.repeat))+Vec2::splat(0.5)+Vec2::from(decal.uv_offset)).into();
+                }
+            }
+            finishes.entry(id).or_insert_with(||{
+                if let Some(texture)=&finish.texture{
+                    return super::scene::load_repeating_texture(assets,super::scene::texture_asset_path(texture));
+                }
+                use bevy::image::{ImageSampler,ImageAddressMode,ImageSamplerDescriptor};
+                let Ok(tile)=crate::sim::maps::surface_tile(finish.jpeg.as_deref().unwrap_or_default()) else{return Handle::default()};
+                let mut image=Image::new(Extent3d{width:tile.width(),height:tile.height(),depth_or_array_layers:1},TextureDimension::D2,tile.into_raw(),TextureFormat::Rgba8UnormSrgb,default());
+                image.sampler=ImageSampler::Descriptor(ImageSamplerDescriptor{address_mode_u:ImageAddressMode::Repeat,address_mode_v:ImageAddressMode::Repeat,..ImageSamplerDescriptor::linear()});
+                images.add(image)
+            })
+        }else{
+            masks.entry(decal.pattern).or_insert_with(||images.add(mask(decal.pattern)))
+        };
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(StandardMaterial {
@@ -165,7 +190,8 @@ pub(super) fn spawn(
                 base_color_texture: Some(texture.clone()),
                 alpha_mode: AlphaMode::Blend,
                 depth_bias: 2.,
-                perceptual_roughness: 0.94,
+                perceptual_roughness: roughness,
+                metallic,
                 ..default()
             })),
             pose,
@@ -181,6 +207,7 @@ mod tests {
     fn cylindrical_decal_only_covers_the_facing_half() {
         use crate::sim::maps::DecalFace;
         let decal = DecalData {
+            finish:None, repeat:[1.;2], uv_offset:[0.;2], rotation_deg:0.,
             target: DecalTarget::Decoration(0),
             face: DecalFace::Front,
             size: [1., 1.],

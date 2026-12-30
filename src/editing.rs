@@ -9,11 +9,14 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+#[path="assembly.rs"]
+pub mod assembly;
 #[path = "vicinity.rs"]
 mod vicinity;
 pub use vicinity::{Action, Plan, movable};
 #[derive(Clone, Debug)]
 pub enum UndoEntry {
+    Assembly(Box<(assembly::Delta,assembly::Delta)>),
     Patch(usize, SolidData, Option<String>),
     Tile(usize, Option<String>),
     SceneObject(String, bool),
@@ -153,6 +156,7 @@ impl EditorSession {
             return Ok(None);
         };
         match entry {
+            UndoEntry::Assembly(pair)=>pair.0.apply(&mut self.file)?,
             UndoEntry::Detail(_, plants, details, replaced) => {
                 self.file.scenery.truncate(plants);
                 self.file.decorations.truncate(details);
@@ -234,6 +238,8 @@ pub fn stamp(map: &mut Range, file: &MapFile) {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub operation:Option<assembly::Operation>,
     pub action: Option<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remove_object: Option<String>,
@@ -274,7 +280,7 @@ pub fn static_detail(d: &Decoration) -> bool {
 pub fn aimed_detail(file: &MapFile, eye: Vec3, forward: Vec3, limit: f32) -> Option<(usize, f32)> {
     let mut best: Option<(usize, f32)> = None;
     for (i, d) in file.decorations.iter().enumerate() {
-        if !static_detail(d) {
+        if file.design.removed.decorations.contains(&i) || !static_detail(d) {
             continue;
         }
         let rot = Quat::from_array(d.rot);
@@ -780,6 +786,8 @@ fn set_tile(file: &mut MapFile, i: usize, value: Option<String>) {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Change {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    assembly:Option<assembly::Delta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decorations: Vec<(usize, Decoration)>,
     updates: Vec<(usize, SolidData)>,
@@ -798,6 +806,7 @@ struct Change {
 impl Change {
     fn capture(file: &MapFile, entry: &UndoEntry, reverse: bool) -> Result<Self, String> {
         let mut out = Self {
+            assembly:None,
             decorations: vec![],
             updates: vec![],
             group: None,
@@ -811,6 +820,7 @@ impl Change {
             add: vec![],
         };
         match entry {
+            UndoEntry::Assembly(pair)=>out.assembly=Some(if reverse{pair.0.clone()}else{pair.1.clone()}),
             UndoEntry::Appearance(old) => {
                 out.decorations = old
                     .iter()
@@ -854,11 +864,26 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
     use crate::sim::maps::VisualChange;
     // A live request changes one category. Growth appends, truncates or
     // renames entries without shifting any of the other scenery indices.
+    if (before.1 != after.1 || before.5.scene_objects!=after.5.scene_objects) &&
+        (before.0.len()!=after.0.len() || before.5.design!=after.5.design || before.5.decals!=after.5.decals ||
+         before.5.decorations!=after.5.decorations || before.5.surface_tiles!=after.5.surface_tiles ||
+         before.0.iter().zip(&after.0).any(|(a,b)|a.pose!=b.pose || a.size!=b.size || a.color!=b.color) ||
+         (before.1!=after.1 && before.5.scene_objects!=after.5.scene_objects)){
+        after.set_door_states(&before.door_states());
+        after.set_pane_states(&before.pane_states());
+        after.set_spin_states(&before.spin_states().states);
+        after.2=before.2;
+        return;
+    }
     let change = if before.1 != after.1 {
         let changed = (0..before.1.len().max(after.1.len()))
             .filter(|&i| before.1.get(i) != after.1.get(i))
             .collect();
         VisualChange::Growth(changed)
+    } else if before.5.design != after.5.design || before.5.decals != after.5.decals ||
+        (!after.5.decals.is_empty() || before.5.decorations != after.5.decorations) &&
+        (before.0.len()!=after.0.len() || before.0.iter().zip(&after.0).any(|(a,b)|a.pose!=b.pose || a.size!=b.size || a.disabled!=b.disabled)) {
+        VisualChange::Assembly
     } else if before.5.decorations != after.5.decorations {
         VisualChange::Details
     } else if before.5.scene_objects != after.5.scene_objects {
@@ -897,6 +922,7 @@ impl Change {
     }
 
     fn apply_to(self, file: &mut MapFile) -> io::Result<()> {
+        if let Some(delta)=self.assembly{return delta.apply(file);}
         let change = self;
         let bad = || io::Error::other("Map edit out of sync. Rejoin to refresh.");
         if let Some((i, t)) = change.tile {
@@ -998,7 +1024,16 @@ impl Timeline {
             return Ok((built, prev, transition));
         }
         let patch = patch.unwrap();
-        let built = if let Some(id) = patch.remove_object {
+        let built = if let Some(operation)=patch.operation {
+            let before:MapFile=serde_json::from_slice(&serde_json::to_vec(&s.file).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            operation.edit(&mut s.file)?;
+            let built=s.file.to_range(s.level).map_err(|e|e.to_string())?;
+            let back=assembly::Delta::between(&s.file,&before);
+            let forward=assembly::Delta::between(&before,&s.file);
+            if serde_json::to_vec(&back).map_err(|e|e.to_string())?.len()>29500{return Err("Undo exceeds transfer limit. Split this edit.".into());}
+            s.history.push(UndoEntry::Assembly(Box::new((back,forward))));
+            built
+        } else if let Some(id) = patch.remove_object {
             removal_target(&s.file, world, &id, req.eye, req.forward, req.surface)?;
             s.file.scene_objects.get_mut(&id).unwrap().removed = true;
             s.history.push(UndoEntry::SceneObject(id, false));
@@ -1089,6 +1124,9 @@ impl Timeline {
             }
             Ok(())
         };
+        if removed.after.assembly.is_some() || future.iter().any(|s|s.after.assembly.is_some()) {
+            return Err("Undo dependent object edits before deleting history".into());
+        }
         for step in future.iter_mut().rev() {
             let c = &mut step.after;
             c.plants = replay.scenery.len();
@@ -1263,7 +1301,7 @@ impl Live {
             .is_none_or(|p| serde_json::from_str::<Patch>(p).is_ok_and(|p| p.step.is_some()));
         if req.base != *revision {
             // Undo and redo act on the newest shared step, so they must see it.
-            if stepping {
+            if stepping || req.patch.as_deref().is_some_and(|p|serde_json::from_str::<Patch>(p).is_ok_and(|p|p.operation.is_some())) {
                 return Err("Another admin changed the map. Check the history and retry.".into());
             }
             if !self.stable.contains(&req.base) {
@@ -1312,11 +1350,12 @@ impl Live {
             .scene_object
             .as_ref()
             .and_then(|(id, removed)| (!removed).then(|| s.file.scene_objects[id].solid));
-        if (!affected.is_empty() || !change.updates.is_empty() || restored.is_some())
+        let compound=change.assembly.as_ref();
+        if (compound.is_some() || !affected.is_empty() || !change.updates.is_empty() || restored.is_some())
             && occupants.chain(std::iter::once(player.feet)).any(|p| {
                 restored.is_some_and(|i| built.solid_overlaps(i, p, 1.75))
                     || matches!(built.blocker(p, 1.75), Some(crate::sim::Blocker::Solid(j, _))
-                        if affected.contains(&j) || change.updates.iter().any(|(i, _)| *i == j))
+                        if compound.is_some_and(|d|d.affects(j)) || affected.contains(&j) || change.updates.iter().any(|(i, _)| *i == j))
             })
         {
             return Err("That would block a player.".into());
@@ -1331,7 +1370,7 @@ impl Live {
         if next == *revision {
             return Err("No change".into());
         }
-        if keeps_ids(before, counts(&s.file)) {
+        if compound.is_none() && keeps_ids(before, counts(&s.file)) {
             if self.stable.len() == STABLE_BASES {
                 self.stable.pop_front();
             }
@@ -1361,6 +1400,18 @@ pub fn counts(file: &MapFile) -> [usize; 3] {
 
 pub fn keeps_ids(before: [usize; 3], after: [usize; 3]) -> bool {
     before.iter().zip(after).all(|(b, a)| a >= *b)
+}
+
+/// Build only the local render world. No timeline, player, disk or link changes.
+#[cfg(feature="client")]
+pub fn preview(session:&EditorSession,world:&Range,player:&Player,eye:Vec3,dir:Vec3,surface:usize,patch:&Patch)->Result<Range,String>{
+    let bytes=serde_json::to_vec(&session.file).map_err(|e|e.to_string())?;
+    let mut copy=EditorSession::from_map_file(session.level,PathBuf::new(),serde_json::from_slice(&bytes).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let req=Request{base:world.4.unwrap_or_default(),eye,forward:dir,surface,patch:Some(serde_json::to_string(patch).map_err(|e|e.to_string())?)};
+    let (mut preview,_,_)=Timeline::default().stage(&mut copy,world,player,&req)?;
+    stamp(&mut preview,&copy.file);
+    preserve(world,&mut preview);
+    Ok(preview)
 }
 
 impl Live {
