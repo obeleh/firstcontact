@@ -9,16 +9,18 @@
 //! walls and the rest of the map stay current, so cover still stops it.
 //!
 //! The rewind is bounded: a shooter can reach at most [`MAX_TICKS`] into the
-//! past, whatever their ping, and only living soldiers who have not died
-//! since can be hit.
+//! past by default (`FC_MAX_REWIND_MS` changes it), whatever their ping, and
+//! only living soldiers who have not died since can be hit.
 use crate::injury::{self, Body, Flight};
 use crate::net::{DT, Pose};
 use crate::sim::{Player, Range, Shot};
 use bevy::prelude::*;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
-/// The furthest back a shot can rewind, 16 ticks or 250 ms at 64 Hz.
+/// The furthest back a shot can rewind by default, 16 ticks or 250 ms at 64 Hz.
 pub const MAX_TICKS: u64 = 16;
+/// The largest rewind `FC_MAX_REWIND_MS` may ask for, one second.
+const LIMIT_TICKS: u64 = 64;
 // Bound interpolation across packet gaps independently of the rewind window.
 const MAX_GAP: u64 = 6;
 
@@ -37,25 +39,54 @@ pub struct Clock {
 }
 
 pub struct History {
+    /// Each tick's poses, sorted by soldier id.
     frames: VecDeque<(u64, Vec<Pose>)>,
+    /// For each soldier alive in the newest frame, the oldest recorded tick
+    /// from which they stayed alive without a jump of more than a metre.
+    since: HashMap<u64, u64>,
     enabled: bool,
+    /// The furthest back a shot can rewind, in ticks.
+    limit: u64,
 }
 
 impl Default for History {
     fn default() -> Self {
         Self {
             frames: VecDeque::new(),
+            since: HashMap::new(),
             enabled: true,
+            limit: MAX_TICKS,
         }
     }
 }
 
 impl History {
     /// `FC_LAG_COMPENSATION=off` resolves every bullet against live poses.
+    /// `FC_MAX_REWIND_MS` sets the bound, up to one second.
     pub fn from_env() -> Self {
+        let limit = std::env::var("FC_MAX_REWIND_MS").ok().map(|ms| {
+            ms.trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|ms| (0. ..=millis(LIMIT_TICKS as f32)).contains(ms))
+                .map(|ms| (ms / millis(1.)).round() as u64)
+                .unwrap_or_else(|| {
+                    println!("FC_MAX_REWIND_MS={ms} is not 0 to 1000; using the default");
+                    MAX_TICKS
+                })
+        });
         Self {
             enabled: std::env::var("FC_LAG_COMPENSATION").as_deref() != Ok("off"),
             ..Self::default()
+        }
+        .with_limit(limit.unwrap_or(MAX_TICKS))
+    }
+
+    /// Bound the rewind to `ticks`, at most one second.
+    pub fn with_limit(self, ticks: u64) -> Self {
+        Self {
+            limit: ticks.min(LIMIT_TICKS),
+            ..self
         }
     }
 
@@ -73,25 +104,50 @@ impl History {
             return;
         }
         // The wire rounds some fields. Keep exactly what clients receive.
-        let sent = postcard::to_stdvec(poses)
+        let mut sent: Vec<Pose> = postcard::to_stdvec(poses)
             .ok()
             .and_then(|bytes| postcard::from_bytes(&bytes).ok())
             .unwrap_or_else(|| poses.to_vec());
-        self.frames.retain(|(t, _)| *t < tick);
-        self.frames.push_back((tick, sent));
+        sent.sort_by_key(|p| p.id);
+        if self.frames.back().is_some_and(|(t, _)| *t >= tick) {
+            // A tick recorded again replaces it and everything after it.
+            let kept: Vec<_> = self.frames.drain(..).filter(|(t, _)| *t < tick).collect();
+            self.since.clear();
+            for (t, poses) in kept {
+                self.push(t, poses);
+            }
+        }
+        self.push(tick, sent);
         while self
             .frames
             .front()
-            .is_some_and(|(t, _)| t + MAX_TICKS + 1 < tick)
+            .is_some_and(|(t, _)| t + self.limit + 1 < tick)
         {
             self.frames.pop_front();
         }
+    }
+
+    fn push(&mut self, tick: u64, poses: Vec<Pose>) {
+        let previous = self.frames.back().map(|(_, p)| p.as_slice());
+        self.since = poses
+            .iter()
+            .filter(|p| p.alive())
+            .map(|p| {
+                let start = previous
+                    .and_then(|prev| find(prev, p.id))
+                    .filter(|q| q.alive() && q.feet.distance(p.feet) <= 1.)
+                    .and_then(|_| self.since.get(&p.id).copied());
+                (p.id, start.unwrap_or(tick))
+            })
+            .collect();
+        self.frames.push_back((tick, poses));
     }
 
     /// Forget every recorded pose, as when everyone respawns or the map
     /// switches (#347).
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.since.clear();
     }
 
     /// How many ticks a shot fired on `tick` rewinds: back to the tick its
@@ -99,7 +155,7 @@ impl History {
     pub fn lag(&self, tick: u64, shown: Option<f64>) -> f32 {
         match shown {
             Some(shown) if self.enabled && shown.is_finite() => {
-                (tick as f64 - shown).clamp(0., MAX_TICKS as f64) as f32
+                (tick as f64 - shown).clamp(0., self.limit as f64) as f32
             }
             _ => 0.,
         }
@@ -110,7 +166,7 @@ impl History {
         let initial = view
             .filter(|v| {
                 lag > 0.
-                    && v.a >= tick.saturating_sub(MAX_TICKS)
+                    && v.a >= tick.saturating_sub(self.limit)
                     && v.a <= v.b
                     && v.b <= tick
                     && v.at >= v.a as f64
@@ -135,13 +191,7 @@ impl History {
                 if view.a == view.b {
                     return Some(extrapolate(a, (at - view.a as f64) as f32 * DT));
                 }
-                let b = self
-                    .frames
-                    .iter()
-                    .find(|(t, _)| *t == view.b)?
-                    .1
-                    .iter()
-                    .find(|p| p.id == id)?;
+                let b = find(&self.frames.iter().find(|(t, _)| *t == view.b)?.1, id)?;
                 let t = (at - view.a as f64) as f32 / (view.b - view.a) as f32;
                 return Some(blend_pose(&a, b, t));
             }
@@ -149,18 +199,13 @@ impl History {
         self.pose(id, tick, clock.lag)
     }
 
+    /// The pose soldier `id` had in frame `first`, if they stayed alive and
+    /// did not teleport from then to the newest frame.
     fn alive_since(&self, id: u64, first: usize) -> Option<Pose> {
-        let mut start: Option<Pose> = None;
-        for (_, poses) in self.frames.range(first..) {
-            let pose = poses.iter().find(|p| p.id == id && p.alive())?;
-            if let Some(old) = start
-                && old.feet.distance(pose.feet) > 1.
-            {
-                return None;
-            }
-            start = Some(*pose);
-        }
-        self.frames[first].1.iter().find(|p| p.id == id).copied()
+        let (tick, poses) = &self.frames[first];
+        (*self.since.get(&id)? <= *tick)
+            .then(|| find(poses, id).copied())
+            .flatten()
     }
 
     /// The pose soldier `id` had `lag` ticks before `tick`, blended as
@@ -177,7 +222,7 @@ impl History {
         let Some((b, later)) = self.frames.get(index + 1) else {
             return Some(p);
         };
-        let q = later.iter().find(|q| q.id == id)?;
+        let q = find(later, id)?;
         Some(blend_pose(&p, q, ((at - a as f64) / (b - a) as f64) as f32))
     }
 
@@ -208,8 +253,18 @@ impl History {
         flight: &mut Flight,
         others: impl Iterator<Item = (u64, &'a mut Player)>,
     ) -> Option<Option<u64>> {
-        let targets = others.map(|(id, p)| {
+        // Skip soldiers the bullet cannot reach this tick before assembling
+        // their bodies. A moving body reaches a metre further.
+        let clearance = flight.clearance(DT);
+        let targets = others.filter_map(move |(id, p)| {
+            if p.health.hp == 0 {
+                return None;
+            }
             let start = self.sample(id, tick, clock);
+            let feet = start.map_or(p.feet, |s| s.feet);
+            if clearance(feet) > injury::BODY_REACH + 1.05 {
+                return None;
+            }
             let end = start.and_then(|a| {
                 // Never use a future snapshot or sweep across a respawn/teleport.
                 let next = if clock.lag >= 1. {
@@ -219,12 +274,12 @@ impl History {
                 };
                 (a.feet.distance(next.feet) <= 1.).then(|| body(&next))
             });
-            (
+            Some((
                 id,
                 start.as_ref().map_or_else(|| Body::player(p), body),
                 end,
                 &mut p.health,
-            )
+            ))
         });
         injury::fly_moving(map, flight, targets, DT)
     }
@@ -294,6 +349,13 @@ pub fn body(p: &Pose) -> Body {
         p.reload,
         if p.aiming { 1. } else { 0. },
     )
+}
+
+fn find(poses: &[Pose], id: u64) -> Option<&Pose> {
+    poses
+        .binary_search_by_key(&id, |p| p.id)
+        .ok()
+        .map(|i| &poses[i])
 }
 
 /// Milliseconds for a lag in ticks.
@@ -389,6 +451,7 @@ mod tests {
         assert_eq!(h.lag(39, Some(f64::NAN)), 0.);
         // Only the bounded window is kept.
         assert!(h.frames.len() as u64 <= MAX_TICKS + 2);
+        assert_eq!(h.since.len(), 1);
         assert!(h.pose(1, 39, MAX_TICKS as f32).is_some());
     }
 
@@ -403,6 +466,111 @@ mod tests {
         assert!(h.pose(2, 9, 5.).is_some());
         // Someone who joined after the shown tick has no old pose.
         assert!(h.pose(3, 9, 5.).is_none());
+    }
+
+    /// Times bullets against a full server's history; it checks nothing.
+    /// `cargo test --release -p fc-server rewind::tests::time_a_full_firefight -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn time_a_full_firefight() {
+        use crate::injury::Health;
+        use crate::net::Input;
+        let mut map = Range::layout();
+        let centre = crate::sim::Level::Range.spawn(0).feet;
+        let ring = |id: u64, tick: u64| {
+            let a = id as f32 / 32. * std::f32::consts::TAU + tick as f32 * DT * 0.3;
+            centre + Vec3::new(a.cos(), 0., a.sin()) * 12.
+        };
+        let mut soldiers: Vec<(u64, Player)> = (1..=32).map(|id| (id, Player::default())).collect();
+        let mut history = History::default();
+        let mut flights = vec![];
+        let (mut steps, mut shots) = (0usize, 0usize);
+        let mut hits = std::collections::BTreeMap::<u64, usize>::new();
+        let mut spent = std::time::Duration::ZERO;
+        for tick in 0..640u64 {
+            for (id, p) in &mut soldiers {
+                p.feet = ring(*id, tick);
+                p.speed = (ring(*id, tick + 1) - p.feet) / DT;
+                p.health = Health::default();
+                p.ammo = p.ammo.max(1);
+            }
+            let poses: Vec<Pose> = soldiers.iter().map(|(id, p)| Pose::of(*id, p)).collect();
+            let started = std::time::Instant::now();
+            history.record(tick, &poses);
+            let view = (tick > 8).then(|| View {
+                at: tick as f64 - 6.5,
+                a: tick - 7,
+                b: tick - 6,
+            });
+            let clock = history.clock(tick, view);
+            for i in 0..soldiers.len() {
+                let (id, p) = &mut soldiers[i];
+                let across = centre - p.feet;
+                let input = Input {
+                    yaw: (-across.x).atan2(-across.z),
+                    fire: true,
+                    calibration: true,
+                    ..default()
+                };
+                let (id, Some(shot)) = (*id, input.apply(p, &map)) else {
+                    continue;
+                };
+                shots += 1;
+                let others = soldiers
+                    .iter()
+                    .filter(|(o, _)| *o != id)
+                    .map(|(o, p)| (*o, p));
+                flights.push((id, clock, history.launch(&map, tick, clock, shot, others)));
+            }
+            flights.retain_mut(|(id, clock, flight)| {
+                steps += 1;
+                let others = soldiers
+                    .iter_mut()
+                    .filter(|(o, _)| o != id)
+                    .map(|(o, p)| (*o, p));
+                let Some(victim) = history.fly(&mut map, tick, *clock, flight, others) else {
+                    return true;
+                };
+                *hits.entry(victim.unwrap_or(0)).or_default() += 1;
+                false
+            });
+            spent += started.elapsed();
+        }
+        println!(
+            "{shots} shots, {steps} flight steps: {:.1} µs per tick, {:.2} µs per flight step",
+            spent.as_secs_f64() * 1e6 / 640.,
+            spent.as_secs_f64() * 1e6 / steps.max(1) as f64
+        );
+        println!("landed by victim (0 = no one): {hits:?}");
+    }
+
+    #[test]
+    fn a_teleport_or_a_rerecorded_tick_ends_the_rewind_there() {
+        let mut h = History::default();
+        for tick in 0..10 {
+            let x = if tick < 5 { 0. } else { 3. };
+            h.record(tick, &[pose(2, 0., true), pose(1, x, true)]);
+        }
+        assert!(h.pose(1, 9, 4.).is_some(), "since the teleport");
+        assert!(h.pose(1, 9, 5.).is_none(), "across it");
+        assert_eq!(h.pose(2, 9, 9.).unwrap().id, 2, "frames stay sorted");
+        // Recording tick 4 again drops ticks 4 to 9 and their teleport.
+        h.record(4, &[pose(1, 0.1, true), pose(2, 0., true)]);
+        assert!(h.pose(1, 4, 4.).is_some());
+        assert_eq!(h.frames.len(), 5);
+    }
+
+    #[test]
+    fn the_bound_can_be_set() {
+        let mut h = History::default().with_limit(4);
+        for tick in 0..20 {
+            h.record(tick, &[pose(1, tick as f32, true)]);
+        }
+        assert_eq!(h.lag(19, Some(10.)), 4.);
+        assert!(h.pose(1, 19, 4.).is_some());
+        assert_eq!(h.frames.len(), 6);
+        assert_eq!(History::default().with_limit(1000).limit, LIMIT_TICKS);
+        assert_eq!(History::default().with_limit(0).lag(19, Some(10.)), 0.);
     }
 
     #[test]

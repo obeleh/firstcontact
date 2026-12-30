@@ -770,6 +770,10 @@ pub fn gait_velocity(speed: Vec3, yaw: f32, jumped: bool) -> Vec3 {
     }
 }
 
+/// How far a body's damage volumes reach from its feet. A bullet that passes
+/// further away cannot strike it.
+pub const BODY_REACH: f32 = 2.;
+
 impl Body {
     pub fn player(p: &Player) -> Self {
         Self::from_pose(
@@ -815,7 +819,7 @@ impl Body {
         let inv = self.root.rotation.inverse();
         let start = inv * (origin - self.root.translation);
         let ray = inv * dir;
-        if (start + ray * (-start.dot(ray)).clamp(0., limit)).length_squared() > 4. {
+        if (start + ray * (-start.dot(ray)).clamp(0., limit)).length() > BODY_REACH {
             return None;
         }
         let mut region = None;
@@ -862,7 +866,9 @@ impl Body {
     ) -> Option<(f32, Region, bool)> {
         let relative = self.root.translation - segment.start;
         let closest = segment.ray * relative.dot(segment.ray).clamp(0., limit);
-        if relative.distance(closest) > 2. + self.root.translation.distance(end.root.translation) {
+        if relative.distance(closest)
+            > BODY_REACH + self.root.translation.distance(end.root.translation)
+        {
             return None;
         }
         // Only assemble the paired world-space limbs for nearby targets.
@@ -1056,6 +1062,35 @@ impl Flight {
         self.power = power;
         self
     }
+
+    /// Where the bullet will be after `dt`, ignoring what it strikes.
+    fn next(&self, dt: f32) -> (Vec3, Vec3) {
+        let velocity = self.velocity - Vec3::Y * GRAVITY * dt;
+        (
+            self.position + (self.velocity + velocity) * 0.5 * dt,
+            velocity,
+        )
+    }
+
+    /// The distance from a point to everything the next `dt` of flight can
+    /// touch: the eye-to-muzzle check on the first tick, then the straight
+    /// path the bullet travels. Measured before the flight moves.
+    pub fn clearance(&self, dt: f32) -> impl Fn(Vec3) -> f32 + use<> {
+        let (start, end) = (self.position, self.next(dt).0);
+        let barrel = self.in_barrel.then_some((self.shot.eye, self.shot.muzzle));
+        move |point| {
+            let gap = segment_distance(point, start, end);
+            barrel.map_or(gap, |(eye, muzzle)| {
+                gap.min(segment_distance(point, eye, muzzle))
+            })
+        }
+    }
+}
+
+fn segment_distance(point: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let ab = b - a;
+    let t = (point - a).dot(ab) / ab.length_squared().max(f32::EPSILON);
+    point.distance(a + ab * t.clamp(0., 1.))
 }
 
 /// Fires `shot` from the muzzle. `bodies` are the live players the sights can see.
@@ -1237,8 +1272,7 @@ fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
         let ray = (muzzle - eye).normalize_or_zero();
         (eye, ray, eye.distance(muzzle) + 0.01, false)
     });
-    let velocity = flight.velocity - Vec3::Y * GRAVITY * dt;
-    let next = flight.position + (flight.velocity + velocity) * 0.5 * dt;
+    let (next, velocity) = flight.next(dt);
     let step = next - flight.position;
     let flight_path = (
         flight.position,

@@ -8,13 +8,21 @@ The server decides every hit. A client draws other soldiers a few ticks behind t
 2. The server keeps the poses of every soldier for the last 16 ticks (250 ms) in [`src/rewind.rs`](../src/rewind.rs). It stores them as the wire rounds them, so they match exactly what clients receive.
 3. The server reproduces interpolation across gaps of up to six ticks or velocity extrapolation up to two ticks past one snapshot. Invalid brackets fall back to bounded time-based rewind. The bullet advances along that delayed timeline. For each clear stretch, test the bullet against moving capsule endpoints at the same fraction of the tick. The eye-to-muzzle check takes no flight time. Penetration uses the remaining tick time. Walls and the rest of the map are always current, so cover stops a bullet exactly as before.
 4. Bounds:
-   - A shot never rewinds more than 250 ms, whatever the shooter's ping. Beyond that the shooter must lead the target again.
+   - A shot never rewinds more than 250 ms, whatever the shooter's ping. Beyond that the shooter must lead the target again. `FC_MAX_REWIND_MS` on the server sets another bound, from 0 to 1000 ms. The server rounds it to whole ticks.
    - The server never rewinds into the future.
    - The server never rewinds a soldier who died or respawned since the shown tick. Such a soldier is tested where they stand now.
    - Bots act on the live state and never rewind.
 5. Every landed shot is logged with its rewind, for example `shot 16 player 1 seq 281 rewind 181 ms hit ...`.
 
 `FC_LAG_COMPENSATION=off` on the server turns the rewind off. Bullets then meet live poses, as before.
+
+### Cost
+
+For each tick, the server looks up each soldier's recorded pose by id, and it checks a stored tick from which that soldier has been alive and has not teleported. Before the server builds a soldier's damage volumes, it checks the bullet's path for that tick: a soldier whose feet are more than 3 m from the path is skipped. `rewind::tests::time_a_full_firefight` times 32 soldiers who fire across a ring at each other for 10 seconds. On an M-series Mac, a release build took 1.93 ms per tick before these changes and 0.26 ms per tick after them. Every bullet struck the same soldier in both builds.
+
+```sh
+cargo test --release -p fc-server rewind::tests::time_a_full_firefight -- --ignored --nocapture
+```
 
 The debug geometry overlay now draws hitboxes at the poses playback shows. These are the poses the server rewinds your shots to.
 
