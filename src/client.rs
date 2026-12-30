@@ -1401,6 +1401,7 @@ fn launch(
                     muzzle_flash::update.after(kit::remotes),
                     (
                         flashlight::mount,
+                        flashlight::light_body,
                         dev_shot::torch,
                         flashlight::update
                             .after(killcam::camera)

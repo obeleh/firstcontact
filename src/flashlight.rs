@@ -9,6 +9,7 @@ use super::{
     scene, watch,
 };
 use crate::sim::{Player, Range};
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
 /// Half the beam's angle, in degrees, at its narrowest and widest.
@@ -35,6 +36,35 @@ const NIGHT_VISION: f32 = 0.12;
 /// Other soldiers' beams drawn at once, the nearest first. Each one draws
 /// a shadow map, so that no light passes through a wall.
 const BEAMS: usize = 4;
+
+/// The layer of the unseen body that casts the player's shadow. Their own
+/// lamp stays on the world's layer, or that body's rifle and hands, which it
+/// shines past, would stand in the beam.
+const BODY: usize = 1;
+
+pub fn own_body() -> RenderLayers {
+    RenderLayers::layer(BODY)
+}
+
+/// Lets every other light, such as the sun, cast the player's shadow.
+#[allow(clippy::type_complexity)]
+pub fn light_body(
+    mut commands: Commands,
+    lights: Query<
+        Entity,
+        (
+            Or<(Added<DirectionalLight>, Added<PointLight>, Added<SpotLight>)>,
+            Without<OwnBeam>,
+            Without<RenderLayers>,
+        ),
+    >,
+) {
+    for light in &lights {
+        commands
+            .entity(light)
+            .insert(RenderLayers::from_layers(&[0, BODY]));
+    }
+}
 
 /// The player's own lamp.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -344,6 +374,32 @@ mod tests {
         p.slot = WeaponSlot::Rifle;
         p.health.hp = 0;
         assert!(!p.can_light());
+    }
+
+    #[test]
+    fn the_players_unseen_body_blocks_every_light_but_their_own_lamp() {
+        let mut app = App::new();
+        app.add_systems(Update, light_body);
+        let world = app.world_mut();
+        let sun = world.spawn(DirectionalLight::default()).id();
+        let lamp = world.spawn(PointLight::default()).id();
+        let other = world.spawn((OtherBeam, beam())).id();
+        let own = world.spawn((OwnBeam, beam())).id();
+        app.update();
+        let layers = |light| {
+            let layers = app.world().get::<RenderLayers>(light);
+            layers.cloned().unwrap_or_default()
+        };
+        for light in [sun, lamp, other] {
+            assert!(layers(light).intersects(&own_body()));
+        }
+        assert!(!layers(own).intersects(&own_body()));
+        for light in [sun, lamp, other, own] {
+            assert!(
+                layers(light).intersects(&RenderLayers::default()),
+                "the world"
+            );
+        }
     }
 
     #[test]

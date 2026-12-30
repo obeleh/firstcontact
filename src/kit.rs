@@ -374,7 +374,8 @@ pub fn shadow_only_plugin(app: &mut App) {
 ///   a duplicate floating weapon shadow.
 /// - `LocalShadowBody` meshes, the soldier and the rifle they carry, get the
 ///   [`ShadowOnly`] material so the camera never sees them but the sun casts
-///   their full-body and rifle shadow.
+///   their full-body and rifle shadow. The player's own flashlight does not:
+///   it shines from beside that rifle.
 #[allow(clippy::type_complexity)]
 pub fn shadow_casters(
     mut commands: Commands,
@@ -405,7 +406,10 @@ pub fn shadow_casters(
                 commands
                     .entity(entity)
                     .remove::<MeshMaterial3d<StandardMaterial>>()
-                    .insert(MeshMaterial3d(shadow_only.0.clone()));
+                    .insert((
+                        MeshMaterial3d(shadow_only.0.clone()),
+                        super::flashlight::own_body(),
+                    ));
                 break;
             }
         }
@@ -1416,6 +1420,10 @@ mod tests {
         );
         let body_mesh = app.world().entity(body_child);
         assert!(body_mesh.contains::<MeshMaterial3d<ShadowOnly>>());
+        assert_eq!(
+            body_mesh.get::<bevy::camera::visibility::RenderLayers>(),
+            Some(&super::super::flashlight::own_body())
+        );
         assert!(!body_mesh.contains::<MeshMaterial3d<StandardMaterial>>());
         assert!(!body_mesh.contains::<view_finish::ViewSurface>());
         let surface = |id| app.world().get::<view_finish::ViewSurface>(id).copied();
