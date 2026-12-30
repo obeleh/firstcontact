@@ -1661,12 +1661,11 @@ impl Game {
             self.team_limits.kills
         }
     }
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn advance(&mut self, tick: u64, sizes: [usize; 2]) -> Option<Phase> {
         self.advance_with_living(tick, sizes, sizes, [0, 0])
     }
     /// `living` counts players who are up or may still respawn this round.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn advance_with_living(
         &mut self,
         tick: u64,

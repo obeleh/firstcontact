@@ -2942,7 +2942,6 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 name = "first-contact"
 version = "0.144.0"
 dependencies = [
- "avian3d",
  "bevy",
  "fc-client",
  "fc-map-convert",
@@ -2950,9 +2949,7 @@ dependencies = [
  "fc-sim",
  "getrandom 0.3.4",
  "gltf",
- "hmac",
  "image",
- "postcard",
  "serde",
  "serde_json",
  "sha2",
