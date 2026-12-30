@@ -3,7 +3,7 @@
 use super::{Controls, Player, Range, host::type_text, hud_style, muzzle_flash, net};
 use crate::client::hud_style::Button;
 use crate::net::hosting;
-use bevy::{input::keyboard::KeyboardInput, prelude::*, window::CursorOptions};
+use bevy::{input::keyboard::KeyboardInput, prelude::*, text::LineBreak, window::CursorOptions};
 use serde::Deserialize;
 use std::{
     io,
@@ -205,40 +205,67 @@ pub(super) struct Disconnect;
 #[derive(Component)]
 pub(super) struct FooterHint;
 
-/// Format a server row so the `{players}/{capacity} PLAYERS` count stays on one
-/// line, aligned across rows, shortening long server names only when needed.
-fn format_server_row(
+#[derive(Component)]
+pub(super) struct Status;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ServerRow {
     selected: bool,
-    name: &str,
-    players: u8,
-    capacity: u8,
-    tag: &str,
-    address: &str,
-    max_cols: usize,
-) -> String {
-    let count = if tag.is_empty() {
-        format!("{players}/{capacity} PLAYERS")
-    } else {
-        format!("{players}/{capacity} PLAYERS {tag}")
-    };
-    let prefix = if selected { "> " } else { "  " };
-    // Reserve space for prefix + at least 2 spaces + count so count never wraps.
-    let name_budget = max_cols
-        .saturating_sub(prefix.len() + count.len() + 2)
-        .max(10);
-    let shown = hud_style::truncate_name(name, name_budget);
-    let pad = name_budget.saturating_sub(shown.chars().count()) + 2;
-    format!("{prefix}{shown}{:pad$}{count}\n  {address}", "")
+    cells: [String; 4],
 }
 
-fn browser_layout(width: f32, height: f32) -> (f32, f32, f32, usize) {
+const HEADERS: [&str; 4] = ["SERVER", "PLAYERS", "STATUS", "ADDRESS"];
+const COLUMN_WIDTHS: [f32; 4] = [37., 10., 19., 34.];
+
+fn table_row(
+    parent: &mut ChildSpawnerCommands,
+    cells: [&str; 4],
+    font: f32,
+    color: Color,
+    background: Color,
+) {
+    parent
+        .spawn((
+            Node {
+                width: percent(100),
+                padding: UiRect::axes(px(8), px(3)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(background),
+        ))
+        .with_children(|row| {
+            for (value, width) in cells.into_iter().zip(COLUMN_WIDTHS) {
+                row.spawn(Node {
+                    width: percent(width),
+                    min_width: px(0),
+                    flex_shrink: 0.,
+                    padding: UiRect::right(px(6)),
+                    overflow: Overflow::clip_x(),
+                    overflow_clip_margin: OverflowClipMargin::content_box(),
+                    ..default()
+                })
+                .with_child((
+                    Text::new(value),
+                    TextFont {
+                        font_size: FontSize::Px(font),
+                        ..default()
+                    },
+                    TextLayout::new(Justify::Left, LineBreak::NoWrap),
+                    TextColor(color),
+                ));
+            }
+        });
+}
+
+fn browser_layout(width: f32, height: f32) -> (f32, f32, f32) {
     if width < 860. || height < 460. {
-        // Compact layout verified at 758 x 360 so count stays on one line and all controls fit.
-        (16., 10., 15., 46)
+        (12., 6., 11.)
     } else {
-        (24., 14., 18., 58)
+        (24., 14., 15.)
     }
 }
+
 pub(super) fn setup(mut commands: Commands) {
     commands
         .spawn((
@@ -259,7 +286,7 @@ pub(super) fn setup(mut commands: Commands) {
             root.spawn((
                 Card,
                 Node {
-                    width: px(720),
+                    width: px(1000),
                     max_width: percent(95),
                     padding: UiRect::all(px(28)),
                     flex_direction: FlexDirection::Column,
@@ -280,6 +307,14 @@ pub(super) fn setup(mut commands: Commands) {
                 ));
                 panel.spawn((
                     List,
+                    Node {
+                        width: percent(100),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                ));
+                panel.spawn((
+                    Status,
                     Text::new(""),
                     TextFont {
                         font_size: FontSize::Px(20.),
@@ -352,8 +387,12 @@ pub(super) fn browse(
         (&mut Node, Option<&ServerPanel>, Option<&Card>),
         (Or<(With<ServerPanel>, With<Card>)>, Without<Disconnect>),
     >,
-    mut text: Single<(&mut Text, &mut TextFont), (With<List>, Without<FooterHint>)>,
-    mut hint: Single<&mut Text, (With<FooterHint>, Without<List>)>,
+    (list, mut shown, mut text): (
+        Single<Entity, With<List>>,
+        Local<Option<(f32, Vec<ServerRow>)>>,
+        Single<(&mut Text, &mut TextFont), (With<Status>, Without<FooterHint>)>,
+    ),
+    mut hint: Single<&mut Text, (With<FooterHint>, Without<Status>)>,
     mut join: Single<
         (hud_style::PointerState, &mut BackgroundColor),
         (With<Join>, Without<Disconnect>),
@@ -431,7 +470,7 @@ pub(super) fn browse(
     } else {
         keyboard.clear();
     }
-    let (pad, gap, list_font, max_cols) = browser_layout(window.width(), window.height());
+    let (pad, gap, list_font) = browser_layout(window.width(), window.height());
     for (mut node, _, card_tag) in layout_nodes.iter_mut() {
         if card_tag.is_some() {
             node.padding = UiRect::all(px(pad));
@@ -578,7 +617,7 @@ pub(super) fn browse(
             b.join(Some(addr), None);
         }
     }
-    let mut lines = vec![];
+    let mut rows = vec![];
     for (i, s) in b
         .servers
         .iter()
@@ -589,33 +628,68 @@ pub(super) fn browse(
         let tag = if link.as_ref().is_some_and(|l| l.connected_to(&s.address)) {
             "CONNECTED"
         } else if s.lan.as_ref().is_some_and(|l| !l.joinable) {
-            "LAN OTHER VERSION"
+            "LAN · OTHER VERSION"
         } else if s.players >= s.capacity {
             "FULL"
         } else {
             match &s.lan {
                 Some(Lan { password: true, .. }) => "LAN LOCKED",
                 Some(_) => "LAN",
-                None => "",
+                None => "OPEN",
             }
         };
-        let place = match &s.lan {
-            Some(l) => {
-                let map = super::match_lobby::map_label(&l.map);
-                format!("{}   {} on {map}", s.address, l.mode.label())
-            }
-            None => s.address.clone(),
+        let name = match &s.lan {
+            Some(l) => format!(
+                "{}\n{} on {}",
+                s.name,
+                l.mode.label(),
+                super::match_lobby::map_label(&l.map)
+            ),
+            None => s.name.clone(),
         };
-        lines.push(format_server_row(
-            i == b.selected,
-            &s.name,
-            s.players,
-            s.capacity,
-            tag,
-            &place,
-            max_cols,
-        ));
+        rows.push(ServerRow {
+            selected: i == b.selected,
+            cells: [
+                name,
+                format!("{}/{}", s.players, s.capacity),
+                tag.into(),
+                s.address.clone(),
+            ],
+        });
     }
+    if shown
+        .as_ref()
+        .is_none_or(|(font, previous)| *font != list_font || *previous != rows)
+    {
+        commands.entity(*list).despawn_related::<Children>();
+        commands.entity(*list).with_children(|table| {
+            table_row(
+                table,
+                HEADERS,
+                list_font,
+                hud_style::MENU_TITLE,
+                hud_style::MENU_BUTTON,
+            );
+            for (i, row) in rows.iter().enumerate() {
+                let (color, background) = if row.selected {
+                    (hud_style::MENU_TITLE, Color::srgb(0.17, 0.21, 0.17))
+                } else if i % 2 == 0 {
+                    (hud_style::MENU_TEXT, hud_style::MENU_BUTTON)
+                } else {
+                    (hud_style::MENU_TEXT, hud_style::MENU_PANEL)
+                };
+                table_row(
+                    table,
+                    row.cells.each_ref().map(String::as_str),
+                    list_font,
+                    color,
+                    background,
+                );
+            }
+        });
+        *shown = Some((list_font, rows));
+    }
+    let mut lines = vec![];
     if let Some(entry) = &b.entry {
         lines.push(match entry {
             Entry::Code => format!("JOIN CODE: {}_", b.typed.to_uppercase()),
@@ -716,34 +790,53 @@ fn typed_codes_and_passwords_lead_to_a_join() {
 }
 
 #[test]
-fn server_row_keeps_player_count_on_one_line_and_aligned_at_758x360() {
-    let (_, _, _, small_cols) = browser_layout(758., 360.);
-    let long_row = format_server_row(
-        true,
-        "First Contact Embassy - Deathmatch",
-        0,
-        4,
-        "",
-        "firstcontact.kubemaster.com:30762",
-        small_cols,
-    );
-    let short_row = format_server_row(false, "Range", 4, 4, "FULL", "127.0.0.1:4762", small_cols);
-    let long_line1 = long_row.lines().next().unwrap();
-    let short_line1 = short_row.lines().next().unwrap();
-    assert!(long_line1.contains("0/4 PLAYERS"), "{long_line1}");
-    assert!(short_line1.contains("4/4 PLAYERS FULL"), "{short_line1}");
-    assert!(long_line1.chars().count() <= small_cols, "{long_line1}");
-    assert!(short_line1.chars().count() <= small_cols, "{short_line1}");
-    // Count column aligns at the same start offset for consistent non-full rows.
-    let short_open = format_server_row(false, "Range", 0, 4, "", "127.0.0.1:4762", small_cols);
-    let col_long = long_line1.find("0/4 PLAYERS").unwrap();
-    let col_short = short_open
-        .lines()
-        .next()
-        .unwrap()
-        .find("0/4 PLAYERS")
+fn server_table_cells_share_column_widths() {
+    let mut app = App::new();
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn(List).with_children(|table| {
+            table_row(table, HEADERS, 12., Color::WHITE, Color::BLACK);
+            table_row(
+                table,
+                [
+                    "First Contact Embassy - Deathmatch",
+                    "0/4",
+                    "OPEN",
+                    "example.com:4762",
+                ],
+                12.,
+                Color::WHITE,
+                Color::BLACK,
+            );
+            table_row(
+                table,
+                ["Range", "4/4", "FULL", "127.0.0.1:4762"],
+                12.,
+                Color::WHITE,
+                Color::BLACK,
+            );
+        });
+    });
+    app.update();
+    let world = app.world_mut();
+    let table = world
+        .query_filtered::<&Children, With<List>>()
+        .single(world)
         .unwrap();
-    assert_eq!(col_long, col_short);
+    assert_eq!(table.len(), 3);
+    for row in table.iter() {
+        let cells = world.get::<Children>(row).unwrap();
+        assert_eq!(cells.len(), HEADERS.len());
+        for (cell, width) in cells.iter().zip(COLUMN_WIDTHS) {
+            assert_eq!(world.get::<Node>(cell).unwrap().width, percent(width));
+            assert_eq!(
+                world
+                    .get::<TextLayout>(world.get::<Children>(cell).unwrap()[0])
+                    .unwrap()
+                    .linebreak,
+                LineBreak::NoWrap
+            );
+        }
+    }
 }
 
 #[test]
