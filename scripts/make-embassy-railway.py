@@ -22,6 +22,9 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("school", HERE / "make-embassy-school.py")
 school = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(school)
+import embassy_train  # noqa: E402
+from mathutils import Matrix  # noqa: E402 (bpy, loaded with the school, provides it)
+
 kit, Face, Vector = school.kit, school.Face, school.Vector
 add, ball, beam, box, lathe, rod, tube = kit.add, kit.ball, kit.beam, kit.box, kit.lathe, kit.rod, kit.tube
 
@@ -41,6 +44,7 @@ STAIR_N, STAIR_S, STAIR_W = -64.1, -60.9, 50.2
 MOUTH_W, MOUTH_E = 53.0, 65.2
 INNER, OUTER, SPRING, RISE = 5.3, 5.95, 0.35, 2.95
 ROAD_HALF, CUT = 3.7, 5.5
+BEND = 0.8  # radius of the kerb where East Road meets the ramp
 DIP = [(49.5, -0.093), (57.0, -1.05), (61.2, -1.05), (68.7, -0.05)]
 # --- The station -----------------------------------------------------------
 BRICK, GRASS, CONCRETE, STONE, PAVING = 0x7B5248, 0x5E7A3A, 0x909090, 0xD6D0C2, 0xBFA987
@@ -167,19 +171,58 @@ def bank():
         wall((FOOT_W - 0.1, -2.0, z0), (70.0, 60.0, z1))
     wall((MOUTH_W + 0.3, -3.0, AXIS - CUT), (70.0, 60.0, AXIS + CUT))
     wall((20.0, 6.2, -110.0), (FOOT_W, 60.0, -65.7))
-    wall((18.5, 5.15, -68.2), (27.5, 60.0, -64.6))  # over Brew & Chew, which breaks the garden wall
-    # Shrubs on the slope, clear of the arch, the stairs and the platform.
-    z = -45.0
-    while z < 30:
-        if abs(z - AXIS) > OUTER + 1.6:
-            for _ in range(rng.choice((1, 2, 2, 3))):
-                h = rng.uniform(0.5, 2.7)
-                PLANTS.append({"name": rng.choice(("privet", "privet", "privet", "fern02")), "pos": [round(FOOT_W + h * run, 3), round(h - 0.12, 3), round(z + rng.uniform(-1.0, 1.0), 3)],
-                               "scale": round(rng.uniform(0.55, 0.95), 3), "yaw": rng.uniform(0, math.tau)})
-        z += rng.uniform(3.2, 5.6)
+    wall((18.5, 5.15, -68.2), (36.7, 60.0, -64.6))  # over the two shops that break the garden wall
+    thicket(run)
     # A linden on either side of the tunnel, rooted in the slope.
-    for x, z, scale, yaw in ((53.55, -9.5, 1.2, 0.7), (53.45, 11.7, 1.3, 2.6)):
+    for x, z, scale, yaw in ((53.55, -8.5, 1.2, 0.7), (53.45, 10.7, 1.3, 2.6)):
         TREES.append({"name": "linden", "pos": [x, round((x - FOOT_W) / run - 0.3, 3), z], "rot": [0.0, round(math.sin(yaw / 2), 6), 0.0, round(math.cos(yaw / 2), 6)], "scale": [scale] * 3})
+
+
+def thicket(run):
+    """Bushes, brambles and ferns that have taken the slope, clear of the arch and the stairs."""
+    r = random.Random(77)
+
+    def plant(name, z, h, scale):
+        if -58.5 < z < 30.5 and 0.35 < h < 3.35 and abs(z - AXIS) > OUTER + 0.9 + scale * 0.5:
+            PLANTS.append({"name": name, "pos": [round(FOOT_W + h * run, 3), round(h - 0.10 - 0.04 * scale, 3), round(z, 3)], "scale": round(scale, 3), "yaw": r.uniform(0, math.tau)})
+
+    z = -57.0
+    while z < 30:  # clumps: one or two big bushes with smaller growth round their feet
+        h = r.uniform(1.0, 2.7)
+        plant("privet", z, h, r.uniform(0.85, 1.25))
+        for _ in range(r.choice((1, 2, 3))):
+            plant("privet", z + r.uniform(-1.7, 1.7), h + r.uniform(-0.8, 0.8), r.uniform(0.4, 0.85))
+        for _ in range(r.choice((1, 2, 2))):
+            plant("fern02", z + r.uniform(-2.0, 2.0), h - r.uniform(0.3, 1.0), r.uniform(0.6, 1.0))
+        z += r.uniform(2.3, 4.2)
+    for _ in range(26):  # strays along the foot and under the fence
+        plant(r.choice(("privet", "fern02")), r.uniform(-58, 30), r.choice((r.uniform(0.4, 0.8), r.uniform(2.6, 3.2))), r.uniform(0.35, 0.6))
+
+
+def bend():
+    """The pavement's rounded corner between East Road and the ramp."""
+    (x0, y0), (x1, y1) = DIP[0], DIP[1]
+    fall = (y1 - y0) / (x1 - x0)
+    top = lambda x: y0 + fall * (x - x0)
+    cx, cz = 49.42 + BEND, AXIS - ROAD_HALF - BEND
+    slab("asphalt", (x0, y0), (cx, top(cx)), cz, AXIS - ROAD_HALF, 0.5, 0x2B2D2A)
+    slab("platform", (x0, top(x0) + 0.1), (cx, top(cx) + 0.1), AXIS - CUT, cz, 0.6, PAVING)
+    r, n = BEND - 0.07, 4
+    for i in range(n):  # wide pieces: narrow ones show in the pavement's texture
+        a, b = (cx - r * math.cos(math.pi / 2 * k / n) for k in (i, i + 1))
+        z = cz + math.sqrt(max(0, r * r - (cx - b) ** 2)) * 0.5 + math.sqrt(max(0, r * r - (cx - a) ** 2)) * 0.5
+        slab("platform", (a, top(a) + 0.1), (b, top(b) + 0.1), cz, z, 0.6, PAVING)
+    up = Vector((-fall, 1.0, 0.0)).normalized()
+    thick, n = 0.4, 8
+    for i in range(n):
+        t = math.pi / 2 * (i + 0.5) / n
+        x, z = cx - r * math.cos(t), cz + r * math.sin(t)
+        along = Vector((math.sin(t), fall * math.sin(t), math.cos(t))).normalized()
+        out = along.cross(up).normalized()
+        q = Matrix((along, up, out)).transposed().to_quaternion()
+        c = Vector((x, top(x) + 0.11, z)) - up * thick / 2
+        SOLIDS.append({"name": "stone", "pos": [round(v, 4) for v in c], "rot": [round(v, 7) for v in (q.x, q.y, q.z, q.w)],
+                       "size": [round(2 * BEND * math.tan(math.pi / 4 / n) * 1.01, 4), thick, 0.14], "color": CONCRETE})
 
 
 def tunnel(p):
@@ -187,12 +230,22 @@ def tunnel(p):
         slab("asphalt", (x0, y0), (x1, y1), AXIS - ROAD_HALF, AXIS + ROAD_HALF, 0.5, 0x2B2D2A)
         for s in (-1, 1):
             a, b = sorted((AXIS + s * (ROAD_HALF + 0.07), AXIS + s * CUT))  # from behind the kerb's face
-            slab("platform", (x0, y0 + 0.1), (x1, y1 + 0.1), a, b, 0.6, PAVING)
+            w = 49.42 + BEND if s < 0 and x0 == DIP[0][0] else x0  # `bend` rounds the corner with East Road
+            h = y0 + (y1 - y0) * (w - x0) / (x1 - x0)
+            slab("platform", (w, h + 0.1), (x1, y1 + 0.1), a, b, 0.6, PAVING)
             a, b = sorted((AXIS + s * ROAD_HALF, AXIS + s * (ROAD_HALF + 0.14)))
-            slab("stone", (x0, y0 + 0.11), (x1, y1 + 0.11), a, b, 0.4, CONCRETE)
+            slab("stone", (w, h + 0.11), (x1, y1 + 0.11), a, b, 0.4, CONCRETE)
+    bend()
     # A coping holds the pavement where the ramp drops away beside it.
+    solid("stone", (49.42, -0.6, AXIS + CUT), (FOOT_W - 0.1, 0.02, AXIS + CUT + 0.24), CONCRETE)
+    solid("stone", (49.58, -0.6, AXIS - CUT - 0.12), (FOOT_W - 0.1, 0.02, AXIS - CUT), CONCRETE)
+    # Beyond the tunnel the ramp meets the city's street.
+    x = DIP[-1][0]
+    solid("asphalt", (x, -0.5, AXIS - CUT - 0.35), (x + 1.1, -0.045, AXIS + CUT + 0.35), 0x2B2D2A)
     for s in (-1, 1):
-        solid("stone", (49.42, -0.6, min(AXIS + s * CUT, AXIS + s * (CUT + 0.24))), (FOOT_W - 0.1, 0.02, max(AXIS + s * CUT, AXIS + s * (CUT + 0.24))), CONCRETE)
+        solid("stone", (x - 1.5, -0.6, min(AXIS + s * CUT, AXIS + s * (CUT + 0.35))), (x + 0.05, 0.06, max(AXIS + s * CUT, AXIS + s * (CUT + 0.35))), CONCRETE)
+    # The pavement runs on from the tunnel to the station's stairs.
+    solid("platform", (49.58, -0.3, STAIR_S), (FOOT_W - 0.1, 0.01, AXIS - CUT - 0.12), PAVING)
     # Retaining walls beside both ramps, their tops following the grass.
     run = (TOP_W - FOOT_W) / CREST
     for s in (-1, 1):
@@ -336,90 +389,7 @@ def line(p):
 # --- The train -------------------------------------------------------------
 def train(p):
     """A three-car electric unit, waiting at the platform."""
-    long, gap, half = 17.2, 0.7, 1.38
-    south = -45.5
-    low, high = RAIL + 0.78, RAIL + 3.72
-
-    def section(z, pinch=0.0, drop=0.0):
-        h, t = half - pinch, high - drop
-        pts = [(-h + 0.10, low - 0.32), (-h, low), (-h, low + 1.55), (-h + 0.10, t - 0.42), (-h + 0.32, t - 0.12), (-0.55, t), (0.55, t),
-               (h - 0.32, t - 0.12), (h - 0.10, t - 0.42), (h, low + 1.55), (h, low), (h - 0.10, low - 0.32)]
-        return [(TRACK + x, y, z) for x, y in pts]
-
-    for c in range(3):
-        z1 = south - c * (long + gap)
-        z0 = z1 - long
-        nose = {0: 1, 2: -1}.get(c, 0)
-        rows = [(z0, 0.0, 0.0), (z1, 0.0, 0.0)]
-        if nose:
-            tip = z1 if nose > 0 else z0
-            body = [(tip - nose * 2.0, 0.0, 0.0), (tip - nose * 1.1, 0.05, 0.10), (tip - nose * 0.45, 0.16, 0.45), (tip, 0.34, 1.25)]
-            rows = [((z0 if nose > 0 else z1), 0.0, 0.0)] + body
-        rings = [section(*r) for r in rows]
-        n = len(rings[0])
-        verts = [q for ring in rings for q in ring]
-        faces = [(i * n + j, i * n + (j + 1) % n, (i + 1) * n + (j + 1) % n, (i + 1) * n + j) for i in range(len(rings) - 1) for j in range(n)]
-        faces += [tuple(range(n)), tuple((len(rings) - 1) * n + j for j in range(n))]
-        add("car", verts, faces, p["yellow"], 32)
-        a = z0 + (2.3 if nose < 0 else 0.25)
-        b = z1 - (2.3 if nose > 0 else 0.25)
-        for s in (-1, 1):
-            x = TRACK + s * half
-            out = lambda e, s=s: x + s * e
-            strip = lambda y0, y1, q0, q1, e, mat, bevel=0.0: box((min(out(-0.03), out(e)), y0, q0), (max(out(-0.03), out(e)), y1, q1), mat, bevel, 1)
-            strip(low - 0.02, low + 0.42, a, b, 0.008, p["navy"])
-            strip(low + 0.98, low + 1.06, a, b, 0.008, p["navy"])
-            # Doors at a third and two thirds, windows between them.
-            doors = [z0 + long * 0.30, z0 + long * 0.70]
-            for d in doors:
-                strip(low - 0.05, low + 2.05, d - 0.72, d + 0.72, 0.016, p["navy"], 0.004)
-                for q in (-0.36, 0.36):
-                    strip(low + 0.72, low + 1.80, d + q - 0.25, d + q + 0.25, 0.024, p["pane"], 0.004)
-                    strip(low + 0.02, low + 2.0, d + q * 0.02 - 0.006, d + q * 0.02 + 0.006, 0.022, p["under"])
-                strip(low - 0.16, low - 0.10, d - 0.8, d + 0.8, 0.07, p["steel"])
-            edges = [a] + [e for d in doors for e in (d - 0.85, d + 0.85)] + [b]
-            for q0, q1 in zip(edges[::2], edges[1::2]):
-                count = max(1, round((q1 - q0) / 1.75))
-                for i in range(count):
-                    u0, u1 = q0 + (q1 - q0) * i / count + 0.12, q0 + (q1 - q0) * (i + 1) / count - 0.12
-                    strip(low + 0.72, low + 1.50, u0, u1, 0.012, p["pane"], 0.004)
-        if nose:
-            tip = z1 if nose > 0 else z0
-            # Windscreen, lamps and coupler follow the raked nose.
-            q = lambda t: tip - nose * t
-            screen = [(-0.95, low + 1.50, q(0.10)), (0.95, low + 1.50, q(0.10)), (0.90, low + 2.28, q(0.50)), (-0.90, low + 2.28, q(0.50))]
-            lift = Vector((0, 0.05, nose * 0.05))
-            front = [Vector((TRACK + x, y, z)) + lift for x, y, z in screen]
-            rear = [v - lift * 5 for v in front]
-            add("windscreen", front + rear, [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], p["pane"], 20)
-            for s in (-1, 1):
-                rod((TRACK + s * 0.72, low + 0.62, tip - nose * 0.05), (TRACK + s * 0.72, low + 0.62, tip + nose * 0.05), 0.15, p["under"], 16)
-                glow("sphere", (TRACK + s * 0.72, low + 0.62, tip + nose * 0.05), (0.2, 0.2, 0.05), (1.0, 0.93, 0.8) if nose > 0 else (1.0, 0.04, 0.02), 6.0 if nose > 0 else 3.0)
-            box((TRACK - 1.0, low - 0.6, min(q(0.25), q(-0.05))), (TRACK + 1.0, low - 0.05, max(q(0.25), q(-0.05))), p["under"], 0.05, 2)
-            rod((TRACK, low - 0.2, q(0)), (TRACK, low - 0.2, q(-0.42)), 0.09, p["steel"], 10)
-            glow("box", (TRACK, low + 2.45, q(0.52)), (0.9, 0.15, 0.03), (1.0, 0.55, 0.1), 2.5)
-        # Roof gear and running gear.
-        box((TRACK - 0.62, high - 0.02, a + 0.6), (TRACK + 0.62, high + 0.05, b - 0.6), p["roof"], 0.02, 1)
-        for t in (0.25, 0.75):
-            q = z0 + long * t
-            box((TRACK - 0.6, high, q - 1.0), (TRACK + 0.6, high + 0.26, q + 1.0), p["roof"], 0.05, 2)
-        for t in (0.17, 0.83):
-            q = z0 + long * t
-            for s in (-1, 1):
-                box((TRACK + s * 0.98 - 0.07, RAIL + 0.25, q - 1.5), (TRACK + s * 0.98 + 0.07, RAIL + 0.52, q + 1.5), p["under"], 0.02, 1)
-                for w in (-1.1, 1.1):
-                    rod((TRACK + s * 0.70, RAIL + 0.43, q + w), (TRACK + s * 0.83, RAIL + 0.43, q + w), 0.43, p["rust"], 24)
-                    box((TRACK + s * 0.92, RAIL + 0.28, q + w - 0.16), (TRACK + s * 1.1, RAIL + 0.58, q + w + 0.16), p["under"], 0.03, 1)
-        box((TRACK - 1.15, RAIL + 0.3, z0 + long * 0.33), (TRACK + 1.15, low - 0.2, z0 + long * 0.67), p["under"], 0.04, 1)
-        if c < 2:
-            box((TRACK - 1.05, low - 0.2, z0 - gap - 0.05), (TRACK + 1.05, high - 0.25, z0 + 0.05), p["under"], 0.0)
-        solid("metal", (TRACK - half, RAIL + 0.3, z0), (TRACK + half, high, z1), 0x42484A, True)
-    # One raised pantograph on the middle car.
-    q, top = south - long - gap - long / 2, RAIL + 5.42
-    for s in (-1, 1):
-        rod((TRACK + s * 0.42, high + 0.12, q - 0.9), (TRACK + s * 0.28, high + 0.75, q + 0.85), 0.03, p["steel"], 8)
-        rod((TRACK + s * 0.28, high + 0.75, q + 0.85), (TRACK + s * 0.42, top - 0.05, q - 0.1), 0.022, p["steel"], 8)
-    tube([(TRACK - 0.85, top - 0.2, q - 0.1), (TRACK - 0.62, top - 0.02, q - 0.1), (TRACK + 0.62, top - 0.02, q - 0.1), (TRACK + 0.85, top - 0.2, q - 0.1)], 0.022, p["under"], 8)
+    embassy_train.make(globals(), p)
 
 
 # --- The station -----------------------------------------------------------
@@ -599,9 +569,10 @@ def station(p):
             pane(main, p, u, s, h, w)
     sides = [(FRONT - 2.0, 1.25), (FRONT - 5.0, 1.25), (FRONT - 8.0, 1.25)]
     for face in (west, east):
-        holes = [bore(u, s, h, w) for u, w in sides for s, h in rows]
+        lit = sides[1:] if face is west else sides  # the ice-cream shop stands against the front of the west wall
+        holes = [bore(u, s, h, w) for u, w in lit for s, h in rows]
         walls_with(face, BACK, FRONT, 0, EAVE, holes)
-        for u, w in sides:
+        for u, w in lit:
             for s, h in rows:
                 pane(face, p, u, s, h, w)
     Face("z", BACK, -1).solid("facade", WEST, EAST, 0, EAVE, -0.02, 0, BRICK)
@@ -1027,8 +998,8 @@ def square(p):
     """East Road in cobbles, and one brick floor from the garden to the station."""
     end, west, bend = -45.0, 28.95, 32.5  # the road's end; the square's west edge and its cut corner
     here = len(SOLIDS)
-    solid("ground", (40.5, -0.6, end), (49.5, -0.093, -6.0), 0x999890)
-    solid("stone", (40.58, -0.4, -6.15), (49.42, -0.084, -5.9), CONCRETE)
+    solid("ground", (40.5, -0.6, end), (49.5, 0.0, -5.83), 0x999890)  # level with the pavements
+    solid("stone", (40.42, -0.4, -5.91), (49.42, 0.016, -5.75), CONCRETE)
     solid("brick", (bend, -0.4, FRONT), (49.5, 0.01, end), 0x986451)
     solid("brick", (49.5, -0.4, FRONT), (50.2, 0.01, STAIR_S), 0x986451)
     line = lambda x: end - 4.2 + 4.2 * (x - west) / (bend - west)
@@ -1046,9 +1017,6 @@ def square(p):
     for _ in range(26):
         w = rng.uniform(0.8, 2.6)
         stain(here, rng.uniform(42.0, 48.0), rng.uniform(-43.2, -7.8), w, w * rng.uniform(0.6, 1.1), rng.uniform(0.4, 0.65))
-    for x in (40.85, 49.15):  # damp gutters
-        for k in range(8):
-            stain(here, x, -42.4 + k * 4.8, 0.5, 4.6, rng.uniform(0.7, 0.9), 0x343A22)
 
 
 # --- The glass shop --------------------------------------------------------

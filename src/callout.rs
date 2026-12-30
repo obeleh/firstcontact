@@ -25,6 +25,10 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if z < -61. && (18.5..=27.5).contains(&x) {
         return "Brew & Chew";
     }
+    // The ice-cream shop's front slants from its neighbour to the station.
+    if (27.5..=36.5).contains(&x) && z < -61.4 - (x - 27.5) * 0.35 {
+        return "Scoop & Swirl";
+    }
     if x >= 36. && z < -49. {
         return "Station";
     }
@@ -139,6 +143,8 @@ mod tests {
             (0., -46., "Terrace"),
             (0., -50., "Gardens"),
             (23., -63., "Brew & Chew"),
+            (32., -65., "Scoop & Swirl"),
+            (32., -60., "Gardens"),
             (23., -55., "Gardens"),
             (6., 2., "Taxi"),
             (-32., 3.3, "Recovery Truck"),

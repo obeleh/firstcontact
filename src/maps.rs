@@ -960,6 +960,11 @@ pub enum Model {
     Outfitter,
     /// The sign over Brew & Chew.
     BrewSign,
+    /// Scoop & Swirl, the ice-cream shop beside the station: its slanted
+    /// front, its fittings and its terrace.
+    IceCreamShop,
+    /// The sign over Scoop & Swirl.
+    IceCreamSign,
     /// The poster column in the West Alley.
     AdvertColumn,
     /// Bare earth where the playground's lawn is trodden.
@@ -1015,6 +1020,10 @@ pub enum Model {
     GlassStore,
     /// The row of dumpsters in the back street behind Main Street's shops.
     Dumpsters,
+    /// Two older bins that repeat along the back street.
+    DumpsterPair,
+    /// The back street's gutter, weeds, litter and castoffs.
+    BackStreet,
     /// The fermenting hall under the distillery's saw-tooth roof.
     DistilleryHall,
     /// The oil drums behind Joe's Garage.
@@ -1086,6 +1095,8 @@ impl Model {
             Self::BrewShop => "embassy-brew-shop.glb",
             Self::Outfitter => "embassy-outfitter.glb",
             Self::BrewSign => "embassy-brew-sign.glb",
+            Self::IceCreamShop => "embassy-ice-cream-shop.glb",
+            Self::IceCreamSign => "embassy-ice-cream-sign.glb",
             Self::AdvertColumn => "embassy-advert-column.glb",
             Self::ParkWear => "embassy-park-wear.glb",
             Self::ParcelVan => "embassy-parcel-van.glb",
@@ -1115,6 +1126,8 @@ impl Model {
             Self::Station => "embassy-station.glb",
             Self::GlassStore => "embassy-glass-store.glb",
             Self::Dumpsters => "embassy-dumpsters.glb",
+            Self::DumpsterPair => "embassy-dumpster-pair.glb",
+            Self::BackStreet => "embassy-back-street.glb",
             Self::DistilleryHall => "embassy-distillery-hall.glb",
             Self::OilDrums => "embassy-oil-drums.glb",
             Self::Ivy => "embassy-ivy.glb",
@@ -3111,6 +3124,46 @@ mod tests {
         assert!(!file.decorations.iter().any(inner), "a second pane inside");
     }
 
+    /// Scoop & Swirl closes the gap between Brew & Chew and the station: open
+    /// to the square, with a counter to shoot over and room behind it.
+    #[test]
+    fn embassy_ice_cream_shop_is_open_to_the_station_square() {
+        let file = fixture(Level::Embassy);
+        let map = file.to_range(Level::Embassy).unwrap();
+        for model in [Model::IceCreamShop, Model::IceCreamSign] {
+            assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
+        }
+        for (x, z) in [
+            (33.8, -60.5),
+            (33.8, -62.),
+            (33.6, -63.6),
+            (33., -64.5),
+            (30., -64.3),
+            // Behind the counter, by way of its west end.
+            (30.05, -66.),
+            (31.5, -66.65),
+            (35.8, -66.65),
+        ] {
+            assert!(
+                map.fits(Vec3::new(x, 0.03, z), crate::sim::STAND_HEIGHT),
+                "{x}, {z}"
+            );
+        }
+        let into = |y: f32| map.ray(Vec3::new(32.2, y, -64.2), Vec3::NEG_Z, 5.);
+        assert!((into(0.5).unwrap().point.z + 65.13).abs() < 0.05);
+        assert_eq!(into(1.13).unwrap().name, super::super::glass::NAME);
+        // The walls and the roof hold, up to the slanted front.
+        for (eye, dir) in [
+            (Vec3::new(30.2, 1.9, -64.5), Vec3::X),
+            (Vec3::new(30.2, 1.9, -64.5), Vec3::NEG_X),
+            (Vec3::new(30.2, 1.9, -64.5), Vec3::Y),
+            (Vec3::new(28.5, 1.9, -62.2), Vec3::Y),
+            (Vec3::new(35., 1.9, -66.6), Vec3::NEG_Z),
+        ] {
+            assert!(map.ray(eye, dir, 7.).is_some(), "{eye}, {dir}");
+        }
+    }
+
     /// Brew & Chew fills the garage block east of the playground: open to the
     /// street, with a counter to shoot over and a terrace that leaves a way in.
     #[test]
@@ -4142,8 +4195,8 @@ mod tests {
         let file = fixture(Level::Embassy);
         // The fire engine and the distillery roof have their own tests.
         // Luigi's pizza case has three small panes, Brew & Chew's counter two.
-        // Three stand over the Embassy entrance.
-        assert_eq!(file.windows.len(), 27 + 8 + 20 + 3 + 2 + 3);
+        // Three stand over the Embassy entrance. Scoop & Swirl's counter has one.
+        assert_eq!(file.windows.len(), 27 + 8 + 20 + 3 + 2 + 3 + 1);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();

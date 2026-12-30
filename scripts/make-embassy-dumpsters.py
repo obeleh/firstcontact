@@ -2,12 +2,14 @@
 """Makes the row of dumpsters in the back street behind Main Street's shops.
 
     pip install bpy numpy
-    python3 scripts/make-embassy-dumpsters.py [--solids FILE]
+    python3 scripts/make-embassy-dumpsters.py [--pair] [--solids FILE]
 
 Run it from the repository root. The model's origin is on the ground at
 (0, 0, 30.01) of the Embassy; the fronts face the shops along -z and the lids
 hinge along the perimeter wall. `--solids` writes the collision boxes in map
-coordinates.
+coordinates. `--pair` makes `embassy-dumpster-pair.glb` instead: two older bins
+that the map repeats along the street, with their boxes around the model's own
+origin.
 """
 
 import json
@@ -34,6 +36,8 @@ ROW = [
     (1.92, 2.0, 0x2C4F74, (13, 0), "42"),
     (4.20, -1.5, 0x3C5E4B, (0, 0), "23"),
 ]
+# The two that stand elsewhere in the street.
+PAIR = [(-1.12, -4.0, 0x5B3A2C, (0, 9), "31"), (1.16, 3.0, 0x2F5D43, (104, 0), "36")]
 solids = []
 
 
@@ -427,6 +431,30 @@ class Dumpster:
             self.finish(kit.box(c - Vector((w / 2, 0.0015, t / 2 + 0.0012)), c + Vector((w / 2, 0.0015, t / 2 + 0.0012)), self.m["crease"], 0, turn=turn), False)
 
 
+def pair(m):
+    """Two neglected bins with sacks spilling out and round them."""
+    global ORIGIN
+    ORIGIN = Vector((0, 0, 0))
+    row = []
+    for i, (x, turn, paint, lids, number) in enumerate(PAIR):
+        d = Dumpster(x, turn, paint, i + 21, m)
+        d.body(number)
+        d.lids(lids)
+        row.append(d)
+    for j, (x, y, z, s, mat) in enumerate(((0.28, 0.66, -0.33, 0.30, "bag"), (0.68, 0.66, -0.32, 0.29, "clear"), (0.46, 0.72, 0.04, 0.31, "bag"))):
+        row[0].bag((x, y, z), s, 0.95, 80 + j, 6, mat)
+    for j, (x, y, z, s, mat) in enumerate(((-0.66, 0.62, -0.28, 0.33, "bag"), (-0.26, 0.60, -0.24, 0.32, "bag"), (-0.62, 0.66, 0.24, 0.33, "clear"), (-0.24, 0.70, 0.20, 0.31, "bag"))):
+        row[1].bag((x, y, z), s, 0.95, 90 + j, 9 * (-1) ** j, mat)
+    row[1].carton((-0.42, 1.24, 0.10), (0.50, 0.66), Matrix.Rotation(-0.4, 3, "Z") @ Matrix.Rotation(0.45, 3, "X"))
+    d = Dumpster(0, 0, 0x2F5D43, 31, m)
+    for j, (x, z, s, mat) in enumerate(((-1.75, -0.92, 0.33, "bag"), (-1.18, -1.02, 0.30, "clear"), (0.05, -0.90, 0.31, "bag"), (2.42, -0.10, 0.34, "bag"), (2.48, 0.42, 0.30, "bag"))):
+        d.bag((x, 0, z), s, 0.85, 100 + j, 0, mat, held=False)
+        d.solid((x - s * 0.8, 0, z - s * 0.8), (x + s * 0.8, s * 1.3, z + s * 0.8), "wood")
+    if "--solids" in sys.argv:
+        Path(sys.argv[sys.argv.index("--solids") + 1]).write_text(json.dumps(solids))
+    kit.export(Path("assets/embassy-dumpster-pair.glb"), "embassy-dumpster-pair")
+
+
 def main():
     kit.reset()
     k = kit.material
@@ -447,6 +475,9 @@ def main():
         "red": k("Label red", 0xB02A22, 0.0, 0.5),
         "ink": k("Label ink", 0x22211F, 0.0, 0.6),
     }
+    if "--pair" in sys.argv:
+        pair(m)
+        return
     row = []
     for i, (x, turn, paint, lids, number) in enumerate(ROW):
         d = Dumpster(x, turn, paint, i + 3, m)
