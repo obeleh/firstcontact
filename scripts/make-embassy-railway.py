@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the Embassy's railway: bank, tunnel, train, station and hospital.
+"""Makes the Embassy's railway: bank, tunnel, train, station, hospital and offices.
 
     pip install bpy numpy
     python3 scripts/make-embassy-railway.py [--parts FILE] [--only NAME ...]
@@ -23,6 +23,7 @@ spec = importlib.util.spec_from_file_location("school", HERE / "make-embassy-sch
 school = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(school)
 import embassy_hospital  # noqa: E402
+import embassy_office  # noqa: E402
 import embassy_train  # noqa: E402
 from mathutils import Matrix  # noqa: E402 (bpy, loaded with the school, provides it)
 
@@ -1024,11 +1025,18 @@ def hospital(p):
     embassy_hospital.make(globals(), p)
 
 
+# --- The offices -----------------------------------------------------------
+def office(p):
+    """Offices and a car park beyond the Back Street's wall."""
+    embassy_office.make(globals(), p)
+
+
 MODELS = {
     "railway": ("embassy-railway", lambda p: (bank(), tunnel(p), line(p), yard(p), square(p))),
     "train": ("embassy-train", train),
     "station": ("embassy-station", lambda p: (station(p), stairs(p), platform(p), plaza(p))),
     "hospital": ("embassy-hospital", hospital),
+    "office": ("embassy-office", office),
 }
 
 

@@ -1018,6 +1018,8 @@ pub enum Model {
     Station,
     /// The hospital that fills the block beyond the railway tunnel.
     Hospital,
+    /// The offices and car park beyond the Back Street's wall.
+    Office,
     /// The row of dumpsters in the back street behind Main Street's shops.
     Dumpsters,
     /// Two older bins that repeat along the back street.
@@ -1125,6 +1127,7 @@ impl Model {
             Self::Train => "embassy-train.glb",
             Self::Station => "embassy-station.glb",
             Self::Hospital => "embassy-hospital.glb",
+            Self::Office => "embassy-office.glb",
             Self::Dumpsters => "embassy-dumpsters.glb",
             Self::DumpsterPair => "embassy-dumpster-pair.glb",
             Self::BackStreet => "embassy-back-street.glb",
@@ -3418,6 +3421,7 @@ mod tests {
             Model::Train,
             Model::Station,
             Model::Hospital,
+            Model::Office,
         ] {
             assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
         }

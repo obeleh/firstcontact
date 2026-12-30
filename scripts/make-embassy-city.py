@@ -40,6 +40,8 @@ INNER = (102.0, -17.0, 18.0)  # the rows on either side of Main Street start lat
 # stand there is still drawn from the seed and then dropped, so the rest of the
 # city keeps its shape.
 HOSPITAL = (KERB, 148.0, -44.5, 45.5)
+# The offices (embassy_office.py) take the front row to the south and its street.
+OFFICES = (-55.0, 50.0, 56.0, 82.9)
 DRIVE = (107.0, 121.0, -48.0, -44.0)  # its ambulances need the kerb
 STATION = (34.0, -84.0)  # no trees from here to the bank
 TILE = 200.0
@@ -84,12 +86,14 @@ tiles = defaultdict(Part)
 
 
 def cleared(x, z):
-    return any(a < x < b and c < z < e for a, b, c, e in (HOSPITAL, DRIVE))
+    return any(a < x < b and c < z < e for a, b, c, e in (HOSPITAL, DRIVE, OFFICES))
 
 
 def part(x, z, material=MATTE):
-    if cleared(x, z):
-        return Part()
+    return Part() if cleared(x, z) else tile(x, z, material)
+
+
+def tile(x, z, material=MATTE):
     return tiles[(math.floor(x / TILE), math.floor(z / TILE), material)]
 
 
@@ -507,7 +511,7 @@ def city():
                     bz0 = Z1 + 0.3
                 if bz0 < Z0 < bz1:
                     bz1 = Z0 - 0.3
-            p, d = part(cx, cz), away(cx, cz)
+            p, d = tile(cx, cz), away(cx, cz)
             downtown = math.hypot((cx - DOWNTOWN[0]) / 1.0, (cz - DOWNTOWN[1]) / 2.0) < 105
             edge = bx0
             if i == 1 and HOSPITAL[2] < cz < HOSPITAL[3]:
