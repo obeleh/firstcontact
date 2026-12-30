@@ -139,6 +139,8 @@ mod sky;
 mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
+#[path = "variation.rs"]
+mod variation;
 #[path = "wall_visibility.rs"]
 mod wall_visibility;
 use bevy::{
@@ -1281,6 +1283,7 @@ fn launch(
             garment::plugin,
             foliage::wind_plugin,
             instances::plugin,
+            variation::plugin,
             lagoon::plugin,
             creek::plugin,
         ))

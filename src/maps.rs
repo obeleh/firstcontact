@@ -87,6 +87,8 @@ pub struct MapFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub petals: Vec<PetalFall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texture_variations: Vec<TextureVariation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainMesh>,
@@ -629,6 +631,97 @@ pub enum Texture {
     LogEnds,
     /// Coursed sandstone rubble in lime mortar, with a matching normal map.
     Rubble,
+}
+
+/// One entry per texture. Zero disables a layer. Macro and triplanar
+/// scales are metres per repeat, detail scale multiplies the UVs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureVariation {
+    pub texture: Texture,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub stochastic: bool,
+    #[serde(default)]
+    pub macro_scale: f32,
+    #[serde(default)]
+    pub macro_strength: f32,
+    #[serde(default)]
+    pub triplanar_scale: f32,
+    #[serde(default)]
+    pub detail_scale: f32,
+    #[serde(default)]
+    pub detail_strength: f32,
+    #[serde(default)]
+    pub bricks: [u32; 2],
+    #[serde(default)]
+    pub brick_color: f32,
+    #[serde(default)]
+    pub brick_roughness: f32,
+    #[serde(default)]
+    pub brick_offset: f32,
+    #[serde(default)]
+    pub wang: bool,
+}
+
+impl TextureVariation {
+    pub fn new(texture: Texture) -> Self {
+        Self {
+            texture,
+            seed: 0,
+            stochastic: false,
+            macro_scale: 0.0,
+            macro_strength: 0.0,
+            triplanar_scale: 0.0,
+            detail_scale: 0.0,
+            detail_strength: 0.0,
+            bricks: [0, 0],
+            brick_color: 0.0,
+            brick_roughness: 0.0,
+            brick_offset: 0.0,
+            wang: false,
+        }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        let [cols, rows] = self.bricks;
+        let staggered = self.bricks != [0, 0];
+        if staggered
+            && (!(1..=256).contains(&cols) || !(2..=256).contains(&rows) || !rows.is_multiple_of(2))
+        {
+            return Err(invalid("bricks require 1–256 columns and 2–256 even rows"));
+        }
+        // The shader receives the seed as a single-precision float.
+        if self.seed > 16_777_215 {
+            return Err(invalid("texture variation seed must fit in 24 bits"));
+        }
+        if staggered && self.triplanar_scale != 0. {
+            return Err(invalid(
+                "bricks require mesh UVs, disable triplanar projection",
+            ));
+        }
+        if self.stochastic as u8 + self.wang as u8 + staggered as u8 > 1 {
+            return Err(invalid("choose only one of stochastic, wang or bricks"));
+        }
+        for scale in [self.macro_scale, self.triplanar_scale, self.detail_scale] {
+            if scale != 0. && !(0.001..=10000.).contains(&scale) {
+                return Err(invalid("invalid texture variation scale"));
+            }
+        }
+        for strength in [
+            self.macro_strength,
+            self.detail_strength,
+            self.brick_color,
+            self.brick_roughness,
+            self.brick_offset,
+        ] {
+            if !(0.0..=1.0).contains(&strength) {
+                return Err(invalid("texture variation strengths must be in [0, 1]"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1201,6 +1294,7 @@ pub struct MapDetails {
     pub fallback_spawns: Vec<[f32; 2]>,
     /// Canopies that drop drifting petals (#758).
     pub petals: Vec<PetalFall>,
+    pub texture_variations: Vec<TextureVariation>,
     pub hideouts: Vec<[f32; 2]>,
     pub stations: Vec<[f32; 2]>,
     pub terrain: Option<TerrainMesh>,
@@ -1555,6 +1649,18 @@ impl MapFile {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
             ));
+        }
+        for (i, variation) in self.texture_variations.iter().enumerate() {
+            if self.texture_variations[..i]
+                .iter()
+                .any(|other| other.texture == variation.texture)
+            {
+                return Err(invalid(format!(
+                    "duplicate texture variation for {:?}",
+                    variation.texture
+                )));
+            }
+            variation.validate()?;
         }
         if self.hideouts.len() > 64 {
             return Err(invalid("map exceeds hideout count limit"));
@@ -2044,6 +2150,7 @@ impl MapFile {
             spawns: self.spawns.iter().map(|s| s.pos).collect(),
             fallback_spawns: self.fallback_spawns.clone(),
             petals: self.petals.clone(),
+            texture_variations: self.texture_variations.clone(),
             hideouts: self.hideouts.clone(),
             stations: self.stations.clone(),
             terrain: self.terrain.clone(),
@@ -3099,6 +3206,56 @@ mod tests {
         let mut rust = fixture(Level::Range);
         rust.scenery[0].name = "weirder".into();
         assert!(rust.validate(Level::Range).is_err());
+    }
+
+    #[test]
+    fn texture_variations_reach_the_scene_only_when_authored() {
+        let mut file = fixture(Level::Range);
+        assert!(
+            serde_json::to_value(&file)
+                .unwrap()
+                .get("texture_variations")
+                .is_none()
+        );
+        let v: TextureVariation =
+            serde_json::from_str(r#"{"texture":"brick","bricks":[3,4],"brick_offset":0.2}"#)
+                .unwrap();
+        assert_eq!(v.seed, 0);
+        file.texture_variations.push(v.clone());
+        let loaded: MapFile = serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(
+            loaded.to_range(Level::Range).unwrap().5.texture_variations,
+            [v.clone()]
+        );
+        file.texture_variations.push(v);
+        assert!(file.validate(Level::Range).is_err());
+    }
+
+    #[test]
+    fn texture_variations_reject_conflicts_and_invalid_shader_inputs() {
+        let mut v = TextureVariation::new(Texture::Brick);
+        v.bricks = [2, 3];
+        assert!(v.validate().is_err());
+        v.bricks = [2, 4];
+        v.triplanar_scale = 1.;
+        assert!(v.validate().is_err());
+        v.triplanar_scale = 0.;
+        v.seed = 1 << 24;
+        assert!(v.validate().is_err());
+        v.seed -= 1;
+        assert!(v.validate().is_ok());
+        v.stochastic = true;
+        assert!(v.validate().is_err());
+        v.stochastic = false;
+        v.wang = true;
+        assert!(v.validate().is_err());
+        v.bricks = [0, 0];
+        assert!(v.validate().is_ok());
+        v.stochastic = true;
+        assert!(v.validate().is_err());
+        v.wang = false;
+        v.macro_scale = f32::NAN;
+        assert!(v.validate().is_err());
     }
 
     #[test]
