@@ -7142,6 +7142,46 @@ mod tests {
     }
 
     #[test]
+    fn texture_variation_preview_binds_the_embassy_brick_shader_without_changing_live_materials() {
+        use super::super::variation::Varied;
+        use crate::net::editing::{EditorSession, preview};
+        let level = Level::Embassy;
+        let file = crate::sim::maps::fixture(level);
+        let map = file.to_range(level).unwrap();
+        let session = EditorSession::from_map_file(level, Default::default(), file).unwrap();
+        let patch = serde_json::from_value(serde_json::json!({
+            "operation":{"kind":"texture_variation","rule":{"texture":"red_brick","stochastic":true}}
+        })).unwrap();
+        let draft = preview(
+            &session,
+            &map,
+            &Player::default(),
+            Vec3::Y,
+            Vec3::NEG_Z,
+            usize::MAX,
+            &patch,
+        )
+        .unwrap();
+        assert_eq!(map.5.texture_variations, session.file.texture_variations);
+        let world = spawned(&draft);
+        let materials = world.resource::<Assets<Varied>>();
+        let brick = materials
+            .iter()
+            .map(|(_, m)| &m.base)
+            .find(|m| {
+                m.base_color_texture
+                    .as_ref()
+                    .and_then(|image| image.path())
+                    .is_some_and(|path| path.path().ends_with("red_brick_03.jpg"))
+            })
+            .expect("variation bound to the Embassy red brick palette");
+        assert_eq!(
+            brick.stochastic_tiling,
+            std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
+        );
+    }
+
+    #[test]
     fn texture_variations_keep_repeats_and_share_a_finish() {
         use super::super::variation::Varied;
         use crate::sim::maps::{Decoration, DecorationMaterial, Shape, Texture, TextureVariation};

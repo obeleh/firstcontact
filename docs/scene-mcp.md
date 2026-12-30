@@ -245,6 +245,39 @@ reports access. With permission, an already signed-in admin can request
    page and the list of finishes. Assembly summaries show the first 128
    indices of each kind. Read the new selection after every operation.
 
+### Reduce texture repetition
+
+Use `design_catalog()` to read the current selection and all committed
+`texture_variations`. These rules are **map-wide**. A rule affects every
+matching terrain surface, palette or fallback solid and opaque textured
+decoration. Imported glTF materials, custom surface tiles, decals, water
+effects and alpha cards keep their own shaders. A rule can be present
+even when the map has no matching surfaces.
+
+Call `preview_texture_variation` with the selection from the catalog.
+For example, to vary soil at two scales, pass
+
+```json
+{"selection":123,"texture":"soil","settings":{"stochastic":true,"macro_scale":12,"macro_strength":0.16,"seed":17}}
+```
+
+Choose one tiling mode at most. Use `stochastic` on organic surfaces,
+`wang` on seamless stone or `bricks` for staggered masonry. For example,
+the Dunmore Distillery palette uses `red_brick`. Match the columns and
+even row count in one texture repeat before adding per-brick variation.
+See [map texture variation](map-format.md#texture-variation) for the
+layer controls and limits.
+
+Settings replace the whole rule. To adjust one value, copy the existing
+settings without the `texture` key, then edit that value. Pass
+`"settings":null` to remove the override and return to renderer defaults,
+including automatic stochastic tiling on eligible textures.
+
+Use a graphical `capture_view` to compare against the original. Headless
+captures omit the shader. Use the preview's selection with
+`commit_preview` or `discard_preview`. A commit is one shared history
+step. Use `step_history` to undo or redo and save separately if requested.
+
 ### Group, move and replace
 
 Singletons have IDs such as `solid-17` and `detail-4`. Existing maps do not
@@ -462,7 +495,7 @@ GLB picking uses triangle intersections. Non-box decorations use their bounds.
 
 ## Multiplayer
 
-Use matching FC77 builds for the server and every player. Set
+Use matching FC78 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Several admins can edit at the same time.
