@@ -736,6 +736,7 @@ class Valley(Scene):
 
     def dress_rock_contacts(self, ground, river, on_path):
         self.rock_soil = []
+        deposits = {}
         # The existing scenery RNG determines cover and plant locations.
         # Every added clump uses an independent stream, including its gravel.
         scenery_rng = self.r
@@ -757,7 +758,7 @@ class Valley(Scene):
                         continue
                     if min(abs(z1 - bridge) for bridge in BRIDGES) < 3 and abs(x1 - river(z1)) < 7:
                         continue
-                    self.sand_drift(px, pz, dx, dz, ground, moisture)
+                    self.deposit_sand(deposits, px, pz, dx, dz, ground)
                     # A patch climbs the rock, then trails off in smaller
                     # cushions along the slope. Keep some exposed fractures.
                     width = rng.uniform(0.36, 0.54) + moisture * 0.12
@@ -778,42 +779,62 @@ class Valley(Scene):
                         size = rng.uniform(0.12, 0.27) / (1 + k * 0.62)
                         if not on_path(a, b, size) and ground(a, b) > 0.1:
                             self.crag(a, ground(a, b) - size * 0.22, b, size, size * 0.81, True)
+            self.sand_surface(deposits, ground, on_path, river)
         finally:
             self.r = scenery_rng
 
-    def sand_drift(self, x, z, dx, dz, ground, moisture):
-        # A scalloped bank of fine sediment, thick at the stone and feathered
-        # at the toe. Start inside the rock to cover overhangs on slopes.
-        rng = random.Random(round(x * 8191 + z * 3911))
-        width = rng.uniform(0.82, 1.28)
-        depth = rng.uniform(0.68, 1.12)
-        height = rng.uniform(0.22, 0.33)
-        verts, faces = [], []
-        profile = ((-0.44, -0.07), (-0.22, 0.92), (0, 1), (0.18, 0.58),
-                   (0.4, 0.28), (0.65, 0.10), (0.86, 0.045), (1, -0.08))
-        for i in range(13):
-            t = (i - 6) / 6
-            taper = (1 - t * t) * (0.88 + 0.12 * sin(7 * t + x))
-            spread = depth * (0.45 + taper * 0.55) * rng.uniform(0.86, 1.1)
-            for j, (distance, rise) in enumerate(profile):
-                out = distance * spread - 0.24 * t * t
-                a = x + dx * out - dz * width * t
-                b = z + dz * out + dx * width * t
-                h = height * taper * rise if rise > 0 else rise
-                y = ground(a, b) + h - 0.06 * t ** 8
-                # Wet, shaded sediment against stone grades into pale dry grains.
-                light = (0.61 + 0.39 * min(1, max(0, distance * 3))) * (1 - moisture * 0.12)
-                edge = min(1, taper * 1.8, (1 - distance) * 1.72)
-                alpha = round(255 * edge * edge)
-                sand = tint(0xFFE7B3, light)
-                turf = tint(0xA8BF67, light)
-                color = tuple(round(u + (v - u) * edge) for u, v in zip(turf[:3], sand[:3])) + (alpha,)
-                verts.append(((a, y, b), (0, 1, 0), color, (a * 4.2, b * 4.2)))
-                if i and j:
-                    k = len(verts) - 1
-                    m = k - len(profile)
-                    faces.extend((m - 1, k - 1, m, m, k - 1, k))
-        # Smooth normals from the actual slope, including the raised crest.
+    def deposit_sand(self, deposits, x, z, dx, dz, ground):
+        # Extend the sediment farther downhill. Adjacent contacts contribute
+        # to one height field, including where two rocks meet.
+        slope = ground(x, z) - ground(x + dx, z + dz)
+        reach = 0.81 + 0.36 * max(-1, min(1, slope)) + 0.11 * sin(x + z)
+        for i in range(round(7 * x) - 10, round(7 * x) + 11):
+            for j in range(round(7 * z) - 10, round(7 * z) + 11):
+                a, b = i / 7 - x, j / 7 - z
+                along = a * dx + b * dz
+                across = a * dz - b * dx
+                # A concave apron starts behind the contact and gradually
+                # flattens out. Vary the edge with world-space drainage lines.
+                run = max(0, along + 0.18) / reach
+                t = 1 - run - 0.54 * across ** 2 + 0.07 * sin(i * 0.62 + j * 0.35)
+                if t <= 0 or along < -0.72:
+                    continue
+                h = 0.32 * t ** 2 * min(1, (along + 0.72) / 0.42)
+                deposits[i, j] = max(deposits.get((i, j), 0), h)
+
+    def sand_surface(self, deposits, ground, on_path, river):
+        # The grid divides every metre evenly so its diagonals follow the
+        # terrain triangles. Smooth the deposited depth, never the terrain.
+        verts, faces, indices = [], [], {}
+        for i, j in list(deposits):
+            x, z = i / 7, j / 7
+            if ground(x, z) < 0.08 or on_path(x, z, 0.18) or abs(x - river(z)) < 2.65:
+                del deposits[i, j]
+        for i, j in deposits:
+            x, z = i / 7, j / 7
+            y = ground(x, z)
+            h = sum(deposits.get((i + a, j + b), 0) * (2 - abs(a)) * (2 - abs(b))
+                    for a in (-1, 0, 1) for b in (-1, 0, 1)) / 16
+            # Lower the last two rows into the ground even when a path or
+            # water cutoff clips the thick part of a deposit.
+            for step in (1, 2):
+                if any((i + a * step, j + b * step) not in deposits
+                       for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                    h *= 0 if step == 1 else 0.52
+                    break
+            edge = min(1, h / 0.095)
+            wet = min(1, h / 0.28)
+            color = tint(0xFFE6B4, 1 - 0.52 * wet)[:3] + (round(255 * edge),)
+            indices[i, j] = len(verts)
+            verts.append(((x, y + h + 0.005, z), color, (x * 4.2, z * 4.2)))
+        for (i, j), a in indices.items():
+            b = indices.get((i, j + 1))
+            c = indices.get((i + 1, j))
+            d = indices.get((i + 1, j + 1))
+            if None not in (b, c, d):
+                faces.extend((a, b, c, c, b, d))
+        if not faces:
+            return
         normals = [[0., 0., 0.] for _ in verts]
         for j in range(0, len(faces), 3):
             tri = faces[j:j + 3]
@@ -822,7 +843,10 @@ class Valley(Scene):
             for k in tri:
                 for axis in range(3):
                     normals[k][axis] += normal[axis]
-        self.add("path", [(p, unit(n), c, uv) for (p, _, c, uv), n in zip(verts, normals)], faces)
+        live = sorted(set(faces))
+        remap = {k: i for i, k in enumerate(live)}
+        self.add("path", [(verts[k][0], unit(normals[k]), *verts[k][1:]) for k in live],
+                 [remap[k] for k in faces])
 
     def moss_bank(self, x, z, dx, dz, width, ground, rng):
         # Uneven lobes with a buried outer skirt. Sample the actual triangles
