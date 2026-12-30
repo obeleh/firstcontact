@@ -500,6 +500,7 @@ Plant = Literal[
 
 
 DetailTexture = Literal[
+    "pool", "limewash", "granite", "soil", "sand", "cobblestone",
     "brick",
     "wood",
     "concrete",
@@ -688,7 +689,7 @@ class Component(Edit):
 
 class RemoveCompound(Edit):
     kind: Literal["remove_compound"]
-    components: list[Component] = Field(min_length=1, max_length=16)
+    components: list[Component] = Field(min_length=1, max_length=256)
 
 
 class LevelCompound(Edit):
@@ -715,7 +716,7 @@ class ObjectTransform(Edit):
 
 
 class SolidPart(Edit):
-    name: Material
+    name: Material | Literal["water"]
     pos: list[float]
     size: list[float]
     rot: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0, 1.0])
@@ -730,12 +731,50 @@ class DetailMaterial(Edit):
     opacity: float | None = None
 
 
+class TerrainSample(Edit):
+    index: int = Field(ge=0)
+    height: float | None = None
+    wear: int | None = Field(default=None, ge=0, le=255)
+
+
+class Placement(Edit):
+    name: str
+    pos: list[float] = Field(min_length=3,max_length=3)
+    scale: list[float] = Field(default_factory=lambda: [1.,1.,1.],min_length=3,max_length=3)
+    rot: list[float] = Field(default_factory=lambda: [0.,0.,0.,1.],min_length=4,max_length=4)
+
+
+class Light(Edit):
+    pos: list[float] = Field(min_length=3,max_length=3)
+    color: list[float] = Field(min_length=3,max_length=3)
+    intensity: float
+    range: float
+    radius: float
+
+
+class LandscapeChanges(Edit):
+    samples: list[TerrainSample] = Field(default_factory=list, max_length=768)
+    remove_models: list[Annotated[int, _member_index("model")]] = Field(default_factory=list)
+    remove_plants: list[Annotated[int, _member_index("plant")]] = Field(default_factory=list)
+    remove_lights: list[Annotated[int, _member_index("light")]] = Field(default_factory=list)
+    remove_details: list[DetailIndex] = Field(default_factory=list)
+    models: list[Placement] = Field(default_factory=list)
+    plants: list[Placement] = Field(default_factory=list)
+    lights: list[Light] = Field(default_factory=list)
+
+
+class Landscape(Edit):
+    kind: Literal["landscape"]
+    changes: LandscapeChanges
+
+
 class VisualPart(Edit):
     shape: Literal["box", "sphere", "cylinder", "rounded_cylinder", "cone", "wedge"]
     pos: list[float]
     size: list[float]
     rot: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0, 1.0])
     material: DetailMaterial
+    texture_repeats: list[float] | None = Field(default=None, min_length=3, max_length=3)
 
 
 class Replace(Edit):
@@ -952,12 +991,12 @@ class Finish(Edit):
 @app.tool()
 def preview_object(
     selection: int,
-    operation: Group | RemoveCompound | LevelCompound | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
+    operation: Landscape | Group | RemoveCompound | LevelCompound | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. Use inspect_selection(include_nearby=true) for vicinity.compounds within 24 m. Verify candidate ownership from local offset and extent. remove_compound removes each collision solid and its listed parts. level_compound moves each top by up to 1 m to world top_m, stretching upright parts, moving translate indices rigidly and leaving omitted details like footings fixed. Use solid-N/detail-N IDs for compound members and named groups. Transform one id or up to 128 distinct ids together around their shared centre. Use transform-capable solid-N/detail-N or assembly IDs. Set duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    """Stage a single undoable world edit. Landscape samples use vicinity.terrain indices with absolute height and/or wear 0-255. Remove models, plants, lights and loose details by ID. Refresh IDs after each edit. Add water as a water solid with a pool detail. Use inspect_selection(include_nearby=true) for vicinity.compounds within 24 m. Verify candidate ownership from local offset and extent. remove_compound removes up to 256 collision boxes including tilted pieces and their listed parts. Only level upright components. level_compound moves each top by up to 1 m to world top_m, stretching upright parts, moving translate indices rigidly and leaving omitted details like footings fixed. Use solid-N/detail-N IDs for compound members and named groups. Transform one id or up to 128 distinct ids together around their shared centre. Use transform-capable solid-N/detail-N or assembly IDs. Set duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
     if isinstance(operation, ObjectTransform) and (operation.id is None) == (operation.ids is None):
         return {"error": "Supply either id or ids"}
-    data = operation.model_dump(exclude_none=True)
+    data = operation.model_dump(mode="json", exclude_none=True)
     return rpc("stage", selection=selection, patch={"operation": data})
 
 

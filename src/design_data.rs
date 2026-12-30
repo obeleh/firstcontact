@@ -151,14 +151,12 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// Only static, upright structural collision boxes can be paired with
+/// Only static structural collision boxes can be paired with
 /// loose decorations. Terrain, gameplay fixtures and imported scene objects
 /// have separate owners and must never be treated as compound geometry.
 pub fn compound_proxy(file: &MapFile, index: usize) -> bool {
     file.solids.get(index).is_some_and(|s| {
         s.collision_only
-            && s.rot[0] == 0.
-            && s.rot[2] == 0.
             && !matches!(
                 s.name.as_str(),
                 "ground"
@@ -229,7 +227,7 @@ impl Design {
                 if !file
                     .decorations
                     .get(i)
-                    .is_some_and(|d| d.sway.is_none() && d.shape != super::Shape::Culm)
+                    .is_some_and(|d| removed || (d.sway.is_none() && d.shape != super::Shape::Culm))
                     || !assigned.decorations.insert(i)
                 {
                     return Err(invalid("Invalid or overlapping assembly decoration"));

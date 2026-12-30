@@ -63,7 +63,9 @@ pub fn nearby(f: &MapFile, eye: Vec3, anchor: Option<Vec3>) -> Vec<serde_json::V
     let focus = anchor.unwrap_or(eye);
     solids.sort_by_key(|(_, s)| s.distance_to(focus).to_bits());
     let mut result = Vec::new();
-    for (i, s) in solids.into_iter().take(32) {
+    // Keep dense candidate lists within the bridge response budget.
+    let mut budget = 768;
+    for (i, s) in solids.into_iter().take(256) {
         let mut parts = Vec::new();
         for (j, d) in f.decorations.iter().enumerate() {
             if let Some((offset, radius)) = fit(f, s, j) {
@@ -77,8 +79,12 @@ pub fn nearby(f: &MapFile, eye: Vec3, anchor: Option<Vec3>) -> Vec<serde_json::V
             }
         }
         if (1..=64).contains(&parts.len()) {
+            if parts.len() > budget {
+                break;
+            }
+            budget -= parts.len();
             result.push(json!({
-                "id":format!("solid-{i}"), "solid":i, "capabilities":["remove_compound","level_compound"], "pos":s.pos, "size":s.size, "rot":s.rot,
+                "id":format!("solid-{i}"), "solid":i, "capabilities":if s.rot[0]==0. && s.rot[2]==0. {vec!["remove_compound","level_compound"]} else {vec!["remove_compound"]}, "pos":s.pos, "size":s.size, "rot":s.rot,
                 "top_m":s.pos[1]+s.size[1]*0.5, "candidates":parts
             }));
         }
@@ -88,8 +94,9 @@ pub fn nearby(f: &MapFile, eye: Vec3, anchor: Option<Vec3>) -> Vec<serde_json::V
 
 pub fn edit(f: &mut MapFile, components: Vec<Component>, top: Option<f32>) -> Result<(), String> {
     let mut members = Assembly::default();
-    if !(1..=16).contains(&components.len()) {
-        return Err("Select 1 to 16 components".into());
+    let limit = if top.is_some() { 16 } else { 256 };
+    if !(1..=limit).contains(&components.len()) {
+        return Err(format!("Select 1 to {limit} components"));
     }
     for c in &components {
         if !available(f, c.solid)
@@ -102,6 +109,9 @@ pub fn edit(f: &mut MapFile, components: Vec<Component>, top: Option<f32>) -> Re
         }
         let s = &f.solids[c.solid];
         let half = Vec3::from(s.size) * 0.5;
+        if top.is_some() && (s.rot[0] != 0. || s.rot[2] != 0.) {
+            return Err("Only upright collision boxes can be leveled".into());
+        }
         let dy = top.map_or(0., |y| y - s.pos[1] - half.y);
         if !dy.is_finite() || dy.abs() > 1. || s.size[1] + dy <= 0. {
             return Err("Move the top by at most one metre and keep a positive height".into());
@@ -328,4 +338,28 @@ mod tests {
         assert_eq!(session.file.solids, original.solids);
         assert_eq!(session.file.decorations, original.decorations);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tilted_component_can_be_removed_but_never_leveled() {
+    let mut f = serde_json::from_slice::<MapFile>(include_bytes!("../assets/maps/temple.map.json"))
+        .unwrap();
+    let d = &mut f.decorations[2343];
+    let s = &mut f.solids[294];
+    s.rot = Quat::from_rotation_z(0.35).to_array();
+    d.rot = s.rot;
+    d.pos = s.pos;
+    d.size = s.size;
+    let selected = || {
+        vec![Component {
+            solid: 294,
+            parts: vec![2343],
+            translate: vec![],
+        }]
+    };
+    assert!(edit(&mut f, selected(), Some(3.)).is_err());
+    edit(&mut f, selected(), None).unwrap();
+    f.validate(Level::Castle).unwrap();
+    assert!(f.to_range(Level::Castle).unwrap().0[294].disabled);
 }
