@@ -2831,36 +2831,30 @@ struct DeathView {
 impl DeathView {
     fn new(p: &Player, start: Transform) -> Self {
         Self {
-            fall: kit::collapse::Collapse::new(None, p.speed, p.yaw),
+            fall: kit::collapse::Collapse::new(p.health.last, p.speed, p.yaw)
+                .with_stance(p.height)
+                .with_stride(p.stride),
             start,
             base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
         }
     }
 
     fn pose(&mut self, map: &Range, dt: f32) -> Transform {
-        let steps = (dt * 60.).ceil().clamp(1., 16.) as usize;
-        for _ in 0..steps {
-            self.fall.step(dt / steps as f32);
-        }
+        let root = self.fall.advance(map, self.base, dt);
         let t = self.fall.progress();
         let rig = kit::collapse::collapsed_rig(injury::Health::default(), &self.fall);
-        let mut base = self.base;
-        // A fatal hit can occur mid-jump.
-        if let Some(floor) = map.ray(base.translation + Vec3::Y * 0.05, Vec3::NEG_Y, 10.) {
-            base.translation.y = base.translation.y.lerp(floor.point.y, t);
-        }
-        let root = kit::collapse::root_adjust(&self.fall, base);
-        let head = root.transform_point(rig.chest.transform_point(vec3(0., 0.68, -0.09)));
+        let chest = self.fall.figure(&rig).chest;
+        let head = root.transform_point(chest.transform_point(vec3(0., 0.68, -0.09)));
         let mut eye = self.start.translation.lerp(head, t);
         // Keep the near plane on the player's side of nearby walls and steps.
-        let anchor = base.translation + Vec3::Y * 0.22;
+        let anchor = root.translation + Vec3::Y * 0.22;
         let delta = eye - anchor;
         if delta.length() > 0.001
             && let Some(hit) = map.ray(anchor, delta.normalize(), delta.length())
         {
             eye = anchor + delta.normalize() * (anchor.distance(hit.point) - 0.07).max(0.);
         }
-        eye.y = eye.y.max(base.translation.y + 0.14);
+        eye.y = eye.y.max(root.translation.y + 0.14);
         let rest = root.rotation * Quat::from_rotation_x(-0.09) * Quat::from_rotation_z(-1.15);
         Transform::from_translation(eye).with_rotation(self.start.rotation.slerp(rest, t))
     }

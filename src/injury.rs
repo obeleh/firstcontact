@@ -521,7 +521,7 @@ pub struct Limb {
     pub length: f32,
 }
 impl Limb {
-    fn between(a: Vec3, b: Vec3) -> Self {
+    pub fn between(a: Vec3, b: Vec3) -> Self {
         Self {
             at: Transform::from_translation(a)
                 .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Y, (b - a).normalize())),
