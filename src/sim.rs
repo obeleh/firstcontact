@@ -1463,6 +1463,10 @@ impl Range {
         {
             return Some(Blocker::CollisionMesh);
         }
+        let walls = &self.5.player_walls;
+        if walls.iter().any(|w| w.touches(feet, height, PLAYER_RADIUS)) {
+            return Some(Blocker::PlayerWall);
+        }
         let index = self.first_touching(&body, center, height);
         #[cfg(test)]
         assert_eq!(
@@ -1552,6 +1556,8 @@ pub enum Blocker {
     CollisionMesh,
     /// Index into the built world's solids, which include scenery collision, and its name.
     Solid(usize, &'static str),
+    /// An invisible wall that only players meet.
+    PlayerWall,
 }
 impl std::fmt::Display for Blocker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1559,6 +1565,7 @@ impl std::fmt::Display for Blocker {
             Blocker::Terrain => f.write_str("the terrain"),
             Blocker::CollisionMesh => f.write_str("the collision mesh"),
             Blocker::Solid(i, name) => write!(f, "solid {i} '{name}'"),
+            Blocker::PlayerWall => f.write_str("a player wall"),
         }
     }
 }
@@ -5948,7 +5955,7 @@ mod level_tests {
     #[test]
     fn embassy_outer_streets_connect_to_both_alleys() {
         let map = Level::Embassy.build();
-        for (side, z) in [(-1_f32, -25.), (1., -27.)] {
+        for (side, z) in [(-1_f32, -25.), (1., -24.08)] {
             let mut p = Player {
                 feet: vec3(side * 46., 0., z),
                 ..default()

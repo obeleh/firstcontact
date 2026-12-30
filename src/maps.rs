@@ -126,6 +126,11 @@ pub struct MapFile {
     /// sight line or body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub step_zones: Vec<StepZone>,
+    /// Boxes that stop players and nothing else: rounds, grenades and sight
+    /// lines pass as if they were not there. They close off scenery that a
+    /// player can see and shoot into. Older clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub player_walls: Vec<PlayerWall>,
     /// Baked minimap chart (#137). Older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimap: Option<MinimapData>,
@@ -531,6 +536,30 @@ impl StepZone {
     }
 }
 
+/// An invisible, axis-aligned box that only a player's body meets.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct PlayerWall {
+    /// The centre of the box.
+    pub pos: [f32; 3],
+    pub size: [f32; 3],
+}
+
+impl PlayerWall {
+    /// Whether an upright capsule of `height` and `radius` at `feet` reaches
+    /// into the box.
+    pub fn touches(&self, feet: Vec3, height: f32, radius: f32) -> bool {
+        let half = Vec3::from_array(self.size) * 0.5;
+        let from = feet - Vec3::from_array(self.pos);
+        let gap = |low: f32, high: f32, half: f32| (low - half).max(-half - high).max(0.);
+        let apart = Vec3::new(
+            gap(from.x, from.x, half.x),
+            gap(from.y + radius, from.y + height - radius, half.y),
+            gap(from.z, from.z, half.z),
+        );
+        apart.length_squared() < radius * radius
+    }
+}
+
 /// Climbable vertical ladder mounted against a wall face (#113, #114).
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
 pub struct LadderData {
@@ -931,6 +960,11 @@ pub enum Model {
     Outfitter,
     /// The sign over Brew & Chew.
     BrewSign,
+    /// Scoop & Swirl, the ice-cream shop beside the station: its slanted
+    /// front, its fittings and its terrace.
+    IceCreamShop,
+    /// The sign over Scoop & Swirl.
+    IceCreamSign,
     /// The poster column in the West Alley.
     AdvertColumn,
     /// Bare earth where the playground's lawn is trodden.
@@ -975,8 +1009,21 @@ pub enum Model {
     /// The city beyond the Embassy's perimeter walls, at the world origin:
     /// scenery only, out of reach and without collision.
     City,
+    /// The railway on its grass bank along the Embassy's east side, with the
+    /// road tunnel under it.
+    Railway,
+    /// The train that waits at the Embassy's station.
+    Train,
+    /// The station at the north end of the east road.
+    Station,
+    /// The glass shop beyond the railway tunnel.
+    GlassStore,
     /// The row of dumpsters in the back street behind Main Street's shops.
     Dumpsters,
+    /// Two older bins that repeat along the back street.
+    DumpsterPair,
+    /// The back street's gutter, weeds, litter and castoffs.
+    BackStreet,
     /// The fermenting hall under the distillery's saw-tooth roof.
     DistilleryHall,
     /// The oil drums behind Joe's Garage.
@@ -1048,6 +1095,8 @@ impl Model {
             Self::BrewShop => "embassy-brew-shop.glb",
             Self::Outfitter => "embassy-outfitter.glb",
             Self::BrewSign => "embassy-brew-sign.glb",
+            Self::IceCreamShop => "embassy-ice-cream-shop.glb",
+            Self::IceCreamSign => "embassy-ice-cream-sign.glb",
             Self::AdvertColumn => "embassy-advert-column.glb",
             Self::ParkWear => "embassy-park-wear.glb",
             Self::ParcelVan => "embassy-parcel-van.glb",
@@ -1072,7 +1121,13 @@ impl Model {
             Self::School => "embassy-school.glb",
             Self::ParcelStack => "embassy-parcel-stack.glb",
             Self::City => "embassy-city.glb",
+            Self::Railway => "embassy-railway.glb",
+            Self::Train => "embassy-train.glb",
+            Self::Station => "embassy-station.glb",
+            Self::GlassStore => "embassy-glass-store.glb",
             Self::Dumpsters => "embassy-dumpsters.glb",
+            Self::DumpsterPair => "embassy-dumpster-pair.glb",
+            Self::BackStreet => "embassy-back-street.glb",
             Self::DistilleryHall => "embassy-distillery-hall.glb",
             Self::OilDrums => "embassy-oil-drums.glb",
             Self::Ivy => "embassy-ivy.glb",
@@ -1435,6 +1490,7 @@ pub struct MapDetails {
     pub collision_tri_materials: Vec<&'static str>,
     pub ladders: Vec<Ladder>,
     pub step_zones: Vec<StepZone>,
+    pub player_walls: Vec<PlayerWall>,
     pub minimap: Option<MinimapData>,
     /// The map's doors and where they stand (#270).
     pub doors: Vec<super::doors::Door>,
@@ -1778,7 +1834,7 @@ impl MapFile {
         }
         if self.decorations.len() > MAX_DECORATIONS
             || self.models.len() > 4096
-            || self.lights.len() > 32
+            || self.lights.len() > 48
         {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
@@ -2222,6 +2278,20 @@ impl MapFile {
                 return Err(invalid(format!("step zone {i} invalid size {:?}", z.size)));
             }
         }
+        if self.player_walls.len() > 64 {
+            return Err(invalid("too many player walls (max 64)"));
+        }
+        for (i, w) in self.player_walls.iter().enumerate() {
+            for c in w.pos {
+                check_coord("player wall", i, "pos", c, MAX_COORD)?;
+            }
+            if !w.size.iter().all(|s| (MIN_SIZE..=MAX_SIZE).contains(s)) {
+                return Err(invalid(format!(
+                    "player wall {i} invalid size {:?}",
+                    w.size
+                )));
+            }
+        }
         if let Some(minimap) = &self.minimap {
             minimap
                 .decode()
@@ -2368,6 +2438,7 @@ impl MapFile {
                 })
                 .collect(),
             step_zones: self.step_zones.clone(),
+            player_walls: self.player_walls.clone(),
             minimap: self.minimap.clone(),
             doors: Vec::new(),
             flags: self.flags.clone(),
@@ -3053,6 +3124,46 @@ mod tests {
         assert!(!file.decorations.iter().any(inner), "a second pane inside");
     }
 
+    /// Scoop & Swirl closes the gap between Brew & Chew and the station: open
+    /// to the square, with a counter to shoot over and room behind it.
+    #[test]
+    fn embassy_ice_cream_shop_is_open_to_the_station_square() {
+        let file = fixture(Level::Embassy);
+        let map = file.to_range(Level::Embassy).unwrap();
+        for model in [Model::IceCreamShop, Model::IceCreamSign] {
+            assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
+        }
+        for (x, z) in [
+            (33.8, -60.5),
+            (33.8, -62.),
+            (33.6, -63.6),
+            (33., -64.5),
+            (30., -64.3),
+            // Behind the counter, by way of its west end.
+            (30.05, -66.),
+            (31.5, -66.65),
+            (35.8, -66.65),
+        ] {
+            assert!(
+                map.fits(Vec3::new(x, 0.03, z), crate::sim::STAND_HEIGHT),
+                "{x}, {z}"
+            );
+        }
+        let into = |y: f32| map.ray(Vec3::new(32.2, y, -64.2), Vec3::NEG_Z, 5.);
+        assert!((into(0.5).unwrap().point.z + 65.13).abs() < 0.05);
+        assert_eq!(into(1.13).unwrap().name, super::super::glass::NAME);
+        // The walls and the roof hold, up to the slanted front.
+        for (eye, dir) in [
+            (Vec3::new(30.2, 1.9, -64.5), Vec3::X),
+            (Vec3::new(30.2, 1.9, -64.5), Vec3::NEG_X),
+            (Vec3::new(30.2, 1.9, -64.5), Vec3::Y),
+            (Vec3::new(28.5, 1.9, -62.2), Vec3::Y),
+            (Vec3::new(35., 1.9, -66.6), Vec3::NEG_Z),
+        ] {
+            assert!(map.ray(eye, dir, 7.).is_some(), "{eye}, {dir}");
+        }
+    }
+
     /// Brew & Chew fills the garage block east of the playground: open to the
     /// street, with a counter to shoot over and a terrace that leaves a way in.
     #[test]
@@ -3062,36 +3173,41 @@ mod tests {
         for model in [Model::BrewShop, Model::BrewSign] {
             assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
         }
-        for z in [-53., -55., -57., -57.6, -59., -60.5] {
+        for z in [-53., -58.5, -60.5, -61.1, -62.5, -64.] {
             assert!(
                 map.fits(Vec3::new(23., 0.02, z), crate::sim::STAND_HEIGHT),
                 "{z}"
             );
         }
         // Behind the counter, by way of its west end.
-        for (x, z) in [(20.95, -61.), (20.9, -62.6), (21.9, -63.05), (25.5, -63.05)] {
+        for (x, z) in [
+            (20.95, -64.5),
+            (20.9, -66.1),
+            (21.9, -66.55),
+            (25.5, -66.55),
+        ] {
             assert!(
                 map.fits(Vec3::new(x, 0.02, z), crate::sim::STAND_HEIGHT),
                 "{x}, {z}"
             );
         }
-        let into = |y: f32| map.ray(Vec3::new(22.6, y, -56.), Vec3::NEG_Z, 9.);
-        assert!((into(0.5).unwrap().point.z + 61.6).abs() < 0.05);
+        let into = |y: f32| map.ray(Vec3::new(22.6, y, -59.5), Vec3::NEG_Z, 9.);
+        assert!((into(0.5).unwrap().point.z + 65.1).abs() < 0.05);
         assert_eq!(into(1.13).unwrap().name, super::super::glass::NAME);
         // The walls and the roof hold.
         for dir in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
             assert!(
-                map.ray(Vec3::new(23., 1.9, -59.6), dir, 5.).is_some(),
+                map.ray(Vec3::new(23., 1.9, -63.1), dir, 5.).is_some(),
                 "{dir}"
             );
         }
-        let eye = Vec3::new(22.6, 1.13, -60.8);
+        let eye = Vec3::new(22.6, 1.13, -64.3);
         let pane = (0..map.panes().len())
             .find(|&i| {
                 map.panes()[i]
                     .pose
                     .translation
-                    .distance(Vec3::new(22.55, 1.13, -61.795))
+                    .distance(Vec3::new(22.55, 1.13, -65.295))
                     < 0.01
             })
             .unwrap();
@@ -3258,36 +3374,94 @@ mod tests {
         // Two players abreast walk from the lane to the road.
         for step in 0..=60 {
             let x = 28. + step as f32 * 0.22;
-            for z in [-27.8, -27., -26.2] {
+            for z in [-24.88, -24.08, -23.28] {
                 assert!(
                     map.fits(Vec3::new(x, 0.03, z), crate::sim::STAND_HEIGHT),
                     "blocked at {x}, {z}"
                 );
             }
         }
-        for z in [-27.9, -27., -26.1] {
+        for z in [-24.98, -24.08, -23.18] {
             let hit = map.ray(Vec3::new(24., 1.6, z), Vec3::X, 16.5);
             assert!(hit.is_none(), "{hit:?}");
         }
         // The doors into the wings on either side are shut for good.
         for side in [-1., 1.] {
-            let eye = Vec3::new(35.9, 1.2, -27.);
+            let eye = Vec3::new(35.9, 1.2, -24.08);
             let hit = map.ray(eye, Vec3::Z * side, 3.).unwrap();
             assert_eq!(hit.name, "wood");
-            assert!((hit.point.z + 27. - side * 1.945).abs() < 0.01);
+            assert!((hit.point.z + 24.08 - side * 1.945).abs() < 0.01);
             assert_eq!(map.door_at(eye, Vec3::Z * side), None);
         }
         let front = |y, z| map.ray(Vec3::new(25., y, z), Vec3::X, 12.).unwrap();
         // Brick between the upper windows, then the first window's glass.
-        let brick = front(6., -31.9);
+        let brick = front(6., -28.98);
         assert_eq!(brick.name, "facade");
         assert!((brick.point.x - 30.).abs() < 0.01, "{}", brick.point);
-        let pane = front(6., -30.86);
+        let pane = front(6., -27.94);
         assert!((pane.point.x - 30.11).abs() < 0.01, "{}", pane.point);
         // The tower stands forward of the wings and above the ridge.
-        assert!((front(8.6, -27.).point.x - 29.4).abs() < 0.01);
-        assert!(front(12.2, -27.).point.x < 29.5);
-        assert!(map.ray(Vec3::new(25., 12.2, -36.), Vec3::X, 12.).is_none());
+        assert!((front(8.6, -24.08).point.x - 29.4).abs() < 0.01);
+        assert!(front(12.2, -24.08).point.x < 29.5);
+        assert!(map.ray(Vec3::new(25., 12.2, -33.), Vec3::X, 12.).is_none());
+    }
+
+    /// The railway bank, the tunnel and the station's stairs are scenery: an
+    /// invisible wall stops a walker, while rounds and thrown grenades go on
+    /// to what is drawn behind it.
+    #[test]
+    fn embassy_railway_stops_players_but_not_rounds_or_grenades() {
+        use crate::sim::{Blocker, STAND_HEIGHT};
+        let file = fixture(Level::Embassy);
+        for model in [
+            Model::Railway,
+            Model::Train,
+            Model::Station,
+            Model::GlassStore,
+        ] {
+            assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
+        }
+        let map = file.to_range(Level::Embassy).unwrap();
+        // Down the ramp as far as the mouth, and no farther.
+        let on_ramp = |x: f32| {
+            let floor = map.ray(Vec3::new(x, 1.5, 0.5), Vec3::NEG_Y, 4.).unwrap();
+            floor.point + Vec3::Y * 0.05
+        };
+        for x in [49.8, 51., 52.5] {
+            assert!(map.fits(on_ramp(x), STAND_HEIGHT), "blocked at {x}");
+        }
+        assert!(on_ramp(59.).y < -0.9, "the road dips under the line");
+        let inside = map.blocker(on_ramp(53.4), STAND_HEIGHT);
+        assert_eq!(inside, Some(Blocker::PlayerWall));
+        // A round flies through the tunnel to the shop across the street.
+        let hit = map.ray(Vec3::new(45., 1.2, 0.5), Vec3::X, 60.).unwrap();
+        assert!((hit.point.x - 80.).abs() < 0.1, "{}", hit.point);
+        // The bank stands 3.5 m high behind its own wall, and takes rounds.
+        for z in [-40., -20., 15., 28.] {
+            let foot = Vec3::new(51.1, 0.4, z);
+            assert_eq!(map.blocker(foot, STAND_HEIGHT), Some(Blocker::PlayerWall));
+            let crest = map.ray(Vec3::new(56.5, 9., z), Vec3::NEG_Y, 9.).unwrap();
+            assert!((crest.point.y - 3.5).abs() < 0.01, "{}", crest.point);
+            let slope = map.ray(Vec3::new(45., 1.5, z), Vec3::X, 20.).unwrap();
+            assert_eq!(slope.name, "bank");
+        }
+        // The plaza is open right up to the station's doors and stairs.
+        for (x, z) in [(41., -61.), (47.5, -58.), (44.7, -62.3), (49.7, -62.5)] {
+            let feet = Vec3::new(x, 0.03, z);
+            assert_eq!(map.blocker(feet, STAND_HEIGHT), None, "{x}, {z}");
+        }
+        let stairs = Vec3::new(50.6, 0.6, -62.5);
+        assert_eq!(map.blocker(stairs, STAND_HEIGHT), Some(Blocker::PlayerWall));
+        let mut frag = crate::sim::Frag {
+            pos: Vec3::new(48., 1.6, 0.5),
+            vel: Vec3::new(14., 1., 0.),
+            fuse: 9.,
+            smoke: false,
+        };
+        for _ in 0..90 {
+            frag.step(&map, crate::sim::DT);
+        }
+        assert!(frag.pos.x > 55., "stopped at {}", frag.pos);
     }
 
     #[test]
@@ -3777,7 +3951,7 @@ mod tests {
         // client tests check those meshes' wheels and bounds.
         let meshed = |s: &SolidData| {
             map.models.iter().any(|m| {
-                matches!(m.name, Model::Taxi | Model::ParcelVan)
+                matches!(m.name, Model::Sedan | Model::Taxi | Model::ParcelVan)
                     && Vec2::new(m.pos[0] - s.pos[0], m.pos[2] - s.pos[2]).length() < 5.5
             })
         };
@@ -3853,7 +4027,12 @@ mod tests {
     #[test]
     fn embassy_street_cars_are_meshes_on_their_collision() {
         let map = fixture(Level::Embassy);
-        for car in [Model::Taxi, Model::EscortSuv, Model::DistilleryTruck] {
+        for car in [
+            Model::Sedan,
+            Model::Taxi,
+            Model::EscortSuv,
+            Model::DistilleryTruck,
+        ] {
             let placed: Vec<_> = map.models.iter().filter(|m| m.name == car).collect();
             let [model] = placed[..] else {
                 panic!("{car:?} placed {} times", placed.len());
@@ -4016,8 +4195,8 @@ mod tests {
         let file = fixture(Level::Embassy);
         // The fire engine and the distillery roof have their own tests.
         // Luigi's pizza case has three small panes, Brew & Chew's counter two.
-        // Three stand over the Embassy entrance.
-        assert_eq!(file.windows.len(), 27 + 8 + 20 + 3 + 2 + 3);
+        // Three stand over the Embassy entrance. Scoop & Swirl's counter has one.
+        assert_eq!(file.windows.len(), 27 + 8 + 20 + 3 + 2 + 3 + 1);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();

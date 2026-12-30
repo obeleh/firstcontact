@@ -5,7 +5,7 @@ Pure Python; run it from the repository root. The model stands at the
 Embassy's origin. Woody stems climb from the foot of the wall, and folded
 three-lobed leaves hang shingled over them, every one real geometry. The
 growth covers the perimeter wall behind the gardens and the side of the
-garage block east of it, and turns the corner onto the west block.
+sandwich shop east of it, and turns the corner onto the west block.
 """
 
 import json
@@ -15,9 +15,10 @@ import struct
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parents[1] / "assets" / "embassy-ivy.glb"
-EDGE, BACK, FRONT = 18.5, -64.5, -57.5  # the blocks' sides, the wall, the blocks' fronts
+EDGE, BACK, FRONT = 18.5, -64.5, -57.5  # the blocks' sides, the wall, the west block's front
+SHOP = -61.0  # Brew & Chew's front; the shop stands halfway through the wall
 SIDE, REAR = FRONT - BACK, 2 * EDGE
-TOTAL = 2 * SIDE + REAR
+TOTAL = SIDE + REAR + SHOP - BACK
 CHUNK = TOTAL / 10
 PILASTERS = (-11, -5.5, 0, 5.5, 11)
 rng = random.Random(1909)

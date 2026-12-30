@@ -5,7 +5,7 @@
     python3 scripts/make-embassy-school.py [--solids FILE]
 
 Run it from the repository root. The model's origin is on the ground at map
-position (35, 0, -27), the middle of the carriage passage, with the front
+position (35, 0, -24.08), the middle of the carriage passage, with the front
 towards -x. The brick walls are map solids, so rounds and grenades meet what
 is drawn; --solids writes them in map coordinates.
 """
@@ -21,8 +21,8 @@ import vehicle_kit as kit  # noqa: E402  (loads bpy, which brings mathutils)
 from mathutils import Vector  # noqa: E402
 from vehicle_kit import add, ball, beam, box, lathe, prism, rod, tube  # noqa: E402
 
-ORIGIN = (35.0, 0.0, -27.0)
-HALF, DEEP = 17.0, 5.0  # half the length and half the depth of the main block
+ORIGIN = (35.0, 0.0, -24.08)
+HALF, DEEP = 14.08, 5.0  # half the length and half the depth of the main block
 EAVE, BASE, STRING = 8.0, 0.9, 4.06
 RECESS = 0.14
 TOWER, FRONT, TOP = 2.4, 5.6, 12.4  # half width, front plane and brick top
@@ -592,7 +592,7 @@ def eaves(p):
 
 
 def dormers(p):
-    for z in (-9.7, 9.7):
+    for z in (-8.0, 8.0):
         front, w, low, high = -4.55, 1.02, 8.5, 9.95
         back = -(DEEP + OVER) * (1 - (high - LOW) / (RIDGE - LOW))
         box((front, low, z - w), (back, high, z + w), p["shade"], 0)
@@ -634,9 +634,9 @@ def dormers(p):
 
 # --- The rest of the shell -------------------------------------------------
 def shell(p):
-    n = 5
+    n = 4  # windows to a wing
     wing = [TOWER + (HALF - TOWER) * (i + 0.5) / n for i in range(n)]
-    units = {(0, 9), (1, 3)}
+    units = {(0, 2 * n - 1), (1, n - 2)}
     # The core behind the window reveals, open for the passage.
     x, z = DEEP - RECESS, HALF - RECESS
     for s in (-1, 1):
@@ -654,7 +654,7 @@ def shell(p):
             if face is WEST:
                 banded(face, u0, u1, BASE + 0.05, STRING, [gap(u, *GROUND) for u in spots])
             for i, u in enumerate(spots):
-                key = i + (5 if s > 0 else 0)
+                key = i + (n if s > 0 else 0)
                 window(face, p, u, *GROUND, unit=face is WEST and (0, key) in units)
                 window(face, p, u, *UPPER, hood=True, unit=face is WEST and (1, key) in units)
                 # A basement light in the stone below.
@@ -696,11 +696,11 @@ def shell(p):
         face.box(a, b, STRING + 0.12, STRING + 0.20, -0.02, 0.10, p["white"], 0.012)
 
     # The lower annex at the north end.
-    x0, z0, top = 4.6, -21.0, 5.1
+    x0, z0, top = 4.6, -HALF - 4.0, 5.1
     solid("facade", (-x0 + RECESS, 0, z0), (x0 - RECESS, top, -HALF), BRICK)
     for face in (ANNEX, Face("x", x0, 1)):
-        skin(face, z0, -HALF, 0, top, [hole(-19.0, *GROUND)])
-        window(face, p, -19.0, *GROUND)
+        skin(face, z0, -HALF, 0, top, [hole(-HALF - 2.0, *GROUND)])
+        window(face, p, -HALF - 2.0, *GROUND)
         face.solid("stone", z0, -HALF, 0, BASE, 0, 0.06, STONE)
     Face("z", z0, -1).solid("stone", -x0 - 0.06, x0 + 0.06, 0, BASE, 0, 0.06, STONE)
     # The main block's plinth returns to the annex on both sides.

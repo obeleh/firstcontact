@@ -180,11 +180,23 @@ The parcels behind the delivery van, `embassy-parcel-stack.glb`, and the back
 street's dumpsters, `embassy-dumpsters.glb`, are original First Contact geometry
 with procedural colours from `scripts/make-embassy-parcel-stack.py` and
 `scripts/make-embassy-dumpsters.py`. Their lettering uses Blender's built-in font.
+The same script makes `embassy-dumpster-pair.glb` with `--pair`. The street's gutter,
+weeds, litter and castoffs in `embassy-back-street.glb` are original First Contact
+geometry from `scripts/make-embassy-back-street.py`; the paint on its wall uses Lobster.
 
 The city beyond the Embassy's walls, `embassy-city.glb`, is original First Contact
 geometry with procedural colours from `scripts/make-embassy-city.py`. An aerial
 photograph of row houses below a downtown skyline was a visual reference only; no
 part of it is in the game.
+
+The railway bank and tunnel, `embassy-railway.glb`, the waiting train,
+`embassy-train.glb`, the station, `embassy-station.glb`, and the shop beyond the
+tunnel, `embassy-glass-store.glb`, are original First Contact geometry with
+procedural colours from `scripts/make-embassy-railway.py`. Their lettering uses
+Blender's built-in font. Photographs of the station at Weert, of a railway
+embankment and of a road tunnel were visual references only; no part of them is
+in the game, and the train, shop and signs carry no real operator's or maker's
+names or badges.
 
 The oil drums behind the garage, `embassy-oil-drums.glb`, the red ivy behind the
 gardens, `embassy-ivy.glb`, and the fermenting hall in the distillery,
@@ -194,14 +206,16 @@ procedural colours from `scripts/make-embassy-oil-drums.py`,
 
 The fittings of the bookstore (`embassy-folio.glb`), the bakery
 (`embassy-bakery.glb`), Brew & Chew (`embassy-brew-shop.glb` and
-`embassy-brew-sign.glb`) and Ghillie & Grill (`embassy-outfitter.glb`), the
+`embassy-brew-sign.glb`), Scoop & Swirl (`embassy-ice-cream-shop.glb` and
+`embassy-ice-cream-sign.glb`) and Ghillie & Grill (`embassy-outfitter.glb`), the
 poster column (`embassy-advert-column.glb`), the lanterns on the compound's
 corner pillars (`embassy-corner-lantern.glb`), the traffic-signal cabinet
 (`embassy-utility-box.glb`) and the worn lawn of the playground
 (`embassy-park-wear.glb`) are original First Contact geometry. Their textures,
 menus, labels and posters are drawn by `scripts/make-embassy-bookstore.py`,
 `scripts/make-embassy-bakery.py`, `scripts/make-embassy-brew-shop.py`,
-`scripts/make-embassy-brew-sign.py`, `scripts/make-embassy-outfitter.py`,
+`scripts/make-embassy-brew-sign.py`, `scripts/make-embassy-ice-cream-shop.py`,
+`scripts/make-embassy-ice-cream-sign.py`, `scripts/make-embassy-outfitter.py`,
 `scripts/make-embassy-advert-column.py`, `scripts/make-embassy-corner-lantern.py`,
 `scripts/make-embassy-utility-box.py` and `scripts/make-embassy-park-wear.py`.
 The bookstore keeps the 24 covers named above; the cover of "Recon" is an
@@ -237,7 +251,7 @@ Claus Eggers Sørensen (the delivery truck, Sue Yoo & Associates and Folio),
 [Alfa Slab One](https://fonts.google.com/specimen/Alfa+Slab+One) by JM Solé
 (Ghillie & Grill, Joe's Garage and the bakery's fascia) and
 [Pacifico](https://fonts.google.com/specimen/Pacifico) by Vernon Adams (Loaf at
-First Sight). Brew & Chew's sign uses Alfa Slab One and Lobster. The printed
+First Sight). The signs of Brew & Chew and Scoop & Swirl use Alfa Slab One and Lobster. The printed
 labels, menus and posters also use [Inter](https://rsms.me/inter/) by Rasmus
 Andersson, under the same licence. The block lettering is Bfont, which ships with Blender.
 
