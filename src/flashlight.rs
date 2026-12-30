@@ -395,8 +395,10 @@ mod tests {
         for lens in [LENS, vec3(0.2, -0.25, -0.9), vec3(0., -0.05, -0.7)] {
             for meet in [CONVERGE.0, 4., 9.2, CONVERGE.1] {
                 let beam = aim(lens, meet);
-                let off = beam.forward().angle_between(vec3(0., 0., -meet) - lens);
-                assert!(off < 0.5_f32.to_radians(), "{off} at {meet} m");
+                let forward = *beam.forward();
+                let landed = lens + forward * ((-meet - lens.z) / forward.z);
+                let off = landed.angle_between(Vec3::NEG_Z).to_degrees();
+                assert!(off < 0.3, "{off} degrees from the eye at {meet} m");
                 for step in 0..2000 {
                     let ahead = 1. + step as f32 * 0.02;
                     let to = vec3(0., 0., -ahead) - lens;
