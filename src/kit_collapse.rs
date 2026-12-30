@@ -307,7 +307,7 @@ impl Collapse {
             let neck = vec3(0., 0.55, -0.02);
             let pivot = pose.transform_point(neck);
             let snap = if self.region == Some(Region::Head) {
-                0.86
+                0.56
             } else {
                 0.18
             };
@@ -316,34 +316,44 @@ impl Collapse {
                     - 0.17 * ease((self.elapsed - 0.64) / 0.49));
             pose.rotation *= Quat::from_rotation_y(turn)
                 * Quat::from_rotation_x(-0.74 * ease(self.elapsed / 0.48));
-            pose.translation = pivot - pose.rotation * neck;
+            // A lateral impulse leads with the helmet. Pivot at the base of
+            // the neck before the heavier shoulders follow it down.
+            if self.region == Some(Region::Head) {
+                let snap = ease(self.elapsed / 0.035) * (1. - ease((self.elapsed - 0.10) / 0.22));
+                let lateral = self.rest_roll.signum() * snap;
+                pose.rotation = Quat::from_rotation_y(0.62 * lateral) * pose.rotation;
+                pose.translation = pivot + Vec3::X * (0.073 * lateral) - pose.rotation * neck;
+            } else {
+                pose.translation = pivot - pose.rotation * neck;
+            }
         }
         pose
     }
 
     fn weapon_timing(&self) -> (f32, f32) {
         let delay = if self.buckles() {
-            0.25
+            0.09
         } else {
-            0.07 * (1. - self.run)
+            0.035 * (1. - self.run)
         };
-        let duration = 0.22 + 0.23 * self.upright();
+        let duration = 0.12 + 0.30 * self.upright();
         let flight = ((self.elapsed - delay) / duration).clamp(0., 1.);
-        let skid = ease((self.elapsed - delay - duration) / 0.22);
+        let skid = ease((self.elapsed - delay - duration) / 0.10);
         (flight, skid)
     }
 
     pub(super) fn weapon_rotation(&self, figure: &Figure) -> Quat {
-        let flat = Quat::from_rotation_x(
-            -(0.35 + 0.58 * self.run) * (std::f32::consts::PI * self.weapon_timing().0).sin(),
-        ) * Quat::from_rotation_y(
-            (0.42 + 0.52 * (1. - self.upright())) * self.rest_roll.signum()
-                - self.rest_yaw_twist * self.progress(),
-        ) * Quat::from_rotation_z(-self.rest_roll.signum() * 1.5);
-        Quat::IDENTITY.slerp(
-            figure.arms.rotation.inverse() * flat,
-            self.weapon_timing().0,
-        )
+        let flight = self.weapon_timing().0;
+        let side = self.rest_roll.signum();
+        // Once the hands open, let the rifle turn about its own centre.
+        // Level the barrel before it meets the floor.
+        let pitch = -(0.15 + 0.64 * self.run)
+            * (std::f32::consts::PI * flight).sin()
+            * (1. - ease((flight - 0.47) / 0.45));
+        let yaw = (0.72 + 0.22 * (1. - self.upright())) * side * flight
+            - self.rest_yaw_twist * self.progress();
+        let spin = Quat::from_euler(EulerRot::YXZ, yaw, pitch, -side * 1.5 * flight);
+        Quat::IDENTITY.slerp(figure.arms.rotation.inverse() * spin, ease(flight / 0.35))
     }
 
     /// Build the limbs in the floor frame. The pelvis takes the impact first,
@@ -365,7 +375,7 @@ impl Collapse {
             self.run * ease(self.elapsed / 0.43)
         };
         let give = if buckle {
-            ease(self.elapsed / 0.14) * (1. - ease((self.elapsed - 0.13) / 0.24))
+            ease(self.elapsed / 0.045) * (1. - ease((self.elapsed - 0.11) / 0.24))
         } else {
             0.
         };
@@ -376,26 +386,29 @@ impl Collapse {
             * (1. - 0.89 * low)
             * (contact - 0.16 * relax)
             + self.roll * 0.14
-            + side * (0.86 * jolt + 0.35 * tip * (1. - contact));
+            + side * (0.27 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give);
         let hip = &mut f.chest.translation;
         hip.x *= 1. - contact;
-        hip.x += side * (0.11 * jolt + 0.09 * sink);
+        hip.x += side * (0.025 * jolt + 0.025 * sink);
         if buckle {
-            hip.x += side * (0.31 * tip + 0.095 * give);
-            hip.y -= 0.08 * tip * (1. - contact) + 0.055 * give;
+            hip.x += side * (0.31 * tip + 0.17 * give);
+            hip.y -= 0.08 * tip * (1. - contact) + 0.072 * give;
         }
-        hip.z -= self.run * 0.34 * tip;
+        hip.z -= self.run * (0.22 * tip + 0.12 * ease(self.elapsed / 0.12));
         hip.y += self.run * 0.10 * tip * (1. - contact);
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
         let pelvis = *hip;
+        let lurch =
+            self.run * ease(self.elapsed / 0.045) * (1. - ease((self.elapsed - 0.09) / 0.22));
         let pitch = (self.pitch_hint
+            - 0.4 * lurch
             - 0.09 * self.run * self.reaction()
             - (if buckle { 0.25 } else { 1.03 }) * tip
             - 0.19 * (1. - self.run) * self.upright() * self.reaction())
             * (1. - contact);
         f.chest.rotation =
-            Quat::from_rotation_y(side * (0.78 * jolt + 0.32 * sink - 0.24 * low * relax))
+            Quat::from_rotation_y(side * (-0.42 * jolt + 0.10 * sink - 0.04 * low * relax))
                 * Quat::from_rotation_x(pitch)
                 * f.chest
                     .rotation
@@ -407,7 +420,8 @@ impl Collapse {
         );
         let pivot = vec3(0., 0.446, -0.015);
         let shoulders = f.chest.transform_point(pivot);
-        f.arms.rotation = f.arms.rotation.slerp(f.chest.rotation, release);
+        f.arms.rotation =
+            Quat::from_rotation_x(-0.55 * lurch) * f.arms.rotation.slerp(f.chest.rotation, release);
         f.arms.translation = shoulders - f.arms.rotation * pivot;
         let local = |v| f.arms.rotation.inverse() * (v - f.arms.translation);
         // A released rifle keeps travelling even as the shoulders roll.
@@ -416,14 +430,23 @@ impl Collapse {
         let unturn = Quat::from_rotation_y(-self.rest_yaw_twist * p);
         let landed = unturn
             * vec3(
-                (-side * (0.34 + 0.18 * skid) * (1. - self.run) + side * self.run * 0.64)
+                (-side * (0.30 + 0.045 * skid) * (1. - self.run) + side * self.run * 0.53)
                     .lerp(-side * 0.24, low),
                 0.055 + 0.10 * skid * (1. - skid),
-                (-0.58 - 0.22 * skid - self.run * 0.58).lerp(-0.46 - 0.045 * skid, low),
+                (-0.58 - 0.06 * skid - self.run * 0.54).lerp(-0.46 - 0.045 * skid, low),
             );
         let held = f.arms.transform_point(RIFLE);
-        let mut rifle = held.lerp(landed, flight);
-        rifle.y = held.y.lerp(landed.y, flight * flight);
+        let mut rifle = held.lerp(landed, flight.lerp(ease(flight / 0.65), low));
+        // Do not pull the free weapon down with the collapsing shoulder.
+        let release_height = if buckle {
+            0.62
+        } else {
+            0.18 + 0.90 * self.upright()
+        };
+        rifle.y = held
+            .y
+            .lerp(release_height, ease(flight / 0.24))
+            .lerp(landed.y, flight * flight);
         f.raise = local(rifle) - RIFLE;
         for (i, sign) in [-1., 1.].into_iter().enumerate() {
             let near = sign == side;
@@ -456,10 +479,12 @@ impl Collapse {
             let mut moving_knee = f.thighs[i].end();
             if buckle && near {
                 moving_knee.y = moving_knee.y.lerp(0.085, tip.max(give));
-                moving_knee.x += side * (0.26 * tip + 0.14 * give);
+                moving_knee.x += side * (0.26 * tip + 0.19 * give);
+                moving_knee.z += 0.24 * give;
             }
             if buckle && !near {
-                moving_knee.y += 0.105 * give;
+                moving_knee.y += 0.22 * give;
+                moving_knee.z -= 0.23 * give;
             }
             moving_knee.z += sign * 0.23 * self.run * stumble;
             let knee = moving_knee.lerp(knee, leg);
@@ -484,7 +509,7 @@ impl Collapse {
             let socket = f.arms.transform_point(shoulder(sign));
             // Let the upper arm swing alongside the torso and the forearm
             // fold inward after contact instead of finishing in a push-up.
-            let reach = if near { 0.27 } else { 0.03 };
+            let reach = if near { 0.27 - low * 0.19 } else { 0.03 };
             let lag = ease((self.elapsed - if near { 0.41 } else { 0.56 }) / 0.58);
             let elbow = vec3(
                 sign * (0.42 - 0.06 * lag),
@@ -495,7 +520,7 @@ impl Collapse {
             let hand = vec3(
                 elbow.x + sign * (0.17 - 0.29 * lag),
                 0.055,
-                elbow.z - 0.23 + if near { 0.04 * lag } else { 0.42 * lag },
+                elbow.z - 0.23 + low * 0.13 + if near { 0.04 * lag } else { 0.42 * lag },
             );
             let hand = elbow + (hand - elbow).clamp_length_max(0.32);
             f.elbows[i] = f.elbows[i].lerp(local(elbow), release);
