@@ -2374,6 +2374,17 @@ fn simulate(
             return;
         }
         match link.update(input, &mut p, &mut map) {
+            Ok(_) if link.map_switching().is_some() => {
+                // Freeze the old world while the network worker loads the new one.
+                // Replaying the last predicted shot here would fire every tick.
+                c.marks.clear();
+                c.predictions.clear();
+                c.flights.clear();
+                c.confirmed_shot = None;
+                flashes.clear_all_remotes();
+                flashes.clear_local();
+                return;
+            }
             Ok(events) => {
                 remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
