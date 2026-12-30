@@ -51,8 +51,7 @@ fn covers_ground(skin: &Mesh, ground: &Mesh) -> bool {
 /// instances and retain each instance's transform, visibility and material.
 pub(super) fn partition(
     ready: On<WorldInstanceReady>,
-    children: Query<&Children>,
-    edits: Query<&super::mesh_edit::ImportedEdits>,
+    (children, edits): (Query<&Children>, Query<&super::mesh_edit::ImportedEdits>),
     nodes: Query<(&Transform, &ChildOf, Option<&Visibility>)>,
     ground: Query<(Entity, &Mesh3d, &ChildOf), With<Ground>>,
     parts: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>,

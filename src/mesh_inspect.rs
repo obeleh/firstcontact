@@ -96,7 +96,7 @@ pub(super) fn inspect(
     } else {
         (3 * offset..n).take(3 * count).collect()
     };
-    let triangles: Vec<_> = indices.chunks_exact(3).collect();
+    let (triangles, _) = indices.as_chunks::<3>();
     let active=file.design.mesh_edits.iter().find(|e|e.target==target).map(|e|json!({"positions":e.positions,"uvs":e.uvs,"color":e.color,"texture":e.texture,"custom_texture":e.jpeg.is_some()}));
     let primitives: std::collections::BTreeSet<_> = parts
         .iter()
