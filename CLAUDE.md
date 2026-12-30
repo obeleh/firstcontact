@@ -1,6 +1,6 @@
 # First Contact
 
-Read AGENTS.md and plan.md before changing the project. During an issue loop, follow the [claim limit and finished PR rules](docs/issue-loop.md#keep-working-during-builds-tests-ci-and-review).
+Read AGENTS.md before changing the project. During an issue loop, follow the [claim limit and finished PR rules](docs/issue-loop.md#keep-working-during-builds-tests-ci-and-review).
 
 ## New features
 
