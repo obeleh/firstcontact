@@ -3816,6 +3816,12 @@ fn spawn_map_visuals(
             spawn_details(layer, meshes, materials, images, assets, map, cells, None);
         });
     super::rustle::spawn_petals(commands, &cube, materials, &visuals.petals);
+    if let Some(terrain) = &visuals.terrain {
+        super::rustle::spawn_fallen_petals(commands, meshes, materials, &visuals.petals, |x, z| {
+            let (y, normal) = terrain.sample(x, z)?;
+            Some((y, normal, terrain_wear(terrain, x, z)))
+        });
+    }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
     }
