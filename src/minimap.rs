@@ -625,15 +625,19 @@ struct Seen {
     marks: Vec<Mark>,
 }
 
-/// The killer's chart from everyone's recorded `poses`: their living
-/// teammates, and the enemies the killer or a teammate has a sightline to
-/// (`sees`, from their eyes). Sensor contacts and sounds only ever reach the
-/// victim's own side, so the replay leaves them out.
+/// The killer's chart from everyone's recorded `poses`: the enemies the
+/// killer or a teammate has a sightline to (`sees`, from their eyes) and,
+/// when `teammates` is set, their living teammates. Sensor contacts and
+/// sounds only ever reach the victim's own side, so the replay leaves them
+/// out. A live killcam passes `teammates: false` (#966): the killer's
+/// teammates are the victim's enemies, and a dead player must not learn
+/// where they stand.
 fn killer_view(
     poses: &[net::Pose],
     killer: u64,
     team: impl Fn(u64) -> Option<net::Team>,
     sees: impl Fn(&[Vec3], &net::Pose) -> bool,
+    teammates: bool,
 ) -> Option<Seen> {
     let at = poses.iter().find(|p| p.id == killer)?;
     let side = team(killer);
@@ -645,7 +649,7 @@ fn killer_view(
         .collect();
     let mut marks: Vec<Mark> = poses
         .iter()
-        .filter(|p| p.id != killer)
+        .filter(|p| teammates && p.id != killer)
         .filter_map(|p| friendly_mark(p, side, team(p.id)))
         .collect();
     marks.extend(
@@ -689,7 +693,7 @@ pub(super) fn follow_killer(
         spotted(&map, eyes, &enemy, p.height)
     };
     if let Some((poses, followed)) = watch.followed() {
-        view.0 = killer_view(poses, followed, |id| watch.team(id), sees);
+        view.0 = killer_view(poses, followed, |id| watch.team(id), sees, true);
         return;
     }
     view.0 = killcam
@@ -705,6 +709,7 @@ pub(super) fn follow_killer(
                 replay.killer,
                 |id| link.team(id),
                 |eyes, p| shown && sees(eyes, p),
+                false,
             )
         });
 }
@@ -1057,13 +1062,20 @@ mod tests {
             assert_eq!(eyes.len(), 2, "the killer's and one living teammate's");
             p.id != 6
         };
-        let seen = killer_view(&poses, 2, team, sees).unwrap();
+        // A watched recording shows the followed player's teammates.
+        let seen = killer_view(&poses, 2, team, sees, true).unwrap();
         assert_eq!((seen.feet.x, seen.yaw), (10., 2.));
         let dots: Vec<_> = seen.marks.iter().map(|m| (m.at.x, m.team)).collect();
         assert_eq!(dots, [(20., Some(Gold)), (40., None)]);
 
+        // A live killcam hides them from the victim (#966), but still
+        // shows what their eyes saw.
+        let seen = killer_view(&poses, 2, team, sees, false).unwrap();
+        let dots: Vec<_> = seen.marks.iter().map(|m| (m.at.x, m.team)).collect();
+        assert_eq!(dots, [(40., None)]);
+
         assert!(
-            killer_view(&poses, 9, team, sees).is_none(),
+            killer_view(&poses, 9, team, sees, true).is_none(),
             "no killer pose"
         );
     }
@@ -1076,7 +1088,7 @@ mod tests {
             ..net::Pose::of(id, &Player::default())
         };
         let poses = [soldier(1, 0.), soldier(2, 10.), soldier(3, 20.)];
-        let seen = killer_view(&poses, 2, |_| None, |eyes, _| eyes.len() == 1).unwrap();
+        let seen = killer_view(&poses, 2, |_| None, |eyes, _| eyes.len() == 1, false).unwrap();
         let dots: Vec<_> = seen.marks.iter().map(|m| (m.at.x, m.team)).collect();
         assert_eq!(dots, [(0., None), (20., None)]);
     }
@@ -1536,12 +1548,13 @@ mod tests {
         assert!(look.round);
         assert_eq!((look.size, look.turn), (6., 0.));
         assert_eq!(look.arrow, Color::NONE);
-        // A teammate in a killcam replay faces the recorded way too.
+        // A teammate in a watched recording faces the recorded way too.
         let seen = killer_view(
             &[mate, net::Pose::of(8, &Player::default())],
             8,
             |_| gold,
             |_, _| false,
+            true,
         )
         .unwrap();
         assert_eq!(seen.marks[0].heading, Some(1.2));
