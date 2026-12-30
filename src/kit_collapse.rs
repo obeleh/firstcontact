@@ -304,7 +304,7 @@ impl Collapse {
         self.elapsed += dt;
         // A flinch delays the buckle but does not stop the runner's forward travel.
         if self.grounded {
-            let friction = 4.8 - self.run * 2.45;
+            let friction = 4.8 - self.run * (2.45 + 1.45 * (1. - ease(self.elapsed / 0.45)));
             let drag = (-dt * friction).exp();
             self.slide += self.slide_vel * ((1. - drag) / friction);
             self.slide_vel *= drag;
@@ -472,13 +472,26 @@ impl Collapse {
         pose
     }
 
+    fn rifle_drop(&self) -> f32 {
+        (Rig::new(self.start_height, 0., 0.)
+            .arms
+            .transform_point(RIFLE)
+            .y
+            - 0.055)
+            .max(0.01)
+    }
+
     fn weapon_timing(&self) -> (f32, f32) {
         let delay = if self.buckles() {
-            0.09
+            0.02
         } else {
             0.035 * (1. - self.run)
         };
-        let duration = 0.12 + 0.30 * self.upright();
+        let duration = if self.buckles() {
+            (2. * self.rifle_drop() / GRAVITY).sqrt()
+        } else {
+            0.12 + 0.30 * self.upright()
+        };
         let flight = ((self.elapsed - delay) / duration).clamp(0., 1.);
         let skid = ease((self.elapsed - delay - duration) / 0.10);
         (flight, skid)
@@ -519,7 +532,7 @@ impl Collapse {
         let tip = if buckle {
             ease(self.elapsed / 0.31)
         } else {
-            self.run * ease(self.elapsed / 0.43)
+            self.run * ease(self.elapsed / 0.35)
         };
         let give = if buckle {
             ease(self.elapsed / 0.045) * (1. - ease((self.elapsed - 0.11) / 0.24))
@@ -557,7 +570,7 @@ impl Collapse {
         let pitch = (self.pitch_hint
             - 0.4 * lurch
             - 0.09 * self.run * self.reaction()
-            - (if buckle { 0.25 } else { 0.78 }) * tip
+            - (if buckle { 0.48 } else { 0.78 }) * tip
             - 0.19 * (1. - self.run) * self.upright() * self.reaction())
             * (1. - contact);
         f.chest.rotation = Quat::from_rotation_y(
@@ -601,15 +614,15 @@ impl Collapse {
         let mut rifle = held.lerp(landed, flight.lerp(ease(flight / 0.65), low));
         rifle.z -= self.run * 0.23 * (std::f32::consts::PI * flight).sin();
         // Do not pull the free weapon down with the collapsing shoulder.
-        let release_height = if buckle {
-            0.62
+        rifle.y = if buckle {
+            // Fixed release point, accelerating under gravity until contact.
+            landed.y + self.rifle_drop() * (1. - flight * flight)
         } else {
-            0.18 + 0.90 * self.upright() - 0.13 * self.run
+            let release_height = 0.18 + 0.90 * self.upright() - 0.13 * self.run;
+            held.y
+                .lerp(release_height, ease(flight / 0.24))
+                .lerp(landed.y, flight * flight)
         };
-        rifle.y = held
-            .y
-            .lerp(release_height, ease(flight / 0.24))
-            .lerp(landed.y, flight * flight);
         if low > 0. {
             let at_rest = live_arms.transform_point(RIFLE);
             let dropped = at_rest.with_y(at_rest.y.lerp(0.055, flight * flight));
@@ -713,7 +726,7 @@ impl Collapse {
                     .lerp(live_arms.transform_point(from), low);
                 // A critically damped release slows continuously as the arm
                 // reaches the floor; there is no final snap into the rest pose.
-                let t = self.elapsed * if near { 14. } else { 10. };
+                let t = self.elapsed * if near { 9. } else { 7.5 };
                 let relax = release.lerp(1. - (1. + t) * (-t).exp(), low);
                 let mut world = held.lerp(to, relax);
                 // The hand slides around the helmet instead of crossing beneath it.
@@ -721,7 +734,7 @@ impl Collapse {
                 world.z -= low * arc * if near { 0.06 } else { 0.035 };
                 world.y = world
                     .y
-                    .lerp(held.y.lerp(to.y, ease(self.elapsed / 0.19)), low);
+                    .lerp(held.y.lerp(to.y, ease(self.elapsed / 0.28)), low);
                 world.y = world.y.max(0.055);
                 local(world)
             };
@@ -947,7 +960,14 @@ mod tests {
         }
         assert!(knee.progress() > run.progress() + 0.1);
         assert!(run.slide.z < -0.5);
+        // The runner releases first. The crouched rifle falls freely after release.
+        let weapon_height = |c: &Collapse| {
+            let f = c.figure(&collapsed_rig(Health::default(), c));
+            f.arms.transform_point(RIFLE + f.raise).y
+        };
         assert!(run.weapon_timing().0 > knee.weapon_timing().0);
+        let drop = knee.rifle_drop() + 0.055 - weapon_height(&knee);
+        assert!((drop - 0.5 * GRAVITY * 0.23_f32.powi(2)).abs() < 0.001);
         for _ in 0..30 {
             knee.step(1. / 60.);
             run.step(1. / 60.);
