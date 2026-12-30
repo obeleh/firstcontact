@@ -221,7 +221,7 @@ class Bridge(socketserver.StreamRequestHandler):
                 "confirm",
                 "nearby",
                 "survey",
-                "save", "checkpoint", "restore", "cancel", "catalog",
+                "restart", "save", "checkpoint", "restore", "cancel", "catalog",
                 "capture",
             ):
                 return
@@ -862,6 +862,14 @@ def preview_object(
 def discard_preview(selection: int) -> dict:
     """Discard a pending local preview, keeping the pin."""
     return rpc("cancel", selection=selection)
+
+
+@app.tool()
+def restart_map(selection: int, confirm_discard_unsaved: bool) -> dict:
+    """Only on explicit authorization, reload the current map on the server for everyone. Unsaved edits and undo history are lost. Reconnect and inspect the revision to verify completion."""
+    if not confirm_discard_unsaved:
+        return {"error": "Restart discards unsaved edits for everyone"}
+    return rpc("restart", selection=selection)
 
 
 @app.tool()

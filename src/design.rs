@@ -1684,11 +1684,22 @@ pub(in super::super) fn update(
             "edit" | "stage" | "confirm" | "clarify" if r.selection != Some(studio.ticket) => {
                 Err("Stale selection. Inspect again.".into())
             }
-            "save" | "checkpoint" | "restore" | "cancel"
+            "restart" | "save" | "checkpoint" | "restore" | "cancel"
                 if r.selection != Some(studio.ticket) || studio.revision != map.4 =>
             {
                 Err("Stale selection".into())
             }
+            "restart" => (|| {
+                if !allowed || !can_save {
+                    return Err("Finish or discard pending work before restarting".into());
+                }
+                link.as_deref_mut()
+                    .ok_or("Restart requires a server")?
+                    .restart_live_map()?;
+                studio.ticket += 1;
+                studio.status = "Restart requested. Verify after reconnecting.".into();
+                Ok(())
+            })(),
             "cancel" => {
                 studio.preview = None;
                 studio.status = "Preview discarded".into();

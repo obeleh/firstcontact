@@ -298,6 +298,15 @@ impl Designer {
                     Ok(landed.then_some(()))
                 })?;
             }
+            "restart" => {
+                self.command_slot()?;
+                if r.selection != Some(self.ticket) || self.draft.is_some() {
+                    return Err("Inspect again and discard any preview before restarting".into());
+                }
+                self.link.restart_live_map()?;
+                self.invalidate();
+                return Ok(json!({"status":"Restart requested. Reconnect and verify the map."}));
+            }
             "save" => {
                 self.command_slot()?;
                 if r.selection != Some(self.ticket) {

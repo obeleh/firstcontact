@@ -336,6 +336,15 @@ after removal. Omit a finish's value to remove it once unused.
 
 ### Save and restore
 
+Use `restart_map(selection, confirm_discard_unsaved=True)` only when the
+designer authorizes a restart for everyone. Save wanted edits separately
+and finish or discard previews first. An active admin editor can reload the
+current map, including a newly staged package, without switching away.
+Restart clears unsaved edits and history. The reply acknowledges the request.
+After the switch, reconnect the headless bridge if needed, enable editing
+again and check the map revision with `current_view`. A rejected load keeps
+the current map running.
+
 `map_checkpoint` takes the current selection and an action.
 
 - `checkpoint` saves a new named local layout under
