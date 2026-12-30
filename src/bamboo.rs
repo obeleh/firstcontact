@@ -443,7 +443,9 @@ mod tests {
         for &(t, ..) in &sprays {
             assert!(
                 points
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .any(|p| ((p[0] + p[1]) * 0.5).distance(culm.spine(t)) < 0.0001)
             );
         }
