@@ -826,6 +826,19 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
         sag_parts.append(((a0_ + a1_) / 2, (y0_ + y1_) / 2, math.atan2(y1_ - y0_, a1_ - a0_),
                           math.hypot(a1_ - a0_, y1_ - y0_) + 0.05))
 
+    def tile_parts(run):
+        # At a bend, the ridge and eave corners swing opposite ways.
+        # Extend only the joining ends by the projected half-depth times
+        # tan(half the bend angle), leaving both outer verges unchanged.
+        radius = (run + thick) / (2 * math.sqrt(2))
+        laps = [0.0]
+        for left, right in zip(sag_parts, sag_parts[1:]):
+            laps.append(radius * math.tan(abs(left[2] - right[2]) / 2))
+        laps.append(0.0)
+        for (a, y, tilt, length), left, right in zip(sag_parts, laps, laps[1:]):
+            shift = (right - left) / 2
+            yield a + shift * math.cos(tilt), y + shift * math.sin(tilt), tilt, length + left + right
+
     def sag_at(a_):
         return sag_dy(a_, Ltot, prof)
 
@@ -846,7 +859,7 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
         n = (0.0, math.cos(math.pi / 4), side * math.sin(math.pi / 4))
         cy = H + D / 2 + d[1] * slope / 2 + n[1] * thick / 2
         cb = d[2] * slope / 2 + n[2] * thick / 2
-        for (sa_, dy_, tilt_, ln_) in sag_parts:
+        for (sa_, dy_, tilt_, ln_) in tile_parts(slope):
             fdeco(f, "box", sa_, cy + dy_, cb, ln_, thick, slope, roof, 0.8,
                   local=q_mul(ROT_Z(tilt_), ROT_X(theta)), texture="roof_tile",
                   period=1.95 + 0.13 * (int(L + D) % 4))
@@ -856,7 +869,7 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
             # with run-off, so the slope no longer reads as one flat sheet.
             ln = 1.1
             off = slope / 2 - ln / 2
-            for (sa_, dy_, tilt_, ln_) in sag_parts:
+            for (sa_, dy_, tilt_, ln_) in tile_parts(ln):
                 fdeco(f, "box", sa_, cy + d[1] * off + n[1] * 0.1 + dy_, cb + d[2] * off + n[2] * 0.1, ln_ + 0.02,
                       thick, ln, shade(roof, 0.8), 0.86, local=q_mul(ROT_Z(tilt_), ROT_X(theta)),
                       texture="roof_tile", period=1.95 + 0.13 * (int(L + D) % 4))
@@ -4212,7 +4225,7 @@ def hay_rick(u, v, phi, L=3.2, D=2.0, h=2.4):
 # The west courtyard is broken up: ricks in the alley between the cream
 # and rose houses, west of the cream house and behind the rose house.
 # pass 9: the ricks at (-37.5, 56.5), (-67.5, 52) and (-27, 69) went; they
-# closed no line, and their budget pays for the market log piles.
+# closed no line, and their budget pays for the market cover.
 hay_rick(-47.0, 47.0, 0, L=3.0, D=1.8)  # also closes the S2 head's line into the west spawn; pass 9: 1.7 m south, mid-strip, so the edge's 75 m line west ends at it
 # A group of market lindens west of the fountain: trunks to fight from,
 # crowns that break the long lines across the west market.
@@ -4319,7 +4332,7 @@ BOARDS = (0x9C8368, 0x8C7B69, 0xA68866, 0x857160, 0x96806C)
 # keeps its upper half, a sphere keeps its upper half.
 
 
-def stand(u, v, phi, canopy, y=MID, L=3.0, D=2.2, H=2.5, goods=None):
+def stand(u, v, phi, canopy, y=MID, L=3.0, D=2.2, H=2.5, goods=None, canvas=False):
     """A market stand of weathered board-and-batten between four oak
     corner posts that stand proud of the boards, each a little out of
     plumb, under a pent roof (old tiles, oak shingles or a canvas cover)
@@ -4365,7 +4378,7 @@ def stand(u, v, phi, canopy, y=MID, L=3.0, D=2.2, H=2.5, goods=None):
     run = (D + 0.95) / math.cos(slope)
     yr = H + 0.27 + rise / 2
     kind = ("tiles", "shingles", "canvas")[ki % 3] if goods is not None else ("tiles", "shingles")[ki % 2]
-    if kind == "canvas":
+    if canvas or kind == "canvas":
         # Oiled canvas over the rafters, sagging between them, a scalloped
         # valance hanging off the front.
         for side in (-1, 1):
@@ -4527,50 +4540,29 @@ def lean_to(u, v, phi, L, D, H, y=MID):
     return f
 
 
-def boat(f, a0, y0, L, beam_, depth, paint, full=True):
-    """One clinker rowing boat, a double-ended lake Kahn, laid keel-up with
-    its gunwale at about y0 (local frame), centred at a0. Overlapping
-    strakes follow the bellied hull fore and aft, drawn in to a stem post
-    at each end; the sheer sweeps up to the ends (down, keel-up), so no
-    line of the hull is straight. Tarred below, painted on the topsides,
-    with a keel along the top and a pale rubbing strake at each gunwale."""
-    xs = (-0.97, -0.62, 0.0, 0.62, 0.97)
-
-    def hull(x, th, out=0.0):
-        r = math.sqrt(max(0.0, 1.0 - abs(x) ** 2.2))
-        sheer = -0.11 * x * x
-        return (a0 + x * L / 2, y0 + sheer + (depth + out) * math.sin(th) * r,
-                (beam_ / 2 + out) * math.cos(th) * (0.06 + 0.94 * r))
-
-    width = 0.36 * (beam_ / 2 + depth)
-    for i, th in enumerate((0.2, 0.68, 1.12)):  # strake centres round the section
-        tar = i == 2
-        col = shade(0x4C4440, 1.0) if tar else shade(paint, 1.0 - 0.08 * i)
-        for sb in (-1, 1):
-            for x0, x1 in zip(xs, xs[1:]):
-                p0, p1 = hull(x0, th, 0.02), hull(x1, th, 0.02)
-                p0, p1 = (p0[0], p0[1], sb * p0[2]), (p1[0], p1[1], sb * p1[2])
-                xm = (x0 + x1) / 2
-                nrm = (0.0, math.sin(th) / depth, sb * math.cos(th) / (beam_ / 2))
-                strut(f, p0, p1, width * (0.75 + 0.25 * math.sqrt(1 - xm * xm)), 0.035, col, 0.8,
-                      tex="wood" if tar else "limewash", up=nrm)
-    # The hull behind the laps, so no daylight shows through.
-    fdeco(f, HALF_EGG, a0, y0 - 0.06, 0, L * 0.93, 2 * depth * 0.9, beam_ * 0.9, 0x2E2824, 0.9)
-    # Keel and stem posts, bending down to the gunwale at both ends.
-    kp = [hull(x, math.pi / 2, 0.06) for x in (-1.0, -0.78, 0.0, 0.78, 1.0)]
-    kp[0] = (kp[0][0] - 0.04, y0 - 0.1, 0.0)
-    kp[-1] = (kp[-1][0] + 0.04, y0 - 0.1, 0.0)
-    for p0, p1 in zip(kp, kp[1:]):
-        strut(f, p0, p1, 0.08, 0.09, 0x2E2A26, 0.75, up=(0.0, 0.0, 1.0))
-    if not full:
-        return
-    for sb in (-1, 1):  # the rubbing strakes
-        g = [hull(x, 0.0, 0.035) for x in (-0.9, 0.0, 0.9)]
-        for p0, p1 in zip(g, g[1:]):
-            strut(f, (p0[0], p0[1] + 0.03, sb * p0[2]), (p1[0], p1[1] + 0.03, sb * p1[2]), 0.06, 0.07,
-                  0xCDB894, 0.8)
-    # A tow ring at the stem.
-    fdeco(f, "cylinder", a0 + L / 2 - 0.02, y0 + 0.02, 0, 0.1, 0.02, 0.1, IRON, 0.5, 0.6, local=ROT_Z(math.pi / 2))
+def boat(f, a0, y0, L, beam_, depth, paint):
+    """Build the upturned hull from a single shell. Follow its elliptical
+    sections with the keel and rubbing rail so neither splits at the bow."""
+    fdeco(f, HALF_EGG, a0, y0, 0, L, 2 * depth, beam_, paint, 0.85,
+          texture="limewash", period=1.2)
+    for i in range(16):
+        t, end = math.pi * i / 16, math.pi * (i + 1) / 16
+        keel = [(a0 + (L / 2 + 0.025) * math.cos(a), y0 + (depth + 0.025) * math.sin(a), 0)
+                for a in (t, end)]
+        strut(f, *keel, 0.085, 0.085, 0x594634, up=(0, 0, 1))
+        for side in (-1, 1):
+            rail = [(a0 + L / 2 * math.cos(a), y0 + 0.025, side * beam_ / 2 * math.sin(a))
+                    for a in (t, end)]
+            strut(f, *rail, 0.065, 0.075, 0xDFCAA3, tex="limewash")
+            # Narrow lap seams sit on the shell, never carrying the hull silhouette.
+            for height in (0.32, 0.63, 0.85):
+                scale = math.sqrt(1 - height * height)
+                seam = [(a0 + (L / 2 * scale + 0.01) * math.cos(a), y0 + depth * height,
+                         side * (beam_ / 2 * scale + 0.006) * math.sin(a)) for a in (t, end)]
+                strut(f, *seam, 0.024, 0.017, shade(paint, 0.65), tex="limewash")
+    for side in (-1, 1):
+        fdeco(f, "cylinder", a0 + side * (L / 2 + 0.07), y0 + 0.04, 0,
+              0.045, 0.025, 0.045, IRON, 0.5, 0.6, local=ROT_Z(math.pi / 2))
 
 
 BOATS = (0x8FA6A8, 0xB07A62, 0xA8B28E, 0xC9BFA8)
@@ -4595,8 +4587,13 @@ def boat_stack(u, v, phi, L=4.6, seed=0):
         for sb in (-1, 1):
             fdeco(f, "box", a, (y1 - 0.12) / 2, sb * (b1 / 2 - 0.05), 0.1, y1 - 0.08, 0.09, 0x6A5644, 0.85,
                   local=ROT_X(-sb * 0.2), texture="wood")
+    # Bearers carry the upper gunwale just clear of the lower keel.
+    for a in (-1.0, 1.0):
+        bottom = y1 + d1 * math.sqrt(1 - (2 * a / L) ** 2) + 0.055
+        fdeco(f, "box", a, (bottom + y2) / 2, 0, 0.14, y2 - bottom, b2 + 0.08,
+              0x987456, 0.85, texture="wood")
     boat(f, 0.0, y1, L, b1, d1, BOATS[seed % 4])
-    boat(f, a2, y2, L2, b2, d2, BOATS[(seed + 1) % 4], full=False)
+    boat(f, a2, y2, L2, b2, d2, BOATS[(seed + 1) % 4])
 
 
 # The two rows. North row: counters facing south over the fountain.
@@ -4789,8 +4786,8 @@ stand(15.0, -56.0, 90, 0x5A7EA8, LOW, goods="fish")
 # against the facades where the line allows.
 # Market and its edges.
 woodpile(-56.0, -2.6, MID, 45, 4.0, h=2.3)  # the west houses' winter logs
-woodpile(-40.5, 6.5, MID, 0, 5.0, h=2.2)  # pass 8: firewood off the Schranne's west steps, across both market diagonals
-woodpile(-37.3, -16.25, MID, 0, 5.0, h=2.2)  # against the town hall's north wall
+stand(-40.5, 6.5, 0, 0x995240, canvas=True, L=5.0, D=1.3, H=2.2)
+stand(-37.3, -16.25, 0, 0x687C53, canvas=True, L=5.0, D=1.3, H=2.2)
 woodpile(-60.9, 7.0, MID, 90, 3.4, h=2.0)  # against the west house
 barrel_rack(-50.6, -24.0, MID, 90, 2)  # the cafe's casks by the hall's west door
 woodpile(-20.0, -17.0, MID, 90, 4.2, h=2.0)
@@ -4926,15 +4923,15 @@ overbau(-5.65, 6.9, 11.0, 12.8, 2.7, 5.9, CHALK, 1, light=True)
 # rick, through a gap in the terrace parapet. Its head is in view of the
 # winery's south door and the terrace's west half.
 wall_ladder(30.0 - 0.06, 13.4, MID, HIGH - MID, (-1, 0))
-# The market: log piles where the scan found the square's last long
+# Closed market stands screen the square’s last long
 # lines (65-83 m) running out through its side streets.
-woodpile(-52.2, -6.0, MID, 90, 4.2, h=3.4)  # a tall one: it also closes the clocktower lookout's view into the square
-woodpile(-58.0, 16.8, MID, 90, 4.4)
-woodpile(-45.0, 17.0, MID, 60, 3.4)
-woodpile(-55.5, -26.0, MID, 0, 5.4)
+stand(-52.2, -6.0, 90, 0x526F83, L=4.2, D=1.3, H=3.4)
+stand(-58.0, 16.8, 90, 0x906839, L=4.4, D=1.3, H=2.2)
+stand(-45.0, 17.0, 60, 0x5D7551, canvas=True, L=3.4, D=1.3, H=2.2)
+stand(-55.5, -26.0, 0, 0x9F5446, L=5.4, D=1.3, H=2.2)
 woodpile(-2.8, 13.4, MID, 0, 5.4)
-woodpile(-51.0, 6.0, MID, 75, 3.4)
-woodpile(-33.0, 7.0, MID, 90, 3.6)  # across the diagonal from the west entry (-74, -14) to the S5 foot (-7, 18), 74 m
+stand(-51.0, 6.0, 75, 0x74815D, canvas=True, L=3.4, D=1.3, H=2.2)
+stand(-33.0, 7.0, 90, 0x956A47, L=3.6, D=1.3, H=2.2)
 # The fork street: two piles across its middle, so the square no longer
 # sees down it into the plaza (75-78 m).
 woodpile(-3.0, -4.0, MID, 90, 3.0)
