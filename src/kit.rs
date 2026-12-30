@@ -434,6 +434,7 @@ fn held_item(p: &Player) -> Option<frag::Held> {
 #[allow(clippy::type_complexity)]
 pub fn local_shadow(
     p: Res<Player>,
+    map: Res<Range>,
     time: Res<Time>,
     mut items: Query<(&frag::Held, &mut Visibility)>,
     mut body: Single<
@@ -509,8 +510,7 @@ pub fn local_shadow(
         let base = Transform::from_translation(actor.rest_feet)
             .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
         let collapse = actor.collapse.as_mut().unwrap();
-        collapse.step(dt);
-        **root = collapse::root_adjust(collapse, base);
+        **root = collapse.advance(&map, base, dt);
         let rig = collapse::collapsed_rig(p.health, collapse);
         let blend = collapse.blend(dt);
         let figure = collapse.figure(&rig);
@@ -814,7 +814,7 @@ pub fn remotes(
     flash_assets: Res<muzzle_flash::FlashAssets>,
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
-    (time, fixed): (Res<Time>, Res<Time<Fixed>>),
+    (time, fixed, map): (Res<Time>, Res<Time<Fixed>>, Res<Range>),
     mut held: ResMut<super::binoculars::Held>,
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
@@ -944,8 +944,7 @@ pub fn remotes(
             let base = Transform::from_translation(actor.rest_feet)
                 .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
             let collapse = actor.collapse.as_mut().unwrap();
-            collapse.step(dt);
-            *root = collapse::root_adjust(collapse, base);
+            *root = collapse.advance(&map, base, dt);
             let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
             let blend = collapse.blend(dt);
             let figure = collapse.figure(&rig);
@@ -1152,9 +1151,8 @@ pub fn react(
         dummy.elapsed += dt;
         let base = injury::station(map.5.stations[dummy.index]);
         let (root_target, rig) = if let Some(collapse) = dummy.collapse.as_mut() {
-            collapse.step(dt);
             (
-                collapse::root_adjust(collapse, base),
+                collapse.advance(&map, base, dt),
                 collapse::collapsed_rig(health, collapse),
             )
         } else {
@@ -1457,6 +1455,7 @@ mod tests {
             .insert_resource(ShadowOnlyMaterial(Handle::default()))
             .add_systems(Startup, frag::setup)
             .add_systems(PostStartup, frag::shadow_items)
+            .init_resource::<Range>()
             .add_systems(Update, (local_shadow, shadow_casters, rifle_models::show));
         let assets = app.world().resource::<AssetServer>().clone();
         app.world_mut()
@@ -1537,6 +1536,7 @@ mod tests {
                         body.spawn((Joint::Arms, Transform::default()));
                     });
             })
+            .init_resource::<Range>()
             .add_systems(Update, local_shadow);
 
         app.update();

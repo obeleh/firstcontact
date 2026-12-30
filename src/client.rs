@@ -2840,27 +2840,21 @@ impl DeathView {
     }
 
     fn pose(&mut self, map: &Range, dt: f32) -> Transform {
-        self.fall.step(dt);
+        let root = self.fall.advance(map, self.base, dt);
         let t = self.fall.progress();
         let rig = kit::collapse::collapsed_rig(injury::Health::default(), &self.fall);
-        let mut base = self.base;
-        // A fatal hit can occur mid-jump.
-        if let Some(floor) = map.ray(base.translation + Vec3::Y * 0.05, Vec3::NEG_Y, 10.) {
-            base.translation.y = base.translation.y.lerp(floor.point.y, t);
-        }
-        let root = kit::collapse::root_adjust(&self.fall, base);
         let chest = self.fall.figure(&rig).chest;
         let head = root.transform_point(chest.transform_point(vec3(0., 0.68, -0.09)));
         let mut eye = self.start.translation.lerp(head, t);
         // Keep the near plane on the player's side of nearby walls and steps.
-        let anchor = base.translation + Vec3::Y * 0.22;
+        let anchor = root.translation + Vec3::Y * 0.22;
         let delta = eye - anchor;
         if delta.length() > 0.001
             && let Some(hit) = map.ray(anchor, delta.normalize(), delta.length())
         {
             eye = anchor + delta.normalize() * (anchor.distance(hit.point) - 0.07).max(0.);
         }
-        eye.y = eye.y.max(base.translation.y + 0.14);
+        eye.y = eye.y.max(root.translation.y + 0.14);
         let rest = root.rotation * Quat::from_rotation_x(-0.09) * Quat::from_rotation_z(-1.15);
         Transform::from_translation(eye).with_rotation(self.start.rotation.slerp(rest, t))
     }

@@ -4,7 +4,7 @@
 //! into a prone lying pose so the body settles on the ground without clipping.
 
 use crate::injury::{Figure, Health, Limb, RIFLE, Region, Rig, shoulder};
-use crate::sim::{KNEEL_HEIGHT, PRONE_HEIGHT, STAND_HEIGHT};
+use crate::sim::{KNEEL_HEIGHT, PRONE_HEIGHT, Range, STAND_HEIGHT};
 use bevy::prelude::*;
 
 const COM_LENGTH: f32 = 0.95;
@@ -16,6 +16,11 @@ const GRAVITY: f32 = 9.81;
 // short ground slide.
 pub struct Collapse {
     start_height: f32,
+    elevation: f32,
+    support_lift: f32,
+    vertical_speed: f32,
+    ground_normal: Vec3,
+    grounded: bool,
     pub fall: f32,
     pub fall_vel: f32,
     pub roll: f32,
@@ -123,6 +128,11 @@ impl Collapse {
         .clamp_length_max(3.8);
         Self {
             start_height: STAND_HEIGHT,
+            elevation: 0.,
+            support_lift: 0.,
+            vertical_speed: prior_speed.y,
+            ground_normal: Vec3::Y,
+            grounded: prior_speed.y == 0.,
             fall: 0.,
             fall_vel: impulse,
             roll: 0.,
@@ -173,15 +183,134 @@ impl Collapse {
         (self.start_height - PRONE_HEIGHT) / (STAND_HEIGHT - PRONE_HEIGHT)
     }
 
+    /// Advance the body against the same indexed geometry used for player
+    /// movement. All translation is relative to the pose at the fatal hit.
+    pub(crate) fn advance(&mut self, map: &Range, base: Transform, dt: f32) -> Transform {
+        let dt = dt.clamp(0., 0.25);
+        if dt > 0. && !(self.grounded && self.settled() && self.elapsed > 2.5) {
+            let steps = (dt * 60.).ceil() as usize;
+            let h = dt / steps as f32;
+            for _ in 0..steps {
+                let previous = self.slide;
+                self.step(h);
+                let flat = self.progress().max(self.prone_share());
+                let position = self.resolve_walls(map, base, previous, flat);
+                self.apply_gravity(map, base, position, flat, h);
+            }
+        }
+        root_adjust(self, base)
+    }
+
+    fn resolve_walls(&mut self, map: &Range, base: Transform, previous: Vec3, flat: f32) -> Vec3 {
+        let origin = base.translation + Vec3::Y * self.elevation;
+        let mut position = origin + base.rotation * self.slide;
+        let previous = origin + base.rotation * previous;
+        let travel = position - previous;
+        let yaw = base.rotation * Quat::from_rotation_y(self.rest_yaw_twist * self.progress());
+        let forward = yaw * Vec3::NEG_Z;
+        let right = yaw * Vec3::X;
+
+        // Sweep the centre and reserve space for the head, boots and
+        // shoulders as the silhouette lengthens. Remove only velocity
+        // into a wall, preserving tangential motion.
+        let radius = 0.24;
+        for (dir, reach, sweep) in [
+            (travel.normalize_or_zero(), radius, true),
+            (forward, radius + flat * (0.61 + self.run * 0.52), false),
+            (-forward, radius + flat * 0.64, false),
+            (right, radius + flat * 0.10, false),
+            (-right, radius + flat * 0.10, false),
+        ] {
+            if dir == Vec3::ZERO {
+                continue;
+            }
+            let (from, length) = if sweep {
+                (previous, travel.length() + reach)
+            } else {
+                (position, reach)
+            };
+            let origin = from + Vec3::Y * 0.27;
+            if let Some(hit) = map.ray(origin, dir, length)
+                && hit.normal.y.abs() < 0.55
+            {
+                let normal = hit.normal.with_y(0.).normalize_or_zero();
+                let depth = (hit.point - (position + dir * reach)).dot(normal);
+                if depth > 0. {
+                    position += normal * depth;
+                    let local = base.rotation.inverse() * normal;
+                    self.slide_vel -= local * self.slide_vel.dot(local).min(0.);
+                }
+            }
+        }
+        self.slide = base.rotation.inverse() * (position - base.translation).with_y(0.);
+
+        position
+    }
+
+    fn apply_gravity(&mut self, map: &Range, base: Transform, position: Vec3, flat: f32, h: f32) {
+        let yaw = base.rotation * Quat::from_rotation_y(self.rest_yaw_twist * self.progress());
+        let forward = yaw * Vec3::NEG_Z;
+        let right = yaw * Vec3::X;
+        let dy = self.vertical_speed * h - 0.5 * GRAVITY * h * h;
+        self.vertical_speed -= GRAVITY * h;
+        self.grounded = false;
+        if dy > 0. {
+            let height = self.start_height.lerp(PRONE_HEIGHT, flat);
+            if let Some(hit) = map.ray(position + Vec3::Y * height, Vec3::Y, dy) {
+                self.elevation += (hit.point.y - position.y - height).max(0.);
+                self.vertical_speed = 0.;
+                return;
+            }
+        }
+        let foot = position + Vec3::Y * 0.23;
+        if dy <= 0.
+            && let Some(hit) = map.ray(foot, Vec3::NEG_Y, 0.235 - dy)
+            && hit.normal.y > 0.55
+        {
+            self.elevation = hit.point.y - base.translation.y;
+            self.vertical_speed = 0.;
+            self.grounded = true;
+            // Sample both ends on stairs. On a continuous ramp the
+            // surface normal also captures the cross-slope angle.
+            self.support_lift = 0.;
+            let mut normal = hit.normal;
+            if flat > 0.5 {
+                let support = |dir: Vec3| {
+                    map.ray(foot + dir * 0.56 + Vec3::Y * 0.19, Vec3::NEG_Y, 0.84)
+                        .filter(|s| s.normal.y > 0.55)
+                };
+                if let (Some(a), Some(b)) = (support(forward), support(-forward)) {
+                    let grade = (a.point.y - b.point.y) / 1.12;
+                    normal = (Vec3::Y - forward * grade
+                        + right * hit.normal.dot(right) / hit.normal.y)
+                        .normalize();
+                    self.support_lift =
+                        ((a.point.y + b.point.y) * 0.5 - hit.point.y).max(0.) * flat;
+                }
+            }
+            self.ground_normal = self
+                .ground_normal
+                .lerp(normal, 1. - (-h * 24.).exp())
+                .normalize();
+        } else {
+            self.elevation += dy + self.support_lift;
+            self.support_lift = 0.;
+        }
+    }
+
     pub fn step(&mut self, dt: f32) {
         // Consume the whole frame, including the fraction left after the flinch.
         let mut dt = dt.clamp(0., 0.25);
         self.elapsed += dt;
         // A flinch delays the buckle but does not stop the runner's forward travel.
-        let friction = 4.8 - self.run * 2.45;
-        let drag = (-dt * friction).exp();
-        self.slide += self.slide_vel * ((1. - drag) / friction);
-        self.slide_vel *= drag;
+        if self.grounded {
+            let friction = 4.8 - self.run * 2.45;
+            let drag = (-dt * friction).exp();
+            self.slide += self.slide_vel * ((1. - drag) / friction);
+            self.slide_vel *= drag;
+        } else {
+            self.slide += self.slide_vel * dt;
+        }
         let flinch = dt.min(self.flinch_left);
         if flinch > 0. {
             self.flinch_left -= flinch;
@@ -277,10 +406,14 @@ pub fn collapsed_rig(h: Health, c: &Collapse) -> Rig {
     Rig::new(height, lean, drop)
 }
 
-/// Keep the floor horizontal. Roll around the spine, never around the boots.
+/// Align the collapsing body to its support plane.
 pub fn root_adjust(c: &Collapse, mut base: Transform) -> Transform {
-    base.translation += base.rotation * c.slide;
+    base.translation += base.rotation * c.slide + Vec3::Y * (c.elevation + c.support_lift);
     base.rotation *= Quat::from_rotation_y(c.rest_yaw_twist * c.progress());
+    let up = Vec3::Y
+        .lerp(c.ground_normal, c.progress().max(c.prone_share()))
+        .normalize();
+    base.rotation = Quat::from_rotation_arc(Vec3::Y, up) * base.rotation;
     base
 }
 
@@ -394,7 +527,8 @@ impl Collapse {
             0.
         };
         let relax = ease((self.elapsed - 0.62) / 0.66);
-        let sink = low * ease((self.elapsed - 0.04) / 0.41);
+        let drop_time = (self.elapsed - 0.035).max(0.) * 10.;
+        let sink = low * (1. - (1. + drop_time) * (-drop_time).exp());
         let roll = self.rest_roll
             * (if buckle { 1.24 } else { 0.49 - 0.33 * self.run })
             * (1. - 0.89 * low)
@@ -577,7 +711,10 @@ impl Collapse {
                     .arms
                     .transform_point(from)
                     .lerp(live_arms.transform_point(from), low);
-                let relax = release.lerp(ease((self.elapsed - 0.025) / 0.32), low);
+                // A critically damped release slows continuously as the arm
+                // reaches the floor; there is no final snap into the rest pose.
+                let t = self.elapsed * if near { 14. } else { 10. };
+                let relax = release.lerp(1. - (1. + t) * (-t).exp(), low);
                 let mut world = held.lerp(to, relax);
                 // The hand slides around the helmet instead of crossing beneath it.
                 let arc = 4. * relax * (1. - relax);
@@ -598,6 +735,85 @@ impl Collapse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embassy_fall_spans_the_curb_with_both_ends_supported() {
+        let map = crate::sim::Level::Embassy.build();
+        let base = Transform::from_xyz(1.15, 1.5, -5.3);
+        let mut c = Collapse::new(None, Vec3::ZERO, 0.);
+        let mut root = base;
+        for _ in 0..90 {
+            root = c.advance(&map, base, 1. / 60.);
+        }
+        assert!(c.grounded);
+        let heights = [-0.56, 0.56].map(|z| {
+            let end = root.transform_point(Vec3::Z * z);
+            let ground = map
+                .ray(end + Vec3::Y * 0.3, Vec3::NEG_Y, 0.6)
+                .unwrap()
+                .point
+                .y;
+            assert!((end.y - ground).abs() < 0.003, "{end:?} vs {ground}");
+            ground
+        });
+        assert!((heights[0] - heights[1]).abs() > 0.08);
+    }
+
+    #[test]
+    fn falling_from_a_ledge_keeps_momentum_until_the_floor_catches_the_body() {
+        let mut map = Range::default();
+        map.block("floor", vec3(0., -0.1, 0.), vec3(20., 0.2, 20.), 0);
+        map.block("ledge", vec3(-1., 0.9, 0.), vec3(2., 0.2, 4.), 0);
+        let mut c = Collapse::new(None, Vec3::X * 3., 0.);
+        let base = Transform::from_xyz(-0.15, 1., 0.);
+        let mid = c.advance(&map, base, 0.25);
+        assert!(
+            mid.translation.x > 0.25 && mid.translation.y < 0.95 && mid.translation.y > 0.6,
+            "{mid:?}"
+        );
+        for _ in 0..10 {
+            c.advance(&map, base, 0.2);
+        }
+        assert!(c.grounded && c.vertical_speed == 0.);
+        assert!((c.elevation + 1.).abs() < 0.001);
+    }
+
+    #[test]
+    fn oblique_wall_contact_keeps_tangential_motion_and_stops_penetration() {
+        let mut map = Range::default();
+        map.block("floor", vec3(0., -0.1, 0.), vec3(20., 0.2, 20.), 0);
+        map.block("wall", vec3(0.55, 1., 0.), vec3(0.1, 2., 20.), 0);
+        let mut c = Collapse::new(None, vec3(4., 0., -2.), 0.);
+        let mut root = Transform::IDENTITY;
+        for _ in 0..120 {
+            root = c.advance(&map, Transform::IDENTITY, 1. / 60.);
+            assert!(root.translation.x <= 0.261, "{root:?}");
+        }
+        assert!(
+            root.translation.z < -0.25 && c.slide_vel.x.abs() < 0.001,
+            "{root:?}"
+        );
+    }
+
+    #[test]
+    fn a_body_lands_on_a_rotated_solid_and_follows_its_slope() {
+        let mut map = Range::default();
+        map.block("ramp", Vec3::ZERO, vec3(10., 0.2, 10.), 0);
+        let tilt = Quat::from_rotation_x(0.28);
+        map.solids_mut()[0].pose.rotation = tilt;
+        let base = Transform::from_xyz(0., 1.8, 0.);
+        let mut c = Collapse::new(None, Vec3::Y, 0.);
+        assert!(c.advance(&map, base, 0.1).translation.y > 1.8);
+        let mut root = base;
+        for _ in 0..100 {
+            root = c.advance(&map, base, 1. / 60.);
+        }
+        assert!(
+            (root.rotation * Vec3::Y).dot(tilt * Vec3::Y) > 0.999,
+            "{root:?}"
+        );
+        assert!((root.translation.y - 0.1 / 0.28f32.cos()).abs() < 0.002);
+    }
 
     #[test]
     fn pendulum_reaches_ground_within_two_seconds() {
