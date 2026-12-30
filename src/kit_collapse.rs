@@ -322,7 +322,11 @@ impl Collapse {
     }
 
     fn weapon_timing(&self) -> (f32, f32) {
-        let delay = if self.buckles() { 0.25 } else { 0.07 };
+        let delay = if self.buckles() {
+            0.25
+        } else {
+            0.07 * (1. - self.run)
+        };
         let duration = 0.22 + 0.23 * self.upright();
         let flight = ((self.elapsed - delay) / duration).clamp(0., 1.);
         let skid = ease((self.elapsed - delay - duration) / 0.22);
@@ -330,12 +334,12 @@ impl Collapse {
     }
 
     pub(super) fn weapon_rotation(&self, figure: &Figure) -> Quat {
-        let flat =
-            Quat::from_rotation_x(0.42 * (std::f32::consts::PI * self.weapon_timing().0).sin())
-                * Quat::from_rotation_y(
-                    0.42 * self.rest_roll.signum() - self.rest_yaw_twist * self.progress(),
-                )
-                * Quat::from_rotation_z(-self.rest_roll.signum() * 1.5);
+        let flat = Quat::from_rotation_x(
+            -(0.35 + 0.58 * self.run) * (std::f32::consts::PI * self.weapon_timing().0).sin(),
+        ) * Quat::from_rotation_y(
+            (0.42 + 0.52 * (1. - self.upright())) * self.rest_roll.signum()
+                - self.rest_yaw_twist * self.progress(),
+        ) * Quat::from_rotation_z(-self.rest_roll.signum() * 1.5);
         Quat::IDENTITY.slerp(
             figure.arms.rotation.inverse() * flat,
             self.weapon_timing().0,
@@ -356,9 +360,14 @@ impl Collapse {
         let contact = ease((p - 0.35) / 0.65);
         let jolt = self.reaction() * low;
         let tip = if buckle {
-            ease(self.elapsed / 0.38)
+            ease(self.elapsed / 0.31)
         } else {
             self.run * ease(self.elapsed / 0.43)
+        };
+        let give = if buckle {
+            ease(self.elapsed / 0.14) * (1. - ease((self.elapsed - 0.13) / 0.24))
+        } else {
+            0.
         };
         let relax = ease((self.elapsed - 0.62) / 0.66);
         let sink = low * ease(self.elapsed / 0.31);
@@ -372,15 +381,16 @@ impl Collapse {
         hip.x *= 1. - contact;
         hip.x += side * (0.11 * jolt + 0.09 * sink);
         if buckle {
-            hip.x += side * 0.31 * tip;
-            hip.y -= 0.08 * tip * (1. - contact);
+            hip.x += side * (0.31 * tip + 0.095 * give);
+            hip.y -= 0.08 * tip * (1. - contact) + 0.055 * give;
         }
         hip.z -= self.run * 0.34 * tip;
         hip.y += self.run * 0.10 * tip * (1. - contact);
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
         let pelvis = *hip;
-        let pitch = (self.pitch_hint + 0.72 * self.run * self.reaction()
+        let pitch = (self.pitch_hint
+            - 0.09 * self.run * self.reaction()
             - (if buckle { 0.25 } else { 1.03 }) * tip
             - 0.19 * (1. - self.run) * self.upright() * self.reaction())
             * (1. - contact);
@@ -391,8 +401,10 @@ impl Collapse {
                     .rotation
                     .slerp(Quat::from_rotation_x(-1.55), contact.max(sink))
                 * Quat::from_rotation_y(roll);
-        let release =
-            ease((self.elapsed - 0.08) / (0.42 - low * 0.18 + if buckle { 0.16 } else { 0. }));
+        let release = ease(
+            (self.elapsed - 0.08 + 0.07 * self.run)
+                / (0.42 - low * 0.18 + if buckle { 0.16 } else { 0. }),
+        );
         let pivot = vec3(0., 0.446, -0.015);
         let shoulders = f.chest.transform_point(pivot);
         f.arms.rotation = f.arms.rotation.slerp(f.chest.rotation, release);
@@ -404,16 +416,14 @@ impl Collapse {
         let unturn = Quat::from_rotation_y(-self.rest_yaw_twist * p);
         let landed = unturn
             * vec3(
-                -side * (0.34 + 0.18 * skid) * (1. - self.run) + side * self.run * 0.64,
+                (-side * (0.34 + 0.18 * skid) * (1. - self.run) + side * self.run * 0.64)
+                    .lerp(-side * 0.24, low),
                 0.055 + 0.10 * skid * (1. - skid),
-                -0.58 - 0.22 * skid - self.run * 0.58,
+                (-0.58 - 0.22 * skid - self.run * 0.58).lerp(-0.46 - 0.045 * skid, low),
             );
-        let mut rifle = f.arms.transform_point(RIFLE).lerp(landed, flight);
-        rifle.y = f
-            .arms
-            .transform_point(RIFLE)
-            .y
-            .lerp(landed.y, flight * flight);
+        let held = f.arms.transform_point(RIFLE);
+        let mut rifle = held.lerp(landed, flight);
+        rifle.y = held.y.lerp(landed.y, flight * flight);
         f.raise = local(rifle) - RIFLE;
         for (i, sign) in [-1., 1.].into_iter().enumerate() {
             let near = sign == side;
@@ -445,8 +455,11 @@ impl Collapse {
             let stumble = tip * (1. - leg);
             let mut moving_knee = f.thighs[i].end();
             if buckle && near {
-                moving_knee.y = moving_knee.y.lerp(0.085, tip);
-                moving_knee.x += side * 0.26 * tip;
+                moving_knee.y = moving_knee.y.lerp(0.085, tip.max(give));
+                moving_knee.x += side * (0.26 * tip + 0.14 * give);
+            }
+            if buckle && !near {
+                moving_knee.y += 0.105 * give;
             }
             moving_knee.z += sign * 0.23 * self.run * stumble;
             let knee = moving_knee.lerp(knee, leg);
