@@ -54,10 +54,19 @@ fn offline_and_practice_use_the_named_map_even_in_the_shared_slot() {
     assert_eq!(sim::maps::active_slug(sim::Level::Castle), "oasis");
 }
 
+#[cfg(feature = "designer")]
+mod headless_design;
+
 fn main() -> std::io::Result<()> {
     #[cfg(feature = "client")]
     fc_client::set_version(VERSION);
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(feature = "designer")]
+    if let [mode, address] = args.as_slice()
+        && mode == "--design-headless"
+    {
+        return headless_design::run(address);
+    }
     if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
         println!("First Contact {VERSION}");
         return Ok(());
