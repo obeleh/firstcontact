@@ -1,8 +1,8 @@
 //! The flashlight clamped to the assault rifles' handguard. L switches it on
 //! and off, and the wheel sets how wide it shines while it is on.
 //!
-//! The beam starts at the lamp's lens and meets the aim where it lands. The server passes on who has theirs lit, so everyone sees the lamp
-//! and its light; how wide a beam is set stays with its owner.
+//! The beam starts at the lamp's lens and meets the aim where it lands. The
+//! server passes on who has theirs lit, so everyone sees the lamp and its light; how wide a beam is set stays with its owner.
 use super::{
     killcam, muzzle_flash, night_vision,
     rifle_models::{self, Look, Owner, Tone},
@@ -24,6 +24,9 @@ const LENS: Vec3 = vec3(0.051, -0.047, -0.700);
 /// Metres ahead at which the beam crosses the line of sight: where the aim
 /// lands, within these limits.
 const CONVERGE: (f32, f32) = (1.5, 25.);
+/// How far beside the aim the beam lands, as a share of the distance: a
+/// quarter of a degree, too little to see.
+const MISS: f32 = 0.004;
 /// Metres the light carries.
 const REACH: f32 = 55.;
 /// Lumens, by Bevy's measure over the whole sphere, at [`SPREAD`].
@@ -210,6 +213,17 @@ fn shine(light: &mut SpotLight, spread: f32, lumens: f32) {
     light.shadow_maps_enabled = true;
 }
 
+/// The lamp at `lens`, in the camera's frame, pointed where the aim lands
+/// `meet` metres ahead.
+fn aim(lens: Vec3, meet: f32) -> Transform {
+    // Pass beside the line of sight, not through it. Bevy sorts lights into
+    // cells of the view and drops a spot light from a cell whose centre lies
+    // on its axis, to within rounding. The middle cells are centred on the
+    // line of sight, so meeting it there left a dark hole at the crosshair.
+    let aside = vec3(lens.y, -lens.x, 0.).normalize_or(Vec3::X) * MISS * meet;
+    Transform::from_translation(lens).looking_at(aside + Vec3::NEG_Z * meet, Vec3::Y)
+}
+
 /// How far a beam from `at` along `dir` reaches before it lands.
 fn throw(map: &Range, at: Vec3, dir: Dir3) -> f32 {
     map.ray(at, *dir, REACH)
@@ -281,7 +295,7 @@ pub fn update(
             lens *= ((eye.distance(hit.point) - 0.05) / reach.length()).clamp(0.1, 1.);
         }
         // The lamp swings with the rifle through a reload.
-        let aim = Transform::from_translation(lens).looking_at(vec3(0., 0., -*meet), Vec3::Y);
+        let aim = aim(lens, *meet);
         **pose = Transform {
             rotation: rifle.rotation * aim.rotation,
             ..aim
@@ -374,6 +388,23 @@ mod tests {
         p.slot = WeaponSlot::Rifle;
         p.health.hp = 0;
         assert!(!p.can_light());
+    }
+
+    #[test]
+    fn the_beam_lands_at_the_crosshair_without_crossing_the_line_of_sight() {
+        for lens in [LENS, vec3(0.2, -0.25, -0.9), vec3(0., -0.05, -0.7)] {
+            for meet in [CONVERGE.0, 4., 9.2, CONVERGE.1] {
+                let beam = aim(lens, meet);
+                let off = beam.forward().angle_between(vec3(0., 0., -meet) - lens);
+                assert!(off < 0.5_f32.to_radians(), "{off} at {meet} m");
+                for step in 0..2000 {
+                    let ahead = 1. + step as f32 * 0.02;
+                    let to = vec3(0., 0., -ahead) - lens;
+                    let beside = to.reject_from(*beam.forward()).length();
+                    assert!(beside > 0.002 * ahead.min(meet), "{beside} at {ahead} m");
+                }
+            }
+        }
     }
 
     #[test]
