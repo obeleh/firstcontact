@@ -9297,6 +9297,46 @@ mod tests {
             [n, n + 1, n + 2].map(|i| mb.0[i].pose.translation.z),
             [-3., -2., -3.]
         );
+        // A compound replacement lands on the observer in one revision.
+        let prior = ma.4;
+        let assembly = serde_json::json!({"kind":"group","id":"gate","members":{"solids":[n,n+2]}});
+        let replace = serde_json::json!({"kind":"replace","id":"gate","solids":[
+            {"name":"wood","pos":[3,1,-3],"size":[3,2,0.2],"rot":[0,0,0,1],"color":12345}],
+            "decorations":[{"shape":"box","pos":[3,2,-3],"rot":[0,0,0,1],"size":[3,0.1,0.4],
+                "material":{"color":12345,"roughness":0.8,"metallic":0.1}}]});
+        for op in [assembly, replace] {
+            let patch = serde_json::from_value(serde_json::json!({"operation":op})).unwrap();
+            a.propose(ma.4.unwrap(), eye, aim, wall.surface, Some(patch))
+                .unwrap();
+            pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 35);
+            assert_eq!(a.edit_error(), None);
+            assert_eq!(ma.4, mb.4);
+        }
+        assert!(mb.0[n].disabled && mb.0[n + 2].disabled);
+        assert!(mb.5.design.objects["gate"].solids.contains(&(n + 3)));
+        let observer = Client::with_latency(&addr, 0).unwrap();
+        let (joined, _) = observer.world();
+        assert_eq!(joined.4, ma.4);
+        assert_eq!(joined.5.design, mb.5.design);
+        assert!(joined.0[n].disabled);
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 12);
+        for _ in 0..2 {
+            a.propose(
+                ma.4.unwrap(),
+                eye,
+                aim,
+                wall.surface,
+                Some(editing::Patch {
+                    step: Some(-1),
+                    ..default()
+                }),
+            )
+            .unwrap();
+            pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 35);
+            assert_eq!(a.edit_error(), None);
+        }
+        assert_eq!(prior, mb.4);
+        assert!(!mb.0[n].disabled);
         a.say("/edit off".into());
         b.say("/edit on".into());
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);
@@ -11070,8 +11110,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC74"),
-            "expected FC74 tag, got {:?}",
+            encoded.starts_with(b"FC75"),
+            "expected FC75 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11094,6 +11134,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
+            b"FC74",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

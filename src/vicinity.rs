@@ -202,7 +202,11 @@ impl EditorSession {
                         .file
                         .solids
                         .get(i)
-                        .filter(|s| movable(s) && check(s.pos.into()))
+                        .filter(|s| {
+                            movable(s)
+                                && !self.file.design.removed.solids.contains(&i)
+                                && check(s.pos.into())
+                        })
                         .ok_or("Select nearby movable solids from this revision")?;
                     center += Vec3::from_array(s.pos);
                     parts.push(s.clone());

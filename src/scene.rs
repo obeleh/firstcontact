@@ -1788,14 +1788,18 @@ pub struct SkyTexture {
     pub active: Handle<Image>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn scenery(
     mut commands: Commands,
     camera: Query<Entity, With<Camera3d>>,
     current: Query<(Entity, &Scenery)>,
     mut details: Query<(Entity, &mut DetailLayer, &ChildOf)>,
     solids: Query<Entity, With<SolidLayer>>,
-    growth: Query<(Entity, &Growth)>,
+    (growth, parts, marks): (
+        Query<(Entity, &Growth)>,
+        Query<(Entity, &super::surface_pick::DetailIndex, &Mesh3d)>,
+        Query<Entity, With<super::decals::SurfaceMark>>,
+    ),
     mut objects: Query<(&SceneObjectNode, &mut Visibility)>,
     mut visibility: Query<&mut super::wall_visibility::Cells>,
     map: Res<Range>,
@@ -1804,7 +1808,12 @@ pub(super) fn scenery(
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
     mut sky_tex: ResMut<SkyTexture>,
+    capture: Option<Res<super::level_editor::design::Capture>>,
 ) {
+    let map = capture
+        .as_deref()
+        .and_then(|c| c.rendered())
+        .unwrap_or(&map);
     for (entity, level) in &current {
         if level.0 == map.3 && level.1 == map.4 {
             return;
@@ -1818,7 +1827,65 @@ pub(super) fn scenery(
             && parent.parent() == entity
         {
             match change {
-                VisualChange::Details => {
+                VisualChange::Parts { solids, dirty } => {
+                    if *solids {
+                        commands
+                            .entity(geometry)
+                            .despawn_children()
+                            .with_children(|c| {
+                                spawn_solids(
+                                    c,
+                                    map,
+                                    &mut meshes,
+                                    &mut materials,
+                                    &mut images,
+                                    &assets,
+                                )
+                            });
+                    }
+                    let mut retained = std::collections::HashMap::new();
+                    for (id, index, mesh) in &parts {
+                        if dirty.binary_search(&index.0).is_ok() {
+                            commands.entity(id).despawn();
+                        } else if !map.5.decals.is_empty() {
+                            retained.insert(index.0, mesh.0.clone());
+                        }
+                    }
+                    for id in &marks {
+                        commands.entity(id).despawn();
+                    }
+                    commands.entity(layer).with_children(|children| {
+                        spawn_details(
+                            children,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                            &assets,
+                            map,
+                            None,
+                            Some((dirty, &retained)),
+                        );
+                    });
+                }
+                VisualChange::Assembly | VisualChange::Details => {
+                    if matches!(change, VisualChange::Assembly) {
+                        commands
+                            .entity(geometry)
+                            .despawn_children()
+                            .with_children(|children| {
+                                spawn_solids(
+                                    children,
+                                    map,
+                                    &mut meshes,
+                                    &mut materials,
+                                    &mut images,
+                                    &assets,
+                                );
+                            });
+                        if let Some(seed) = &mut base.0 {
+                            seed.refresh_walls(&map.0);
+                        }
+                    }
                     commands
                         .entity(layer)
                         .despawn_children()
@@ -1829,8 +1896,9 @@ pub(super) fn scenery(
                                 &mut materials,
                                 &mut images,
                                 &assets,
-                                &map,
+                                map,
                                 base.0.clone(),
+                                None,
                             );
                         });
                 }
@@ -1843,7 +1911,7 @@ pub(super) fn scenery(
                     commands.entity(entity).with_children(|children| {
                         spawn_growth(
                             children,
-                            &map,
+                            map,
                             &mut meshes,
                             &mut materials,
                             &mut images,
@@ -1866,7 +1934,7 @@ pub(super) fn scenery(
                         .with_children(|children| {
                             spawn_solids(
                                 children,
-                                &map,
+                                map,
                                 &mut meshes,
                                 &mut materials,
                                 &mut images,
@@ -1921,7 +1989,7 @@ pub(super) fn scenery(
         .with_children(|root| {
             spawn_map(
                 root,
-                &map,
+                map,
                 &mut meshes,
                 &mut materials,
                 &mut images,
@@ -2435,6 +2503,9 @@ fn spawn_solids(
         });
     let mut tiles = std::collections::HashMap::new();
     for (&index, tile) in &map.5.surface_tiles {
+        if map.0[index].disabled {
+            continue;
+        }
         let s = &map.0[index];
         let Ok(img) = crate::sim::maps::surface_tile(tile) else {
             continue;
@@ -2767,7 +2838,7 @@ fn painting_uv(row: f32) -> bevy::math::Affine2 {
     )
 }
 
-fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
+pub(super) fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
     use crate::sim::maps::Texture;
     match tex {
         Texture::Soil => "fc-ground.jpg",
@@ -3673,7 +3744,7 @@ fn spawn_map_visuals(
             Visibility::default(),
         ))
         .with_children(|layer| {
-            spawn_details(layer, meshes, materials, images, assets, map, cells);
+            spawn_details(layer, meshes, materials, images, assets, map, cells, None);
         });
     super::rustle::spawn_petals(commands, &cube, materials, &visuals.petals);
     for flag in &visuals.flags {
@@ -3706,6 +3777,12 @@ fn spawn_map_visuals(
 #[derive(Component)]
 pub(super) struct DetailLayer(Option<super::wall_visibility::Cells>);
 
+type RefreshParts<'a> = (
+    &'a [usize],
+    &'a std::collections::HashMap<usize, Handle<Mesh>>,
+);
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_details(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -3714,6 +3791,7 @@ fn spawn_details(
     assets: &AssetServer,
     map: &Range,
     mut cells: Option<super::wall_visibility::Cells>,
+    refresh: Option<RefreshParts>,
 ) {
     let visuals = &map.5;
     // Limit dense meshes even when a downloaded map declares extra sheets.
@@ -3756,10 +3834,18 @@ fn spawn_details(
     let mut receivers = std::collections::HashMap::new();
     for decal in &visuals.decals {
         if let crate::sim::maps::DecalTarget::Decoration(index) = decal.target {
-            receivers.insert(index, None);
+            receivers.insert(
+                index,
+                refresh.and_then(|(_, kept)| kept.get(&index).cloned()),
+            );
         }
     }
     for (index, prop) in visuals.decorations.iter().enumerate() {
+        if refresh.is_some_and(|(dirty, _)| dirty.binary_search(&index).is_err())
+            || visuals.design.removed.decorations.contains(&index)
+        {
+            continue;
+        }
         let receiver = receivers.get_mut(&index);
         let rule = prop.material.texture.as_ref().and_then(|texture| {
             visuals
@@ -4168,6 +4254,7 @@ fn spawn_details(
             switch_distance,
         });
         let mut entity = commands.spawn((
+            super::surface_pick::DetailIndex(index),
             Mesh3d(mesh),
             Transform::from_translation(Vec3::from_array(prop.pos))
                 .with_rotation(Quat::from_array(prop.rot))
@@ -4211,7 +4298,7 @@ fn spawn_details(
             entity.insert(super::rustle::Rustle::new(prop, sway));
         }
     }
-    super::decals::spawn(commands, meshes, materials, images, map, &receivers);
+    super::decals::spawn(commands, meshes, materials, images, map, assets, &receivers);
     varied.finish(commands.commands_mut(), materials);
     instances.finish(commands.commands_mut(), materials);
     if let Some(cells) = &mut cells {
@@ -4255,7 +4342,7 @@ fn anti_tile(path: &str) -> bool {
     ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
 }
 
-fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
+pub(super) fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     load_tiled_image(assets, path, true)
 }
 
