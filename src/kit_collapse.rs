@@ -149,7 +149,7 @@ impl Collapse {
         let upright = self.upright();
         self.run *= upright;
         self.impact_pitch *= upright;
-        self.rest_yaw_twist *= 0.25 + 0.75 * upright;
+        self.rest_yaw_twist *= (0.25 + 0.75 * upright) * (1. - self.prone_share());
         self.slide_vel *= 0.3 + 0.7 * upright;
         self
     }
@@ -298,6 +298,10 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Collapse {
+    fn prone_share(&self) -> f32 {
+        1. - ease((self.start_height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT))
+    }
+
     fn reaction(&self) -> f32 {
         ease(self.elapsed / 0.16) * (1. - ease((self.elapsed - 0.16) / 0.32))
     }
@@ -320,7 +324,11 @@ impl Collapse {
             // A lateral impulse leads with the helmet. Pivot at the base of
             // the neck before the heavier shoulders follow it down.
             if self.region == Some(Region::Head) {
-                let snap = ease(self.elapsed / 0.032) * (1. - ease((self.elapsed - 0.075) / 0.42));
+                // Ground contact arrests the lateral turn. Let the helmet
+                // settle against the shoulder without rolling back across it.
+                let relax = ease((self.elapsed - 0.075) / 0.42);
+                let snap = ease(self.elapsed / 0.032)
+                    * (1. - relax.lerp(relax.min(0.24), self.prone_share()));
                 let lateral = self.rest_roll.signum() * snap;
                 pose.rotation = Quat::from_rotation_y(-1.06 * lateral) * pose.rotation;
                 pose.translation = pivot + Vec3::X * (0.068 * lateral) - pose.rotation * neck;
@@ -353,6 +361,9 @@ impl Collapse {
             * (1. - ease((flight - 0.47) / 0.45));
         let yaw = (0.72 + 0.22 * (1. - self.upright())) * side * flight
             - self.rest_yaw_twist * self.progress();
+        // An already prone soldier releases the stock almost vertically.
+        // Roll about the barrel without sweeping the muzzle across the ground.
+        let yaw = yaw.lerp(-self.rest_yaw_twist * self.progress(), self.prone_share());
         let spin = Quat::from_euler(EulerRot::YXZ, yaw, pitch, -side * 1.5 * flight);
         Quat::IDENTITY.slerp(figure.arms.rotation.inverse() * spin, ease(flight / 0.35))
     }
@@ -366,7 +377,8 @@ impl Collapse {
         let mut f = Figure::new(rig, phase, last_step, 0.);
         let p = self.progress();
         let side = self.rest_roll.signum();
-        let low = 1. - ease((self.start_height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT));
+        let low = self.prone_share();
+        let prone_live = (low > 0.).then(|| Rig::new(PRONE_HEIGHT, 0., 0.));
         let buckle = self.buckles();
         let contact = ease((p - 0.35) / 0.65);
         let jolt =
@@ -382,7 +394,7 @@ impl Collapse {
             0.
         };
         let relax = ease((self.elapsed - 0.62) / 0.66);
-        let sink = low * ease((self.elapsed - 0.10) / 0.29);
+        let sink = low * ease((self.elapsed - 0.04) / 0.41);
         let roll = self.rest_roll
             * (if buckle { 1.24 } else { 0.49 - 0.33 * self.run })
             * (1. - 0.89 * low)
@@ -401,6 +413,11 @@ impl Collapse {
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
         let pelvis = *hip;
+        let shoulder_turn = if self.region == Some(Region::Head) {
+            low * ease(self.elapsed / 0.045) * (1. - 0.15 * ease((self.elapsed - 0.07) / 0.18))
+        } else {
+            0.
+        };
         let lurch =
             self.run * ease(self.elapsed / 0.115) * (1. - ease((self.elapsed - 0.115) / 0.235));
         let pitch = (self.pitch_hint
@@ -409,17 +426,26 @@ impl Collapse {
             - (if buckle { 0.25 } else { 0.78 }) * tip
             - 0.19 * (1. - self.run) * self.upright() * self.reaction())
             * (1. - contact);
-        f.chest.rotation =
-            Quat::from_rotation_y(side * (-0.08 * jolt + 0.08 * sink - 0.03 * low * relax))
-                * Quat::from_rotation_x(pitch)
-                * f.chest
-                    .rotation
-                    .slerp(Quat::from_rotation_x(-1.55), contact.max(sink))
-                * Quat::from_rotation_y(roll);
+        f.chest.rotation = Quat::from_rotation_y(
+            side * (-0.31 * shoulder_turn + 0.08 * sink - 0.03 * low * relax),
+        ) * Quat::from_rotation_x(pitch)
+            * f.chest
+                .rotation
+                .slerp(Quat::from_rotation_x(-1.55), contact.max(sink))
+            * Quat::from_rotation_y(roll);
         let release = ease(
-            (self.elapsed - 0.08 + 0.08 * self.run - low * 0.055)
-                / (0.42 - low * 0.18 - self.run * 0.15 + if buckle { 0.16 } else { 0. }),
+            (self.elapsed - 0.08 + 0.08 * self.run - low * 0.005)
+                / (0.42 - low * 0.03 - self.run * 0.15 + if buckle { 0.16 } else { 0. }),
         );
+        // A prone arm is already supported. Move it between two floor-space
+        // endpoints rather than following the rotating firing grip downward.
+        let live_arms = prone_live.as_ref().map_or(f.arms, |r| r.arms);
+        if let Some(r) = prone_live {
+            let relaxed = Quat::from_rotation_y(-side * 0.36 * shoulder_turn)
+                * r.chest.rotation.slerp(Quat::from_rotation_x(-1.55), sink)
+                * Quat::from_rotation_y(side * 0.12 * sink);
+            f.chest.rotation = f.chest.rotation.slerp(relaxed, low);
+        }
         let pivot = vec3(0., 0.446, -0.015);
         let shoulders = f.chest.transform_point(pivot);
         f.arms.rotation =
@@ -450,6 +476,12 @@ impl Collapse {
             .y
             .lerp(release_height, ease(flight / 0.24))
             .lerp(landed.y, flight * flight);
+        if low > 0. {
+            let at_rest = live_arms.transform_point(RIFLE);
+            let dropped = at_rest.with_y(at_rest.y.lerp(0.055, flight * flight));
+            let original = unturn * (dropped - self.slide);
+            rifle = rifle.lerp(original, low);
+        }
         f.raise = local(rifle) - RIFLE;
         for (i, sign) in [-1., 1.].into_iter().enumerate() {
             let near = sign == side;
@@ -512,22 +544,47 @@ impl Collapse {
             let socket = f.arms.transform_point(shoulder(sign));
             // Let the upper arm swing alongside the torso and the forearm
             // fold inward after contact instead of finishing in a push-up.
-            let reach = if near { 0.27 - low * 0.19 } else { 0.03 };
+            let reach = if near { 0.27 } else { 0.03 + low * 0.10 };
             let lag = ease((self.elapsed - if near { 0.41 } else { 0.56 }) / 0.58);
             let elbow = vec3(
-                sign * (0.42 - 0.06 * lag),
+                sign * (0.42 - 0.06 * lag - low * 0.09),
                 0.085,
                 socket.z + 0.18 - reach + 0.17 * lag,
             );
             let elbow = socket + (elbow - socket).clamp_length_max(0.32);
             let hand = vec3(
-                elbow.x + sign * (0.17 - 0.29 * lag),
+                elbow.x + sign * (0.17 - 0.29 * lag - 0.11 * low),
                 0.055,
-                elbow.z - 0.23 + low * 0.13 + if near { 0.04 * lag } else { 0.42 * lag },
+                elbow.z - 0.23 + low * 0.03 + if near { 0.04 * lag } else { 0.42 * lag },
             );
             let hand = elbow + (hand - elbow).clamp_length_max(0.32);
+            // Keep a planted forearm beside the helmet. Its endpoint must
+            // not follow the torso's remaining roll or slide.
+            let elbow = elbow.lerp(
+                vec3(sign * 0.34, 0.085, if near { -0.62 } else { -0.50 }) - self.slide,
+                low,
+            );
+            let hand = hand.lerp(
+                vec3(
+                    sign * if near { 0.17 } else { 0.44 },
+                    0.055,
+                    if near { -0.89 } else { -0.75 },
+                ) - self.slide,
+                low,
+            );
             let relax_arm = |from: Vec3, to: Vec3| {
-                let mut world = f.arms.transform_point(from).lerp(to, release);
+                let held = f
+                    .arms
+                    .transform_point(from)
+                    .lerp(live_arms.transform_point(from), low);
+                let relax = release.lerp(ease((self.elapsed - 0.025) / 0.32), low);
+                let mut world = held.lerp(to, relax);
+                // The hand slides around the helmet instead of crossing beneath it.
+                let arc = 4. * relax * (1. - relax);
+                world.z -= low * arc * if near { 0.06 } else { 0.035 };
+                world.y = world
+                    .y
+                    .lerp(held.y.lerp(to.y, ease(self.elapsed / 0.19)), low);
                 world.y = world.y.max(0.055);
                 local(world)
             };
