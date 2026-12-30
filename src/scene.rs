@@ -7347,7 +7347,6 @@ mod tests {
             "limewash.png",
             "casement.png",
             "shopfront.png",
-            "log-ends.png",
             "rubble.png",
             "pantile.png",
         ];

@@ -116,6 +116,10 @@ for cx, cy, hw, hh, lit in cells:
     height[near] = hs
 
 Image.fromarray(np.clip(rgb, 0, 255).astype("uint8")).save("assets/log-ends.png")
+# Parallax depth (#943): white is deepest, the gaps between billets and the
+# dim second layer; the proud faces are darkest. Stretched to the full range.
+deep = height.max() - height
+Image.fromarray(np.round(255 * deep / deep.max()).astype("uint8")).save("assets/log-ends-depth.png")
 height *= 12.0
 dx, dy = [(np.roll(height, 1, axis) - np.roll(height, -1, axis)) / 2 for axis in (1, 0)]
 normals = np.stack((dx, -dy, np.ones_like(dx)), axis=2)
