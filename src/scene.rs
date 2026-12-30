@@ -3860,6 +3860,7 @@ fn spawn_details(
     let mut culms = super::bamboo::Culms::default();
     let mut bloom = None;
     let mut trail = None;
+    let mut flowers = None;
     let mut planters = [None, None];
     use crate::sim::maps::Shape;
 
@@ -3920,6 +3921,10 @@ fn spawn_details(
             continue;
         }
         let m = &prop.material;
+        let geranium = visuals.name == "waldau"
+            && m.texture == Some(Texture::Geranium)
+            && prop.shape == Shape::Box
+            && prop.sway.is_none();
         let lake = visuals.name == "waldau" && m.texture == Some(Texture::Pool);
         let pantile = m.texture == Some(Texture::RoofTile) && visuals.name == "waldau";
         let cedar = visuals.name == "temple"
@@ -3952,7 +3957,7 @@ fn spawn_details(
                 images,
             ));
             materials.add(super::embassy_light::stone(images))
-        } else if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
+        } else if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == (m, geranium)) {
             Handle::clone(handle)
         } else {
             // The temple brook keeps only the ripple normals: its albedo
@@ -3960,7 +3965,7 @@ fn spawn_details(
             let brook = visuals.name == "temple" && m.texture == Some(Texture::Pool);
             let texture = if cedar {
                 Some("cedar-post.png")
-            } else if brook || lake {
+            } else if brook || lake || geranium {
                 None
             } else if pantile {
                 Some("pantile.png")
@@ -3969,17 +3974,20 @@ fn spawn_details(
             };
             let handle = materials.add(StandardMaterial {
                 base_color: color(m.color).with_alpha(m.opacity.unwrap_or(1.)),
-                alpha_mode: if matches!(
-                    m.texture,
-                    Some(
-                        Texture::BambooLeaf
-                            | Texture::CherrySpray
-                            | Texture::CherryTrail
-                            | Texture::Geranium
-                            | Texture::ReedBed
-                            | Texture::PalmFrond
-                    )
-                ) {
+                double_sided: geranium,
+                cull_mode: (!geranium).then_some(bevy::render::render_resource::Face::Back),
+                alpha_mode: if !geranium
+                    && matches!(
+                        m.texture,
+                        Some(
+                            Texture::BambooLeaf
+                                | Texture::CherrySpray
+                                | Texture::CherryTrail
+                                | Texture::Geranium
+                                | Texture::ReedBed
+                                | Texture::PalmFrond
+                        )
+                    ) {
                     // Cut-out leaf cards: the foliage pass tunes the cutoff,
                     // draws both faces and keeps coverage in the mips.
                     AlphaMode::Mask(0.5)
@@ -4024,7 +4032,7 @@ fn spawn_details(
                     .map_or(LinearRgba::BLACK, |[r, g, b]| LinearRgba::rgb(r, g, b)),
                 ..default()
             });
-            palette.push((m, handle.clone()));
+            palette.push(((m, geranium), handle.clone()));
             handle
         };
         let relief_texture = m
@@ -4045,6 +4053,29 @@ fn spawn_details(
                     prop_texture_period(prop)
                 },
             );
+        }
+        if geranium {
+            let (near, far) = flowers.get_or_insert_with(|| {
+                (
+                    meshes.add(super::geranium::mesh(true)),
+                    meshes.add(super::geranium::mesh(false)),
+                )
+            });
+            let pose = super::geranium::pose(prop);
+            let mut entity = commands.spawn((
+                Mesh3d(near.clone()),
+                MeshMaterial3d(material),
+                pose,
+                MeshDetail {
+                    near: near.clone(),
+                    far: far.clone(),
+                    switch_distance: 32. * pose.scale.y,
+                },
+            ));
+            if let Some(cells) = &mut cells {
+                cells.add(&mut entity, pose.translation, pose.scale.length());
+            }
+            continue;
         }
         if rule.is_none()
             && receiver.is_none()
