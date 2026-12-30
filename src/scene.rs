@@ -607,7 +607,7 @@ pub struct ConvertedScenery;
 
 /// Root of a named, removable object in the map's own GLB.
 #[derive(Component)]
-pub(super) struct SceneObjectNode(String);
+pub(super) struct SceneObjectNode(pub(super) String);
 
 fn object_visibility(removed: bool) -> Visibility {
     if removed {
@@ -3438,7 +3438,9 @@ fn spawn_map_visuals(
             ),
             Transform::default(),
             ConvertedScenery,
+            super::surface_pick::Imported(None),
         ));
+        scene.observe(super::surface_pick::bind);
         if !visuals.scene_objects.is_empty() {
             scene.observe(bind_scene_objects);
         }
@@ -3675,7 +3677,7 @@ fn spawn_map_visuals(
         }
     }
     let mut privet = None;
-    for model in &visuals.models {
+    for (index, model) in visuals.models.iter().enumerate() {
         let asset = model.name.file();
         let scene = usize::from(model.name == Model::DistantFir);
         let wind = match model.name {
@@ -3688,6 +3690,11 @@ fn spawn_map_visuals(
             .with_rotation(Quat::from_array(model.rot))
             .with_scale(Vec3::from_array(model.scale));
         let mut entity = commands.spawn(pose);
+        if model.name.decal_receiver() {
+            entity
+                .insert(super::surface_pick::Imported(Some(index)))
+                .observe(super::surface_pick::bind);
+        }
         if cells.is_some() {
             entity.insert(wall_visibility::ModelVisibility::default());
         }

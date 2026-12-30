@@ -106,6 +106,7 @@ impl Design {
 impl Assembly {
     pub fn contains(&self, target: DecalTarget) -> bool {
         match target {
+            DecalTarget::Mesh { .. } => false,
             DecalTarget::Solid(i) => self.solids.contains(&i),
             DecalTarget::Decoration(i) => self.decorations.contains(&i),
         }
