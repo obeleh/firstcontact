@@ -212,8 +212,10 @@ pub(super) fn decoder(map: &Range, sun: Sun) -> Option<impl FnOnce() -> Option<B
             return None;
         }
         let mut colors = bytes
-            .chunks_exact(3)
-            .map(|v| Vec3::from_array([v[0], v[1], v[2]].map(|x| (x as f32 / 127.5).powi(2))));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|v| Vec3::from_array(v.map(|x| (x as f32 / 127.5).powi(2))));
         let cubes = (0..grid.len())
             .map(|_| std::array::from_fn(|_| colors.next().unwrap()))
             .collect();
