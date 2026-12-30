@@ -1060,6 +1060,12 @@ fn launch(
     practice: bool,
 ) {
     let mut app = App::new();
+    let plugins = DefaultPlugins;
+    #[cfg(feature = "fps-profile")]
+    let plugins = plugins.set(bevy::log::LogPlugin {
+        custom_layer: frame_log::profile::layer,
+        ..default()
+    });
     let shots = dev_shot::Shots::from_env();
     let fixed_view =
         practice && shots.is_some() && std::env::var("FC_SHOT_FIXED_VIEW").is_ok_and(|v| v == "1");
@@ -1242,7 +1248,7 @@ fn launch(
         .init_resource::<level_editor::LevelEditor>()
         .insert_resource(hud_style::picking_settings())
         .add_plugins(
-            DefaultPlugins
+            plugins
                 .set(bevy::audio::AudioPlugin {
                     global_volume: bevy::audio::GlobalVolume::new(bevy::audio::Volume::Linear(
                         volume::MasterVolume::at(volume).level(),

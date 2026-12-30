@@ -20,6 +20,8 @@ test = false
 default = ["client"]
 designer = ["fc-server/client", "dep:gltf", "dep:image"]
 client = ["designer", "dep:fc-client", "fc-sim/client", "fc-server/client"]
+# Compile the developer-only recorder. Captures also need an explicit runtime opt-in.
+fps-profile = ["client", "fc-client/fps-profile"]
 
 [dependencies]
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
@@ -44,8 +46,8 @@ fc-server = { path = "crates/fc-server", features = ["test-support"] }
 # Bevy 0.20.1 with First Contact fixes (obeleh/bevy first-contact-0.20). Avian and
 # its helpers also import Bevy crates directly and must share the same types.
 [patch.crates-io]
-bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "7bce9955dccf688fe85aa857729b1932b60e8104" }
-bevy_math = { git = "https://github.com/obeleh/bevy", rev = "7bce9955dccf688fe85aa857729b1932b60e8104" }
-bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "7bce9955dccf688fe85aa857729b1932b60e8104" }
-bevy_shape = { git = "https://github.com/obeleh/bevy", rev = "7bce9955dccf688fe85aa857729b1932b60e8104" }
-bevy_curve = { git = "https://github.com/obeleh/bevy", rev = "7bce9955dccf688fe85aa857729b1932b60e8104" }
+bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "314a43382e1428a523703e559d1e2e857bd6bf2e" }
+bevy_math = { git = "https://github.com/obeleh/bevy", rev = "314a43382e1428a523703e559d1e2e857bd6bf2e" }
+bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "314a43382e1428a523703e559d1e2e857bd6bf2e" }
+bevy_shape = { git = "https://github.com/obeleh/bevy", rev = "314a43382e1428a523703e559d1e2e857bd6bf2e" }
+bevy_curve = { git = "https://github.com/obeleh/bevy", rev = "314a43382e1428a523703e559d1e2e857bd6bf2e" }

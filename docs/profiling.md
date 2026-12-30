@@ -28,6 +28,39 @@ The limit uses an extra empty submission per frame and waits only for the
 oldest marker. Leave it unset or zero for historical uncapped runs. Compare
 only runs using the same queue policy and allow several frames after a cut.
 
+## Find the work behind a slow frame
+
+For an FPS investigation, build a separate profiler binary. The normal client and headless server omit the deep recorder. Even the profiling binary needs both `FC_FRAME_PROFILE=1` and a nonempty `FC_FRAME_LOG` path to start recording. Its Bevy tracing hooks can affect frame times even when idle. Use the ordinary release build to verify an FPS gain.
+
+```sh
+cargo build --locked --release --bin first-contact --features fps-profile \
+    --target-dir target/fps-profile
+game="$PWD/target/fps-profile/release/first-contact"
+# For a hidden test on macOS, wrap this binary before launching it.
+if [ "$(uname)" = Darwin ]; then game="$(sh scripts/background-app.sh "$game")"; fi
+FC_FRAME_PROFILE=1 FC_FRAME_LOG=street.txt RUST_LOG=info \
+    FC_FRAME_WARMUP=180 FC_FRAME_COUNT=360 FC_FRAME_QUEUE=3 \
+    FC_SHOT_1440P=1 FC_SHOT_OFFSCREEN=1 FC_SHOT_FIXED_VIEW=1 \
+    FC_SHOT_TIMING_ONLY=1 FC_SHOT_SETTLE=540 FC_SHOT='-26,0,6.8,-61.9,-8' \
+    "$game" --map embassy --bots 3,3,3,3,3,3
+
+python3 scripts/profile-frames.py street.txt.profile.json --fps 150
+python3 scripts/profile-frames.py street.txt.profile.json --fps 120 --sort p99 \
+    --trace street-trace.json
+```
+
+Choose High and the same lighting, dynamic resolution and AA settings as the comparison run. For The Country, use `--map the-country` with the same map revision and a pose from the table below. To record normal play, omit the shot and queue variables. Wait for both files before closing the client. A scripted run should allow a few frames after the capture for reporting.
+
+Read the tables in this order.
+
+1. Check the sample count, p99, longest streak and total milliseconds over budget. The deep report measures time between render completions on the CPU. The original text log uses Bevy's main-world clock. Pipelining can shift those intervals. Match GPU samples by their source frame in the JSON file.
+2. Look at CPU stages and waits. The renderer handoff, queue submission, presentation and optional offscreen queue wait can all take time. An offscreen queue wait names the actual earlier submission and reports its GPU timings separately when available. That submission may precede the capture window. The CPU systems table clips named system spans to the time window across all worker threads, which may include the following main update.
+3. Inspect the GPU pass labels and coverage. Repeated passes are grouped by label per source frame. Missing readbacks, skipped queries and invalid timestamps are reported separately. An incomplete group is excluded for that frame. Other valid groups still count. On devices without timestamp queries, use the CPU report.
+4. Sort by `extra` (default) to see which work grows most on frames below the selected FPS. This is the difference in mean milliseconds between missed and met frames. Use `--sort mean` for sustained costs or `--sort p99` for spikes. Passes that did not run contribute zero on measured frames. A missing measurement never counts as zero.
+5. For a timeline, open the optional trace file in Perfetto. Each render interval carries its frame number, combat state, visible mesh count and GPU timings. GPU offsets in the raw JSON use the first valid GPU timestamp in that frame. The GPU and CPU clocks have separate origins.
+
+CPU scopes nest and worker threads run in parallel. On Metal, one pass can begin vertex processing while another is still shading fragments. Adding durations overstates total cost. Treat the rankings as hypotheses. Test one change at a time on the same route with the ordinary binary, compare the slow intervals and check matched screenshots before keeping it.
+
 ## Compare direct output on Embassy
 
 The client opts its two dedicated cameras into the pinned [Bevy fork](https://github.com/obeleh/bevy/tree/first-contact-0.20).

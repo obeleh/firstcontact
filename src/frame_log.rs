@@ -24,10 +24,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+#[cfg(feature = "fps-profile")]
+#[path = "frame_profile.rs"]
+pub(super) mod profile;
+
 const WARMUP: u32 = 180;
 const FRAMES: usize = 720;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "fps-profile", derive(serde::Serialize))]
 struct Combat {
     hp: u8,
     replay: bool,
@@ -50,6 +55,8 @@ pub struct FrameLog {
     passes: BTreeMap<String, Vec<f64>>,
     seen: BTreeMap<String, Instant>,
     combat: Vec<(usize, Combat)>,
+    #[cfg(feature = "fps-profile")]
+    current_combat: Option<Combat>,
     done: bool,
 }
 
@@ -68,6 +75,8 @@ impl FrameLog {
             passes: BTreeMap::new(),
             seen: BTreeMap::new(),
             combat: Vec::new(),
+            #[cfg(feature = "fps-profile")]
+            current_combat: None,
             done: false,
         }
     }
@@ -85,7 +94,10 @@ pub fn install(app: &mut App, offscreen: bool) {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(default)
     };
-    if std::env::var_os("FC_FRAME_PASSES").is_some_and(|v| v != "0") {
+    let passes = std::env::var_os("FC_FRAME_PASSES").is_some_and(|v| v != "0");
+    #[cfg(feature = "fps-profile")]
+    let passes = profile::install(app, &path) || passes;
+    if passes {
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     }
     let queue_limit = number("FC_FRAME_QUEUE", 0);
@@ -119,14 +131,28 @@ fn limit_queued_frames(app: &mut App, limit: usize) {
     let mut pending = std::collections::VecDeque::new();
     app.sub_app_mut(RenderApp).add_systems(
         Render,
-        (move |queue: Res<RenderQueue>, device: Res<RenderDevice>| {
+        (move |queue: Res<RenderQueue>, device: Res<RenderDevice>,
+            #[cfg(feature = "fps-profile")] count: Res<bevy::diagnostic::FrameCount>,
+            #[cfg(feature = "fps-profile")] capture: Option<ResMut<profile::Capture>>| {
             // An empty submission after the graph gives us an ordered
             // completion marker without a readback or a full queue drain.
-            pending.push_back(queue.submit([]));
+            let marker = queue.submit([]);
+            #[cfg(feature = "fps-profile")]
+            let marker = (marker, count.0);
+            pending.push_back(marker);
             if pending.len() >= limit {
+                let marker = pending.pop_front().unwrap();
+                #[cfg(feature = "fps-profile")]
+                let (marker, source) = marker;
+                #[cfg(feature = "fps-profile")]
+                if let Some(mut capture) = capture {
+                    capture.wait_for(source);
+                }
+                #[cfg(feature = "fps-profile")]
+                let _wait = tracing::info_span!("offscreen_queue_wait").entered();
                 device
                     .poll(PollType::Wait {
-                        submission_index: pending.pop_front(),
+                        submission_index: Some(marker),
                         timeout: None,
                     })
                     .expect("waiting for offscreen frame completion");
@@ -164,6 +190,10 @@ fn combat(
         remote_lights: remote.iter().filter(|light| light.intensity > 0.).count(),
         smoke: smoke.iter().count(),
     };
+    #[cfg(feature = "fps-profile")]
+    {
+        log.current_combat = Some(current);
+    }
     let state = previous.replace(current).unwrap_or(current);
     if !time.delta().is_zero()
         && log.warmup == 0
@@ -191,6 +221,7 @@ fn record(
     meshes: Query<&ViewVisibility, With<Mesh3d>>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera: Query<&Camera, With<Camera3d>>,
+    #[cfg(feature = "fps-profile")] profile: Option<Res<profile::CpuProfile>>,
 ) {
     let sim = std::mem::take(&mut log.sim_this_frame);
     if log.done {
@@ -235,27 +266,37 @@ fn record(
     }
     if log.frame_ms.len() >= log.frames {
         log.done = true;
-        let text = report(
-            crate::version(),
-            &log.frame_ms,
-            &log.sim_ms,
-            &log.meshes,
-            &log.passes,
-            &log.sizes,
-            &log.combat,
-        );
-        let summary: String = text
-            .lines()
-            .take_while(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        match std::fs::write(&log.path, &text) {
-            Ok(()) => println!("{summary}\nFrame log written to {}", log.path.display()),
-            Err(e) => eprintln!(
-                "{summary}\nCannot write the frame log {}: {e}",
-                log.path.display()
-            ),
+        // The profiler writes this on the next extraction, outside the last
+        // measured render interval. Keep formatting and disk I/O off its clock.
+        #[cfg(feature = "fps-profile")]
+        if profile.is_some() {
+            return;
         }
+        write_report(&log, &log.passes);
+    }
+}
+
+fn write_report(log: &FrameLog, passes: &BTreeMap<String, Vec<f64>>) {
+    let text = report(
+        crate::version(),
+        &log.frame_ms,
+        &log.sim_ms,
+        &log.meshes,
+        passes,
+        &log.sizes,
+        &log.combat,
+    );
+    let summary: String = text
+        .lines()
+        .take_while(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    match std::fs::write(&log.path, &text) {
+        Ok(()) => println!("{summary}\nFrame log written to {}", log.path.display()),
+        Err(e) => eprintln!(
+            "{summary}\nCannot write the frame log {}: {e}",
+            log.path.display()
+        ),
     }
 }
 
