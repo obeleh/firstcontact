@@ -1,6 +1,6 @@
 //! Simplified meshes for heavy models that cover few pixels.
 //!
-//! Each mesh with at least [`MIN_TRIANGLES`] triangles gets up to two
+//! Each mesh with at least [`MIN_TRIANGLES`] triangles gets up to three
 //! reduced index buffers. A level is chosen only while the model is small
 //! enough on screen that its geometric error stays under about one pixel,
 //! so the switch is not visible. The sun's cascades draw the same level, so
@@ -14,14 +14,17 @@ use std::collections::HashMap;
 
 const MIN_TRIANGLES: usize = 1500;
 /// Screen heights in pixels below which each level is used.
-const LEVEL_PIXELS: [f32; 2] = [384., 96.];
+/// Large models close by keep most of their detail, so even the finest
+/// level removes many triangles from buildings that fill the screen.
+const LEVEL_PIXELS: [f32; LEVELS] = [1536., 384., 96.];
+const LEVELS: usize = 3;
 /// Maximum error, in pixels, at the switch height.
 const ERROR_PIXELS: f32 = 1.;
 /// A level is kept only if it removes at least this share of triangles.
 const MIN_SAVING: f32 = 0.3;
 
-type Levels = [Option<Handle<Mesh>>; 2];
-type Reduced = [Option<Vec<u32>>; 2];
+type Levels = [Option<Handle<Mesh>>; LEVELS];
+type Reduced = [Option<Vec<u32>>; LEVELS];
 
 #[derive(Resource, Default)]
 pub(super) struct LodCache {
@@ -111,7 +114,7 @@ pub(super) fn build(
                     .insert(id, pool.spawn(async move { simplify(positions, indices) }));
             }
             None => {
-                cache.done.insert(id, [None, None]);
+                cache.done.insert(id, Default::default());
             }
         }
     }
@@ -131,7 +134,7 @@ pub(super) fn build(
                     meshes.add(mesh)
                 })
             }),
-            None => [None, None],
+            None => Default::default(),
         };
         cache.done.insert(id, levels);
     }
@@ -245,14 +248,18 @@ mod tests {
     }
 
     #[test]
-    fn a_smooth_mesh_gets_two_smaller_levels_that_reuse_its_vertices() {
+    fn a_smooth_mesh_gets_smaller_levels_that_reuse_its_vertices() {
         let (positions, indices) = grid(60, |x, z| 0.05 * (x * 25.).sin() * (z * 20.).cos());
         let count = positions.len() as u32;
         let levels = simplify(positions, indices.clone());
-        let [near, far] = levels.map(Option::unwrap);
-        assert!(near.len() as f32 <= (1. - MIN_SAVING) * indices.len() as f32);
-        assert!(far.len() < near.len());
-        assert!(near.iter().chain(&far).all(|&i| i < count));
+        let kept: Vec<Vec<u32>> = levels.into_iter().flatten().collect();
+        assert!(kept.len() >= 2, "{} levels", kept.len());
+        let mut last = indices.len();
+        for level in &kept {
+            assert!(level.len() as f32 <= (1. - MIN_SAVING) * last as f32);
+            assert!(level.iter().all(|&i| i < count));
+            last = level.len();
+        }
     }
 
     #[test]
@@ -263,7 +270,7 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (seed >> 16) as f32 / 65_536.
         });
-        assert_eq!(simplify(positions, indices), [None, None]);
+        assert!(simplify(positions, indices).iter().all(Option::is_none));
     }
 
     #[test]
