@@ -178,7 +178,7 @@ pub fn nearby(
     // Other static details can still be selected through the assembly tools.
     let other_details: Vec<_> = others.into_iter().take(64).map(|(d,i,p,added)| json!({
         "id":surface_id(file,DecalTarget::Decoration(i)), "member_id":format!("detail-{i}"),
-        "index":i, "capabilities":if static_detail(p) {vec!["transform","delete","replace"]}else{vec![]},
+        "index":i, "capabilities":if static_detail(p) {vec!["transform","delete","replace"]}else{vec!["landscape"]},
         "shape":p.shape, "pos":p.pos, "size":p.size, "color":p.material.color,
         "foliage":p.sway.is_some(), "distance_m":d, "added":added
     })).collect();
@@ -190,7 +190,7 @@ pub fn nearby(
         .filter(|(d, ..)| *d <= 18.)
         .collect();
     plants.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let plants:Vec<_>=plants.into_iter().take(24).map(|(d,i,p)|json!({"id":format!("plant-{i}"),"index":i,"capabilities":[],"name":p.name,"pos":p.pos,"scale":p.scale,"distance_m":d,"added":i>=baseline[2]})).collect();
+    let plants:Vec<_>=plants.into_iter().take(24).map(|(d,i,p)|json!({"id":format!("plant-{i}"),"index":i,"capabilities":["landscape"],"name":p.name,"rot":p.rot,"pos":p.pos,"scale":p.scale,"distance_m":d,"added":i>=baseline[2]})).collect();
     let [solids, details, scenery] = counts(file);
     let added = json!({
         "solids": solids.saturating_sub(baseline[0]),
@@ -228,7 +228,7 @@ pub fn nearby(
     for (i, m) in file.models.iter().enumerate() {
         let d = eye.distance(Vec3::from_array(m.pos));
         if d <= 18. {
-            models.push((d,json!({"id":format!("model-{i}"),"index":i,"capabilities":[],"model":m.name,"glb":m.name.file(),"pos":m.pos,"rot":m.rot,"scale":m.scale,"movable":false})));
+            models.push((d,json!({"id":format!("model-{i}"),"index":i,"capabilities":["landscape"],"model":m.name,"glb":m.name.file(),"pos":m.pos,"rot":m.rot,"scale":m.scale,"movable":false})));
         }
     }
     let scene_objects = file
@@ -249,7 +249,27 @@ pub fn nearby(
             .map(|(_, v)| v)
             .collect::<Vec<_>>()
     };
-    json!({"compounds":compounds,"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
+    let center = anchor.unwrap_or(eye);
+    let terrain=file.terrain.as_ref().map(|t|{
+        let mut samples=Vec::new();
+        let col=((center.x-t.origin[0])/t.cell_size).round() as i64;
+        let row=((center.z-t.origin[1])/t.cell_size).round() as i64;
+        for z in row.saturating_sub(8).max(0)..=row.saturating_add(8).min(t.rows as i64-1){
+            for x in col.saturating_sub(8).max(0)..=col.saturating_add(8).min(t.cols as i64-1){
+                let index=z as usize*t.cols+x as usize;
+                samples.push(json!({"index":index,"height":t.heights[index],"wear":t.wear.get(index).copied().unwrap_or_default()}));
+            }
+        }
+        json!({"origin":t.origin,"cell_size":t.cell_size,"cols":t.cols,"rows":t.rows,"samples":samples})
+    });
+    let lights: Vec<_> = file
+        .lights
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| center.distance(Vec3::from_array(l.pos)) <= 18.)
+        .map(|(i, l)| json!({"id":format!("light-{i}"),"value":l}))
+        .collect();
+    json!({"terrain":terrain,"lights":lights,"compounds":compounds,"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
 }
 
 pub fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<Hit>) -> Value {

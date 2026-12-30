@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Landscape {
+        changes: Box<landscape::Landscape>,
+    },
     Mesh {
         edit: MeshEdit,
     },
@@ -151,6 +154,7 @@ fn append(
 impl Operation {
     pub fn edit(self, f: &mut MapFile) -> Result<(), String> {
         match self {
+            Self::Landscape { changes } => changes.edit(f)?,
             Self::Mesh { edit } => {
                 edit.validate_target(f).map_err(|e| e.to_string())?;
                 let edits = &mut f.design.mesh_edits;
@@ -460,6 +464,12 @@ fn update<K: Ord, V>(map: &mut BTreeMap<K, V>, values: BTreeMap<K, Option<V>>) {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Delta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<Slots<crate::sim::maps::MapModel>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lights: Option<Slots<crate::sim::maps::MapLight>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terrain: Option<landscape::TerrainDelta>,
     solids: Slots<SolidData>,
     details: Slots<Decoration>,
     marks: Slots<DecalData>,
@@ -477,6 +487,9 @@ pub struct Delta {
 impl Delta {
     pub fn between(a: &MapFile, b: &MapFile) -> Self {
         Self {
+            models: (a.models != b.models).then(|| Slots::between(&a.models, &b.models)),
+            lights: (a.lights != b.lights).then(|| Slots::between(&a.lights, &b.lights)),
+            terrain: landscape::TerrainDelta::between(a, b),
             plants: Slots::between(&a.scenery, &b.scenery),
             visibility: b
                 .scene_objects
@@ -502,6 +515,15 @@ impl Delta {
         }
     }
     pub fn apply(self, f: &mut MapFile) -> io::Result<()> {
+        if let Some(t) = self.terrain {
+            t.apply(f)?;
+        }
+        if let Some(m) = self.models {
+            m.apply(&mut f.models)?;
+        }
+        if let Some(l) = self.lights {
+            l.apply(&mut f.lights)?;
+        }
         self.plants.apply(&mut f.scenery)?;
         for (id, removed) in self.visibility {
             f.scene_objects

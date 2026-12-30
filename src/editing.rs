@@ -16,6 +16,8 @@ pub mod compound;
 #[cfg(feature = "client")]
 #[path = "inspection.rs"]
 pub mod inspection;
+#[path = "landscape.rs"]
+pub mod landscape;
 #[path = "vicinity.rs"]
 mod vicinity;
 pub use vicinity::{Action, Plan, movable};
@@ -1017,7 +1019,10 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
     // Ask the renderer to rebuild the whole map instead of refreshing one layer.
     after.5.live_edit = change
         .filter(|_| {
-            before.5.texture_variations == after.5.texture_variations
+            before.5.terrain == after.5.terrain
+                && before.5.models == after.5.models
+                && before.5.lights == after.5.lights
+                && before.5.texture_variations == after.5.texture_variations
                 && before.5.design.mesh_edits == after.5.design.mesh_edits
         })
         .map(|change| (before.4, change));
@@ -1544,7 +1549,18 @@ impl Live {
             || !change.updates.is_empty()
             || restored.is_some())
             && occupants.chain(std::iter::once(player.feet)).any(|p| {
-                changed.iter().any(|&i| built.solid_overlaps(i, p, 1.75))
+                (world.5.terrain != built.5.terrain
+                    && built
+                        .5
+                        .terrain
+                        .as_ref()
+                        .is_some_and(|t| t.overlaps_capsule(p, 1.75, crate::sim::PLAYER_RADIUS))
+                    && !world
+                        .5
+                        .terrain
+                        .as_ref()
+                        .is_some_and(|t| t.overlaps_capsule(p, 1.75, crate::sim::PLAYER_RADIUS)))
+                    || changed.iter().any(|&i| built.solid_overlaps(i, p, 1.75))
                     || restored.is_some_and(|i| built.solid_overlaps(i, p, 1.75))
                     || matches!(built.blocker(p, 1.75), Some(crate::sim::Blocker::Solid(j, _))
                         if affected.contains(&j) || change.updates.iter().any(|(i, _)| *i == j))

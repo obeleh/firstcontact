@@ -308,18 +308,44 @@ in world coordinates. Existing groups survive. Supply `duplicate_as` to
 make the transformed copy a new assembly. Overlapping selections fail
 together. A single undo reverses the batch.
 
+### Edit terrain and landscaping
+
+Use `inspect_selection(include_nearby=true)` to read `vicinity.terrain`.
+The 17 by 17 sample window follows the pin. At the edges it clips to the
+grid. Index is row times cols plus column. X and Z come from the grid
+origin plus column and row times cell_size. Preview with `preview_object`.
+
+```json
+{"kind":"landscape","changes":{"samples":[{"index":201,"height":0.4,"wear":0}],"remove_models":["model-17"],"plants":[{"name":"fir","pos":[2,0.4,5]}]}}
+```
+
+Give each sample once with absolute height in metres, wear from 0 to 255,
+or both. Use up to 768 samples per operation. Lowering ground below an
+existing water surface exposes the water and its wading floor. For a new
+water area use a `create` assembly with a water solid for the floor and
+a translucent pool detail for the surface.
+
+Use `models`, `plants` and `lights` to append placements. Remove instances
+with `remove_models`, `remove_plants`, `remove_lights` or `remove_details`.
+Removing a model leaves its separate collision untouched. Check the
+collision layer before committing. Refresh indices after each edit because
+the last instance may move into a deleted slot. Split large requests if
+the edit or inverse exceeds the network budget.
+
 ### Edit structures with separate collision and visible parts
 
-`inspect_selection(include_nearby=true)` checks the nearest 32 eligible
-upright collision boxes within 24 m of the camera, prioritizing the pin.
+`inspect_selection(include_nearby=true)` checks the nearest 256 eligible
+collision boxes within 24 m of the camera, prioritizing the pin.
 In `vicinity.compounds`, match `solid` to the hit index and examine each
 candidate detail's `id`, shape, texture, centre `offset` and full
 `extent` in the box's local axes. Candidates are spatial matches. Check
 membership in the view before selecting them. Omit unrelated objects
 and assign each detail to only one box.
 
-Pass 1–16 components to `preview_object`, each with up to 64 details
-total. These examples use IDs from the original bundled Temple map.
+Pass up to 256 components to `remove_compound`, including tilted pieces.
+Only upright boxes support `level_compound`, limited to 16 components.
+Each component accepts up to 64 details. On dense maps, move the pin
+closer to find candidates omitted from the first 768 matches. These examples use IDs from the original bundled Temple map.
 Read fresh IDs on other layouts or after any change.
 
 ```json
