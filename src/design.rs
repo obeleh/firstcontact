@@ -667,6 +667,8 @@ impl Studio {
         self.revision = map.4;
         self.pose["revision"] = json!(map.4);
         self.pose["surface"] = Value::Null;
+        self.pose["visual_hits"] = json!([]);
+        self.pose["selected_visual"] = Value::Null;
         self.pose["scene_object"] = json!(
             pinned_object(&s.file.scene_objects, self.hit)
                 .map(|(id, object)| json!({"id":id,"label":object.label}))
@@ -982,6 +984,37 @@ fn save_copy(session: &EditorSession) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+#[path = "mesh_inspect.rs"]
+mod mesh_inspect;
+#[path = "visual_pick.rs"]
+mod visual_pick;
+
+type Addressed<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static super::super::mesh_edit::MeshAddress,
+        &'static Mesh3d,
+        Option<&'static surface_pick::Receiver>,
+        Option<&'static super::super::scene::MeshDetail>,
+        &'static GlobalTransform,
+    ),
+>;
+
+fn source<'a>(
+    mesh: &'a Mesh3d,
+    receiver: Option<&'a surface_pick::Receiver>,
+    lod: Option<&'a super::super::scene::MeshDetail>,
+) -> &'a Handle<Mesh> {
+    if let Some(r) = receiver {
+        &r.source
+    } else if let Some(l) = lod {
+        &l.near
+    } else {
+        &mesh.0
+    }
+}
+
 type SaveControls<'w, 's> = Query<
     'w,
     's,
@@ -1017,7 +1050,7 @@ pub(in super::super) fn update(
     mut save: SaveControls,
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
-    (time, mut capture, lens, meshes, rendered, imported, loading): (
+    (time, mut capture, lens, meshes, rendered, imported, loading, addresses): (
         Res<Time<Real>>,
         ResMut<Capture>,
         Query<&Projection, With<Camera3d>>,
@@ -1025,6 +1058,7 @@ pub(in super::super) fn update(
         Query<(&surface_pick::DetailIndex, &Mesh3d)>,
         Query<(&surface_pick::Receiver, &GlobalTransform)>,
         Query<(), (With<surface_pick::Imported>, Without<surface_pick::Loaded>)>,
+        Addressed,
     ),
 ) {
     use KeyCode::*;
@@ -1346,6 +1380,8 @@ pub(in super::super) fn update(
             studio.pose = view(&map, &player, origin, dir, hit);
             studio.pose["independent"] = json!(independent.is_some());
             if let Some(meshes) = meshes.as_deref() {
+                studio.pose["visual_hits"] =
+                    json!(visual_pick::hits(&s.file, origin, dir, meshes, &addresses));
                 studio.pose["surface"] = json!(surface_pick::pick(
                     &s.file, origin, dir, meshes, &rendered, &imported, hit
                 ));
@@ -1360,8 +1396,11 @@ pub(in super::super) fn update(
             studio.anchor = aimed
                 .map(|(_, t)| origin + dir * t)
                 .or(hit.map(|h| h.point));
-            if let Ok(point) =
-                serde_json::from_value::<Vec3>(studio.pose["surface"]["point"].clone())
+            if !studio
+                .aimed
+                .is_some_and(|i| s.file.decorations[i].shape == crate::sim::maps::Shape::Culm)
+                && let Ok(point) =
+                    serde_json::from_value::<Vec3>(studio.pose["surface"]["point"].clone())
             {
                 studio.anchor = Some(point);
             }
@@ -1383,7 +1422,7 @@ pub(in super::super) fn update(
             studio.ticket += 1;
             studio.line.clear();
             studio.brief.clear();
-            studio.status = if studio.hit.is_some() {
+            studio.status = if studio.hit.is_some() || studio.aimed.is_some() {
                 "Enter to preview   /   Esc to close"
             } else {
                 "Try add a building nearby or add a chair"
@@ -1644,6 +1683,23 @@ pub(in super::super) fn update(
         }
     }
     if let Some(r) = request {
+        if r.op == "mesh" {
+            let value =
+                if r.selection != Some(studio.ticket) || studio.revision != map.4 || !allowed {
+                    json!({"error":"Stale selection"})
+                } else {
+                    mesh_inspect::inspect(
+                        r.message.as_deref().unwrap_or_default(),
+                        &s.file,
+                        meshes.as_deref(),
+                        &addresses,
+                        studio.ticket,
+                    )
+                    .unwrap_or_else(|e| json!({"error":e}))
+                };
+            let _ = studio.reply(r.id, value);
+            return;
+        }
         if r.op == "save"
             && r.selection == Some(studio.ticket)
             && can_save
@@ -1659,6 +1715,41 @@ pub(in super::super) fn update(
         let prior = studio.brief.clone();
         let change = match r.op.as_str() {
             "pin" | "inspect" | "nearby" | "catalog" => Ok(()),
+            "focus" => (|| {
+                if r.selection != Some(studio.ticket) || studio.revision != map.4 || !allowed {
+                    return Err("Stale selection".into());
+                }
+                if studio.preview.is_some() {
+                    return Err("Commit or discard the current preview first".into());
+                }
+                let target: Value = serde_json::from_str(r.message.as_deref().unwrap_or_default())
+                    .map_err(|e| e.to_string())?;
+                let picked = studio.pose["visual_hits"]
+                    .as_array()
+                    .and_then(|v| v.iter().find(|v| v["target"] == target))
+                    .cloned()
+                    .ok_or("Choose a target from pose.visual_hits")?;
+                studio.anchor = Some(
+                    serde_json::from_value(picked["point"].clone()).map_err(|e| e.to_string())?,
+                );
+                studio.aimed = if target["kind"] == "detail" {
+                    target["index"].as_u64().map(|n| n as usize)
+                } else {
+                    None
+                };
+                studio.pose["aimed_detail"] = studio.aimed.map_or(
+                    Value::Null,
+                    |index| json!({"index":index,"distance_m":picked["distance_m"]}),
+                );
+                studio.pose["selected_visual"] = picked;
+                studio.pose["surface"] = Value::Null;
+                studio.pose["scene_object"] = Value::Null;
+                studio.target = None;
+                studio.hit = None;
+                studio.ticket += 1;
+                studio.status = "Visual primitive selected".into();
+                Ok(())
+            })(),
             "survey" => {
                 let response = match (
                     studio.hit,
@@ -1763,6 +1854,11 @@ pub(in super::super) fn update(
             }
             "stage" if r.patch.as_ref().is_some_and(|p| p.operation.is_some()) => (|| {
                 let patch = r.patch.unwrap();
+                if let Some(crate::net::editing::assembly::Operation::Mesh { edit }) =
+                    &patch.operation
+                {
+                    mesh_inspect::check(edit, meshes.as_deref(), &addresses)?;
+                }
                 crate::net::editing::preview(
                     s,
                     &map,
@@ -1827,8 +1923,7 @@ pub(in super::super) fn update(
             }
             "stage" if r.patch.as_ref().is_some_and(|p| !p.decorations.is_empty()) => (|| {
                 let patch = r.patch.unwrap();
-                studio.hit.ok_or("Pin a surface first")?;
-                let point = studio.anchor.ok_or("Pin a surface first")?;
+                let point = studio.anchor.ok_or("Pin a surface or detail first")?;
                 let changes =
                     crate::net::editing::revised_details(&s.file, point, &patch.decorations)?;
                 studio.status = format!(

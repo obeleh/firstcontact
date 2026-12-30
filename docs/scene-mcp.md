@@ -8,6 +8,38 @@ decorations do not stop the ray. The pin records the static decoration
 the ray passes through first as `aimed_detail`. Detail edits measure from
 that decoration, so a prop you added can be pinned and changed.
 
+## Selecting artwork through overlapping geometry
+
+On a graphical client, `select_target`, F7 and `design_view` also record
+`pose.visual_hits`. These are up to 32 intersections ordered by distance,
+one per addressed primitive along the ray, including objects behind a
+collider. Transparent pixels on cutout cards can count as hits. Each entry
+reports an ID, capabilities, a target, a world point and normal, the
+triangle number and its three vertex indices. The collision pin stays
+available until you explicitly choose a visual.
+
+1. Pass a hit's `target` to `select_visual` with the current selection.
+   This clears the active collision selection. Use the new ticket for edits.
+2. Call `inspect_mesh` with that ticket and target. A target such as
+   `{"kind":"model","index":12,"primitive":0}` addresses one placed GLB.
+   Use `detail` for decoration meshes and `scene` with index zero for an
+   uploaded scene. Primitive indices follow scene traversal order. Page
+   through vertices and triangles with the same offset and count, up to 128
+   each. Positions precede shader deformation.
+3. Stage a complete replacement with `preview_mesh_edit`. For example,
+   `{"selection":124,"target":{"kind":"model","index":12,"primitive":0},"positions":{"5":[0,0.2,0]},"uvs":{"5":[0,1]},"texture":"wood"}`.
+   Coordinates are absolute and local. Use a bundled texture or a filename
+   from `~/FirstContactTextures`. Custom images become opaque JPEG tiles.
+   Omitted fields return to source values. Use `reset=true` alone to clear.
+4. Review with `capture_view`, then use `commit_preview` or `discard_preview`.
+   Re-pin after changes for fresh intersections. Use `step_history` for undo.
+
+Edits affect one placement. They preserve topology, collision, shared
+meshes and the original GLB bytes. Each override allows 1,024 position
+and UV entries combined and 28,500 encoded bytes. A map accepts 128
+overrides with up to 12 custom tiles. Unaddressed batches and the
+headless client cannot provide these mesh operations.
+
 ## Agent preferences
 
 Press **Escape**, open **SETTINGS → Agent** and choose **Apply** to save the settings on this computer.
@@ -459,7 +491,7 @@ while looking at a doorway, pass the floor's index from that result.
 {"selection": 123, "filename": "stone-floor.png", "index": 17}
 ```
 
-The target must be a rendered static box. Collision-only proxies, animated
+For `set_new_texture` the target must be a rendered static box. Collision-only proxies, animated
 targets, trees, GLB internals and terrain meshes are excluded. The 18 m
 nearby limit uses the closest point on the box, so large floors qualify
 even when their centers are far away.
