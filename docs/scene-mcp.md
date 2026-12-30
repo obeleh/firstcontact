@@ -403,6 +403,63 @@ belongs on the same machine and under the same OS user as the game. The
 agent host controls tool approvals, usage and billing. Without `--attach`,
 the stdio companion can instead own a game using `start_design`.
 
+## Terminal editing without a game window
+
+The regular `first-contact` executable includes `--design-headless`. A machine
+without desktop libraries can build the same executable with only the server
+and designer features. Use a separate target directory to keep the graphical
+build available.
+
+```sh
+cargo build --locked --release --no-default-features --features designer --bin first-contact --target-dir target/designer
+export FC_DESIGN_BIN="$PWD/target/designer/release/first-contact"
+```
+
+If Codex or Claude already uses `--attach`, run this in a terminal and keep it open.
+
+```sh
+FC_DESIGN_SERVER=127.0.0.1:4762 uv run --script scripts/scene_mcp.py --serve --headless
+```
+
+For direct stdio without a separate bridge terminal, register the companion
+once, then start a fresh agent session. Set the server address for that session.
+
+```sh
+codex mcp add first-contact-headless -- "$(command -v uv)" run --script "$PWD/scripts/scene_mcp.py" --headless
+FC_DESIGN_SERVER=127.0.0.1:4762 codex
+```
+
+The designer joins as an ordinary player and consumes a slot. It needs no
+display, GPU, audio device or F7 input. The first call to `start_design`
+waits for the map download. A map switch or disconnect ends the session.
+Call `start_design` again after a disconnect in direct mode, or restart the bridge.
+
+A remote server may need a join secret in `FC_DESIGN_JOIN_SECRET`. If this peer
+doesn't already have admin rights, set `FC_DESIGN_ADMIN_PASSWORD` in the
+bridge environment through a secret manager or hidden terminal prompt.
+Keep credentials out of prompts, shell history and MCP configuration.
+The designer uses the existing game login protocol. Use a trusted network
+or a private tunnel for remote login. With `--serve`, the agent only needs
+access to the local bridge.
+
+Try this in the agent terminal.
+
+> Use First Contact headless. Enable editing, inspect the current map and
+> use design_view to aim at the nearest wall. Preview weathering and show
+> me the capture. Wait for me before committing or saving.
+
+Use `editing_session("on")` to request access and check `editing=true`.
+Use `design_view`, `survey_area`, `preview_object` and `preview_area` as
+usual. A stale selection needs fresh inspection. `commit_preview` changes the
+live map. Undo and redo use shared history. Saving to the server is a separate
+explicit action. Use `editing_session("off")` to release the grant.
+
+Headless `capture_view` returns a 640 × 360 CPU geometry preview. It shows
+terrain, solid boxes, approximate decoration bounds, static GLB triangles
+and decal footprints. It omits game lighting, textures, animation, vegetation
+and weapon rendering. Use the graphical client to judge final materials.
+GLB picking uses triangle intersections. Non-box decorations use their bounds.
+
 ## Multiplayer
 
 Use matching FC77 builds for the server and every player. Set

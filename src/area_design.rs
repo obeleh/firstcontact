@@ -3,7 +3,7 @@
 use super::*;
 use crate::sim::maps::{DecalFace, DecalTarget};
 
-pub(super) fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32, pin: &Value) -> Value {
+pub fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32, pin: &Value) -> Value {
     let center = hit.point;
     let origin = center + hit.normal * 0.1;
     let clear = |p: Vec3| {
