@@ -186,7 +186,7 @@ def tunnel(p):
     for (x0, y0), (x1, y1) in zip(DIP, DIP[1:]):
         slab("asphalt", (x0, y0), (x1, y1), AXIS - ROAD_HALF, AXIS + ROAD_HALF, 0.5, 0x2B2D2A)
         for s in (-1, 1):
-            a, b = sorted((AXIS + s * ROAD_HALF, AXIS + s * CUT))
+            a, b = sorted((AXIS + s * (ROAD_HALF + 0.07), AXIS + s * CUT))  # from behind the kerb's face
             slab("platform", (x0, y0 + 0.1), (x1, y1 + 0.1), a, b, 0.6, PAVING)
             a, b = sorted((AXIS + s * ROAD_HALF, AXIS + s * (ROAD_HALF + 0.14)))
             slab("stone", (x0, y0 + 0.11), (x1, y1 + 0.11), a, b, 0.4, CONCRETE)
@@ -877,6 +877,7 @@ def bicycle(p, x, z, paint):
 
 # --- The firehouse yard ----------------------------------------------------
 YARD_W, BAY_W, BAY_E, BAY_N, BAY_S, YARD_S = 41.585, 48.35, 50.88, 10.6, 28.6, 29.52
+CORNER = 25.0  # the back of the firehouse, where weeds and dirt end
 
 
 def turned(name, a, b, wide, y0, y1, color):
@@ -934,9 +935,6 @@ def yard(p):
     here = len(SOLIDS)
     solid("ground", (YARD_W, -0.6, BAY_N - 0.15), (BAY_W - 0.15, 0.0, YARD_S), 0x999890)
     solid("ground", (BAY_W - 0.15, -0.6, BAY_S + 0.15), (49.52, 0.0, YARD_S), 0x999890)
-    # An old trench, closed with asphalt.
-    solid("asphalt", (43.3, -0.05, 13.4), (44.05, 0.008, 21.2), 0x2B2D2A)
-    solid("asphalt", (41.62, -0.05, 20.45), (43.3, 0.008, 21.2), 0x2B2D2A)
     # The bays: a flush concrete frame round grass pavers.
     solid("stone", (BAY_W - 0.15, -0.3, BAY_N - 0.15), (BAY_W, 0.012, BAY_S + 0.15), CONCRETE)
     for z in (BAY_N - 0.15, BAY_S):
@@ -996,11 +994,9 @@ def yard(p):
                 f.flip()
     # Weeds where nobody walks: along the walls and between a few stones.
     for _ in range(70):
-        lush.append((YARD_W + rng.uniform(-0.05, 0.12), -0.005, rng.uniform(10.5, 29.8), rng.uniform(0.05, 0.16), 0.05, rng.randint(4, 9)))
-    for _ in range(60):
-        lush.append((rng.uniform(41.7, 50.8), -0.005, 30.98 - rng.uniform(0.0, 0.1), rng.uniform(0.05, 0.18), 0.06, rng.randint(4, 9)))
+        lush.append((YARD_W + rng.uniform(-0.05, 0.12), -0.005, rng.uniform(10.5, CORNER - 0.15), rng.uniform(0.05, 0.16), 0.05, rng.randint(4, 9)))
     for _ in range(45):
-        dry.append((rng.uniform(41.8, 48.0), -0.005, rng.uniform(10.5, 29.5), rng.uniform(0.02, 0.05), 0.04, rng.randint(3, 6)))
+        dry.append((rng.uniform(41.8, 48.0), -0.005, rng.uniform(10.5, CORNER - 0.2), rng.uniform(0.02, 0.05), 0.04, rng.randint(3, 6)))
     tufts("paver grass", lush, p["blade"])
     tufts("dry grass", dry, p["dry"])
     # A drain, and the parking sign on the berm wall.
@@ -1015,18 +1011,16 @@ def yard(p):
     solid("metal", (x - 0.08, 0, z - 0.08), (x + 0.08, 2.75, z + 0.08), 0x42484A, True)
     # Wear: tyre marks through the yard, oil, damp corners and dirt.
     for x in (45.1, 46.65):
-        for z in (13.2, 17.4, 21.8, 26.0):
+        for z in (13.2, 17.4, 21.8):
             stain(here, x + rng.uniform(-0.12, 0.12), z, rng.uniform(0.4, 0.6), rng.uniform(4.8, 5.4), rng.uniform(0.75, 0.9))
     for _ in range(16):
         w = rng.uniform(0.9, 2.6)
-        stain(here, rng.uniform(42.6, 47.3), rng.uniform(11.5, 28.5), w, w * rng.uniform(0.6, 1.1), rng.uniform(0.45, 0.7))
-    for x, z, w in ((47.6, 14.2, 0.9), (47.4, 19.8, 0.6), (45.9, 26.2, 1.1), (46.4, 23.0, 1.5), (42.9, 17.0, 0.7)):
+        stain(here, rng.uniform(42.6, 47.3), rng.uniform(11.5, CORNER - 1.6), w, w * rng.uniform(0.6, 1.1), rng.uniform(0.45, 0.7))
+    for x, z, w in ((47.6, 14.2, 0.9), (47.4, 19.8, 0.6), (46.4, 23.0, 1.5), (42.9, 17.0, 0.7)):
         stain(here, x, z, w, w * 0.8, 0.9)
         stain(here, x + 0.1, z - 0.06, w * 0.5, w * 0.42, 0.95)
-    for z in (12.5, 16.5, 20.5, 24.5, 28.0):
-        stain(here, YARD_W + 0.28, z, 0.7, 4.4, rng.uniform(0.75, 0.9), 0x3A4522)
-    for x in (43.0, 46.0):
-        stain(here, x, YARD_S - 0.6, 3.6, 1.1, 0.85, 0x3A4522)
+    for z in (12.6, 16.2, 19.7, 22.9):
+        stain(here, YARD_W + 0.28, z, 0.7, 4.0, rng.uniform(0.75, 0.9), 0x3A4522)
 
 
 def square(p):

@@ -3898,7 +3898,7 @@ mod tests {
         // client tests check those meshes' wheels and bounds.
         let meshed = |s: &SolidData| {
             map.models.iter().any(|m| {
-                matches!(m.name, Model::Taxi | Model::ParcelVan)
+                matches!(m.name, Model::Sedan | Model::Taxi | Model::ParcelVan)
                     && Vec2::new(m.pos[0] - s.pos[0], m.pos[2] - s.pos[2]).length() < 5.5
             })
         };
@@ -3974,7 +3974,12 @@ mod tests {
     #[test]
     fn embassy_street_cars_are_meshes_on_their_collision() {
         let map = fixture(Level::Embassy);
-        for car in [Model::Taxi, Model::EscortSuv, Model::DistilleryTruck] {
+        for car in [
+            Model::Sedan,
+            Model::Taxi,
+            Model::EscortSuv,
+            Model::DistilleryTruck,
+        ] {
             let placed: Vec<_> = map.models.iter().filter(|m| m.name == car).collect();
             let [model] = placed[..] else {
                 panic!("{car:?} placed {} times", placed.len());
