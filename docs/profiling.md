@@ -411,6 +411,28 @@ match rose from 26.51 to 33.75 ms, even as p99 fell from 11.09 to 10.22 ms.
 These results support reducing GPU work in dense woods. They do not
 establish a consistent improvement in frame pacing across maps.
 
+## Classic indirect lighting on Embassy
+
+Classic High samples the eight surrounding probes at the camera and uses
+the result for scene-wide fill. Native samples the volume per pixel and
+reserves 15% ambient fill beyond the grid. Both can use [packaged static
+lightmaps](map-format.md#precomputed-lighting) without HDR or bloom.
+Performance skips both. Set `FC_BOUNCE=0` to compare Classic with sky alone.
+
+An offline 1440p timing run on the Mac used packaged Embassy, High, three
+fixed views, no bots and a three-frame queue. Each run warmed up for 1,080
+frames and measured 1,080 more. Order was off, on, on, off.
+
+| Classic High | Run medians (FPS) | Pooled median (FPS) | p99 / max (ms) | Frames over 10 ms | Longest streak |
+| --- | --- | --- | --- | --- | --- |
+| Sky alone | 130.8, 135.6 | 132.9 | 15.61 / 27.15 | 124 / 2160 | 3 |
+| Grid and lightmaps | 140.6, 123.4 | 128.4 | 11.07 / 19.43 | 73 / 2160 | 7 |
+
+The pooled median fell 3.4%. Other jobs ran during the test and the spread
+between runs exceeded the difference. This measures steady state before
+the asynchronous decode change. It does not establish a bound for Native,
+multiplayer or the initial bake. The older Enhanced test used a different view.
+
 ## Enhanced lighting on Embassy
 
 `lighting = enhanced` adds HDR with bloom, sky reflections and an irradiance
