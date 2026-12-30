@@ -127,6 +127,8 @@ mod scene;
 mod scenery_tiles;
 #[path = "scoreboard.rs"]
 mod scoreboard;
+#[path = "screenshot.rs"]
+mod screenshot;
 #[path = "server_controls.rs"]
 mod server_controls;
 #[path = "settings.rs"]
@@ -1109,6 +1111,7 @@ fn launch(
     ambience::install(&mut app);
     atmosphere::install(&mut app);
     shafts::install(&mut app);
+    screenshot::install(&mut app);
     app.add_systems(
         PreUpdate,
         |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {
@@ -3399,7 +3402,7 @@ fn display(
         )
     } else {
         format!(
-            "Click to enter {}   F1 Settings   F2 Server browser   F8 Feedback",
+            "Click to enter {}   F1 Settings   F2 Server browser   F8 Feedback   F12 Screenshot",
             map.title()
         )
     };
