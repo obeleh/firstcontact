@@ -499,7 +499,8 @@ pub fn local_shadow(
         if actor.alive || actor.collapse.is_none() {
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
-            actor.collapse = Some(Collapse::new(p.health.last, p.speed, p.yaw));
+            actor.collapse =
+                Some(Collapse::new(p.health.last, p.speed, p.yaw).with_stance(p.height));
             actor.alive = false;
         }
         let base = Transform::from_translation(actor.rest_feet)
@@ -923,13 +924,16 @@ pub fn remotes(
                 actor.rest_yaw = pose.yaw;
                 let fatal = wound_queue.take_fatal_impact(actor.id);
                 let seed = actor.id ^ (pose.feet.x.to_bits() as u64).wrapping_mul(31);
-                actor.collapse = Some(Collapse::with_impact(
-                    fatal.map(|(r, _)| r),
-                    fatal.map(|(_, d)| d),
-                    pose.speed,
-                    pose.yaw,
-                    seed,
-                ));
+                actor.collapse = Some(
+                    Collapse::with_impact(
+                        fatal.map(|(r, _)| r),
+                        fatal.map(|(_, d)| d),
+                        pose.speed,
+                        pose.yaw,
+                        seed,
+                    )
+                    .with_stance(actor.height),
+                );
                 actor.alive = false;
                 flashes.clear_remote(actor.id);
             }
@@ -1542,7 +1546,7 @@ mod tests {
             .y;
         assert!(chest_prone_y < chest_crouch_y - 0.25);
 
-        // Death starts collapse; respawn clears it and restores standing root.
+        // A prone player must not rise toward standing on the first frame of death.
         app.world_mut().resource_mut::<Player>().health.hp = 0;
         app.update();
         assert!(
@@ -1553,6 +1557,14 @@ mod tests {
                 .collapse
                 .is_some()
         );
+        let chest = app
+            .world_mut()
+            .query::<(&Joint, &Transform)>()
+            .iter(app.world())
+            .find(|(j, _)| matches!(j, Joint::Chest))
+            .unwrap()
+            .1;
+        assert!(chest.translation.y <= chest_prone_y + 0.001);
         *app.world_mut().resource_mut::<Player>() = Player::default();
         app.update();
         assert!(

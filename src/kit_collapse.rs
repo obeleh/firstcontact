@@ -4,9 +4,9 @@
 //! into a prone lying pose so the body settles on the ground without clipping.
 
 use crate::injury::{Health, Region, Rig};
+use crate::sim::{KNEEL_HEIGHT, PRONE_HEIGHT, STAND_HEIGHT};
 use bevy::prelude::*;
 
-const SETTLE_HEIGHT: f32 = 0.68;
 const COM_LENGTH: f32 = 0.95;
 const GRAVITY: f32 = 9.81;
 
@@ -15,7 +15,7 @@ const GRAVITY: f32 = 9.81;
 // amount of initial angular velocity, and residual walking velocity carries into a
 // short ground slide.
 pub struct Collapse {
-    pub t: f32,
+    start_height: f32,
     pub fall: f32,
     pub fall_vel: f32,
     pub roll: f32,
@@ -117,7 +117,7 @@ impl Collapse {
         )
         .clamp_length_max(2.5);
         Self {
-            t: 0.,
+            start_height: STAND_HEIGHT,
             fall: 0.,
             fall_vel: impulse,
             roll: 0.,
@@ -135,19 +135,36 @@ impl Collapse {
         }
     }
 
+    /// A player already on the ground rolls in place instead of standing up to fall.
+    pub fn with_stance(mut self, height: f32) -> Self {
+        self.start_height = height.clamp(PRONE_HEIGHT, STAND_HEIGHT);
+        let upright = self.upright();
+        self.impact_pitch *= upright;
+        self.rest_yaw_twist *= 0.25 + 0.75 * upright;
+        self.slide_vel *= 0.3 + 0.7 * upright;
+        self
+    }
+
+    fn upright(&self) -> f32 {
+        (self.start_height - PRONE_HEIGHT) / (STAND_HEIGHT - PRONE_HEIGHT)
+    }
+
     pub fn step(&mut self, dt: f32) {
-        self.t += dt;
-        let dt = dt.clamp(0., 1. / 30.);
+        // Consume the whole frame, including the fraction left after the flinch.
+        let mut dt = dt.clamp(0., 0.25);
+        let flinch = dt.min(self.flinch_left);
+        if flinch > 0. {
+            self.flinch_left -= flinch;
+            self.pitch_hint += (self.impact_pitch - self.pitch_hint) * (1. - (-flinch * 18.).exp());
+            dt -= flinch;
+        }
         if dt <= 0. {
             return;
         }
-        if self.flinch_left > 0. {
-            self.flinch_left = (self.flinch_left - dt).max(0.);
-            self.pitch_hint += (self.impact_pitch - self.pitch_hint) * (1. - (-dt * 18.).exp());
-            return;
-        }
-        let steps = 2;
+        let steps = (dt * 120.).ceil() as usize;
         let sub = dt / steps as f32;
+        let peak_pitch = 0.35 * self.upright() + self.impact_pitch;
+        let drag = (-sub * 4.8).exp();
         for _ in 0..steps {
             // Pendulum from the feet. Gravity accelerates the fall as the body tips.
             let theta = self.fall.clamp(0., 1.) * std::f32::consts::FRAC_PI_2;
@@ -160,7 +177,7 @@ impl Collapse {
                 if self.fall_vel > 0.1 {
                     self.fall_vel = -self.fall_vel * 0.12;
                 } else {
-                    self.fall_vel *= (-sub * 14.).exp();
+                    self.fall_vel = 0.;
                 }
             } else if self.fall < 0. {
                 self.fall = 0.;
@@ -172,11 +189,10 @@ impl Collapse {
             self.roll *= (-sub * 1.2).exp();
             self.roll_vel *= (-sub * 3.4).exp();
             // Horizontal slide with ground friction.
-            self.slide += self.slide_vel * sub;
-            self.slide_vel *= (-sub * 4.8).exp();
+            self.slide += self.slide_vel * ((1. - drag) / 4.8);
+            self.slide_vel *= drag;
             // Directional impact pitch snap peaks early and relaxes as the body lands.
-            let hint_target =
-                (0.35 + self.impact_pitch) * (4. * self.fall * (1. - self.fall)).max(0.);
+            let hint_target = peak_pitch * (4. * self.fall * (1. - self.fall)).max(0.);
             self.pitch_hint += (hint_target - self.pitch_hint) * (1. - (-sub * 6.).exp());
         }
         if self.fall_vel.abs() < 0.04 && (self.fall - 1.).abs() < 0.01 {
@@ -208,10 +224,14 @@ impl Collapse {
 // collapse progresses. The prone rig already encodes feet near the ground so the
 // body does not clip.
 pub fn collapsed_rig(h: Health, c: &Collapse) -> Rig {
-    let base_height = if h.legs > 0 { 1.25 } else { 1.75 };
+    let base_height = if h.legs > 0 {
+        c.start_height.min(KNEEL_HEIGHT)
+    } else {
+        c.start_height
+    };
     let base_drop = 0.42 * h.arms.min(2) as f32;
     let p = c.progress();
-    let height = base_height + (SETTLE_HEIGHT - base_height) * p;
+    let height = base_height + (PRONE_HEIGHT - base_height) * p;
     // Arms slump loose/outward rather than staying tucked under the chest like prone.
     let drop_target = 1.05;
     let drop = base_drop + (drop_target - base_drop) * p;
@@ -225,8 +245,7 @@ pub fn collapsed_rig(h: Health, c: &Collapse) -> Rig {
 pub fn root_adjust(c: &Collapse, base: Transform) -> Transform {
     let mut root = base;
     let p = c.progress();
-    let slide = Vec3::new(c.slide.x, 0., c.slide.z);
-    let slide_scale = (1. - p).max(0.35);
+
     let yaw_q = Quat::from_rotation_y(c.rest_yaw_twist * p);
     let pitch_q = Quat::from_rotation_x(c.pitch_hint);
     let roll_angle = c.rest_roll * p + (c.roll * 0.12).clamp(-0.18, 0.18);
@@ -234,7 +253,7 @@ pub fn root_adjust(c: &Collapse, base: Transform) -> Transform {
     // Lift scales with roll so a soldier lying on their side/back stays above y = 0.
     let roll_lift = 0.24 * roll_angle.sin().abs() + 0.14 * (1. - roll_angle.cos()).max(0.) * 0.5;
     let lift = Vec3::Y * (0.055 + roll_lift) * p;
-    root.translation += root.rotation * (slide * slide_scale) + lift;
+    root.translation += root.rotation * (c.slide * 0.35) + lift;
     root.rotation *= yaw_q * pitch_q * roll_q;
     root
 }
@@ -278,8 +297,12 @@ mod tests {
     #[test]
     fn prior_momentum_produces_bounded_slide_then_rest() {
         let mut c = Collapse::new(Some(Region::Abdomen), Vec3::new(0., 0., 3.8), 0.);
-        for _ in 0..40 {
+        let mut last_z = 0.;
+        for _ in 0..80 {
             c.step(1. / 64.);
+            let z = root_adjust(&c, Transform::IDENTITY).translation.z;
+            assert!(z >= last_z, "slide reversed from {last_z} to {z}");
+            last_z = z;
         }
         assert!(c.slide.length() > 0.02, "no slide accumulated");
         assert!(c.slide.length() < 1.0, "slide out of bounds: {:?}", c.slide);
@@ -287,6 +310,20 @@ mod tests {
             c.step(1. / 64.);
         }
         assert_eq!(c.slide_vel, Vec3::ZERO);
+    }
+
+    #[test]
+    fn slow_frames_keep_up_with_the_same_fall_at_120_hz() {
+        let mut slow = Collapse::new(Some(Region::Chest), Vec3::X, 0.);
+        let mut fast = Collapse::new(Some(Region::Chest), Vec3::X, 0.);
+        for _ in 0..20 {
+            slow.step(0.05);
+            for _ in 0..6 {
+                fast.step(1. / 120.);
+            }
+            assert!((slow.progress() - fast.progress()).abs() < 0.01);
+            assert!(slow.slide.distance(fast.slide) < 0.001);
+        }
     }
 
     #[test]
@@ -324,7 +361,7 @@ mod tests {
             "death root orientation must differ clearly from prone"
         );
         let death_rig = collapsed_rig(Health::default(), &c);
-        let prone_rig = Rig::new(SETTLE_HEIGHT, 0., 0.);
+        let prone_rig = Rig::new(PRONE_HEIGHT, 0., 0.);
         assert!(
             death_rig
                 .chest

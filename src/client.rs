@@ -2831,17 +2831,14 @@ struct DeathView {
 impl DeathView {
     fn new(p: &Player, start: Transform) -> Self {
         Self {
-            fall: kit::collapse::Collapse::new(None, p.speed, p.yaw),
+            fall: kit::collapse::Collapse::new(None, p.speed, p.yaw).with_stance(p.height),
             start,
             base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
         }
     }
 
     fn pose(&mut self, map: &Range, dt: f32) -> Transform {
-        let steps = (dt * 60.).ceil().clamp(1., 16.) as usize;
-        for _ in 0..steps {
-            self.fall.step(dt / steps as f32);
-        }
+        self.fall.step(dt);
         let t = self.fall.progress();
         let rig = kit::collapse::collapsed_rig(injury::Health::default(), &self.fall);
         let mut base = self.base;
