@@ -429,6 +429,7 @@ struct WirePose {
     speed: Vec3,
     /// Health in bits 0 to 6 (it never passes 100), aiming in bit 7 (#496).
     hp: u8,
+    #[serde(with = "packed::id")]
     id: u64,
     feet: Vec3,
     #[serde(with = "packed::centimetres")]
@@ -586,16 +587,32 @@ mod packed {
             Ok(packed.into_iter().map(unpack).collect())
         }
     }
-    /// A velocity in centimetres per second, one `i16` per axis.
+    /// A velocity in centimetres per second, one little-endian `i16` per
+    /// axis in six fixed bytes. A varint would change width whenever a
+    /// running soldier turned through an axis, shifting every byte after it
+    /// and spoiling the snapshot delta (#160).
     pub mod speed {
         use super::*;
         pub fn serialize<S: Serializer>(v: &Vec3, s: S) -> Result<S::Ok, S::Error> {
-            let axis = |a: f32| (a * 100.).round().clamp(-32767., 32767.) as i16;
-            serde::Serialize::serialize(&[axis(v.x), axis(v.y), axis(v.z)], s)
+            let axis = |a: f32| ((a * 100.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
+            let [x, y, z] = [axis(v.x), axis(v.y), axis(v.z)];
+            serde::Serialize::serialize(&[x[0], x[1], y[0], y[1], z[0], z[1]], s)
         }
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec3, D::Error> {
-            let [x, y, z] = <[i16; 3]>::deserialize(d)?;
-            Ok(Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 100.)
+            let b = <[u8; 6]>::deserialize(d)?;
+            let axis = |i: usize| f32::from(i16::from_le_bytes([b[i], b[i + 1]]));
+            Ok(Vec3::new(axis(0), axis(2), axis(4)) / 100.)
+        }
+    }
+    /// A soldier id as a zigzag varint. Humans count up from one and bots
+    /// down from `u64::MAX`, so both take one byte instead of a bot's ten.
+    pub mod id {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_i64(*v as i64)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+            Ok(i64::deserialize(d)? as u64)
         }
     }
 }
@@ -10517,6 +10534,41 @@ mod tests {
     }
 
     #[test]
+    fn every_pose_takes_the_same_bytes_so_deltas_line_up() {
+        // The snapshot delta XORs bytes in place. A pose that changed width
+        // would shift every pose after it and turn a small patch into a
+        // whole frame (#160).
+        let width = |id, speed| {
+            let pose = Pose {
+                speed,
+                id,
+                ..Pose::of(id, &Player::default())
+            };
+            postcard::to_stdvec(&pose).unwrap().len()
+        };
+        let standing = width(1, Vec3::ZERO);
+        for speed in [
+            vec3(0.5, 0., 0.),
+            vec3(3.23, 0., -0.01),
+            vec3(-4.5, -9.8, 0.7),
+            vec3(-327., 327., 0.),
+        ] {
+            assert_eq!(width(1, speed), standing, "speed {speed}");
+        }
+        // The first human and the first bot.
+        assert_eq!(width(u64::MAX, Vec3::ZERO), standing, "first bot");
+        let got: Pose = transport::decode(
+            &transport::encode(&Pose {
+                id: u64::MAX - 18,
+                ..Pose::of(0, &Player::default())
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(got.id, u64::MAX - 18, "a bot id round-trips");
+    }
+
+    #[test]
     fn a_pose_carries_the_recoil_a_shot_throws_into_the_aim() {
         let map = Range::layout();
         let mut p = Player::default();
@@ -11438,8 +11490,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC78"),
-            "expected FC78 tag, got {:?}",
+            encoded.starts_with(b"FC79"),
+            "expected FC79 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11462,7 +11514,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

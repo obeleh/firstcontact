@@ -495,7 +495,7 @@ GLB picking uses triangle intersections. Non-box decorations use their bounds.
 
 ## Multiplayer
 
-Use matching FC78 builds for the server and every player. Set
+Use matching FC79 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Several admins can edit at the same time.
