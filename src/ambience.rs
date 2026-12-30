@@ -214,7 +214,7 @@ fn update(
             .1
             .iter()
             .filter(|(name, pose)| {
-                matches!(*name, "fir" | "pine" | "birch")
+                matches!(*name, "fir" | "pine" | "birch" | "linden")
                     && (4. ..34.).contains(&eye.distance(pose.translation))
             })
             .map(|(_, pose)| pose.translation);
