@@ -6643,6 +6643,10 @@ mod prediction {
         pub fn endless(&self) -> bool {
             self.channel.endless
         }
+        /// The server tick of the latest authoritative world snapshot.
+        pub fn snapshot_tick(&self) -> u64 {
+            self.authoritative_tick
+        }
         /// The time of day and weather the server set (#491).
         pub fn environment(&self) -> crate::weather::Environment {
             self.channel.environment

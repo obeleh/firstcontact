@@ -43,6 +43,11 @@ impl Default for Sky {
 }
 
 impl Sky {
+    pub(super) fn time(&self) -> crate::weather::TimeOfDay {
+        self.key
+            .map_or(crate::weather::TimeOfDay::Default, |(_, _, env)| env.time)
+    }
+
     fn random(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (self.seed >> 8) as f32 / (1 << 24) as f32

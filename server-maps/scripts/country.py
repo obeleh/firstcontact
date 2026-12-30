@@ -3051,6 +3051,23 @@ if len(data) > 64 * 1024 * 1024:
 scene = "fc-" + hashlib.sha256(data).hexdigest() + ".glb"
 (root / scene).write_bytes(data)
 m["visual_scene"] = scene
+# Follow the waterline, with deeper pockets at the bridges and mill.
+# Use fixed centres so that a mist edit never moves scenery or cover.
+m["mist"] = [
+    {
+        "position": v(river(z), 0.0, z),
+        "radius": radius,
+        "height": height,
+        "density": density,
+        "color": [0.72, 0.78, 0.79],
+    }
+    for z, radius, height, density in [
+        (-86, 14, 2.0, 0.13), (-67, 16, 2.6, 0.21), (-49, 13, 2.1, 0.15),
+        (-32, 15, 2.4, 0.16), (-16, 11, 1.8, 0.12), (0, 15, 2.6, 0.21),
+        (18, 13, 2.0, 0.13), (36, 15, 2.3, 0.16), (54, 14, 2.4, 0.19),
+        (67, 13, 2.5, 0.20), (84, 15, 2.1, 0.14),
+    ]
+]
 out = root / "maps/the-country.map.json"
 out.write_text(json.dumps(m, separators=(",", ":")))
 print(scene, len(m["solids"]), len(m["decorations"]), len(m["models"]))

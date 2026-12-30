@@ -51,6 +51,7 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
 | `models` | Bundled renderer models. Accepted names are `privet`, `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
 | `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |
+| `mist` | Optional [local morning mist](#local-morning-mist) in up to 32 regions. |
 | `environment` | Optional per-map overrides for sun, ambient light, and fog. Set `ambient_brightness` for diffuse fill. Nothing nearer than `fog_start` is fogged. In clear air the haze then thickens with distance, turns distant scenery blue first and glows toward the sun, and all but hides what stands at `fog_end`. Under cloud, rain, snow or fog it rises in a straight line from `fog_start` to `fog_end`. |
 | `doors` | At most 12 hinged doors. Each has a `hinge` point on the floor, a `yaw` in radians for the shut leaf, a leaf `size` of `[width, height, thickness]`, a `swing` in radians (positive turns towards negative Z at zero yaw), an optional `open: true` to start each round open, an optional `locked: true` for a door nobody can use, and a `color`. See [Doors](#doors). |
 | `hideouts`, `stations` | `[x, z]` points for Range bot concealment and training dummies. Dummies face the origin. There are at most four training stations. |
@@ -91,6 +92,32 @@ Leaf width must be 0.3–4 m, height 0.5–5 m, thickness 0.01–0.5 m, and `|sw
 4. To check a multiplayer map locally, start `cargo run --locked --offline --bin first-contact -- --server 127.0.0.1:4762 --map embassy` and join it with `--connect 127.0.0.1:4762` from a second process. Restart the server after map edits to publish the next revision.
 
 A map transfer is limited to 8 MiB. The loader allows up to 8,192 solids and scenery entries each, 4,096 entries each in models and decorations, and 32 point lights. Coordinates, sizes and materials also have limits. See [the map loader](../src/maps.rs) for the full list and validation errors. The server sends the exact JSON it loaded, and the client caches it by revision. Future map-only changes work with clients that already support the fields and have the bundled assets.
+
+## Local morning mist
+
+Place the base of each region at the water or ground surface. Use overlapping
+regions to follow a bend. Density accumulates where regions overlap, so use
+lighter patches between crossings. For example, a pocket under a bridge
+can use the following map field.
+
+```json
+"mist": [
+  {"position": [0, 0, 0], "radius": 15, "height": 2.6,
+   "density": 0.21, "color": [0.72, 0.78, 0.79]}
+]
+```
+
+Position is the world-space base centre in metres. Radius ranges from 0.5
+to 100 m and height from 0.1 to 10 m. Density is peak extinction per metre
+from 0 to 1. Color uses sRGB components from 0 to 1. Regions soften toward
+their sides and tops. The shader stops at world geometry.
+
+Map lighting uses 80% strength. With an explicit clock the mist builds from
+04:30 to 06:00, stays strongest until 06:35 and fades by 09:30. Changing
+the clock eases the transition. Connected clients use the server snapshot
+tick for drift across presets. Offline, set `FC_MIST=0` for comparison.
+Clients predating this field ignore it. Use matching clients for visibility
+comparisons.
 
 ## Precomputed lighting
 
