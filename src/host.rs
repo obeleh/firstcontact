@@ -247,7 +247,7 @@ impl HostMenu {
     fn fresh_code(&mut self) {
         match hosting::new_code() {
             Ok(code) => self.code = code,
-            Err(e) => self.status = format!("Could not make a join code: {e}"),
+            Err(e) => self.status = format!("Could not make an invite password: {e}"),
         }
     }
 
@@ -430,7 +430,7 @@ impl HostMenu {
                 format!("Friends see it under JOIN GAME. The password is {word}")
             }
             Access::Invite(code) => format!(
-                "Invite only: friends press C under JOIN GAME and type {}",
+                "Invite only: friends press C under JOIN GAME and enter the password {}",
                 hosting::show_code(code)
             ),
         };
@@ -745,9 +745,9 @@ fn server_settings(left: &mut ChildSpawnerCommands, muted: Color, amber: Color) 
         });
     });
     left.spawn(part(Part::Code)).with_children(|part| {
-        setting(part, "JOIN CODE", muted, |row| {
+        setting(part, "INVITE PASSWORD", muted, |row| {
             row.spawn((Shown::Code, label("", 15., amber)));
-            row.spawn(button(Act::NewCode, "New code"));
+            row.spawn(button(Act::NewCode, "New password"));
         });
     });
     left.spawn(heading("MAP, MODE & ENVIRONMENT", amber));

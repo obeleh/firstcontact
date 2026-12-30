@@ -7,7 +7,10 @@ use bevy::{input::keyboard::KeyboardInput, prelude::*, text::LineBreak, window::
 use serde::Deserialize;
 use std::{
     io,
+    net::{TcpStream, ToSocketAddrs},
+    sync::{Mutex, mpsc},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 const DIRECTORY: &str = "https://firstcontact.kubemaster.com/v1/servers";
 
@@ -21,6 +24,9 @@ struct Server {
     address: String,
     players: u8,
     capacity: u8,
+    /// TCP handshake round trip, measured locally rather than supplied by the directory.
+    #[serde(skip)]
+    ping_ms: Option<u32>,
     /// Set for a game a player hosts on this network.
     #[serde(skip)]
     lan: Option<Lan>,
@@ -48,6 +54,7 @@ impl From<hosting::Found> for Server {
             address: found.address,
             players: found.listing.players,
             capacity: found.listing.capacity,
+            ping_ms: None,
             lan,
         }
     }
@@ -95,6 +102,54 @@ fn discover() -> io::Result<Vec<Server>> {
     Ok(list)
 }
 
+/// A TCP handshake measures the network path without joining a game.
+/// DNS resolution and any application-level handshake are outside the timing.
+fn server_ping(address: &str) -> Option<u32> {
+    let addresses = address.to_socket_addrs().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    for address in addresses {
+        let start = Instant::now();
+        let remaining = deadline.saturating_duration_since(start);
+        if remaining.is_zero() {
+            break;
+        }
+        if TcpStream::connect_timeout(&address, remaining).is_ok() {
+            return Some(start.elapsed().as_millis().max(1) as u32);
+        }
+    }
+    None
+}
+
+type PingResults = Mutex<mpsc::Receiver<(usize, Option<u32>)>>;
+
+/// Return the list immediately, then measure up to eight servers concurrently.
+fn measure_pings(servers: &[Server]) -> PingResults {
+    let addresses: Vec<_> = servers
+        .iter()
+        .map(|server| server.address.clone())
+        .collect();
+    let (send, receive) = mpsc::channel();
+    let workers = addresses.len().min(8);
+    for worker in 0..workers {
+        let send = send.clone();
+        let jobs: Vec<_> = addresses
+            .iter()
+            .enumerate()
+            .skip(worker)
+            .step_by(workers)
+            .map(|(index, address)| (index, address.clone()))
+            .collect();
+        thread::spawn(move || {
+            for (index, address) in jobs {
+                if send.send((index, server_ping(&address))).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Mutex::new(receive)
+}
+
 /// What the player is typing: a join code, or the password of a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
@@ -113,6 +168,7 @@ pub(super) struct Browser {
     servers: Vec<Server>,
     selected: usize,
     lookup: Option<JoinHandle<io::Result<Vec<Server>>>>,
+    pings: Option<PingResults>,
     joining: Option<JoinHandle<io::Result<net::Client>>>,
     status: String,
     progress: std::sync::Arc<std::sync::Mutex<Option<net::Progress>>>,
@@ -131,8 +187,10 @@ impl Browser {
     pub(super) fn refresh(&mut self) {
         self.open = true;
         self.entry = None;
+        self.typed.clear();
         self.selected = 0;
         self.servers.clear();
+        self.pings = None;
         self.status = "Looking for servers…".into();
         self.lookup = Some(thread::spawn(search));
     }
@@ -156,7 +214,7 @@ impl Browser {
                 (None, Some(code)) => {
                     let found = hosting::find(Some(code))?;
                     let game = found.into_iter().next().ok_or_else(|| {
-                        io::Error::other("No game on this network has that code.")
+                        io::Error::other("No private game on this network matches that password.")
                     })?;
                     if !game.joinable() {
                         return Err(io::Error::other(OTHER_VERSION));
@@ -178,9 +236,9 @@ impl Browser {
     /// Submits what was typed.
     fn submit(&mut self) {
         match self.entry.take() {
-            Some(Entry::Code) => match hosting::read_code(&self.typed) {
+            Some(Entry::Code) => match hosting::read_code(&std::mem::take(&mut self.typed)) {
                 Some(code) => self.join(None, Some(code)),
-                None => self.ask(Entry::Code, "A join code has 8 letters and digits."),
+                None => self.ask(Entry::Code, "The invite password has 8 letters and digits."),
             },
             Some(Entry::Password(address)) => {
                 let word = std::mem::take(&mut self.typed);
@@ -208,15 +266,25 @@ pub(super) struct FooterHint;
 #[derive(Component)]
 pub(super) struct Status;
 
+#[derive(Component)]
+pub(super) struct PasswordPanel;
+#[derive(Component)]
+pub(super) struct PasswordText;
+#[derive(Component)]
+pub(super) struct PasswordSubmit;
+#[derive(Component)]
+pub(super) struct PasswordCancel;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ServerRow {
     index: usize,
     selected: bool,
-    cells: [String; 4],
+    private: bool,
+    cells: [String; 6],
 }
 
-const HEADERS: [&str; 4] = ["SERVER", "PLAYERS", "STATUS", "ADDRESS"];
-const COLUMN_WIDTHS: [f32; 4] = [37., 10., 19., 34.];
+const HEADERS: [&str; 6] = ["LOCK", "SERVER", "PLAYERS", "PING", "STATUS", "ADDRESS"];
+const COLUMN_WIDTHS: [f32; 6] = [6., 30., 9., 9., 15., 31.];
 
 #[derive(Component)]
 pub(super) struct ServerIndex(usize);
@@ -240,9 +308,10 @@ fn server_background(index: usize, selected: bool, hovered: bool) -> Color {
 
 fn table_row(
     parent: &mut ChildSpawnerCommands,
-    cells: [&str; 4],
+    cells: [&str; 6],
     font: f32,
     server: Option<(usize, bool)>,
+    private: bool,
 ) {
     let selected = server.is_some_and(|(_, selected)| selected);
     let background = server.map_or(TABLE_HEADER, |(index, selected)| {
@@ -271,16 +340,20 @@ fn table_row(
         for (index, (value, width)) in cells.into_iter().zip(COLUMN_WIDTHS).enumerate() {
             let color = match (server, index) {
                 (None, _) => TABLE_MUTED,
-                (Some(_), 2) => match value {
+                (Some(_), 3) => value
+                    .strip_suffix(" ms")
+                    .and_then(|ms| ms.parse().ok())
+                    .map_or(TABLE_MUTED, hud_style::ping_color),
+                (Some(_), 4) => match value {
                     "OPEN" | "LAN" | "CONNECTED" => Color::srgb(0.48, 0.82, 0.62),
-                    "FULL" | "LAN · OTHER VERSION" => Color::srgb(0.98, 0.49, 0.43),
+                    "FULL" | "LAN · MISMATCH" => Color::srgb(0.98, 0.49, 0.43),
                     _ => hud_style::MENU_TITLE,
                 },
-                (Some(_), 3) => TABLE_MUTED,
-                (Some(_), 0) if selected => hud_style::MENU_TITLE,
+                (Some(_), 5) => TABLE_MUTED,
+                (Some(_), 1) if selected => hud_style::MENU_TITLE,
                 _ => hud_style::MENU_TEXT,
             };
-            row.spawn(Node {
+            let mut cell = row.spawn(Node {
                 width: percent(width),
                 min_width: px(0),
                 flex_shrink: 0.,
@@ -288,8 +361,14 @@ fn table_row(
                 overflow: Overflow::clip_x(),
                 overflow_clip_margin: OverflowClipMargin::content_box(),
                 ..default()
-            })
-            .with_child((
+            });
+            if index == 0 && server.is_some() {
+                if private {
+                    cell.with_children(lock_icon);
+                }
+                continue;
+            }
+            cell.with_child((
                 Text::new(value),
                 TextFont {
                     font_size: FontSize::Px(if server.is_none() { font - 1. } else { font }),
@@ -300,6 +379,41 @@ fn table_row(
             ));
         }
     });
+}
+
+fn lock_icon(parent: &mut ChildSpawnerCommands) {
+    parent
+        .spawn(Node {
+            width: px(14),
+            height: px(16),
+            ..default()
+        })
+        .with_children(|lock| {
+            lock.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(3),
+                    top: px(0),
+                    width: px(8),
+                    height: px(10),
+                    border: UiRect::all(px(2)),
+                    border_radius: BorderRadius::all(px(3)),
+                    ..default()
+                },
+                BorderColor::all(hud_style::MENU_TITLE),
+            ));
+            lock.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: px(7),
+                    width: px(14),
+                    height: px(9),
+                    border_radius: BorderRadius::all(px(2)),
+                    ..default()
+                },
+                BackgroundColor(hud_style::MENU_TITLE),
+            ));
+        });
 }
 
 fn browser_layout(width: f32, height: f32) -> (f32, f32, f32) {
@@ -330,7 +444,7 @@ pub(super) fn setup(mut commands: Commands) {
             root.spawn((
                 Card,
                 Node {
-                    width: px(1000),
+                    width: px(1160),
                     max_width: percent(95),
                     padding: UiRect::all(px(28)),
                     flex_direction: FlexDirection::Column,
@@ -424,6 +538,91 @@ pub(super) fn setup(mut commands: Commands) {
                     TextColor(hud_style::MENU_TEXT),
                 ));
             });
+            root.spawn((
+                PasswordPanel,
+                Node {
+                    display: Display::None,
+                    width: px(470),
+                    max_width: percent(95),
+                    padding: UiRect::all(px(24)),
+                    row_gap: px(14),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                BackgroundColor(hud_style::MENU_PANEL),
+                hud_style::panel_outline(hud_style::BORDER_NORMAL),
+            ))
+            .with_children(|panel| {
+                panel.spawn((
+                    Text::new("PRIVATE GAME"),
+                    TextFont {
+                        font_size: FontSize::Px(22.),
+                        ..default()
+                    },
+                    TextColor(hud_style::MENU_TITLE),
+                ));
+                panel.spawn((
+                    PasswordText,
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(16.),
+                        ..default()
+                    },
+                    TextColor(hud_style::MENU_TEXT),
+                    Node {
+                        padding: UiRect::all(px(12)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BorderColor::all(hud_style::BORDER_NORMAL),
+                    BackgroundColor(TABLE_HEADER),
+                ));
+                panel
+                    .spawn(Node {
+                        column_gap: px(8),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            PasswordSubmit,
+                            Button,
+                            Node {
+                                flex_grow: 1.,
+                                padding: UiRect::all(px(12)),
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                            BackgroundColor(hud_style::MENU_TITLE),
+                        ))
+                        .with_child((
+                            Text::new("JOIN  /  ENTER"),
+                            TextFont {
+                                font_size: FontSize::Px(14.),
+                                ..default()
+                            },
+                            TextColor(Color::BLACK),
+                        ));
+                        row.spawn((
+                            PasswordCancel,
+                            Button,
+                            Node {
+                                flex_grow: 1.,
+                                padding: UiRect::all(px(12)),
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                            BackgroundColor(hud_style::MENU_BUTTON),
+                        ))
+                        .with_child((
+                            Text::new("CANCEL  /  ESC"),
+                            TextFont {
+                                font_size: FontSize::Px(14.),
+                                ..default()
+                            },
+                            TextColor(hud_style::MENU_TEXT),
+                        ));
+                    });
+            });
         });
 }
 
@@ -435,10 +634,26 @@ pub(super) fn browse(
     (keys, mut keyboard): (Res<ButtonInput<KeyCode>>, MessageReader<KeyboardInput>),
     window: Single<&Window>,
     mut layout_nodes: Query<
-        (&mut Node, Option<&ServerPanel>, Option<&Card>),
-        (Or<(With<ServerPanel>, With<Card>)>, Without<Disconnect>),
+        (
+            &mut Node,
+            Option<&ServerPanel>,
+            Option<&Card>,
+            Option<&PasswordPanel>,
+        ),
+        (
+            Or<(With<ServerPanel>, With<Card>, With<PasswordPanel>)>,
+            Without<Disconnect>,
+        ),
     >,
-    (list, mut shown, mut text, mut row_buttons): (
+    (
+        list,
+        mut shown,
+        mut text,
+        mut row_buttons,
+        mut password_text,
+        password_submit,
+        password_cancel,
+    ): (
         Single<Entity, With<List>>,
         Local<Option<(f32, Vec<ServerRow>)>>,
         Single<
@@ -449,14 +664,19 @@ pub(super) fn browse(
                 Without<ServerPanel>,
                 Without<Card>,
                 Without<Disconnect>,
+                Without<PasswordPanel>,
+                Without<PasswordText>,
             ),
         >,
         Query<
             (&ServerIndex, hud_style::PointerState, &mut BackgroundColor),
             (Without<Join>, Without<Disconnect>),
         >,
+        Single<&mut Text, (With<PasswordText>, Without<Status>, Without<FooterHint>)>,
+        Single<hud_style::PointerState, With<PasswordSubmit>>,
+        Single<hud_style::PointerState, With<PasswordCancel>>,
     ),
-    mut hint: Single<&mut Text, (With<FooterHint>, Without<Status>)>,
+    mut hint: Single<&mut Text, (With<FooterHint>, Without<Status>, Without<PasswordText>)>,
     mut join: Single<
         (hud_style::PointerState, &mut BackgroundColor),
         (With<Join>, Without<Disconnect>),
@@ -468,6 +688,7 @@ pub(super) fn browse(
             Without<Join>,
             Without<ServerPanel>,
             Without<Card>,
+            Without<PasswordPanel>,
         ),
     >,
     mut c: ResMut<Controls>,
@@ -479,11 +700,19 @@ pub(super) fn browse(
 ) {
     use KeyCode::*;
     let set_panel = |nodes: &mut Query<
-        (&mut Node, Option<&ServerPanel>, Option<&Card>),
-        (Or<(With<ServerPanel>, With<Card>)>, Without<Disconnect>),
+        (
+            &mut Node,
+            Option<&ServerPanel>,
+            Option<&Card>,
+            Option<&PasswordPanel>,
+        ),
+        (
+            Or<(With<ServerPanel>, With<Card>, With<PasswordPanel>)>,
+            Without<Disconnect>,
+        ),
     >,
                      display: Display| {
-        for (mut node, panel_tag, _) in nodes.iter_mut() {
+        for (mut node, panel_tag, _, _) in nodes.iter_mut() {
             if panel_tag.is_some() {
                 node.display = display;
             }
@@ -525,17 +754,21 @@ pub(super) fn browse(
             Some(Entry::Code) => hosting::CODE_LENGTH + 4,
             _ => hosting::PASSWORD_LIMIT,
         };
-        if type_text(&mut b.typed, limit, |c| !c.is_control(), &mut keyboard) {
-            b.submit();
-        } else if keys.just_pressed(Escape) {
+        let enter = type_text(&mut b.typed, limit, |c| !c.is_control(), &mut keyboard);
+        if enter || password_submit.just_pressed() {
+            if !b.typed.is_empty() {
+                b.submit();
+            }
+        } else if keys.just_pressed(Escape) || password_cancel.just_pressed() {
             b.entry = None;
+            b.typed.clear();
             b.status.clear();
         }
     } else {
         keyboard.clear();
     }
     let (pad, gap, list_font) = browser_layout(window.width(), window.height());
-    for (mut node, _, card_tag) in layout_nodes.iter_mut() {
+    for (mut node, _, card_tag, _) in layout_nodes.iter_mut() {
         if card_tag.is_some() {
             node.padding = UiRect::all(px(pad));
             node.row_gap = px(gap);
@@ -552,12 +785,14 @@ pub(super) fn browse(
         b.open = false;
         b.joining = None;
         b.lookup = None;
+        b.pings = None;
         set_panel(&mut layout_nodes, Display::None);
         return;
     }
     if b.lookup.as_ref().is_some_and(|job| job.is_finished()) {
         match b.lookup.take().unwrap().join() {
             Ok(Ok(servers)) => {
+                b.pings = Some(measure_pings(&servers));
                 b.servers = servers;
                 if b.servers.is_empty() {
                     b.status = "No live servers. Press R to retry.".into();
@@ -566,6 +801,18 @@ pub(super) fn browse(
                 }
             }
             _ => b.status = "Server list unavailable. Press R to retry.".into(),
+        }
+    }
+    if let Some(pings) = &b.pings {
+        let updates: Vec<_> = pings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_iter()
+            .collect();
+        for (index, ping) in updates {
+            if let Some(server) = b.servers.get_mut(index) {
+                server.ping_ms = ping;
+            }
         }
     }
     if b.joining.as_ref().is_some_and(|job| job.is_finished()) {
@@ -610,9 +857,9 @@ pub(super) fn browse(
         Color::srgb(0.45, 0.16, 0.15)
     };
     hint.0 = if connected {
-        "Click / Up/Down Select   R Refresh   C Join code   D Disconnect   Esc Close".into()
+        "Click / Up/Down Select   R Refresh   C Private game   D Disconnect   Esc Close".into()
     } else {
-        "Click / Up/Down Select   R Refresh   C Join code   Esc Close".into()
+        "Click / Up/Down Select   R Refresh   C Private game   Esc Close".into()
     };
     if b.entry.is_some() {
         hint.0 = "Enter Join   Esc Cancel".into();
@@ -637,12 +884,13 @@ pub(super) fn browse(
         b.status = "Disconnected. Choose a server or press Esc for offline play.".into();
         return;
     }
-    let idle = !typing && b.joining.is_none() && b.lookup.is_none();
     // A code needs no list, so it need not wait for the search.
     if !typing && b.joining.is_none() && keys.just_pressed(KeyC) {
         b.ask(Entry::Code, "");
         keyboard.clear();
+        typing = true;
     }
+    let idle = !typing && b.joining.is_none() && b.lookup.is_none();
     if idle && keys.just_pressed(KeyR) {
         b.refresh()
     }
@@ -704,7 +952,7 @@ pub(super) fn browse(
         let tag = if link.as_ref().is_some_and(|l| l.connected_to(&s.address)) {
             "CONNECTED"
         } else if s.lan.as_ref().is_some_and(|l| !l.joinable) {
-            "LAN · OTHER VERSION"
+            "LAN · MISMATCH"
         } else if s.players >= s.capacity {
             "FULL"
         } else {
@@ -726,9 +974,12 @@ pub(super) fn browse(
         rows.push(ServerRow {
             index: i,
             selected: i == b.selected,
+            private: s.lan.as_ref().is_some_and(|lan| lan.password),
             cells: [
+                String::new(),
                 name,
                 format!("{}/{}", s.players, s.capacity),
+                s.ping_ms.map_or("—".into(), |ms| format!("{ms} ms")),
                 tag.into(),
                 s.address.clone(),
             ],
@@ -740,25 +991,53 @@ pub(super) fn browse(
     {
         commands.entity(*list).despawn_related::<Children>();
         commands.entity(*list).with_children(|table| {
-            table_row(table, HEADERS, list_font, None);
+            table_row(table, HEADERS, list_font, None, false);
             for row in &rows {
                 table_row(
                     table,
                     row.cells.each_ref().map(String::as_str),
                     list_font,
                     Some((row.index, row.selected)),
+                    row.private,
                 );
             }
         });
         *shown = Some((list_font, rows));
     }
-    let mut lines = vec![];
-    if let Some(entry) = &b.entry {
-        lines.push(match entry {
-            Entry::Code => format!("JOIN CODE: {}_", b.typed.to_uppercase()),
-            Entry::Password(_) => format!("PASSWORD: {}_", b.typed),
-        });
+    for (mut node, _, card_tag, password_tag) in layout_nodes.iter_mut() {
+        if card_tag.is_some() {
+            node.display = if b.entry.is_some() {
+                Display::None
+            } else {
+                Display::Flex
+            };
+        } else if password_tag.is_some() {
+            node.display = if b.entry.is_some() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
     }
+    if let Some(entry) = &b.entry {
+        let prompt = match entry {
+            Entry::Code => "Enter the eight-character password shared by the host.".to_owned(),
+            Entry::Password(address) => {
+                let name = b
+                    .servers
+                    .iter()
+                    .find(|s| &s.address == address)
+                    .map_or(address.as_str(), |s| s.name.as_str());
+                format!("Enter the password for {name}.")
+            }
+        };
+        let masked = "•".repeat(b.typed.chars().count());
+        password_text.0 = format!("{prompt}\n\nPASSWORD: {masked}_");
+        if !b.status.is_empty() {
+            password_text.0.push_str(&format!("\n\n{}", b.status));
+        }
+    }
+    let mut lines = vec![];
     if !b.status.is_empty() {
         lines.push(b.status.clone())
     }
@@ -829,6 +1108,7 @@ fn web_join_only_accepts_a_listed_open_server() {
         address: "range.example:4762".into(),
         players: 1,
         capacity: 4,
+        ping_ms: None,
         lan: None,
     }];
     let link = "firstcontact://join/range.example:4762";
@@ -862,27 +1142,42 @@ fn typed_codes_and_passwords_lead_to_a_join() {
 }
 
 #[test]
+fn server_ping_measures_a_tcp_listener_without_joining() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    assert!(server_ping(&address).is_some());
+    let (socket, _) = listener.accept().unwrap();
+    drop(socket);
+    drop(listener);
+    assert!(server_ping(&address).is_none());
+}
+
+#[test]
 fn server_table_cells_share_column_widths() {
     let mut app = App::new();
     app.add_systems(Startup, |mut commands: Commands| {
         commands.spawn(List).with_children(|table| {
-            table_row(table, HEADERS, 12., None);
+            table_row(table, HEADERS, 12., None, false);
             table_row(
                 table,
                 [
+                    "",
                     "First Contact Embassy - Deathmatch",
                     "0/4",
+                    "24 ms",
                     "OPEN",
                     "example.com:4762",
                 ],
                 12.,
                 Some((0, true)),
+                false,
             );
             table_row(
                 table,
-                ["Range", "4/4", "FULL", "127.0.0.1:4762"],
+                ["", "Range", "4/4", "—", "FULL", "127.0.0.1:4762"],
                 12.,
                 Some((1, false)),
+                true,
             );
         });
     });
@@ -893,11 +1188,15 @@ fn server_table_cells_share_column_widths() {
         .single(world)
         .unwrap();
     assert_eq!(table.len(), 3);
-    for row in table.iter() {
+    for (row_index, row) in table.iter().enumerate() {
         let cells = world.get::<Children>(row).unwrap();
         assert_eq!(cells.len(), HEADERS.len());
-        for (cell, width) in cells.iter().zip(COLUMN_WIDTHS) {
+        for (column, (cell, width)) in cells.iter().zip(COLUMN_WIDTHS).enumerate() {
             assert_eq!(world.get::<Node>(cell).unwrap().width, percent(width));
+            if column == 0 && row_index > 0 {
+                assert_eq!(world.get::<Children>(cell).is_some(), row_index == 2);
+                continue;
+            }
             assert_eq!(
                 world
                     .get::<TextLayout>(world.get::<Children>(cell).unwrap()[0])
@@ -941,17 +1240,83 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
             address: "example.com:4762".into(),
             players: 0,
             capacity: 4,
-            lan: None,
+            ping_ms: None,
+            lan: Some(Lan {
+                mode: net::GameMode::Deathmatch,
+                map: "range".into(),
+                password: true,
+                joinable: true,
+            }),
         },
         Server {
             name: "Second server".into(),
             address: "example.com:4763".into(),
             players: 4,
             capacity: 4,
+            ping_ms: None,
             lan: None,
         },
     ];
     app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Enter);
+    app.update();
+    assert!(matches!(
+        app.world().resource::<Browser>().entry,
+        Some(Entry::Password(_))
+    ));
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&Node, With<PasswordPanel>>()
+            .single(app.world())
+            .unwrap()
+            .display,
+        Display::Flex
+    );
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&Node, With<Card>>()
+            .single(app.world())
+            .unwrap()
+            .display,
+        Display::None
+    );
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::Enter);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear_just_pressed(KeyCode::Enter);
+    app.world_mut().resource_mut::<Browser>().typed = "test-password".into();
+    app.update();
+    let prompt = app
+        .world_mut()
+        .query_filtered::<&Text, With<PasswordText>>()
+        .single(app.world())
+        .unwrap();
+    assert!(!prompt.0.contains("test-password"));
+    assert!(prompt.0.contains("••••"));
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    app.update();
+    assert!(app.world().resource::<Browser>().entry.is_none());
+    assert!(app.world().resource::<Browser>().typed.is_empty());
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&Node, With<PasswordPanel>>()
+            .single(app.world())
+            .unwrap()
+            .display,
+        Display::None
+    );
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::Escape);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear_just_pressed(KeyCode::Escape);
     let second = app
         .world_mut()
         .query::<(Entity, &ServerIndex)>()
