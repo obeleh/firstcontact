@@ -210,6 +210,7 @@ pub(super) struct Status;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ServerRow {
+    index: usize,
     selected: bool,
     cells: [String; 4],
 }
@@ -217,45 +218,88 @@ pub(super) struct ServerRow {
 const HEADERS: [&str; 4] = ["SERVER", "PLAYERS", "STATUS", "ADDRESS"];
 const COLUMN_WIDTHS: [f32; 4] = [37., 10., 19., 34.];
 
+#[derive(Component)]
+pub(super) struct ServerIndex(usize);
+
+const TABLE_HEADER: Color = Color::srgb(0.10, 0.15, 0.13);
+const TABLE_STRIPE: Color = Color::srgb(0.055, 0.085, 0.075);
+const TABLE_SELECTED: Color = Color::srgb(0.17, 0.22, 0.18);
+const TABLE_MUTED: Color = Color::srgb(0.56, 0.68, 0.62);
+
+fn server_background(index: usize, selected: bool, hovered: bool) -> Color {
+    if selected {
+        TABLE_SELECTED
+    } else if hovered {
+        Color::srgb(0.10, 0.17, 0.14)
+    } else if index % 2 == 0 {
+        TABLE_STRIPE
+    } else {
+        hud_style::MENU_PANEL
+    }
+}
+
 fn table_row(
     parent: &mut ChildSpawnerCommands,
     cells: [&str; 4],
     font: f32,
-    color: Color,
-    background: Color,
+    server: Option<(usize, bool)>,
 ) {
-    parent
-        .spawn((
-            Node {
-                width: percent(100),
-                padding: UiRect::axes(px(8), px(3)),
-                align_items: AlignItems::Center,
+    let selected = server.is_some_and(|(_, selected)| selected);
+    let background = server.map_or(TABLE_HEADER, |(index, selected)| {
+        server_background(index, selected, false)
+    });
+    let mut row = parent.spawn((
+        Node {
+            width: percent(100),
+            min_height: px(font * 2.2),
+            padding: UiRect::axes(px(10), px(if font > 12. { 6. } else { 3. })),
+            align_items: AlignItems::Center,
+            border: UiRect::left(px(3)),
+            ..default()
+        },
+        BackgroundColor(background),
+        BorderColor::all(if selected {
+            hud_style::MENU_TITLE
+        } else {
+            Color::NONE
+        }),
+    ));
+    if let Some((index, _)) = server {
+        row.insert((Button, ServerIndex(index)));
+    }
+    row.with_children(|row| {
+        for (index, (value, width)) in cells.into_iter().zip(COLUMN_WIDTHS).enumerate() {
+            let color = match (server, index) {
+                (None, _) => TABLE_MUTED,
+                (Some(_), 2) => match value {
+                    "OPEN" | "LAN" | "CONNECTED" => Color::srgb(0.48, 0.82, 0.62),
+                    "FULL" | "LAN · OTHER VERSION" => Color::srgb(0.98, 0.49, 0.43),
+                    _ => hud_style::MENU_TITLE,
+                },
+                (Some(_), 3) => TABLE_MUTED,
+                (Some(_), 0) if selected => hud_style::MENU_TITLE,
+                _ => hud_style::MENU_TEXT,
+            };
+            row.spawn(Node {
+                width: percent(width),
+                min_width: px(0),
+                flex_shrink: 0.,
+                padding: UiRect::right(px(6)),
+                overflow: Overflow::clip_x(),
+                overflow_clip_margin: OverflowClipMargin::content_box(),
                 ..default()
-            },
-            BackgroundColor(background),
-        ))
-        .with_children(|row| {
-            for (value, width) in cells.into_iter().zip(COLUMN_WIDTHS) {
-                row.spawn(Node {
-                    width: percent(width),
-                    min_width: px(0),
-                    flex_shrink: 0.,
-                    padding: UiRect::right(px(6)),
-                    overflow: Overflow::clip_x(),
-                    overflow_clip_margin: OverflowClipMargin::content_box(),
+            })
+            .with_child((
+                Text::new(value),
+                TextFont {
+                    font_size: FontSize::Px(if server.is_none() { font - 1. } else { font }),
                     ..default()
-                })
-                .with_child((
-                    Text::new(value),
-                    TextFont {
-                        font_size: FontSize::Px(font),
-                        ..default()
-                    },
-                    TextLayout::new(Justify::Left, LineBreak::NoWrap),
-                    TextColor(color),
-                ));
-            }
-        });
+                },
+                TextLayout::new(Justify::Left, LineBreak::NoWrap),
+                TextColor(color),
+            ));
+        }
+    });
 }
 
 fn browser_layout(width: f32, height: f32) -> (f32, f32, f32) {
@@ -298,9 +342,9 @@ pub(super) fn setup(mut commands: Commands) {
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("///  SERVER BROWSER"),
+                    Text::new("SERVER BROWSER"),
                     TextFont {
-                        font_size: FontSize::Px(18.),
+                        font_size: FontSize::Px(22.),
                         ..default()
                     },
                     TextColor(hud_style::MENU_TITLE),
@@ -310,16 +354,23 @@ pub(super) fn setup(mut commands: Commands) {
                     Node {
                         width: percent(100),
                         flex_direction: FlexDirection::Column,
+                        border: UiRect::all(px(1)),
                         ..default()
                     },
+                    BorderColor::all(hud_style::BORDER_NORMAL),
                 ));
                 panel.spawn((
                     Status,
-                    Text::new(""),
-                    TextFont {
-                        font_size: FontSize::Px(20.),
+                    Node {
+                        display: Display::None,
                         ..default()
                     },
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(15.),
+                        ..default()
+                    },
+                    TextColor(hud_style::MENU_TEXT),
                 ));
                 panel
                     .spawn((
@@ -387,10 +438,23 @@ pub(super) fn browse(
         (&mut Node, Option<&ServerPanel>, Option<&Card>),
         (Or<(With<ServerPanel>, With<Card>)>, Without<Disconnect>),
     >,
-    (list, mut shown, mut text): (
+    (list, mut shown, mut text, mut row_buttons): (
         Single<Entity, With<List>>,
         Local<Option<(f32, Vec<ServerRow>)>>,
-        Single<(&mut Text, &mut TextFont), (With<Status>, Without<FooterHint>)>,
+        Single<
+            (&mut Text, &mut TextFont, &mut Node),
+            (
+                With<Status>,
+                Without<FooterHint>,
+                Without<ServerPanel>,
+                Without<Card>,
+                Without<Disconnect>,
+            ),
+        >,
+        Query<
+            (&ServerIndex, hud_style::PointerState, &mut BackgroundColor),
+            (Without<Join>, Without<Disconnect>),
+        >,
     ),
     mut hint: Single<&mut Text, (With<FooterHint>, Without<Status>)>,
     mut join: Single<
@@ -546,9 +610,9 @@ pub(super) fn browse(
         Color::srgb(0.45, 0.16, 0.15)
     };
     hint.0 = if connected {
-        "Up/Down Select   R Refresh   C Join code   D Disconnect   Esc Close".into()
+        "Click / Up/Down Select   R Refresh   C Join code   D Disconnect   Esc Close".into()
     } else {
-        "Up/Down Select   R Refresh   C Join code   Esc Close".into()
+        "Click / Up/Down Select   R Refresh   C Join code   Esc Close".into()
     };
     if b.entry.is_some() {
         hint.0 = "Enter Join   Esc Cancel".into();
@@ -584,12 +648,24 @@ pub(super) fn browse(
     }
     let n = b.servers.len();
     if idle && n > 0 {
+        for (index, pointer, _) in &mut row_buttons {
+            if pointer.just_pressed() && index.0 < n {
+                b.selected = index.0;
+            }
+        }
         if keys.just_pressed(ArrowDown) {
             b.selected = (b.selected + 1) % n;
         }
         if keys.just_pressed(ArrowUp) {
             b.selected = (b.selected + n - 1) % n;
         }
+    }
+    for (index, pointer, mut background) in &mut row_buttons {
+        background.set_if_neq(BackgroundColor(server_background(
+            index.0,
+            index.0 == b.selected,
+            idle && pointer.hovered(),
+        )));
     }
     let available = idle
         && b.servers
@@ -648,6 +724,7 @@ pub(super) fn browse(
             None => s.name.clone(),
         };
         rows.push(ServerRow {
+            index: i,
             selected: i == b.selected,
             cells: [
                 name,
@@ -663,27 +740,13 @@ pub(super) fn browse(
     {
         commands.entity(*list).despawn_related::<Children>();
         commands.entity(*list).with_children(|table| {
-            table_row(
-                table,
-                HEADERS,
-                list_font,
-                hud_style::MENU_TITLE,
-                hud_style::MENU_BUTTON,
-            );
-            for (i, row) in rows.iter().enumerate() {
-                let (color, background) = if row.selected {
-                    (hud_style::MENU_TITLE, Color::srgb(0.17, 0.21, 0.17))
-                } else if i % 2 == 0 {
-                    (hud_style::MENU_TEXT, hud_style::MENU_BUTTON)
-                } else {
-                    (hud_style::MENU_TEXT, hud_style::MENU_PANEL)
-                };
+            table_row(table, HEADERS, list_font, None);
+            for row in &rows {
                 table_row(
                     table,
                     row.cells.each_ref().map(String::as_str),
                     list_font,
-                    color,
-                    background,
+                    Some((row.index, row.selected)),
                 );
             }
         });
@@ -699,7 +762,16 @@ pub(super) fn browse(
     if !b.status.is_empty() {
         lines.push(b.status.clone())
     }
-    text.0.0 = lines.join("\n\n");
+    if n > 5 {
+        let start = b.selected / 5 * 5 + 1;
+        lines.push(format!("Servers {start}–{} of {n}", (start + 4).min(n)));
+    }
+    text.0.0 = lines.join("\n");
+    text.2.display = if lines.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
 }
 
 #[cfg(test)]
@@ -794,7 +866,7 @@ fn server_table_cells_share_column_widths() {
     let mut app = App::new();
     app.add_systems(Startup, |mut commands: Commands| {
         commands.spawn(List).with_children(|table| {
-            table_row(table, HEADERS, 12., Color::WHITE, Color::BLACK);
+            table_row(table, HEADERS, 12., None);
             table_row(
                 table,
                 [
@@ -804,15 +876,13 @@ fn server_table_cells_share_column_widths() {
                     "example.com:4762",
                 ],
                 12.,
-                Color::WHITE,
-                Color::BLACK,
+                Some((0, true)),
             );
             table_row(
                 table,
                 ["Range", "4/4", "FULL", "127.0.0.1:4762"],
                 12.,
-                Color::WHITE,
-                Color::BLACK,
+                Some((1, false)),
             );
         });
     });
@@ -863,6 +933,43 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
         }),
     )
     .add_systems(Update, browse);
+
+    // Two entries exercise mouse selection through the real browsing system.
+    app.world_mut().resource_mut::<Browser>().servers = vec![
+        Server {
+            name: "First server".into(),
+            address: "example.com:4762".into(),
+            players: 0,
+            capacity: 4,
+            lan: None,
+        },
+        Server {
+            name: "Second server".into(),
+            address: "example.com:4763".into(),
+            players: 4,
+            capacity: 4,
+            lan: None,
+        },
+    ];
+    app.update();
+    let second = app
+        .world_mut()
+        .query::<(Entity, &ServerIndex)>()
+        .iter(app.world())
+        .find_map(|(entity, index)| (index.0 == 1).then_some(entity))
+        .unwrap();
+    app.world_mut()
+        .entity_mut(second)
+        .insert(hud_style::Pressed);
+    app.update();
+    assert_eq!(app.world().resource::<Browser>().selected, 1);
+    // A selected full server must still be represented as full.
+    assert!(
+        app.world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .any(|text| text.0 == "FULL")
+    );
 
     // Offline: Disconnect button is hidden and footer omits Disconnect shortcut.
     app.update();
