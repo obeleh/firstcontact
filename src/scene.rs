@@ -3697,9 +3697,16 @@ fn spawn_details(
     use crate::sim::maps::Texture;
     let mut hall_done = false;
     let mut groups = super::facade_batches::Batches::default();
-    for prop in &visuals.decorations {
+    let mut receivers = std::collections::HashMap::new();
+    for decal in &visuals.decals {
+        if let crate::sim::maps::DecalTarget::Decoration(index) = decal.target {
+            receivers.insert(index, None);
+        }
+    }
+    for (index, prop) in visuals.decorations.iter().enumerate() {
+        let receiver = receivers.get_mut(&index);
         // Swaying growth needs an entity of its own (#758).
-        if cells.is_some() && prop.sway.is_none() && groups.collect(prop) {
+        if receiver.is_none() && cells.is_some() && prop.sway.is_none() && groups.collect(prop) {
             continue;
         }
         let m = &prop.material;
@@ -3829,7 +3836,11 @@ fn spawn_details(
                 },
             );
         }
-        if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
+        if receiver.is_none()
+            && cells.is_some()
+            && prop.sway.is_none()
+            && groups.surface(prop, &material)
+        {
             continue;
         }
         // Transparent and cut-out surfaces may sample UVs in depth-only passes.
@@ -4057,6 +4068,11 @@ fn spawn_details(
                 near
             }
         };
+        if let Some(slot) = receiver {
+            *slot = Some(mesh.clone());
+            // The projected triangles must match the receiver at every distance.
+            distant = None;
+        }
         // Shared shapes gain tangents once, the first time a relief
         // texture lands on them.
         if relief_texture.is_some()
@@ -4114,6 +4130,7 @@ fn spawn_details(
             entity.insert(super::rustle::Rustle::new(prop, sway));
         }
     }
+    super::decals::spawn(commands, meshes, materials, images, map, &receivers);
     instances.finish(commands.commands_mut(), materials);
     if let Some(cells) = &mut cells {
         groups.spawn(
