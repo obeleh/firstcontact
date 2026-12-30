@@ -496,6 +496,45 @@ fn muzzle_crown(outer: f32, bore: f32, length: f32, z: f32) -> Part {
     }
 }
 
+/// The flashlight's body and clamp, by finish, with its glass at `lens`.
+pub fn flashlight(lens: Vec3) -> Vec<(Tone, Mesh)> {
+    use Tone::*;
+    let at = |x: f32, y: f32, z: f32| [lens.x + x, lens.y + y, lens.z + z];
+    let ring = |outer, inner, length, z: f32, knurled, tone| Part {
+        at: lens + vec3(0., 0., z),
+        tone,
+        ..scope_ring(outer, inner, length, 0., knurled)
+    };
+    let mut parts = vec![
+        // The bezel stands proud of the glass; its rim is crenellated.
+        ring(0.0165, 0.0128, 0.016, 0.004, false, Optic),
+        tube(0.0155, 0.018, at(0., 0., 0.020), Metal),
+        ring(0.0166, 0.0140, 0.014, 0.036, true, Knurl),
+        tube(0.0128, 0.066, at(0., 0., 0.072), Metal),
+        tube(0.0142, 0.012, at(0., 0., 0.110), Metal),
+        // The rubber switch at the tail and the cable to the pressure pad.
+        tube(0.0088, 0.008, at(0., 0., 0.119), Rubber),
+        block([0.004, 0.006, 0.050], at(-0.0135, 0.011, 0.082), Rubber),
+        // A clamp from the handguard round the body, held by two bolts.
+        block([0.022, 0.010, 0.030], at(-0.017, -0.006, 0.070), Metal),
+        block([0.006, 0.030, 0.030], at(-0.027, -0.008, 0.070), Metal),
+        ring(0.0158, 0.0126, 0.012, 0.070, false, OpticTrim),
+    ];
+    for z in [0.061, 0.079] {
+        parts.push(upright(0.0028, 0.004, at(-0.018, 0.0005, z), OpticTrim));
+        parts.push(upright(0.0015, 0.001, at(-0.018, 0.0028, z), Rubber));
+    }
+    for i in 0..6 {
+        let turn = i as f32 * std::f32::consts::FRAC_PI_3;
+        parts.push(block(
+            [0.0045, 0.0045, 0.004],
+            at(0.0147 * turn.cos(), 0.0147 * turn.sin(), -0.005),
+            Optic,
+        ));
+    }
+    batch(parts)
+}
+
 /// The removable box magazine in magazine-seat coordinates.
 fn magazine(look: Look) -> Vec<Part> {
     if look == Look::Heavy {
@@ -666,7 +705,7 @@ fn frame(look: Look) -> Vec<Part> {
     }
 }
 
-fn material(tone: Tone) -> StandardMaterial {
+pub fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
         Tone::Metal => (0x343437, 0.38, 0.64),
         Tone::Stock => (0x676742, 0., 0.78),
@@ -1201,6 +1240,7 @@ pub fn show(
     p: Res<Player>,
     held: Option<Res<super::binoculars::Held>>,
     mut looks: Query<(&RifleLook, &mut Visibility)>,
+    mut lamps: Query<(&super::flashlight::Lamp, &mut Visibility), Without<RifleLook>>,
 ) {
     let replay = watch.as_deref().and_then(watch::Watch::recorded_scores);
     let scores = replay.unwrap_or_else(|| link.as_ref().map_or(&[][..], |l| l.scores()));
@@ -1221,24 +1261,32 @@ pub fn show(
         .map(|(look, _)| look)
         .or(killer)
         .unwrap_or_else(|| Look::equipped(&p));
-    for (rifle, mut visibility) in &mut looks {
-        // The local shadow has no first-person rifle parent to hide when
-        // the player stows the rifle. Apply the same rule to both models.
-        let drawn = replay.is_some()
+    // The local shadow has no first-person rifle parent to hide when the
+    // player stows the rifle. Apply the same rule to both models.
+    let drawn = |owner| {
+        replay.is_some()
             || killer.is_some()
-            || match rifle.owner {
+            || match owner {
                 Owner::Local => rifle_in_hand(p.slot),
                 // Binoculars in hand put the rifle away (#723).
                 Owner::Remote(id) => held.as_ref().is_none_or(|h| h.get(id).is_none()),
                 Owner::Fixed => true,
-            };
-        visibility.set_if_neq(
-            if drawn && wanted(rifle.owner, local, weapon) == rifle.look {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            },
-        );
+            }
+    };
+    let shown = |visible| {
+        if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
+    for (rifle, mut visibility) in &mut looks {
+        let visible = drawn(rifle.owner) && wanted(rifle.owner, local, weapon) == rifle.look;
+        visibility.set_if_neq(shown(visible));
+    }
+    for (lamp, mut visibility) in &mut lamps {
+        let fits = super::flashlight::fits(wanted(lamp.0, local, weapon));
+        visibility.set_if_neq(shown(fits && drawn(lamp.0)));
     }
 }
 
