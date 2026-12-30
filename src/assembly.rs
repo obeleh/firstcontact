@@ -3,15 +3,25 @@
 use super::*;
 use crate::sim::maps::{
     DecalData, DecalTarget, Texture, TextureVariation,
-    design_data::{Assembly, Finish, valid_id},
+    design_data::{Assembly, Finish, MeshEdit, valid_id},
 };
 use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Mesh {
+        edit: MeshEdit,
+    },
     Restore {
         delta: Box<Delta>,
+    },
+    RemoveCompound {
+        components: Vec<compound::Component>,
+    },
+    LevelCompound {
+        components: Vec<compound::Component>,
+        top_m: f32,
     },
     Group {
         id: String,
@@ -38,7 +48,8 @@ pub enum Operation {
         decorations: Vec<Decoration>,
     },
     Transform {
-        id: String,
+        id: Option<String>,
+        ids: Option<Vec<String>>,
         translation: [f32; 3],
         yaw_deg: f32,
         scale: f32,
@@ -140,6 +151,18 @@ fn append(
 impl Operation {
     pub fn edit(self, f: &mut MapFile) -> Result<(), String> {
         match self {
+            Self::Mesh { edit } => {
+                edit.validate_target(f).map_err(|e| e.to_string())?;
+                let edits = &mut f.design.mesh_edits;
+                let slot = edits.iter().position(|old| old.target == edit.target);
+                if edit.empty() {
+                    edits.swap_remove(slot.ok_or("No mesh override to clear")?);
+                } else if let Some(i) = slot {
+                    edits[i] = edit;
+                } else {
+                    edits.push(edit);
+                }
+            }
             Self::Restore { delta } => {
                 if delta
                     .solids
@@ -158,15 +181,19 @@ impl Operation {
                 {
                     return Err("Checkpoint would change protected geometry".into());
                 }
-                delta.apply(f).map_err(|e| e.to_string())?;
-                if f.design
-                    .removed
-                    .solids
-                    .iter()
-                    .any(|&i| !f.solids.get(i).is_some_and(movable))
-                {
-                    return Err("Checkpoint hides protected geometry".into());
+                // Leave already removed proxies alone during unrelated restores.
+                if delta.removed.as_ref().is_some_and(|next| {
+                    next.solids
+                        .symmetric_difference(&f.design.removed.solids)
+                        .any(|&i| f.solids.get(i).is_some_and(|s| !movable(s)))
+                }) {
+                    return Err("Checkpoint changes protected geometry".into());
                 }
+                delta.apply(f).map_err(|e| e.to_string())?;
+            }
+            Self::RemoveCompound { components } => compound::edit(f, components, None)?,
+            Self::LevelCompound { components, top_m } => {
+                compound::edit(f, components, Some(top_m))?
             }
             Self::Group { id, members } => register(f, id, members)?,
             Self::Ungroup { id } => {
@@ -205,13 +232,29 @@ impl Operation {
             }
             Self::Transform {
                 id,
+                ids,
                 translation,
                 yaw_deg,
                 scale,
                 duplicate_as,
             } => {
-                let g = object(f, &id)?;
-                check(f, &g)?;
+                let ids = match (id, ids) {
+                    (Some(id), None) => vec![id],
+                    (None, Some(ids)) if (1..=128).contains(&ids.len()) => ids,
+                    _ => return Err("Supply either id or 1 to 128 distinct ids".into()),
+                };
+                let mut g = Assembly::default();
+                for id in ids {
+                    let part = object(f, &id)?;
+                    check(f, &part)?;
+                    if !g.solids.is_disjoint(&part.solids)
+                        || !g.decorations.is_disjoint(&part.decorations)
+                    {
+                        return Err("Select each member only once".into());
+                    }
+                    g.solids.extend(part.solids);
+                    g.decorations.extend(part.decorations);
+                }
                 if !(0.1..=4.).contains(&scale) || !yaw_deg.is_finite() {
                     return Err("Invalid rotation or scale".into());
                 }
@@ -349,11 +392,18 @@ fn remove(f: &mut MapFile, id: &str) -> Result<(), String> {
     let group = object(f, id)?;
     check(f, &group)?;
     f.design.objects.remove(id);
+    remove_members(f, group);
+    Ok(())
+}
+
+pub(super) fn remove_members(f: &mut MapFile, group: Assembly) {
     f.decals.retain(|d| !group.contains(d.target));
     f.surface_tiles.retain(|i, _| !group.solids.contains(i));
+    f.design
+        .mesh_edits
+        .retain(|e| e.target.kind != "detail" || !group.decorations.contains(&e.target.index));
     f.design.removed.solids.extend(group.solids);
     f.design.removed.decorations.extend(group.decorations);
-    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -415,6 +465,8 @@ pub struct Delta {
     marks: Slots<DecalData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     variations: Option<Slots<TextureVariation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mesh_edits: Option<Slots<MeshEdit>>,
     objects: BTreeMap<String, Option<Assembly>>,
     removed: Option<Assembly>,
     finishes: BTreeMap<String, Option<Finish>>,
@@ -441,6 +493,8 @@ impl Delta {
             marks: Slots::between(&a.decals, &b.decals),
             variations: (a.texture_variations != b.texture_variations)
                 .then(|| Slots::between(&a.texture_variations, &b.texture_variations)),
+            mesh_edits: (a.design.mesh_edits != b.design.mesh_edits)
+                .then(|| Slots::between(&a.design.mesh_edits, &b.design.mesh_edits)),
             objects: diff(&a.design.objects, &b.design.objects),
             removed: (a.design.removed != b.design.removed).then(|| b.design.removed.clone()),
             finishes: diff(&a.design.finishes, &b.design.finishes),
@@ -460,6 +514,9 @@ impl Delta {
         self.marks.apply(&mut f.decals)?;
         if let Some(variations) = self.variations {
             variations.apply(&mut f.texture_variations)?;
+        }
+        if let Some(edits) = self.mesh_edits {
+            edits.apply(&mut f.design.mesh_edits)?;
         }
         update(&mut f.design.objects, self.objects);
         if let Some(removed) = self.removed {
@@ -496,6 +553,49 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn mesh_override_replaces_and_clears_one_primitive_over_the_wire() {
+        let before = crate::sim::maps::fixture(Level::Range);
+        let mut file = crate::sim::maps::fixture(Level::Range);
+        let mut peer = crate::sim::maps::fixture(Level::Range);
+        let target = json!({"kind":"detail","index":0,"primitive":0});
+        let operation = |edit| {
+            serde_json::from_slice::<Operation>(
+                &serde_json::to_vec(&json!({"kind":"mesh","edit":edit})).unwrap(),
+            )
+        };
+        for edit in [
+            json!({"target":target,"positions":{"2":[0.25,0.5,0.75]},"texture":"soil"}),
+            json!({"target":target,"uvs":{"1":[0.25,0.5]}}),
+            json!({"target":target}),
+        ] {
+            operation(edit.clone()).unwrap().edit(&mut file).unwrap();
+            file.validate(Level::Range).unwrap();
+            let delta = serde_json::to_vec(&Delta::between(&peer, &file)).unwrap();
+            serde_json::from_slice::<Delta>(&delta)
+                .unwrap()
+                .apply(&mut peer)
+                .unwrap();
+            assert!(peer == file);
+            if let Some(actual) = file.design.mesh_edits.first() {
+                assert_eq!(serde_json::to_value(actual).unwrap(), edit);
+            }
+        }
+        assert!(file == before);
+        assert!(operation(json!({"target":target,"positions":{"1000000":[0,0,0]}})).is_err());
+        assert!(
+            operation(json!({"target":{"kind":"scene","index":1,"primitive":0},"color":1}))
+                .unwrap()
+                .edit(&mut file)
+                .is_err()
+        );
+        operation(json!({"target":target,"jpeg":"invalid"}))
+            .unwrap()
+            .edit(&mut file)
+            .unwrap();
+        assert!(file.validate(Level::Range).is_err());
+    }
+
+    #[test]
     fn area_design_undo_restores_marks_and_prop_group_together() {
         let before = crate::sim::maps::fixture(Level::Range);
         let mut file = crate::sim::maps::fixture(Level::Range);
@@ -522,6 +622,43 @@ mod tests {
             serde_json::to_value(file).unwrap(),
             serde_json::to_value(before).unwrap()
         );
+    }
+
+    #[test]
+    fn mixed_transform_uses_one_pivot_and_preserves_groups() {
+        let mut f = crate::sim::maps::fixture(Level::Range);
+        let i = f.solids.iter().position(movable).unwrap();
+        let j = f.decorations.len();
+        let detail = serde_json::from_value(json!({"shape":"box","pos":[1,1,1],"size":[1,1,1],
+                "rot":[0,0,0,1],"material":{"color":123,"roughness":0.8,"metallic":0}}))
+        .unwrap();
+        f.decorations.push(detail);
+        let transform = |ids: Vec<String>| {
+            serde_json::from_value::<Operation>(json!({
+                "kind":"transform","ids":ids,"translation":[1,0,0],"yaw_deg":180,"scale":1
+            }))
+            .unwrap()
+        };
+        let solid = format!("solid-{i}");
+        let detail = format!("detail-{j}");
+        let before: MapFile = serde_json::from_slice(&serde_json::to_vec(&f).unwrap()).unwrap();
+        assert!(
+            transform(vec![solid.clone(), solid.clone()])
+                .edit(&mut f)
+                .is_err()
+        );
+        assert!(
+            transform(vec![solid.clone(), "detail-999999".into()])
+                .edit(&mut f)
+                .is_err()
+        );
+        assert_eq!(f, before);
+        transform(vec![solid, detail]).edit(&mut f).unwrap();
+        assert!((f.solids[i].pos[0] - 2.).abs() < 1e-4);
+        assert!((f.decorations[j].pos[0] - before.solids[i].pos[0] - 1.).abs() < 1e-4);
+        assert_eq!(f.design, before.design);
+        Delta::between(&f, &before).apply(&mut f).unwrap();
+        assert_eq!(f, before);
     }
 
     #[test]

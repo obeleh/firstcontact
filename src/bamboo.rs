@@ -7,7 +7,7 @@
 //! The pair sways about the culm's foot as one decoration.
 use super::instances::Instances;
 use super::*;
-use crate::sim::maps::Decoration;
+use crate::sim::maps::{Decoration, culm};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -17,7 +17,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 const LEAF_TINTS: [u32; 3] = [0xDBE9BE, 0xB9D2AD, 0xF4E8B4];
 /// Distinct curves and leaf layouts. Each culm takes one by its position,
 /// so neighbours differ while the meshes stay shared.
-const VARIANTS: u32 = 6;
+const VARIANTS: u32 = culm::BOWS.len() as u32;
 const REFERENCE_HEIGHT: f32 = 10.;
 const REFERENCE_DIAMETER: f32 = 0.1;
 
@@ -36,13 +36,11 @@ const FAR: (usize, usize) = (7, 5);
 
 impl Culm {
     pub fn new(prop: &Decoration) -> Self {
-        let [x, _, z] = prop.pos;
-        let hash = (x.to_bits() ^ z.to_bits().rotate_left(13)).wrapping_mul(0x9E37_79B1);
         Self {
             height: prop.size[1].abs().max(0.5),
             diameter: prop.size[0].abs().max(0.01),
             internodes: prop.texture_repeats.map_or(1., |r| r[1]).max(1.) as u32,
-            variant: (hash >> 16) % VARIANTS,
+            variant: culm::variant(prop.pos),
         }
     }
 
@@ -77,15 +75,14 @@ impl Culm {
     /// How far the tip bows out from the line of the foot, as a fraction
     /// of the height.
     fn bow(&self) -> f32 {
-        [0.05, 0.085, 0.11, 0.065, 0.13, 0.095][self.variant as usize % 6]
+        culm::BOWS[self.variant as usize]
     }
 
     /// The centre of the culm at fraction `t` of its height, in the
     /// decoration's frame: the foot at `-height / 2` on the Y axis. It
     /// rises nearly straight and arches towards +X as it climbs.
     pub fn spine(&self, t: f32) -> Vec3 {
-        let h = self.height;
-        vec3(self.bow() * h * t.powf(2.2), h * (t - 0.5), 0.)
+        culm::spine(self.variant, self.height, t)
     }
 
     fn tangent(&self, t: f32) -> Vec3 {
@@ -96,7 +93,7 @@ impl Culm {
     /// The culm's radius at fraction `t`: it narrows slowly through the
     /// lower culm and quickly towards the whip-thin tip.
     pub fn radius(&self, t: f32) -> f32 {
-        0.5 * self.diameter * (1. - 0.78 * t.powf(1.7))
+        culm::radius(self.diameter, t)
     }
 
     /// The stalk, as a tube of `rings` rings of `sides` sides, closer
@@ -166,9 +163,7 @@ impl Culm {
                 let round = phase + j as f32 * 2.4;
                 let around = round.sin() * 2.2;
                 let wobble = ((j as f32 * 3.7 + phase).sin() + 1.) * 0.5;
-                let length = (1.25 + 0.45 * wobble)
-                    * (1. - 0.3 * t)
-                    * (self.height / REFERENCE_HEIGHT).sqrt();
+                let length = (1.25 + 0.45 * wobble) * (1. - 0.3 * t) * self.placement().w;
                 // Low sprays droop, high ones fan out into the crown.
                 let tilt = 0.55 + 0.75 * t * t + 0.2 * wobble;
                 (t, around, length, tilt)
@@ -203,6 +198,24 @@ impl Culm {
             });
             LeafSpray { t, radial, sides }
         })
+    }
+
+    /// Reference and placed twig roots for CPU picking of the shared mesh.
+    pub fn spray_roots(&self) -> Vec<(Vec3, Vec3)> {
+        let reference = Self {
+            height: REFERENCE_HEIGHT,
+            diameter: REFERENCE_DIAMETER,
+            ..*self
+        };
+        reference
+            .cards()
+            .map(|spray| {
+                let root = |plant: &Self| {
+                    plant.spine(spray.t) + spray.radial * (plant.radius(spray.t) + 0.03)
+                };
+                (root(&reference), root(self))
+            })
+            .collect()
     }
 
     /// The leaf sprays: two crossed cut-out cards each, their twig ends at

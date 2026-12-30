@@ -23,6 +23,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
+#[path = "culm.rs"]
+pub mod culm;
+
 pub const SCHEMA: u32 = 2;
 pub const SPAWN_SLOTS: usize = 4;
 /// Most reserve respawn pockets a map may name (#750).

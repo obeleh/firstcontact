@@ -2349,6 +2349,8 @@ Admins only:
   /edit off all       end map editing for every admin
   /map <name> [mode]  switch map, and mode in the same restart
   /map next           switch to the next map in the server's rotation
+  /map reload         reload this map for everyone and discard unsaved edits
+  /noclip [on|off]    toggle inspection flight or set it explicitly
   /iff names|los|reticle|off   set teammate name visibility
   /minimap all|off|los+noise+sensor   set which enemies the minimap shows; name any of the three
   /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
@@ -3836,6 +3838,24 @@ fn load_map_switch(slug: String) -> Result<MapSwitch, String> {
     Ok((slug, target, rev, bytes, scene))
 }
 
+/// A reload keeps the current game mode and uses the same validated package
+/// loader and client handover as switching maps. Never race an in-flight save.
+fn reload_map(
+    current: &str,
+    admin: bool,
+    saving: bool,
+    pending: &mut Option<MapSwitch>,
+) -> Result<String, String> {
+    if !admin {
+        return Err("Only server admins can reload maps.".into());
+    }
+    if saving || pending.is_some() {
+        return Err("Another map change or save is in progress.".into());
+    }
+    *pending = Some(load_map_switch(current.to_owned())?);
+    Ok(format!("reloaded {current}"))
+}
+
 /// The map after `current` in the server's rotation (#335). A map outside
 /// the rotation moves to its first entry; one map alone never rotates.
 fn next_in_rotation<'a>(rotation: &'a [String], current: &str) -> Option<&'a str> {
@@ -4474,6 +4494,8 @@ fn serve_hosted(
             if let Some(expected) = text.strip_prefix("/edit save ") {
                 let error = if !admin || !live.editing(sender) {
                     "Server save requires active admin editing"
+                } else if switch_to.is_some() {
+                    "Map change already pending"
                 } else if saving.is_some() {
                     "Server save already running"
                 } else if expected != short_revision(&revision) {
@@ -4495,7 +4517,15 @@ fn serve_hosted(
                 }
                 continue;
             }
-            let result = if first == Some("/edit") {
+            let result = if let Some(expected) = text.strip_prefix("/edit restart ") {
+                if !admin || !live.editing(sender) {
+                    Err("Map restart requires active admin editing".into())
+                } else if expected != short_revision(&revision) {
+                    Err("Map changed. Inspect again before restarting.".into())
+                } else {
+                    reload_map(&current_slug, admin, saving.is_some(), &mut switch_to)
+                }
+            } else if first == Some("/edit") {
                 live.toggle(admin, sender, text.trim())
             } else if first == Some("/login") {
                 let guess = text.split_whitespace().nth(1).unwrap_or("");
@@ -5051,7 +5081,13 @@ fn serve_hosted(
             } else if text.split_whitespace().next() == Some("/maps") {
                 let list = available.join(", ");
                 Ok(format!("available maps: {list} (current: {current_slug})"))
-            } else if text.split_whitespace().next() == Some("/map") {
+            } else if first == Some("/map") && text.split_whitespace().nth(1) == Some("reload") {
+                if text.split_whitespace().count() != 2 {
+                    Err("Usage: /map reload".into())
+                } else {
+                    reload_map(&current_slug, admin, saving.is_some(), &mut switch_to)
+                }
+            } else if first == Some("/map") {
                 // `/map <name> <mode>` changes both in one restart.
                 let mut words: Vec<_> = text.split_whitespace().collect();
                 let wanted = (words.len() == 3).then(|| words.pop().unwrap_or_default());
@@ -6681,6 +6717,14 @@ mod prediction {
         /// Whether the server lets this client use the admin controls.
         pub fn editing(&self) -> bool {
             self.admin() && self.channel.editing && self.error.is_none()
+        }
+        /// Queue the request. The map switch notice confirms acceptance.
+        pub fn restart_live_map(&mut self) -> Result<(), String> {
+            if !self.editing() {
+                return Err("Join as an admin and enable editing first".into());
+            }
+            self.say(format!("/edit restart {}", short_revision(&self.revision)));
+            self.error.clone().map_or(Ok(()), Err)
         }
         pub fn save_live_map(&mut self) {
             self.channel.save_result = None;
@@ -9349,6 +9393,10 @@ mod tests {
 
         // Guests / non-admins cannot switch maps.
         assert!(validate_map_switch("embassy", "/map range", false, &[]).is_err());
+        let mut pending = None;
+        assert!(reload_map("range", false, false, &mut pending).is_err());
+        assert!(reload_map("range", true, true, &mut pending).is_err());
+        assert!(pending.is_none());
         // Unknown or same map rejected with actionable error.
         assert!(validate_map_switch("embassy", "/map embassy", true, &[]).is_err());
         assert!(validate_map_switch("embassy", "/map moon", true, &[]).is_err());
@@ -9801,6 +9849,59 @@ mod tests {
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);
         assert!(!a.editing() && !b.editing());
     }
+    #[cfg(feature = "client")]
+    #[test]
+    fn editor_can_restart_the_current_map_after_a_fresh_pin() {
+        check_live_reload(true);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn map_reload_restarts_the_same_map_without_entering_edit_mode() {
+        check_live_reload(false);
+    }
+
+    #[cfg(feature = "client")]
+    fn check_live_reload(editing: bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        assert!(client.restart_live_map().is_err());
+        client.identify("name:Sjuul".into()).unwrap();
+        let mut requested = false;
+        let mut enabled = false;
+        for _ in 0..250 {
+            if client
+                .update(Input::default(), &mut player, &mut map)
+                .is_err()
+            {
+                assert!(requested);
+                assert_eq!(client.map_switching(), Some("range"));
+                return;
+            }
+            if client.admin() && !editing && !requested {
+                assert!(!client.editing());
+                client.say("/map reload".into());
+                requested = true;
+            }
+            if editing && client.admin() && !enabled {
+                client.say("/edit on".into());
+                enabled = true;
+            }
+            if client.editing() && !requested {
+                std::thread::sleep(Duration::from_millis(1100));
+                client.restart_live_map().unwrap();
+                requested = true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("no restart notice");
+    }
+
     #[cfg(feature = "client")]
     #[test]
     fn seamless_map_switch_transitions_connected_client_preserving_name_and_admin() {

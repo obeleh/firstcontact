@@ -169,9 +169,19 @@ pub fn nearby(
     }
     props.sort_by(|a, b| a.0.total_cmp(&b.0));
     others.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let decorations:Vec<_>=props.into_iter().take(128).map(|(_,i,p,added)|json!({"id":surface_id(file,crate::sim::maps::DecalTarget::Decoration(i)),"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"rot":p.rot,"color":p.material.color,"texture":p.material.texture,"opacity":p.material.opacity,"added":added})).collect();
-    // Read-only context: foliage and details out of modify's reach.
-    let other_details:Vec<_>=others.into_iter().take(64).map(|(d,i,p,added)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"color":p.material.color,"foliage":p.sway.is_some(),"distance_m":d,"added":added})).collect();
+    let decorations: Vec<_> = props.into_iter().take(128).map(|(_,i,p,added)| json!({
+        "id":surface_id(file,DecalTarget::Decoration(i)), "member_id":format!("detail-{i}"),
+        "index":i, "capabilities":["modify","transform","delete","replace"],
+        "shape":p.shape, "pos":p.pos, "size":p.size, "rot":p.rot,
+        "color":p.material.color, "texture":p.material.texture, "opacity":p.material.opacity, "added":added
+    })).collect();
+    // Other static details can still be selected through the assembly tools.
+    let other_details: Vec<_> = others.into_iter().take(64).map(|(d,i,p,added)| json!({
+        "id":surface_id(file,DecalTarget::Decoration(i)), "member_id":format!("detail-{i}"),
+        "index":i, "capabilities":if static_detail(p) {vec!["transform","delete","replace"]}else{vec![]},
+        "shape":p.shape, "pos":p.pos, "size":p.size, "color":p.material.color,
+        "foliage":p.sway.is_some(), "distance_m":d, "added":added
+    })).collect();
     let mut plants: Vec<_> = file
         .scenery
         .iter()
@@ -180,7 +190,7 @@ pub fn nearby(
         .filter(|(d, ..)| *d <= 18.)
         .collect();
     plants.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let plants:Vec<_>=plants.into_iter().take(24).map(|(d,i,p)|json!({"index":i,"name":p.name,"pos":p.pos,"scale":p.scale,"distance_m":d,"added":i>=baseline[2]})).collect();
+    let plants:Vec<_>=plants.into_iter().take(24).map(|(d,i,p)|json!({"id":format!("plant-{i}"),"index":i,"capabilities":[],"name":p.name,"pos":p.pos,"scale":p.scale,"distance_m":d,"added":i>=baseline[2]})).collect();
     let [solids, details, scenery] = counts(file);
     let added = json!({
         "solids": solids.saturating_sub(baseline[0]),
@@ -188,6 +198,7 @@ pub fn nearby(
         "plants": scenery.saturating_sub(baseline[2]),
         "first_ids": {"solid": baseline[0], "detail": baseline[1], "plant": baseline[2]},
     });
+    let compounds = super::compound::nearby(file, eye, anchor);
     let mut objects = Vec::new();
     for (i, s) in file.solids.iter().enumerate() {
         let d = eye.distance(Vec3::from_array(s.pos));
@@ -195,14 +206,29 @@ pub fn nearby(
             && !s.collision_only
             && !file.design.removed.solids.contains(&i)
         {
-            objects.push((s.distance_to(eye),json!({"id":surface_id(file,crate::sim::maps::DecalTarget::Solid(i)),"index":i,"indices":object_ids(file,i),"name":s.name,"pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),"texturable":s.texturable(),"wall":editable(s),"added":i>=baseline[0]})));
+            let mut capabilities = Vec::new();
+            if movable(s) {
+                capabilities.extend(["transform", "delete", "replace"]);
+            }
+            if s.texturable() {
+                capabilities.push("set_new_texture");
+            }
+            if editable(s) {
+                capabilities.push("surface");
+            }
+            objects.push((s.distance_to(eye),json!({
+                "id":surface_id(file,DecalTarget::Solid(i)), "member_id":format!("solid-{i}"),
+                "index":i,"capabilities":capabilities,"indices":object_ids(file,i),"name":s.name,
+                "pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),
+                "texturable":s.texturable(),"wall":editable(s),"added":i>=baseline[0]
+            })));
         }
     }
     let mut models = Vec::new();
-    for m in &file.models {
+    for (i, m) in file.models.iter().enumerate() {
         let d = eye.distance(Vec3::from_array(m.pos));
         if d <= 18. {
-            models.push((d,json!({"model":m.name,"glb":m.name.file(),"pos":m.pos,"rot":m.rot,"scale":m.scale,"movable":false})));
+            models.push((d,json!({"id":format!("model-{i}"),"index":i,"capabilities":[],"model":m.name,"glb":m.name.file(),"pos":m.pos,"rot":m.rot,"scale":m.scale,"movable":false})));
         }
     }
     let scene_objects = file
@@ -212,7 +238,7 @@ pub fn nearby(
         .filter_map(|(id, object)| {
             let solid = &file.solids[object.solid];
             let distance = solid.distance_to(eye);
-            (distance <= 18.).then(|| (distance, json!({"id":id,"label":object.label,"pos":solid.pos,"size":solid.size,"distance_m":distance})))
+            (distance <= 18.).then(|| (distance, json!({"id":id,"capabilities":["remove","replace"],"label":object.label,"pos":solid.pos,"size":solid.size,"distance_m":distance})))
         })
         .collect();
     let nearest = |mut entries: Vec<(f32, Value)>| {
@@ -223,12 +249,13 @@ pub fn nearby(
             .map(|(_, v)| v)
             .collect::<Vec<_>>()
     };
-    json!({"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
+    json!({"compounds":compounds,"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
 }
 
 pub fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<Hit>) -> Value {
-    let object = pinned_object(&map.5.scene_objects, hit)
-        .map(|(id, object)| json!({"id":id,"label":object.label}));
+    let object = pinned_object(&map.5.scene_objects, hit).map(
+        |(id, object)| json!({"id":id,"capabilities":["remove","replace"],"label":object.label}),
+    );
     json!({"scene_object":object,"hit_index":hit.map(|h|h.surface),"map":map.5.name,"revision":map.4.or_else(||crate::sim::maps::revision(map.3).ok()),"feet":player.feet.to_array(),"eye":origin.to_array(),
                 "forward":dir.to_array(),"hit":hit.map(|h|json!({"point":h.point.to_array(),"normal":h.normal.to_array(),"surface":h.name,"distance_m":origin.distance(h.point)}))})
 }
