@@ -3120,36 +3120,41 @@ mod tests {
         for model in [Model::BrewShop, Model::BrewSign] {
             assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
         }
-        for z in [-53., -55., -57., -57.6, -59., -60.5] {
+        for z in [-53., -58.5, -60.5, -61.1, -62.5, -64.] {
             assert!(
                 map.fits(Vec3::new(23., 0.02, z), crate::sim::STAND_HEIGHT),
                 "{z}"
             );
         }
         // Behind the counter, by way of its west end.
-        for (x, z) in [(20.95, -61.), (20.9, -62.6), (21.9, -63.05), (25.5, -63.05)] {
+        for (x, z) in [
+            (20.95, -64.5),
+            (20.9, -66.1),
+            (21.9, -66.55),
+            (25.5, -66.55),
+        ] {
             assert!(
                 map.fits(Vec3::new(x, 0.02, z), crate::sim::STAND_HEIGHT),
                 "{x}, {z}"
             );
         }
-        let into = |y: f32| map.ray(Vec3::new(22.6, y, -56.), Vec3::NEG_Z, 9.);
-        assert!((into(0.5).unwrap().point.z + 61.6).abs() < 0.05);
+        let into = |y: f32| map.ray(Vec3::new(22.6, y, -59.5), Vec3::NEG_Z, 9.);
+        assert!((into(0.5).unwrap().point.z + 65.1).abs() < 0.05);
         assert_eq!(into(1.13).unwrap().name, super::super::glass::NAME);
         // The walls and the roof hold.
         for dir in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
             assert!(
-                map.ray(Vec3::new(23., 1.9, -59.6), dir, 5.).is_some(),
+                map.ray(Vec3::new(23., 1.9, -63.1), dir, 5.).is_some(),
                 "{dir}"
             );
         }
-        let eye = Vec3::new(22.6, 1.13, -60.8);
+        let eye = Vec3::new(22.6, 1.13, -64.3);
         let pane = (0..map.panes().len())
             .find(|&i| {
                 map.panes()[i]
                     .pose
                     .translation
-                    .distance(Vec3::new(22.55, 1.13, -61.795))
+                    .distance(Vec3::new(22.55, 1.13, -65.295))
                     < 0.01
             })
             .unwrap();
@@ -3388,11 +3393,11 @@ mod tests {
             assert_eq!(slope.name, "bank");
         }
         // The plaza is open right up to the station's doors and stairs.
-        for (x, z) in [(41., -61.), (47.5, -58.), (44.7, -63.8), (49.7, -64.)] {
+        for (x, z) in [(41., -61.), (47.5, -58.), (44.7, -62.3), (49.7, -62.5)] {
             let feet = Vec3::new(x, 0.03, z);
             assert_eq!(map.blocker(feet, STAND_HEIGHT), None, "{x}, {z}");
         }
-        let stairs = Vec3::new(50.6, 0.6, -64.);
+        let stairs = Vec3::new(50.6, 0.6, -62.5);
         assert_eq!(map.blocker(stairs, STAND_HEIGHT), Some(Blocker::PlayerWall));
         let mut frag = crate::sim::Frag {
             pos: Vec3::new(48., 1.6, 0.5),

@@ -22,7 +22,7 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if side <= 14. && (-49. ..-40.).contains(&z) {
         return "Terrace";
     }
-    if z < -57.5 && (18.5..=27.5).contains(&x) {
+    if z < -61. && (18.5..=27.5).contains(&x) {
         return "Brew & Chew";
     }
     if x >= 36. && z < -49. {
@@ -138,7 +138,7 @@ mod tests {
             (0., 0., "Main Street"),
             (0., -46., "Terrace"),
             (0., -50., "Gardens"),
-            (23., -60., "Brew & Chew"),
+            (23., -63., "Brew & Chew"),
             (23., -55., "Gardens"),
             (6., 2., "Taxi"),
             (-32., 3.3, "Recovery Truck"),
