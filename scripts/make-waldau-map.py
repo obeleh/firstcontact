@@ -3543,17 +3543,19 @@ def woodpile(u, v, y, phi, L, h=2.2):
     f = Frame(u, v, phi, y)
     fsolid(f, "wood", 0, h / 2, 0, L, h, 1.3)
     # The stack face is painted billet by billet (log_ends texture, with
-    # its own normals): a settled lower block and, above it, two runs of
-    # different heights, each a little out of line, so the top is ragged.
+    # its own normals and parallax depth): one settled block almost to the
+    # roof, and on one side a last run a little higher and out of line, so
+    # the top is ragged. The only course line sits in the roof's shadow.
     s = [hash1(u, v, k, 5.0) for k in range(12)]
-    h0 = h * (0.5 + 0.06 * s[0])
-    fdeco(f, "box", 0.02 * s[1], h0 / 2, 0.015 * s[2], L - 0.03, h0, 1.26, 0xF4EEE6, 0.95,
+    tall = s[5] > 0
+    low = h - 0.06 - (0.05 + 0.08 * abs(s[5 + tall]))
+    fdeco(f, "box", 0.02 * s[1], low / 2, 0.015 * s[2], L - 0.03, low, 1.26, 0xF4EEE6, 0.95,
           texture="log_ends", period=1.2, local=ROT_Y(0.006 * s[3]))
     split = L * (0.45 + 0.12 * s[4])
-    for k, (a0, a1) in enumerate(((-L / 2 + 0.04, -L / 2 + split), (-L / 2 + split + 0.03, L / 2 - 0.05))):
-        top = h - 0.06 - (0.05 + 0.08 * abs(s[5 + k])) * (k == (s[5] > 0))
-        fdeco(f, "box", (a0 + a1) / 2, (h0 + top) / 2, 0.03 * s[7 + k], a1 - a0, top - h0, 1.22, 0xF0E8DE, 0.95,
-              texture="log_ends", period=1.2, local=q_mul(ROT_Y(0.012 * s[8 - k]), ROT_Z(0.012 * s[9])))
+    a0, a1 = (-L / 2 + split + 0.03, L / 2 - 0.05) if tall else (-L / 2 + 0.04, -L / 2 + split)
+    fdeco(f, "box", (a0 + a1) / 2, (low + h - 0.06) / 2 - 0.02, 0.03 * s[7 + tall], a1 - a0, h - 0.06 - low + 0.04,
+          1.24, 0xF0E8DE, 0.95, texture="log_ends", period=1.2,
+          local=q_mul(ROT_Y(0.012 * s[8 - tall]), ROT_Z(0.012 * s[9])))
     # A few billets stand proud of the face, and one has rolled off.
     for k, (fa, fy, side) in enumerate(((0.3, 0.35, 1), (-0.25, 0.7, -1))):
         dia = 0.17 + 0.05 * abs(s[10 - k])
@@ -3566,6 +3568,29 @@ def woodpile(u, v, y, phi, L, h=2.2):
     for k, a in enumerate((-L / 2 - 0.05, L / 2 + 0.05)):
         fdeco(f, "box", a, h / 2 + 0.1, 0, 0.12, h + 0.2, 1.3, TIMBER, 0.85, texture="wood",
               local=ROT_Z(0.025 * s[k + 4]))
+    # Nobody sweeps a woodshed roof: moss has crept over the tiles and grass
+    # has seeded in it, thickest towards the damp back edge.
+    def on_roof(a, b):
+        return h + 0.165 + (b + 0.1) * math.tan(0.18)
+    tilt = ROT_X(-0.18)
+    ma = 0.25 * L * s[6]
+    spots = []
+    for k in range(7):
+        r = [hash1(u, v, 50 + 3 * k + j, 5.0) for j in range(3)]
+        a = min(max(ma + L * (0.15 * r[0] + 0.45 * ((k + 0.5) / 7 - 0.5)), 0.2 - L / 2), L / 2 - 0.2)
+        b = 0.2 + 0.25 * r[1]
+        w = 0.16 + 0.1 * abs(r[2])
+        spots.append((a, b, r[2]))
+        fdeco(f, "sphere", a, on_roof(a, b), b, w * 1.6, 0.06, w, (0x587A2C, 0x6A8834, 0x4C6A28)[k % 3], 1.0,
+              local=q_mul(tilt, ROT_Y(1.7 * r[2])), texture="soil", period=0.4)
+    # Grass has seeded in the moss, a tuft or two in most clumps.
+    for k, (a, b, r) in enumerate(spots + spots[::2]):
+        a, b = a + 0.06 * math.sin(7 * k + r), b + 0.04 * math.cos(5 * k + r)
+        x, y, z = f.vec(a, on_roof(a, b), b)
+        kind = ("tall_grass", "grass")[k % 2]
+        scenery.append({"name": kind, "pos": [r4(x), r4(y + 0.01), r4(z)],
+                        "rot": q_mul(f.rot(tilt), yaw_q(2.3 * k + 3.1 * r)),
+                        "scale": [r4((0.8 if kind == "tall_grass" else 1.3) * (1 + 0.2 * r))] * 3})
 
 
 def barrel_rack(u, v, y, phi, n=3):
