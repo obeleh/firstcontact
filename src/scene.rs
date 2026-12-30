@@ -485,7 +485,7 @@ fn tree_level(distance: f32, shown: usize) -> usize {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tree_lods(
-    camera: Single<&Transform, With<Camera3d>>,
+    camera: Single<(&Transform, &Projection), With<Camera3d>>,
     mut trees: Query<(&Transform, &mut TreeLod)>,
     mut visibility: Query<&mut Visibility>,
     mut commands: Commands,
@@ -494,9 +494,11 @@ pub(super) fn tree_lods(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let eye = camera.translation;
+    let eye = camera.0.translation;
+    // A scope or binoculars choose the tier for the apparent distance (#972).
+    let scale = distance_scale(camera.1);
     for (pose, mut tree) in &mut trees {
-        let level = tree_level(eye.distance(pose.translation), tree.shown)
+        let level = tree_level(eye.distance(pose.translation) * scale, tree.shown)
             .max(usize::from(tree.levels[0].is_none()));
         if level == 2 {
             let center = Vec3::Y * 9.5;
@@ -6227,6 +6229,42 @@ fn trees_switch_impostor_views_without_changing_distance_tier() {
         Some(&Visibility::Hidden)
     );
     assert_eq!(app.world().get::<TreeLod>(tree).unwrap().shown, 0);
+}
+
+#[test]
+fn optics_restore_the_tree_tier_for_the_apparent_distance() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, tree_lods);
+    let world = app.world_mut();
+    // 120 m away: an impostor at the normal field of view.
+    let camera = world
+        .spawn((Camera3d::default(), Transform::from_xyz(0., 2., 120.)))
+        .id();
+    let mut tree = Entity::PLACEHOLDER;
+    world.commands().spawn_empty().with_children(|children| {
+        tree = spawn_tree_lods(children, Transform::default(), Some(&default()), &default()).id();
+    });
+    world.flush();
+    let zoom = |app: &mut App, fov: f32| {
+        *app.world_mut().get_mut::<Projection>(camera).unwrap() =
+            Projection::Perspective(PerspectiveProjection { fov, ..default() });
+        app.update();
+        app.world().get::<TreeLod>(tree).unwrap().shown
+    };
+    assert_eq!(zoom(&mut app, 1.05), 2);
+    // About 4.5×: the tree looks 27 m away and gets the near model back.
+    let scope = 2. * ((1.05_f32 * 0.5).tan() / 4.5).atan();
+    assert_eq!(zoom(&mut app, scope), 0);
+    let levels = app.world().get::<TreeLod>(tree).unwrap().levels;
+    assert_eq!(
+        app.world().get::<Visibility>(levels[0].unwrap()),
+        Some(&Visibility::Inherited)
+    );
+    // Lowering the optic returns the impostor.
+    assert_eq!(zoom(&mut app, 1.05), 2);
 }
 
 #[test]
