@@ -60,6 +60,8 @@ The close fir uses the original CC0 Poly Haven Fir Tree 01 branch geometry. Trim
 
 ### Embassy architectural finishes
 
+The embedded limestone finish and wall tiles combine an OpenAI ImageGen ashlar pattern with grain from the CC0 Old Sandstone 02 texture credited below. The courtyard tile uses the corrected Large Red Bricks texture.
+
 Poly Haven CC0, 1K diffuse maps
 
 - [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel
