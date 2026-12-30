@@ -769,6 +769,8 @@ pub(in super::super) struct Label(u8);
 pub(in super::super) struct AgentSpinner;
 #[derive(Component)]
 pub(in super::super) struct SaveMap(bool);
+#[derive(Component)]
+pub(in super::super) struct Annotate;
 
 // F7 reads the physical keyboard first. Other systems (including the kit menu,
 // lobby and remapped bindings) see no keys until the next input frame.
@@ -931,6 +933,21 @@ pub(in super::super) fn setup(mut commands: Commands) {
                     ));
                 }
             }
+            ui.spawn((
+                Annotate,
+                Button,
+                Node {
+                    padding: UiRect::axes(px(12), px(7)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(super::scene::color(0x285248)),
+            ))
+            .with_child((
+                Text::new("Draw on view    Shift+F8"),
+                TextFont::from_font_size(14.),
+                TextColor(Color::WHITE),
+            ));
             for server in [false, true] {
                 ui.spawn((
                     SaveMap(server),
@@ -1047,7 +1064,10 @@ pub(in super::super) fn update(
     keys: Res<ButtonInput<KeyCode>>,
     mut typing: MessageReader<KeyboardInput>,
     mut dock: Single<&mut Node, With<Dock>>,
-    mut save: SaveControls,
+    (mut save, draw): (
+        SaveControls,
+        Query<crate::client::hud_style::PointerState, With<Annotate>>,
+    ),
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
     (time, mut capture, lens, meshes, rendered, imported, loading, addresses): (
@@ -1314,8 +1334,16 @@ pub(in super::super) fn update(
     let recall = !editor.designing
         && keys.just_pressed(F7)
         && (studio.detached || keys.pressed(ShiftLeft) || keys.pressed(ShiftRight));
+    editor.annotate = !busy
+        && capture.job.is_none()
+        && (!editor.open || editor.designing)
+        && ((editor.designing && draw.iter().any(|button| button.just_pressed()))
+            || (keys.just_pressed(F8) && keys.any_pressed([ShiftLeft, ShiftRight])));
     let close = editor.designing
-        && (keys.just_pressed(Escape) || keys.just_pressed(F6) || keys.just_pressed(F7));
+        && (editor.annotate
+            || keys.just_pressed(Escape)
+            || keys.just_pressed(F6)
+            || keys.just_pressed(F7));
     let pin =
         studio.pending.is_none() && ((!editor.designing && keys.just_pressed(F7)) || op == "pin");
     if busy

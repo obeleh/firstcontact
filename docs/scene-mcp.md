@@ -81,6 +81,7 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | Action | Controls |
 | --- | --- |
 | Pin what you aim at | F7 |
+| Draw a suggestion | Shift+F8 or **Draw on view** in F7. Online, enable `/edit on` first. |
 | Type or paste a short request | Ctrl+V or Cmd+V, then Enter |
 | Dictate on Mac | In F7, tap Right Command or press Right Option to open a native field. If Flow consumes the shortcut, press Ctrl+D or Cmd+D first and dictate there. Review brings the transcript back to F7. Enter submits it. |
 | Walk and inspect | F7 hides the panel while the agent continues on the pinned target. F7 again returns to the request. |
@@ -92,6 +93,14 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | Save local copy in multiplayer | Click **Save local copy** in F7 or press Ctrl+S or Cmd+S. Each copy gets a new folder under `map-saves/` beside the game with the layout and any companion scene. |
 | Save on server | Click **Save on server** in F7 as the active admin editor. Wait for the server to confirm the map name and revision. |
 | Save offline | Click **Save map** in F7 or press Ctrl+S or Cmd+S. This writes applied changes to the opened map file. |
+
+Drawing freezes your view while the round continues. Drag with **Pen** to
+sketch, or drag from the center with **Circle**. Right-click or use **Undo**
+to remove one stroke. The bin clears all marks. The camera saves the marked
+image at full resolution in `screenshots/` beside the game. Share the BMP
+with other editors yourself. Drawing stays local and leaves the map untouched.
+**Close** or Esc discards the drawing and returns to the game. F8 alone still
+opens feedback.
 
 While F7 is open, typing takes priority over game shortcuts, including K for
 kits. The amber spinner indicates a submitted request is waiting for a reply.
