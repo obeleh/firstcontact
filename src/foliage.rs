@@ -11,7 +11,7 @@
 use super::*;
 use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::render::render_resource::TextureFormat;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const COVERAGE_BOOST: f32 = 1.08;
 
@@ -471,6 +471,132 @@ use bevy::{
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
+const CANOPY_GLOW: Handle<Shader> =
+    bevy::asset::uuid_handle!("7fce83d4-0dd2-4c22-9295-442d0ffd040f");
+
+/// Generated canopy meshes have no glTF material name.
+#[derive(Component)]
+pub(super) struct Canopy;
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+struct Glow {
+    source: AssetId<StandardMaterial>,
+}
+
+impl MaterialExtension for Glow {
+    fn fragment_shader() -> ShaderRef {
+        CANOPY_GLOW.into()
+    }
+}
+
+type GlowingCanopy = ExtendedMaterial<StandardMaterial, Glow>;
+
+pub(super) fn glow_plugin(app: &mut App) {
+    if std::env::var("FC_FOLIAGE_GLOW").as_deref() == Ok("0") {
+        return;
+    }
+    app.add_plugins(MaterialPlugin::<GlowingCanopy>::default())
+        .add_systems(
+            Update,
+            glow_canopies
+                .after(enhance_foliage)
+                .after(scene::matte_converted_scenery),
+        );
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(
+            CANOPY_GLOW.id(),
+            Shader::from_wesl(include_str!("foliage_glow.wesl"), "foliage_glow.wesl"),
+        )
+        .expect("static shader UUID");
+}
+
+type CanopyCandidate = (
+    Entity,
+    &'static MeshMaterial3d<StandardMaterial>,
+    Option<&'static bevy::gltf::GltfMaterialName>,
+    Has<Canopy>,
+);
+type PendingCanopy = Or<(
+    Added<MeshMaterial3d<StandardMaterial>>,
+    Added<bevy::gltf::GltfMaterialName>,
+    With<Canopy>,
+)>;
+
+fn glow_canopies(
+    mut commands: Commands,
+    canopies: Query<CanopyCandidate, PendingCanopy>,
+    mut events: MessageReader<AssetEvent<StandardMaterial>>,
+    sources: Res<Assets<StandardMaterial>>,
+    mut glowing: ResMut<Assets<GlowingCanopy>>,
+) {
+    let changes: HashSet<_> = events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if !changes.is_empty() {
+        let dirty: Vec<_> = glowing
+            .iter()
+            .filter(|(_, mat)| changes.contains(&mat.extension.source))
+            .map(|(id, mat)| (id, mat.extension.source))
+            .collect();
+        for (id, source) in dirty {
+            if let Some(base) = sources.get(source) {
+                glowing.get_mut(id).unwrap().base.clone_from(base);
+            }
+        }
+    }
+
+    // Every placement of a source material uses the same extended handle.
+    // The entities own it so it can be freed when the map is unloaded.
+    let mut palette = HashMap::new();
+    for (entity, source, name, marked) in &canopies {
+        if !marked
+            && !name.is_some_and(|name| {
+                matches!(
+                    name.0.as_str(),
+                    "fir_tree_01_twig" | "spruce" | "bough" | "hazel"
+                )
+            })
+        {
+            continue;
+        }
+        let Some(base) = sources.get(&source.0) else {
+            if !marked {
+                commands.entity(entity).insert(Canopy);
+            }
+            continue;
+        };
+        if base.unlit || !matches!(base.alpha_mode, AlphaMode::Mask(_)) {
+            continue;
+        }
+        let source_id = source.id();
+        let handle = palette.entry(source_id).or_insert_with(|| {
+            let existing = glowing
+                .iter()
+                .find_map(|(id, mat)| (mat.extension.source == source_id).then_some(id));
+            existing
+                .and_then(|id| glowing.get_strong_handle(id))
+                .unwrap_or_else(|| {
+                    glowing.add(ExtendedMaterial {
+                        base: base.clone(),
+                        extension: Glow { source: source_id },
+                    })
+                })
+        });
+        commands
+            .entity(entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert((
+                super::instances::Source(source.0.clone()),
+                MeshMaterial3d(handle.clone()),
+            ));
+    }
+}
+
 const WIND: Handle<Shader> = bevy::asset::uuid_handle!("71bade05-d18e-4672-b128-89230620a0f4");
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -564,6 +690,64 @@ pub(super) fn hedge_material() -> Hedge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canopy_glow_shares_the_tuned_surface_and_skips_bark() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<GlowingCanopy>>()
+            .add_message::<AssetEvent<StandardMaterial>>()
+            .add_systems(Update, glow_canopies);
+        let mut material = StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..default()
+        };
+        tune_foliage_material(&mut material);
+        let source = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(material);
+        let spawn = |app: &mut App, name: &str| {
+            app.world_mut()
+                .spawn((
+                    MeshMaterial3d(source.clone()),
+                    bevy::gltf::GltfMaterialName(name.into()),
+                ))
+                .id()
+        };
+        let foliage = spawn(&mut app, "spruce");
+        let bark = spawn(&mut app, "bark");
+        app.update();
+        let second = spawn(&mut app, "spruce");
+        app.update();
+        let world = app.world();
+        let first = world.get::<MeshMaterial3d<GlowingCanopy>>(foliage).unwrap();
+        assert_eq!(
+            first.id(),
+            world
+                .get::<MeshMaterial3d<GlowingCanopy>>(second)
+                .unwrap()
+                .id()
+        );
+        assert!(
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(bark)
+                .is_some()
+        );
+        assert!(
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(foliage)
+                .is_none()
+        );
+        let base = &world
+            .resource::<Assets<GlowingCanopy>>()
+            .get(first.id())
+            .unwrap()
+            .base;
+        assert_eq!(base.alpha_mode, AlphaMode::Mask(0.18));
+        assert_eq!(base.cull_mode, None);
+        assert!(!base.double_sided);
+    }
 
     #[test]
     fn wind_fades_smoothly_and_restores_the_authored_rotation() {

@@ -507,9 +507,14 @@ pub(super) fn tree_lods(
             if tree.frame != Some(frame) {
                 let atlas = atlas
                     .get_or_insert_with(|| FirAtlas::new(&mut meshes, &mut materials, &mut images));
-                commands.entity(tree.levels[2].unwrap()).insert((
+                let mut card = commands.entity(tree.levels[2].unwrap());
+                // A frame change only replaces the geometry. Keep the canopy
+                // extension installed when the camera moves around the tree.
+                if tree.frame.is_none() {
+                    card.insert((MeshMaterial3d(atlas.material.clone()), foliage::Canopy));
+                }
+                card.insert((
                     Mesh3d(atlas.cards[frame].clone()),
-                    MeshMaterial3d(atlas.material.clone()),
                     Transform::from_translation(center).looking_to(-fir_view(frame), Vec3::Y),
                 ));
                 tree.frame = Some(frame);
@@ -2176,7 +2181,7 @@ fn spawn_growth(
         if *name == "fir_boughs" {
             let path = crate::map_art::path("fir.glb");
             for (primitive, index) in [(0, 0), (2, 2), (4, 2)] {
-                commands.spawn((
+                let mut bough = commands.spawn((
                     Mesh3d(assets.load(
                         GltfAssetLabel::Primitive { mesh: 0, primitive }.from_asset(path.clone()),
                     )),
@@ -2186,6 +2191,9 @@ fn spawn_growth(
                     *pose,
                     Growth(i),
                 ));
+                if index == 2 {
+                    bough.insert(foliage::Canopy);
+                }
             }
             continue;
         }
@@ -2194,6 +2202,7 @@ fn spawn_growth(
                 commands.spawn((
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(material.clone()),
+                    foliage::Canopy,
                     *pose,
                     Growth(i),
                 ));
@@ -2216,6 +2225,7 @@ fn spawn_growth(
                     b.spawn((
                         Mesh3d(canopy_mesh.clone()),
                         MeshMaterial3d(canopy_mat.clone()),
+                        foliage::Canopy,
                         Transform::default(),
                     ));
                 });
