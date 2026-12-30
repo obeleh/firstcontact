@@ -240,6 +240,7 @@ impl Operation {
                     for d in &f.decals {
                         let mut mark = d.clone();
                         mark.target = match d.target {
+                            DecalTarget::Mesh { .. } => continue,
                             DecalTarget::Solid(i) => {
                                 let Some((_, &j)) =
                                     g.solids.iter().zip(&copy.solids).find(|(a, _)| **a == i)

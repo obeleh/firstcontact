@@ -155,6 +155,13 @@ pub struct MapFile {
 pub enum DecalTarget {
     Solid(usize),
     Decoration(usize),
+    /// Static GLB surface in world metres. None selects the map's visual scene.
+    Mesh {
+        model: Option<usize>,
+        primitive: usize,
+        point: [f32; 3],
+        normal: [f32; 3],
+    },
 }
 
 /// Visual overlay in metres relative to the centre of a local bounding face.
@@ -978,6 +985,21 @@ pub enum Model {
 }
 
 impl Model {
+    pub fn decal_receiver(&self) -> bool {
+        !matches!(
+            self,
+            Self::Privet
+                | Self::Shrub02
+                | Self::Shrub03
+                | Self::Shrub04
+                | Self::Shrub
+                | Self::Fern02
+                | Self::Grass
+                | Self::DistantFir
+                | Self::Fir
+        )
+    }
+
     /// The client uses the same fixed filenames for loading and for
     /// checking which entries of the downloadable catalog a level needs.
     pub fn file(&self) -> &'static str {
@@ -1838,6 +1860,24 @@ impl MapFile {
         }
         for (i, decal) in self.decals.iter().enumerate() {
             let size = match decal.target {
+                DecalTarget::Mesh {
+                    model,
+                    primitive,
+                    point,
+                    normal,
+                } => {
+                    let valid = model.map_or_else(
+                        || self.visual_scene.is_some(),
+                        |i| self.models.get(i).is_some_and(|m| m.name.decal_receiver()),
+                    );
+                    (valid
+                        && primitive < 1_000_000
+                        && point.iter().all(|v| v.abs() <= MAX_COORD)
+                        && Vec3::from(normal).is_normalized()
+                        && decal.face == DecalFace::Front
+                        && decal.offset == [0., 0.])
+                    .then_some([1.; 3])
+                }
                 DecalTarget::Solid(index) => self
                     .solids
                     .get(index)
@@ -3410,6 +3450,32 @@ mod tests {
             assert_eq!(cached(level).unwrap().map, fresh);
             assert_eq!(fresh, fixture(level));
         }
+    }
+
+    #[test]
+    fn mesh_decal_requires_a_static_model_or_visual_scene_and_unit_normal() {
+        let mut map = fixture(Level::Embassy);
+        let i = map
+            .models
+            .iter()
+            .position(|m| m.name.decal_receiver())
+            .unwrap();
+        let target = |model, normal| DecalTarget::Mesh {
+            model,
+            primitive: 0,
+            point: [0.; 3],
+            normal,
+        };
+        let mut d:DecalData=serde_json::from_str(r#"{"target":{"mesh":{"primitive":0,"point":[0,0,0],"normal":[0,0,1]}},"face":"front","size":[1,1],"offset":[0,0],"pattern":"solid","color":0,"opacity":1}"#).unwrap();
+        map.decals.push(d.clone());
+        assert!(map.validate(Level::Embassy).is_err());
+        d.target = target(Some(i), [0., 0., 1.]);
+        map.decals = vec![d];
+        map.validate(Level::Embassy).unwrap();
+        map.decals[0].target = target(Some(i), [0.; 3]);
+        assert!(map.validate(Level::Embassy).is_err());
+        map.decals[0].target = target(Some(map.models.len()), [0., 1., 0.]);
+        assert!(map.validate(Level::Embassy).is_err());
     }
 
     #[test]

@@ -1145,6 +1145,7 @@ fn launch(
         ),
     );
     app.add_systems(Update, scene::finish_warmup);
+    app.add_systems(Last, decals::resolve_imported);
     app.init_resource::<escape_menu::EscapeMenu>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()

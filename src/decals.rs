@@ -72,59 +72,177 @@ struct Vertex {
 // otherwise extend a small patch to both edges of a large triangle.
 fn clip(vertices: &mut Vec<Vertex>, tmp: &mut Vec<Vertex>) {
     for axis in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
-        let distance = |v: Vertex| v.uv.dot(axis) - axis.min_element();
-        let Some(mut a) = vertices.last().copied() else {
-            return;
-        };
-        tmp.clear();
-        for &b in vertices.iter() {
-            let (x, y) = (distance(a), distance(b));
-            if (x < 0.) != (y < 0.) {
-                let t = x / (x - y);
-                tmp.push(Vertex {
-                    pos: a.pos.lerp(b.pos, t),
-                    normal: a.normal.lerp(b.normal, t),
-                    uv: a.uv.lerp(b.uv, t),
-                });
-            }
-            if y >= 0. {
-                tmp.push(b);
-            }
-            a = b;
+        clip_plane(vertices, tmp, |v| v.uv.dot(axis) - axis.min_element());
+    }
+}
+
+fn clip_plane(vertices: &mut Vec<Vertex>, tmp: &mut Vec<Vertex>, distance: impl Fn(Vertex) -> f32) {
+    let Some(mut a) = vertices.last().copied() else {
+        return;
+    };
+    tmp.clear();
+    for &b in vertices.iter() {
+        let (x, y) = (distance(a), distance(b));
+        if (x < 0.) != (y < 0.) {
+            let t = x / (x - y);
+            tmp.push(Vertex {
+                pos: a.pos.lerp(b.pos, t),
+                normal: a.normal.lerp(b.normal, t),
+                uv: a.uv.lerp(b.uv, t),
+            });
         }
-        std::mem::swap(tmp, vertices);
+        if y >= 0. {
+            tmp.push(b);
+        }
+        a = b;
+    }
+    std::mem::swap(tmp, vertices);
+}
+
+fn transform_uv(mesh: &mut Mesh, decal: &DecalData) {
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(points)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+    {
+        let rotation = Mat2::from_angle(decal.rotation_deg.to_radians());
+        for p in points {
+            *p = (rotation * ((Vec2::from(*p) - Vec2::splat(0.5)) * Vec2::from(decal.repeat))
+                + Vec2::splat(0.5)
+                + Vec2::from(decal.uv_offset))
+            .into();
+        }
+    }
+}
+
+#[derive(Component)]
+pub(super) struct Pending(DecalData);
+
+// World instances arrive after map setup. Resolve once transforms have
+// propagated, including on an incremental details-only preview.
+pub(super) fn resolve_imported(
+    pending: Query<(Entity, &Pending)>,
+    receivers: Query<(&super::surface_pick::Receiver, &GlobalTransform)>,
+    loaded: Query<&super::surface_pick::Imported, With<super::surface_pick::Loaded>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+    map: Res<Range>,
+) {
+    for (entity, Pending(d)) in &pending {
+        let DecalTarget::Mesh {
+            model, primitive, ..
+        } = d.target
+        else {
+            continue;
+        };
+        let Some((part, pose)) = receivers
+            .iter()
+            .find(|(r, _)| r.model == model && r.primitive == primitive)
+        else {
+            if loaded.iter().any(|root| root.0 == model) {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        };
+        let Some(source) = meshes.get(&part.source) else {
+            continue;
+        };
+        let mut mark = commands.entity(entity);
+        mark.remove::<Pending>();
+        if let Some(mut mesh) =
+            projection(source, Vec3::ONE, d, Some(pose.affine()), part.two_sided)
+        {
+            if d.finish.is_some() {
+                transform_uv(&mut mesh, d);
+            }
+            mark.insert(Mesh3d(meshes.add(mesh)));
+            if let Some(name) = &part.object {
+                let hidden = map.5.scene_objects.get(name).is_some_and(|o| o.removed);
+                mark.insert((
+                    super::scene::SceneObjectNode(name.clone()),
+                    if hidden {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Inherited
+                    },
+                ));
+            }
+        }
     }
 }
 
 fn projected(source: &Mesh, size: Vec3, decal: &DecalData) -> Option<Mesh> {
+    projection(source, size, decal, None, false)
+}
+
+fn projection(
+    source: &Mesh,
+    size: Vec3,
+    decal: &DecalData,
+    pose: Option<bevy::math::Affine3A>,
+    two_sided: bool,
+) -> Option<Mesh> {
     use bevy::mesh::{Indices, PrimitiveTopology};
+    // Include the relief of timber siding, but stop before the opposite wall.
+    const DEPTH: f32 = 0.075;
     let positions = source.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
     let normals = source.attribute(Mesh::ATTRIBUTE_NORMAL)?.as_float3()?;
-    let (right, up) = decal.face.axes();
+    let (origin, right, up) = if let DecalTarget::Mesh { point, normal, .. } = decal.target {
+        let n = Vec3::from(normal);
+        let reference = if n.y.abs() > 0.99 { -Vec3::Z } else { Vec3::Y };
+        let r = reference.cross(n).normalize();
+        (Vec3::from(point), r, n.cross(r))
+    } else {
+        let (r, u) = decal.face.axes();
+        (Vec3::ZERO, r, u)
+    };
     let normal = right.cross(up);
+    let shading_transform = pose.map(|p| p.matrix3.inverse().transpose());
+    let position = |i: usize| {
+        let p = Vec3::from(positions[i]);
+        pose.map_or(p, |t| t.transform_point3(p))
+    };
     let indices: Vec<_> = source
         .indices()
         .map_or_else(|| (0..positions.len()).collect(), |i| i.iter().collect());
     let (mut points, mut shading, mut uv, mut kept) = (vec![], vec![], vec![], vec![]);
     let (mut polygon, mut scratch) = (Vec::with_capacity(8), Vec::with_capacity(8));
     for triangle in indices.as_chunks::<3>().0 {
-        let [a, b, c] = triangle.map(|i| Vec3::from(positions[i]));
-        if (b - a).cross(c - a).dot(normal) <= 0. {
+        let [a, b, c] = triangle.map(position);
+        if pose.is_some() && [a, b, c].iter().all(|p| (*p - origin).dot(normal) > DEPTH) {
+            continue;
+        }
+        if pose.is_some() && [a, b, c].iter().all(|p| (*p - origin).dot(normal) < -DEPTH) {
+            continue;
+        }
+        let facing = (b - a).cross(c - a).dot(normal);
+        if facing == 0. || (facing < 0. && !two_sided) {
             continue;
         }
         polygon.clear();
         for &i in triangle {
-            let pos = Vec3::from(positions[i]);
-            let p = pos * size;
+            let pos = position(i);
+            let p = pos * size - origin;
             let xy = (Vec2::new(right.dot(p), up.dot(p)) - Vec2::from(decal.offset))
                 / Vec2::from(decal.size);
             polygon.push(Vertex {
                 pos,
-                normal: normals[i].into(),
+                normal: shading_transform.map_or_else(
+                    || Vec3::from(normals[i]),
+                    |t| Vec3::from(t * bevy::math::Vec3A::from(normals[i])),
+                ),
                 uv: Vec2::new(0.5 + xy.x, 0.5 - xy.y),
             });
         }
+        if facing < 0. {
+            polygon.reverse();
+        }
         clip(&mut polygon, &mut scratch);
+        if pose.is_some() {
+            for axis in [normal, -normal] {
+                clip_plane(&mut polygon, &mut scratch, |v| {
+                    DEPTH - (v.pos - origin).dot(axis)
+                });
+            }
+        }
         if polygon.len() < 3 {
             continue;
         }
@@ -133,8 +251,19 @@ fn projected(source: &Mesh, size: Vec3, decal: &DecalData) -> Option<Mesh> {
             kept.extend([first, first + i - 1, first + i]);
         }
         for v in &polygon {
-            points.push(v.pos.to_array());
-            shading.push(v.normal.normalize_or_zero().to_array());
+            // Clipping changes interpolation and depth rounding on Metal.
+            let lift = if pose.is_some() {
+                normal * 0.0005
+            } else {
+                Vec3::ZERO
+            };
+            points.push((v.pos + lift).to_array());
+            let n = if two_sided && v.normal.dot(normal) < 0. {
+                -v.normal
+            } else {
+                v.normal
+            };
+            shading.push(n.normalize_or_zero().to_array());
             uv.push(v.uv.to_array());
         }
     }
@@ -164,6 +293,10 @@ pub(super) fn spawn(
     let mut finishes = HashMap::<&str, Handle<Image>>::new();
     for decal in &map.5.decals {
         let (mut mesh, pose) = match decal.target {
+            DecalTarget::Mesh { .. } => (
+                Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default()),
+                Transform::IDENTITY,
+            ),
             DecalTarget::Solid(index) => {
                 let Some(solid) = map.0.get(index).filter(|s| !s.disabled) else {
                     continue;
@@ -211,18 +344,7 @@ pub(super) fn spawn(
             let finish = &map.5.design.finishes[id];
             roughness = finish.roughness;
             metallic = finish.metallic;
-            if let Some(bevy::mesh::VertexAttributeValues::Float32x2(points)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
-            {
-                let rotation = Mat2::from_angle(decal.rotation_deg.to_radians());
-                for p in points {
-                    *p = (rotation
-                        * ((Vec2::from(*p) - Vec2::splat(0.5)) * Vec2::from(decal.repeat))
-                        + Vec2::splat(0.5)
-                        + Vec2::from(decal.uv_offset))
-                    .into();
-                }
-            }
+            transform_uv(&mut mesh, decal);
             finishes.entry(id).or_insert_with(|| {
                 if let Some(texture) = &finish.texture {
                     return super::scene::load_repeating_texture(
@@ -259,9 +381,8 @@ pub(super) fn spawn(
                 .entry(decal.pattern)
                 .or_insert_with(|| images.add(mask(decal.pattern)))
         };
-        commands.spawn((
+        let mut mark = commands.spawn((
             SurfaceMark,
-            Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color(decal.color).with_alpha(decal.opacity),
                 base_color_texture: Some(texture.clone()),
@@ -274,12 +395,36 @@ pub(super) fn spawn(
             pose,
             bevy::light::NotShadowCaster,
         ));
+        if matches!(decal.target, DecalTarget::Mesh { .. }) {
+            mark.insert(Pending(decal.clone()));
+        } else {
+            mark.insert(Mesh3d(meshes.add(mesh)));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_decal_clips_in_world_metres_and_rejects_rear_layer() {
+        let d:DecalData=serde_json::from_str(r#"{"target":{"mesh":{"model":3,"primitive":2,"point":[4,2,1],"normal":[1,0,0]}},"face":"front","size":[0.5,0.3],"offset":[0,0],"pattern":"solid","color":0,"opacity":1}"#).unwrap();
+        let pose = Transform::from_xyz(4., 2., 1.)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+            .with_scale(Vec3::new(4., 2., 1.));
+        let plane = Mesh::from(Rectangle::default());
+        let mark = projection(&plane, Vec3::ONE, &d, Some(pose.compute_affine()), false).unwrap();
+        for p in mark.triangles().unwrap().flat_map(|t| t.vertices) {
+            assert!(
+                (p.x - 4.0005).abs() < 1e-5
+                    && (p.y - 2.).abs() <= 0.15001
+                    && (p.z - 1.).abs() <= 0.25001
+            );
+        }
+        let rear = pose.with_translation(Vec3::new(3.9, 2., 1.));
+        assert!(projection(&plane, Vec3::ONE, &d, Some(rear.compute_affine()), false).is_none());
+    }
+
     #[test]
     fn cylindrical_decal_only_covers_the_facing_half() {
         use crate::sim::maps::DecalFace;

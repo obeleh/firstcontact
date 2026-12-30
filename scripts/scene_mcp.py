@@ -569,8 +569,19 @@ class Replace(Edit):
     decorations: list[VisualPart] = Field(default_factory=list)
 
 
+class MeshAnchor(Edit):
+    model: int | None = None
+    primitive: int = Field(ge=0)
+    point: list[float] = Field(min_length=3, max_length=3)
+    normal: list[float] = Field(min_length=3, max_length=3)
+
+
+class MeshTarget(Edit):
+    mesh: MeshAnchor
+
+
 class Mark(Edit):
-    target: dict[Literal["solid", "decoration"], int]
+    target: dict[Literal["solid", "decoration"], int] | MeshTarget
     face: Literal["front", "back", "left", "right", "top", "bottom"]
     size: list[float] = Field(min_length=2, max_length=2)
     offset: list[float] = Field(
@@ -593,7 +604,7 @@ class Mark(Edit):
 def survey_area(
     selection: int, radius_m: float = Field(default=6, ge=1, le=12)
 ) -> dict:
-    """Survey around the pinned collision hit. Returns up to 32 unmarked upright wall faces with local metre bounds, and flat support points. Hidden collision proxies cannot receive paint. Check captures for visual meshes and routes."""
+    """Survey around the pinned collision hit. Returns up to 32 unmarked upright wall faces with local metre bounds, and flat support points. Includes a pinned upright GLB skin even over hidden collision geometry. Check captures for visual meshes and routes."""
     return rpc("survey", selection=selection, message=str(radius_m))
 
 
@@ -609,7 +620,9 @@ def _weather(wall, rng, strength):
         target=wall["target"],
         face=wall["face"],
         size=[width, height],
-        offset=[
+        offset=[0.0, 0.0]
+        if "mesh" in wall["target"]
+        else [
             rng.uniform(left + width / 2, right - width / 2),
             top - height / 2 if runoff else bottom + height / 2,
         ],
@@ -765,7 +778,7 @@ def preview_object(
     selection: int,
     operation: Group | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
     data = operation.model_dump(exclude_none=True)
     return rpc("stage", selection=selection, patch={"operation": data})
 

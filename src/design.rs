@@ -1243,12 +1243,14 @@ pub(in super::super) fn update(
     mut save: SaveControls,
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
-    (time, mut capture, lens, meshes, rendered): (
+    (time, mut capture, lens, meshes, rendered, imported, loading): (
         Res<Time<Real>>,
         ResMut<Capture>,
         Query<&Projection, With<Camera3d>>,
         Option<Res<Assets<Mesh>>>,
         Query<(&surface_pick::DetailIndex, &Mesh3d)>,
+        Query<(&surface_pick::Receiver, &GlobalTransform)>,
+        Query<(), (With<surface_pick::Imported>, Without<surface_pick::Loaded>)>,
     ),
 ) {
     use KeyCode::*;
@@ -1355,6 +1357,14 @@ pub(in super::super) fn update(
         || controls.feedback
         || controls.draft.is_some()
         || controls.console.is_some();
+    if op == "pin" && !loading.is_empty() {
+        let r = request.take().unwrap();
+        let _ = studio.reply(
+            r.id,
+            json!({"error":"Map artwork is still loading. Wait for the scene before picking."}),
+        );
+        return;
+    }
     if op == "editing" {
         let r = request.take().unwrap();
         let reply = match link.as_deref_mut() {
@@ -1562,8 +1572,9 @@ pub(in super::super) fn update(
             studio.pose = view(&map, &player, origin, dir, hit);
             studio.pose["independent"] = json!(independent.is_some());
             if let Some(meshes) = meshes.as_deref() {
-                studio.pose["surface"] =
-                    json!(surface_pick::pick(&s.file, origin, dir, meshes, &rendered));
+                studio.pose["surface"] = json!(surface_pick::pick(
+                    &s.file, origin, dir, meshes, &rendered, &imported, hit
+                ));
             }
             let aimed = crate::net::editing::aimed_detail(
                 &s.file,
@@ -1883,7 +1894,13 @@ pub(in super::super) fn update(
                         json!({"error":"Stale selection"})
                     }
                     (Some(hit), Some(radius)) if (1.0..=12.0).contains(&radius) => {
-                        area_design::survey(&s.file, &map, hit, radius)
+                        area_design::survey(
+                            &s.file,
+                            &map,
+                            hit,
+                            radius,
+                            &studio.pose["surface"]["target"],
+                        )
                     }
                     _ => json!({"error":"Pin a surface and supply a radius of 1–12 metres"}),
                 };

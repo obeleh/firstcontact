@@ -3,7 +3,7 @@
 use super::*;
 use crate::sim::maps::{DecalFace, DecalTarget};
 
-pub(super) fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32) -> Value {
+pub(super) fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32, pin: &Value) -> Value {
     let center = hit.point;
     let origin = center + hit.normal * 0.1;
     let clear = |p: Vec3| {
@@ -11,6 +11,21 @@ pub(super) fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32) -> Valu
         v.length() < 0.03 || map.ray(origin, v.normalize(), v.length() - 0.02).is_none()
     };
     let mut walls = Vec::new();
+    // A collision-only wall can still have an imported skin under the pin.
+    if let Ok(target @ DecalTarget::Mesh { point, normal, .. }) =
+        serde_json::from_value(pin.clone())
+        && normal[1].abs() < 0.25
+        && !file.decals.iter().any(|d| d.target == target)
+    {
+        let span = (radius - center.distance(Vec3::from(point))) * 0.7;
+        if span >= 0.25 {
+            walls.push((
+                0.,
+                json!({"target":target,"face":"front","material":hit.name,"point":point,
+                "min":[-span,-span],"max":[span,span]}),
+            ));
+        }
+    }
     let mut proxies = 0;
     for (i, s) in file.solids.iter().enumerate() {
         if file.design.removed.solids.contains(&i) || s.distance_to(center) > radius {
