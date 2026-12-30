@@ -366,6 +366,9 @@ pub struct TreeLod {
     levels: [Option<Entity>; 3],
     shown: usize,
     frame: Option<usize>,
+    /// Beyond the standard impostor range a large tree keeps its 3D model
+    /// but, like the impostor it replaces, casts no shadow (#968).
+    pub(super) shadowless: bool,
 }
 
 fn spawn_tree_lods<'a>(
@@ -399,6 +402,7 @@ fn spawn_tree_lods<'a>(
         levels,
         shown: usize::from(near.is_none()),
         frame: None,
+        shadowless: false,
     });
     tree
 }
@@ -471,8 +475,11 @@ impl FirAtlas {
     }
 }
 
-fn tree_level(distance: f32, shown: usize) -> usize {
-    let bounds = [NEAR_TREE, SHADOWED_TREE];
+/// `size` is the tree's scale: a larger tree holds its 3D model longer
+/// before the flat impostor, as far as it looks nearer (#968). The near
+/// model keeps its fixed range, which bounds the cost of full detail.
+fn tree_level(distance: f32, shown: usize, size: f32) -> usize {
+    let bounds = [NEAR_TREE, SHADOWED_TREE * size.max(1.)];
     let mut level = shown;
     while level > 0 && distance < bounds[level - 1] - TREE_HYSTERESIS {
         level -= 1;
@@ -498,8 +505,13 @@ pub(super) fn tree_lods(
     // A scope or binoculars choose the tier for the apparent distance (#972).
     let scale = distance_scale(camera.1);
     for (pose, mut tree) in &mut trees {
-        let level = tree_level(eye.distance(pose.translation) * scale, tree.shown)
+        let distance = eye.distance(pose.translation) * scale;
+        let level = tree_level(distance, tree.shown, pose.scale.max_element())
             .max(usize::from(tree.levels[0].is_none()));
+        let shadowless = level == 1 && distance > SHADOWED_TREE;
+        if tree.shadowless != shadowless {
+            tree.shadowless = shadowless;
+        }
         if level == 2 {
             let center = Vec3::Y * 9.5;
             let local_eye = (pose.rotation.inverse() * (eye - pose.translation)) / pose.scale;
@@ -6284,6 +6296,51 @@ fn trees_switch_impostor_views_without_changing_distance_tier() {
 }
 
 #[test]
+fn a_large_tree_stays_three_dimensional_as_far_as_it_looks_near() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, tree_lods);
+    let world = app.world_mut();
+    // 58 m away, as on Castle: a standard fir would be an impostor here.
+    world.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 1.05,
+            ..default()
+        }),
+        Transform::from_xyz(0., 2., 58.),
+    ));
+    let (mut big, mut small) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+    world.commands().spawn_empty().with_children(|children| {
+        big = spawn_tree_lods(
+            children,
+            Transform::from_scale(Vec3::splat(2.56)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+        small = spawn_tree_lods(
+            children,
+            Transform::from_scale(Vec3::splat(0.4)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+    });
+    world.flush();
+    app.update();
+    // The 2.56× tree looks about 23 m away. It keeps a 3D model instead of a
+    // flat card, but not the costly near model beyond that model's range.
+    assert_eq!(app.world().get::<TreeLod>(big).unwrap().shown, 1);
+    // Like the impostor it replaces there, it casts no shadow.
+    assert!(app.world().get::<TreeLod>(big).unwrap().shadowless);
+    // A smaller tree keeps the standard switch distances, not earlier ones.
+    assert_eq!(app.world().get::<TreeLod>(small).unwrap().shown, 2);
+}
+
+#[test]
 fn optics_restore_the_tree_tier_for_the_apparent_distance() {
     let mut app = App::new();
     app.init_resource::<Assets<Mesh>>()
@@ -6321,13 +6378,13 @@ fn optics_restore_the_tree_tier_for_the_apparent_distance() {
 
 #[test]
 fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
-    assert_eq!(tree_level(5., 0), 0);
-    assert_eq!(tree_level(40., 0), 1);
-    assert_eq!(tree_level(90., 0), 2, "a far spawn skips straight out");
-    assert_eq!(tree_level(NEAR_TREE + 1., 0), 0, "inside the margin");
-    assert_eq!(tree_level(NEAR_TREE - 1., 1), 1, "inside the margin");
-    assert_eq!(tree_level(SHADOWED_TREE - 1., 2), 2);
-    assert_eq!(tree_level(10., 2), 0);
+    assert_eq!(tree_level(5., 0, 1.), 0);
+    assert_eq!(tree_level(40., 0, 1.), 1);
+    assert_eq!(tree_level(90., 0, 1.), 2, "a far spawn skips straight out");
+    assert_eq!(tree_level(NEAR_TREE + 1., 0, 1.), 0, "inside the margin");
+    assert_eq!(tree_level(NEAR_TREE - 1., 1, 1.), 1, "inside the margin");
+    assert_eq!(tree_level(SHADOWED_TREE - 1., 2, 1.), 2);
+    assert_eq!(tree_level(10., 2, 1.), 0);
 }
 
 #[test]

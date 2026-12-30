@@ -641,7 +641,15 @@ type Lookups<'w, 's> = (
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct SceneryCasters<'w, 's> {
     groups: Query<'w, 's, &'static Group>,
-    trees: Query<'w, 's, (Entity, &'static GlobalTransform), With<super::scene::TreeLod>>,
+    trees: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static GlobalTransform,
+            &'static super::scene::TreeLod,
+        ),
+    >,
     tree_meshes: Query<'w, 's, &'static super::scene::TreeCaster>,
     hidden: Local<'s, bevy::ecs::entity::EntityHashSet>,
 }
@@ -649,11 +657,13 @@ pub(super) struct SceneryCasters<'w, 's> {
 impl SceneryCasters<'_, '_> {
     fn for_view(&mut self, cells: Option<&Cells>, eye: Option<Vec3>) {
         self.hidden.clear();
-        if let (Some(cells), Some(eye)) = (cells, eye) {
-            for (id, root) in &self.trees {
-                if cells.hides_trunk(eye, root.translation()) {
-                    self.hidden.insert(id);
-                }
+        for (id, root, lod) in &self.trees {
+            if lod.shadowless
+                || cells
+                    .zip(eye)
+                    .is_some_and(|(cells, eye)| cells.hides_trunk(eye, root.translation()))
+            {
+                self.hidden.insert(id);
             }
         }
     }
