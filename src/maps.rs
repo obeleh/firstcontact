@@ -971,6 +971,9 @@ pub enum Model {
     School,
     /// The parcels stacked behind the delivery van, like the load inside it.
     ParcelStack,
+    /// The city beyond the Embassy's perimeter walls, at the world origin:
+    /// scenery only, out of reach and without collision.
+    City,
     /// The row of dumpsters in the back street behind Main Street's shops.
     Dumpsters,
     /// The fermenting hall under the distillery's saw-tooth roof.
@@ -1067,6 +1070,7 @@ impl Model {
             Self::ShopSigns => "embassy-shop-signs.glb",
             Self::School => "embassy-school.glb",
             Self::ParcelStack => "embassy-parcel-stack.glb",
+            Self::City => "embassy-city.glb",
             Self::Dumpsters => "embassy-dumpsters.glb",
             Self::DistilleryHall => "embassy-distillery-hall.glb",
             Self::OilDrums => "embassy-oil-drums.glb",

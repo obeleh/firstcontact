@@ -179,6 +179,11 @@ street's dumpsters, `embassy-dumpsters.glb`, are original First Contact geometry
 with procedural colours from `scripts/make-embassy-parcel-stack.py` and
 `scripts/make-embassy-dumpsters.py`. Their lettering uses Blender's built-in font.
 
+The city beyond the Embassy's walls, `embassy-city.glb`, is original First Contact
+geometry with procedural colours from `scripts/make-embassy-city.py`. An aerial
+photograph of row houses below a downtown skyline was a visual reference only; no
+part of it is in the game.
+
 The oil drums behind the garage, `embassy-oil-drums.glb`, the red ivy behind the
 gardens, `embassy-ivy.glb`, and the fermenting hall in the distillery,
 `embassy-distillery-hall.glb`, are original First Contact geometry with

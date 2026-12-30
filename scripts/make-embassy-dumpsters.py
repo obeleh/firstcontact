@@ -5,7 +5,7 @@
     python3 scripts/make-embassy-dumpsters.py [--solids FILE]
 
 Run it from the repository root. The model's origin is on the ground at
-(0, 0, 32.5) of the Embassy; the fronts face the shops along -z and the lids
+(0, 0, 30.01) of the Embassy; the fronts face the shops along -z and the lids
 hinge along the perimeter wall. `--solids` writes the collision boxes in map
 coordinates.
 """
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import vehicle_kit as kit  # noqa: E402  (loads bpy, which brings mathutils)
 from mathutils import Matrix, Vector, noise  # noqa: E402
 
-ORIGIN = Vector((0, 0, 32.5))
+ORIGIN = Vector((0, 0, 30.01))
 HALF = 0.92  # half the width of a body
 LOW, FRONT, BACK = 0.19, 1.12, 1.42  # floor, front rim and back rim heights
 Z0, Z1, ZB = -0.52, -0.64, 0.60  # front wall at the floor and rim, back wall
