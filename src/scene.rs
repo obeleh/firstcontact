@@ -4502,9 +4502,7 @@ fn spawn_details(
             use bevy::camera::visibility::NoAutoAabb;
             entity.insert((bounds, NoAutoAabb));
             // The leaves ride on the culm, so they sway with it.
-            let leaf = culms.leaf(materials, || {
-                load_repeating_texture(assets, texture_asset_path(&Texture::BambooLeaf))
-            });
+            let leaf = culms.leaf(materials);
             let address = MeshAddress::detail(index, 1);
             let edit = visuals
                 .design

@@ -18,5 +18,7 @@ pub fn spine(variant: u32, height: f32, t: f32) -> Vec3 {
 }
 
 pub fn radius(diameter: f32, t: f32) -> f32 {
-    0.5 * diameter * (1. - 0.78 * t.powf(1.7))
+    let crown = ((t - 0.55) / 0.45).clamp(0., 1.);
+    let taper = crown * crown * (3. - 2. * crown);
+    0.5 * diameter * (1. - 0.78 * t.powf(1.7)) * (1. - 0.82 * taper)
 }
