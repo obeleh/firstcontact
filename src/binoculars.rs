@@ -35,17 +35,15 @@ pub struct ViewSleeve(f32);
 
 /// The closed firing glove, the same one that holds the rifle grip.
 const GLOVE: &str = "kit/hands-view.glb";
+/// Sleeve attachment on the unmirrored glove, in glove space.
+const WRIST: Vec3 = vec3(0.07, -0.04, 0.06);
 
-/// Where each glove holds its barrel, in the binoculars' frame: wrapped
-/// round the eyepiece end of the barrel from the outside, fingers over the
-/// top and thumb beneath (#795), so the barrels, bridge and objectives show
-/// ahead of the hands (#854). The left glove is the right one mirrored.
+/// Hold each barrel just ahead of the eyecup. The glove closes around
+/// local Y. Point that axis back towards the eye to put the curled fingers
+/// on top and the thumb and wrist below the barrel.
 fn hand_pose(side: f32) -> Transform {
-    // The glove's grip runs along its local Y with the palm towards -X.
-    // Lay that grip along the barrel, index finger towards the objective,
-    // and roll the back of the hand out and down from the barrel.
-    let rotation = Quat::from_rotation_z(-20f32.to_radians()) * Quat::from_rotation_x(-FRAC_PI_2);
-    let right = Transform::from_xyz(0.004, -0.012, -0.05).with_rotation(rotation);
+    let right = Transform::from_xyz(0.044, 0.003, -0.046)
+        .with_rotation(Quat::from_rotation_z(4f32.to_radians()) * Quat::from_rotation_x(FRAC_PI_2));
     if side > 0. {
         right
     } else {
@@ -271,11 +269,9 @@ pub fn view(
         for (sleeve, mut pose) in &mut sleeves {
             let hand =
                 Transform::from_matrix(glasses.0.to_matrix() * hand_pose(sleeve.0).to_matrix());
-            // The wrist point is on the unmirrored glove, so the left
-            // glove's mirror carries it to the left wrist.
             let arm = kit::segment(
                 vec3(sleeve.0 * 0.215, -0.25, -0.1),
-                hand.transform_point(vec3(0.07, -0.04, 0.06)),
+                hand.transform_point(WRIST),
             );
             *pose = Transform::from_matrix(to_glasses * arm.to_matrix());
         }
@@ -577,6 +573,28 @@ mod tests {
             .map(|p| p.1.translation.z)
             .fold(0f32, f32::min);
         assert!(rim < -0.12);
+    }
+
+    #[test]
+    fn each_glove_stays_on_its_barrel_ahead_of_the_eyes() {
+        let glove = gltf::Gltf::open(format!("assets/{GLOVE}")).unwrap();
+        for side in [-1., 1.] {
+            let hand = hand_pose(side);
+            assert!(hand.transform_point(WRIST).y < 0., "wrist below the barrel");
+            let mut over_barrel = false;
+            for node in glove.scenes().nth(1).unwrap().nodes() {
+                for part in node.mesh().unwrap().primitives() {
+                    let reader = part.reader(|_| glove.blob.as_deref());
+                    for vertex in reader.read_positions().unwrap() {
+                        let p = hand.transform_point(Vec3::from_array(vertex));
+                        assert!(p.x * side > 0., "gloves overlap at {p}");
+                        assert!(p.z < 0., "glove behind the eyecup at {p}");
+                        over_barrel |= p.y > 0.025 && p.x.abs() < 0.034;
+                    }
+                }
+            }
+            assert!(over_barrel, "fingers must curl over the barrel");
+        }
     }
 
     #[test]
