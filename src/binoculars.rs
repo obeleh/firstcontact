@@ -25,27 +25,37 @@ pub struct InHand(pub rifle_models::Owner);
 pub struct ViewGlasses;
 
 /// A first-person glove round one barrel. Its sleeve, [`ViewSleeve`], runs
-/// back from it to the shoulder.
+/// back from it to the elbow and on to the shoulder.
 #[derive(Component)]
 pub struct ViewHand;
 
-/// The sleeve from a [`ViewHand`] back to that shoulder, -1 left, 1 right.
+/// One sleeve segment of a [`ViewHand`]'s arm, -1 left, 1 right: the
+/// forearm from wrist to elbow, or the upper arm from elbow to shoulder.
 #[derive(Component)]
-pub struct ViewSleeve(f32);
+pub struct ViewSleeve(f32, bool);
+
+/// The elbows, in the camera's frame, hang low beside the chest so each
+/// forearm rises to its glove and the arm reads as bent (#956).
+fn elbow(side: f32) -> Vec3 {
+    vec3(side * 0.24, -0.46, -0.16)
+}
+
+/// The shoulders, in the camera's frame, behind and below the eyes.
+fn shoulder(side: f32) -> Vec3 {
+    vec3(side * 0.19, -0.2, 0.12)
+}
 
 /// The closed firing glove, the same one that holds the rifle grip.
 const GLOVE: &str = "kit/hands-view.glb";
+/// Sleeve attachment on the unmirrored glove, in glove space.
+const WRIST: Vec3 = vec3(0.07, -0.04, 0.06);
 
-/// Where each glove holds its barrel, in the binoculars' frame: wrapped
-/// round the eyepiece end of the barrel from the outside, fingers over the
-/// top and thumb beneath (#795), so the barrels, bridge and objectives show
-/// ahead of the hands (#854). The left glove is the right one mirrored.
+/// Hold each barrel just ahead of the eyecup. The glove closes around
+/// local Y. Point that axis back towards the eye to put the curled fingers
+/// on top and the thumb and wrist below the barrel.
 fn hand_pose(side: f32) -> Transform {
-    // The glove's grip runs along its local Y with the palm towards -X.
-    // Lay that grip along the barrel, index finger towards the objective,
-    // and roll the back of the hand out and down from the barrel.
-    let rotation = Quat::from_rotation_z(-20f32.to_radians()) * Quat::from_rotation_x(-FRAC_PI_2);
-    let right = Transform::from_xyz(0.004, -0.012, -0.05).with_rotation(rotation);
+    let right = Transform::from_xyz(0.044, 0.003, -0.046)
+        .with_rotation(Quat::from_rotation_z(4f32.to_radians()) * Quat::from_rotation_x(FRAC_PI_2));
     if side > 0. {
         right
     } else {
@@ -191,7 +201,9 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
         let glove = assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVE));
         for side in [-1., 1.] {
             parent.spawn((WorldAssetRoot(glove.clone()), ViewHand, hand_pose(side)));
-            parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side)));
+            for upper in [false, true] {
+                parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side, upper)));
+            }
         }
     }
 }
@@ -265,18 +277,17 @@ pub fn view(
     if shown {
         let equip = (p.equip / sim::EQUIP_SECONDS).clamp(0., 1.);
         *glasses.0 = view_pose(ads / sim::SCOPE_ADS, equip);
-        // Sleeves run from the shoulders, which stay put in the camera's
-        // frame, to the gloves, which move with the binoculars.
+        // Shoulders and elbows stay put in the camera's frame. The forearms
+        // follow the gloves, which move with the binoculars.
         let to_glasses = glasses.0.to_matrix().inverse();
         for (sleeve, mut pose) in &mut sleeves {
             let hand =
                 Transform::from_matrix(glasses.0.to_matrix() * hand_pose(sleeve.0).to_matrix());
-            // The wrist point is on the unmirrored glove, so the left
-            // glove's mirror carries it to the left wrist.
-            let arm = kit::segment(
-                vec3(sleeve.0 * 0.215, -0.25, -0.1),
-                hand.transform_point(vec3(0.07, -0.04, 0.06)),
-            );
+            let arm = if sleeve.1 {
+                kit::segment(shoulder(sleeve.0), elbow(sleeve.0))
+            } else {
+                kit::segment(elbow(sleeve.0), hand.transform_point(WRIST))
+            };
             *pose = Transform::from_matrix(to_glasses * arm.to_matrix());
         }
     }
@@ -577,6 +588,28 @@ mod tests {
             .map(|p| p.1.translation.z)
             .fold(0f32, f32::min);
         assert!(rim < -0.12);
+    }
+
+    #[test]
+    fn each_glove_stays_on_its_barrel_ahead_of_the_eyes() {
+        let glove = gltf::Gltf::open(format!("assets/{GLOVE}")).unwrap();
+        for side in [-1., 1.] {
+            let hand = hand_pose(side);
+            assert!(hand.transform_point(WRIST).y < 0., "wrist below the barrel");
+            let mut over_barrel = false;
+            for node in glove.scenes().nth(1).unwrap().nodes() {
+                for part in node.mesh().unwrap().primitives() {
+                    let reader = part.reader(|_| glove.blob.as_deref());
+                    for vertex in reader.read_positions().unwrap() {
+                        let p = hand.transform_point(Vec3::from_array(vertex));
+                        assert!(p.x * side > 0., "gloves overlap at {p}");
+                        assert!(p.z < 0., "glove behind the eyecup at {p}");
+                        over_barrel |= p.y > 0.025 && p.x.abs() < 0.034;
+                    }
+                }
+            }
+            assert!(over_barrel, "fingers must curl over the barrel");
+        }
     }
 
     #[test]
