@@ -5,7 +5,7 @@ import random
 import struct
 from collections import defaultdict
 from contextlib import contextmanager
-from math import cos, pi, sin, sqrt, tau
+from math import atan2, cos, pi, sin, sqrt, tau
 from pathlib import Path
 
 from kestrel_art import Scene, cross, minus, tint, unit
@@ -20,6 +20,7 @@ class Valley(Scene):
         self.positions = {}
         self.shore = defaultdict(list)
         self.faces = []
+        self.rock_contacts = []
         self.groups = defaultdict(lambda: ([], []))
         self.object_id = None
         self.instances = {}
@@ -561,7 +562,7 @@ class Valley(Scene):
             )
         self.add("moss" if small and x * z % 4 < 1 else "stone", verts, fs)
 
-    def boulder(self, x, y, z, r, h, ground=None):
+    def boulder(self, x, y, z, r, h, ground, moisture=0, dress=False):
         """A glacial erratic: an eroded, rounded mass cut by a few joint
         planes, sunk into the soil, lichened on top and damp at the foot."""
         if y < 0.22:
@@ -648,23 +649,54 @@ class Valley(Scene):
                 for c in range(3):
                     normals[m][c] += fn[c]
         normals = [unit(n) for n in normals]
+        # Classify the rendered foot against the same surface its detail stands on.
+        clearance = [py - ground(px, pz) for px, py, pz in out]
+        if dress:
+            # One outermost ground intersection per sector, including the
+            # uphill side, where the rock may be seated well above its pivot.
+            edges = {}
+            phase = q0 / tau
+            for tri in tris:
+                for i, j in zip(tri, (tri[1], tri[2], tri[0])):
+                    a0, a1 = clearance[i], clearance[j]
+                    if (a0 < 0) == (a1 < 0):
+                        continue
+                    t = a0 / (a0 - a1)
+                    px = out[i][0] + t * (out[j][0] - out[i][0])
+                    pz = out[i][2] + t * (out[j][2] - out[i][2])
+                    dx, dz = px - x, pz - z
+                    distance = sqrt(dx * dx + dz * dz)
+                    if distance < 0.3 * r:
+                        continue
+                    sector = int(((atan2(dz, dx) / tau + phase) % 1) * 7)
+                    if sector not in edges or distance > edges[sector][0]:
+                        edges[sector] = (distance, px, pz, dx / distance, dz / distance)
+            self.rock_contacts.append((x, z, moisture, list(edges.values())))
+
         verts = []
-        for p, n in zip(out, normals):
+        for p, n, above in zip(out, normals, clearance):
             px, py, pz = p
-            above = py - (ground(px, pz) if ground else y)
             wet = 0.18 + 0.82 * min(1, max(0, (py - 0.125) / 0.11)) if y < 0.22 else 1
-            # Dark damp contact band and soil splash low down.
-            foot = 0.5 + 0.5 * min(1, max(0, above / 0.35))
+            coarse_growth = sin(px * 2.1 + pz * 1.7 + q0) * cos(pz * 2.6 - py * 1.3)
+            fine_growth = sin(px * 6.7 - pz * 3.1 + py * 4.4)
+            pockets = min(1, max(0, 0.46 + 0.65 * coarse_growth + 0.24 * fine_growth))
+            # Soil splash and damp moss vary in both height and coverage.
+            # The dry spaces between pockets retain the exposed granite.
+            foot = 1 - (0.22 + 0.32 * pockets) * max(0, 1 - max(0, above) / 0.46)
             ao = 0.72 + 0.28 * min(1, max(0, n[1] + 0.6))
-            # Moss in discrete cushions on the tops, not an even green wash.
             spots = sin(px * 1.7 + pz * 2.3) * cos(pz * 1.1 - px * 0.6) + 0.55 * sin(px * 4.3 + pz * 3.7 + py * 2.9)
             lichen = min(1, max(0, (n[1] * 1.1 - 0.3 + 0.7 * spots) * 2.6))
-            # Moss creeps up from the soil line on the shaded side.
-            lichen = max(lichen, 0.75 * (1 - min(1, max(0, above / 0.5))) * (0.6 + 0.4 * sin(px * 3.1 - pz * 2.2)))
+            reach = (0.34 + 1.12 * pockets) * (0.62 + 0.48 * moisture)
+            ground_moss = (0.42 + 0.58 * pockets) * max(0, 1 - max(0, above) / reach)
+            moss = max((0.55 + 0.21 * moisture) * lichen, (0.54 + 0.46 * moisture) * ground_moss)
+            if dress:
+                # Climb higher in damp pockets, leaving dry faces exposed.
+                growth = min(1, pockets * (0.9 + moisture))
+                moss = min(1, moss + growth * max(0, 1 - max(0, above) / (reach + 0.28)) * 0.52)
             mottle = 1 + 0.1 * sin(px * 2.3 + py * 1.7) * cos(pz * 1.9 - px * 0.7) + 0.06 * sin(pz * 5.3 + py * 4.1)
             c = tint(base, wet * foot * ao * mottle)
             col = tuple(
-                round(q * (1 - f * lichen)) for q, f in zip(c[:3], (0.58, 0.36, 0.74))
+                round(q * (1 - f * moss)) for q, f in zip(c[:3], (0.62, 0.30, 0.81))
             ) + (255,)
             verts.append(((round(px, 5), round(py, 5), round(pz, 5)), n, col, None))
 
@@ -684,6 +716,8 @@ class Valley(Scene):
         # never smears across a seam.
         axes = [max(range(3), key=lambda i: abs(n[i])) for _, n, _, _ in verts]
         verts = [(p, n, c, project(p, ax)) for (p, n, c, _), ax in zip(verts, axes)]
+        # Share identical projections across faces to leave room for bank details.
+        projected = {(i, ax): i for i, ax in enumerate(axes)}
         fs = []
         for tri in tris:
             if axes[tri[0]] == axes[tri[1]] == axes[tri[2]]:
@@ -692,15 +726,192 @@ class Valley(Scene):
             fn = cross(minus(verts[tri[1]][0], verts[tri[0]][0]), minus(verts[tri[2]][0], verts[tri[0]][0]))
             ax = max(range(3), key=lambda i: abs(fn[i]))
             for i in tri:
-                p, n, c, _ = verts[i]
-                fs.append(len(verts))
-                verts.append((p, n, c, project(p, ax)))
+                if (i, ax) not in projected:
+                    p, n, c, _ = verts[i]
+                    projected[i, ax] = len(verts)
+                    verts.append((p, n, c, project(p, ax)))
+                fs.append(projected[i, ax])
         used = sorted({i for tri in coarse for i in tri})
         keys = {i: self.positions.setdefault(verts[i][0], len(self.positions)) for i in used}
         self.faces.extend([keys[i] for i in tri] for tri in coarse)
         live = sorted(set(fs))
         index = {i: k for k, i in enumerate(live)}
         self.add("stone", [verts[i] for i in live], [index[i] for i in fs])
+
+    def dress_rock_contacts(self, ground, river, on_path):
+        self.rock_soil = []
+        deposits = {}
+        # The existing scenery RNG determines cover and plant locations.
+        # Every added clump uses an independent stream, including its gravel.
+        scenery_rng = self.r
+        try:
+            for x, z, moisture, edges in self.rock_contacts:
+                rng = self.r = random.Random(round(x * 1637 + z * 6211))
+                rng.shuffle(edges)
+                for _, px, pz, dx, dz in edges[:round(2 + 3 * moisture)]:
+                    if on_path(px, pz, 0.45):
+                        continue
+                    # Scatter a little earth beyond the contact, with clear
+                    # space between these patches and on the walking routes.
+                    self.rock_soil.append((px, pz, rng.uniform(0.85, 1.32)))
+                    offset = rng.uniform(0.16, 0.39)
+                    x1 = px + dx * offset
+                    z1 = pz + dz * offset
+                    y1 = ground(x1, z1)
+                    if y1 < 0.10 or abs(x1 - river(z1)) < 2.92 or on_path(x1, z1, 0.42):
+                        continue
+                    if min(abs(z1 - bridge) for bridge in BRIDGES) < 3 and abs(x1 - river(z1)) < 7:
+                        continue
+                    self.deposit_sand(deposits, px, pz, dx, dz, ground)
+                    # A patch climbs the rock, then trails off in smaller
+                    # cushions along the slope. Keep some exposed fractures.
+                    width = rng.uniform(0.36, 0.54) + moisture * 0.12
+                    if not on_path(px, pz, width):
+                        if rng.random() > 0.48 + moisture * 0.5:
+                            width *= 0.68
+                        self.moss_bank(px - dz * width * 0.62, pz + dx * width * 0.62, dx, dz, width * (1.03 + 0.22 * moisture), ground, rng)
+                        side = rng.choice((-1, 1)) * width * 0.67
+                        for offset, scale in ((side, 0.79), (-side * 0.78, 0.55)):
+                            a, b = x1 - dz * offset, z1 + dx * offset
+                            if not on_path(a, b, width * scale) and ground(a, b) > 0.1:
+                                self.moss_bank(a, b, dx, dz, width * scale, ground, rng)
+                        self.rock_tuft(x1, z1, ground, moisture, rng)
+                    for k in range(rng.randrange(1, 4)):
+                        side = rng.uniform(-0.49, 0.49)
+                        away = rng.uniform(0.06, 0.45)
+                        a, b = x1 + dx * away - dz * side, z1 + dz * away + dx * side
+                        size = rng.uniform(0.12, 0.27) / (1 + k * 0.62)
+                        if not on_path(a, b, size) and ground(a, b) > 0.1:
+                            self.crag(a, ground(a, b) - size * 0.22, b, size, size * 0.81, True)
+            self.sand_surface(deposits, ground, on_path, river)
+        finally:
+            self.r = scenery_rng
+
+    def deposit_sand(self, deposits, x, z, dx, dz, ground):
+        # Extend the sediment farther downhill. Adjacent contacts contribute
+        # to one height field, including where two rocks meet.
+        slope = ground(x, z) - ground(x + dx, z + dz)
+        reach = 0.81 + 0.36 * max(-1, min(1, slope)) + 0.11 * sin(x + z)
+        for i in range(round(7 * x) - 10, round(7 * x) + 11):
+            for j in range(round(7 * z) - 10, round(7 * z) + 11):
+                a, b = i / 7 - x, j / 7 - z
+                along = a * dx + b * dz
+                across = a * dz - b * dx
+                # A concave apron starts behind the contact and gradually
+                # flattens out. Vary the edge with world-space drainage lines.
+                run = max(0, along + 0.18) / reach
+                t = 1 - run - 0.54 * across ** 2 + 0.07 * sin(i * 0.62 + j * 0.35)
+                if t <= 0 or along < -0.72:
+                    continue
+                h = 0.32 * t ** 2 * min(1, (along + 0.72) / 0.42)
+                deposits[i, j] = max(deposits.get((i, j), 0), h)
+
+    def sand_surface(self, deposits, ground, on_path, river):
+        # The grid divides every metre evenly so its diagonals follow the
+        # terrain triangles. Smooth the deposited depth, never the terrain.
+        verts, faces, indices = [], [], {}
+        for i, j in list(deposits):
+            x, z = i / 7, j / 7
+            if ground(x, z) < 0.08 or on_path(x, z, 0.18) or abs(x - river(z)) < 2.65:
+                del deposits[i, j]
+        for i, j in deposits:
+            x, z = i / 7, j / 7
+            y = ground(x, z)
+            h = sum(deposits.get((i + a, j + b), 0) * (2 - abs(a)) * (2 - abs(b))
+                    for a in (-1, 0, 1) for b in (-1, 0, 1)) / 16
+            # Lower the last two rows into the ground even when a path or
+            # water cutoff clips the thick part of a deposit.
+            for step in (1, 2):
+                if any((i + a * step, j + b * step) not in deposits
+                       for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                    h *= 0 if step == 1 else 0.52
+                    break
+            edge = min(1, h / 0.095)
+            wet = min(1, h / 0.28)
+            color = tint(0xFFE6B4, 1 - 0.52 * wet)[:3] + (round(255 * edge),)
+            indices[i, j] = len(verts)
+            verts.append(((x, y + h + 0.005, z), color, (x * 4.2, z * 4.2)))
+        for (i, j), a in indices.items():
+            b = indices.get((i, j + 1))
+            c = indices.get((i + 1, j))
+            d = indices.get((i + 1, j + 1))
+            if None not in (b, c, d):
+                faces.extend((a, b, c, c, b, d))
+        if not faces:
+            return
+        normals = [[0., 0., 0.] for _ in verts]
+        for j in range(0, len(faces), 3):
+            tri = faces[j:j + 3]
+            a, b, c = (verts[k][0] for k in tri)
+            normal = cross(minus(b, a), minus(c, a))
+            for k in tri:
+                for axis in range(3):
+                    normals[k][axis] += normal[axis]
+        live = sorted(set(faces))
+        remap = {k: i for i, k in enumerate(live)}
+        self.add("path", [(verts[k][0], unit(normals[k]), *verts[k][1:]) for k in live],
+                 [remap[k] for k in faces])
+
+    def moss_bank(self, x, z, dx, dz, width, ground, rng):
+        # Uneven lobes with a buried outer skirt. Sample the actual triangles
+        # under each vertex so the downhill edge stays seated on steep banks.
+        verts, faces = [], []
+        count = 10
+        rim = [rng.uniform(0.7, 1.19) for _ in range(count)]
+        height = width * rng.uniform(0.32, 0.49)
+        for row, (radius, rise) in enumerate(((0.26, 1), (0.75, 0.52), (1, 0))):
+            for i, length in enumerate(rim):
+                angle = tau * i / count
+                u, v = cos(angle), sin(angle)
+                across = width * radius * length * u
+                out = width * (radius * length * v * 0.67 + 0.1)
+                a, b = x + dx * out - dz * across, z + dz * out + dx * across
+                y = ground(a, b) + (height * rise * rng.uniform(0.78, 1.12) if row < 2 else -0.095)
+                normal = unit(((dx * v - dz * u) * radius, 1.2 - radius, (dz * v + dx * u) * radius))
+                color = tint((0xD9F9AC, 0xAACB7C, 0x675439)[row], rng.uniform(0.74, 1))
+                verts.append(((a, y, b), normal, color, (a * 1.55, b * 1.55)))
+                if row:
+                    j = (row - 1) * count + i
+                    k = (row - 1) * count + (i + 1) % count
+                    faces.extend((j, j + count, k, k, j + count, k + count))
+        for i in range(1, count - 1):
+            faces.extend((0, i, i + 1))
+        self.add("moss", verts, faces)
+
+    def rock_tuft(self, x, z, ground, moisture, rng):
+        # Fold the blades along their ribs and spread them around the root
+        # rather than making the clump from crossed cards.
+        verts, faces = [], []
+        for blade in range(rng.randrange(5, 9)):
+            angle = blade * 2.4 + rng.uniform(-0.45, 0.45)
+            dx, dz = cos(angle), sin(angle)
+            root = rng.uniform(0.015, 0.079)
+            x0, z0 = x + dx * root, z + dz * root
+            y0 = ground(x0, z0) - 0.025
+            h = rng.uniform(0.16, 0.32)
+            lean = rng.uniform(0.09, 0.21)
+            width = rng.uniform(0.011, 0.027)
+            pigment = rng.choice((0x647D34, 0x7F943C, 0x64763F) if moisture > 0.42
+                                 else (0x8B8A4F, 0x9E965B, 0x838348))
+            first = len(verts)
+            for row, t in enumerate((0, 0.39, 0.75)):
+                for side in (-1, 0, 1):
+                    spread = side * width * (1 - 0.72 * t)
+                    fold = (1 - abs(side)) * width * 0.28
+                    along = lean * t * t + fold
+                    pos = (x0 + dx * along - dz * spread,
+                           y0 + h * t,
+                           z0 + dz * along + dx * spread)
+                    normal = unit((-dx - side * dz * 0.48, 0.48, -dz + side * dx * 0.48))
+                    verts.append((pos, normal, tint(pigment, 0.55 + 0.58 * t), (0.5 + 0.5 * side, t)))
+                if row:
+                    for side in (0, 1):
+                        i = first + 3 * (row - 1) + side
+                        faces.extend((i, i + 1, i + 3, i + 1, i + 4, i + 3))
+            verts.append(((x0 + dx * lean, y0 + 0.93 * h, z0 + dz * lean),
+                          unit((-dx, 0.71, -dz)), tint(pigment), (0.5, 1)))
+            faces.extend((first + 6, first + 7, first + 9, first + 7, first + 8, first + 9))
+        self.add("foliage", verts, faces)
 
     def spruce_profile(self, h):
         a = self.r.uniform(0, pi)
@@ -1000,19 +1211,22 @@ class Valley(Scene):
         rng = random.Random(601)
         patches = {}
 
-        def patch(x, z, r, colour):
+        def patch(x, z, r, colour, rock_contact=False):
             for i in range(round(x - r) - 1, round(x + r) + 2):
                 for j in range(round(z - r) - 1, round(z + r) + 2):
                     distance = sqrt((i - x) ** 2 + (j - z) ** 2)
                     weight = min(1, (r - distance) * 0.81 + 0.25 * sin(2 * i + 3 * j))
                     if (
                         weight > patches.get((i, j), (0, 0))[0]
-                        and abs(i - river(j)) > 3.7
+                        and abs(i - river(j)) > (3.0 if rock_contact else 3.7)
+                        and (not rock_contact or self.tracks.get((i, j), 0) < 0.38)
                     ):
                         patches[i, j] = (weight, colour)
 
         for x, z, r in rocks:
             patch(x, z, r + 1.24, 0x8E7C60)
+        for x, z, r in self.rock_soil:
+            patch(x, z, r, 0x8A7658, rock_contact=True)
         for x, z in huts:
             for a in range(-4, 5, 2):
                 for side in (-1, 1):
@@ -1091,6 +1305,11 @@ class Valley(Scene):
                 for j in range(round(z - r) - 2, round(z + r) + 3):
                     dist = sqrt((i - x) ** 2 + (j - z) ** 2)
                     shade[i, j] = min(shade[i, j], max(0.24, 0.29 + (dist - r) * 0.32))
+        for x, z, radius in self.rock_soil:
+            for i in range(round(x) - 1, round(x) + 2):
+                for j in range(round(z) - 1, round(z) + 2):
+                    dist = sqrt((i - x) ** 2 + (j - z) ** 2)
+                    shade[i, j] = min(shade[i, j], 1 - 0.47 * max(0, 1 - dist / radius))
         # Conifer drip lines. Needle duff and canopy shade reach past the trunk
         # flare to a ragged edge, so the meadow fades into the stand floor and
         # neighbouring crowns merge into one continuous shaded understorey.
