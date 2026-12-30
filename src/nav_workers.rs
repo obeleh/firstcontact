@@ -23,6 +23,7 @@ pub(crate) enum Pending {
 struct Job {
     from: Vec3,
     to: Vec3,
+    limit: usize,
     reply: mpsc::SyncSender<Answer>,
     interest: Weak<()>,
 }
@@ -132,6 +133,7 @@ fn solve(
         Ok(search) => search,
         Err(e) => return Some(Err(e)),
     };
+    search.limit = job.limit;
     while active.strong_count() != 0 && job.interest.strong_count() != 0 {
         nav.begin_tick();
         if let Some(result) = nav.advance(map, &mut search) {
@@ -165,14 +167,30 @@ impl Nav {
         from: Vec3,
         to: Vec3,
     ) -> Option<Result<Pending, NoRoute>> {
+        self.request_within(map, from, to, crate::nav::SEARCH_LIMIT)
+    }
+
+    /// [`Nav::request`] that gives up as `TooFar` after `limit` cells, for
+    /// checks that must not tie up the workers.
+    pub(crate) fn request_within(
+        &mut self,
+        map: &Range,
+        from: Vec3,
+        to: Vec3,
+        limit: usize,
+    ) -> Option<Result<Pending, NoRoute>> {
         let Some(workers) = &self.workers else {
-            return Some(self.plan(map, from, to).map(Pending::Inline));
+            return Some(self.plan(map, from, to).map(|mut search| {
+                search.limit = limit;
+                Pending::Inline(search)
+            }));
         };
         let (reply, result) = mpsc::sync_channel(1);
         let interest = Arc::new(());
         let job = Job {
             from,
             to,
+            limit,
             reply,
             interest: Arc::downgrade(&interest),
         };
@@ -237,6 +255,7 @@ mod tests {
         let job = Job {
             from,
             to,
+            limit: crate::nav::SEARCH_LIMIT,
             reply: mpsc::sync_channel(1).0,
             interest: Arc::downgrade(&_interest),
         };

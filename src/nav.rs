@@ -136,6 +136,8 @@ pub struct Search {
     open: BinaryHeap<Open>,
     came: HashMap<Node, (Option<Node>, f32, f32)>,
     expanded: usize,
+    /// Cells expanded before the search gives up as [`NoRoute::TooFar`].
+    limit: usize,
 }
 
 impl Default for Nav {
@@ -428,6 +430,7 @@ impl Nav {
             open: BinaryHeap::new(),
             came: HashMap::new(),
             expanded: 0,
+            limit: SEARCH_LIMIT,
         };
         for (node, y) in starts {
             let cost = centre(node.x, node.z, y).distance(from);
@@ -455,7 +458,7 @@ impl Nav {
             if search.goals.contains_key(&node) {
                 return Some(Ok(self.path(map, search, node)));
             }
-            if search.expanded >= SEARCH_LIMIT {
+            if search.expanded >= search.limit {
                 return Some(Err(self.give_up(search, NoRoute::TooFar)));
             }
             search.expanded += 1;

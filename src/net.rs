@@ -736,6 +736,8 @@ struct Deployed {
 /// scoreboard rows, bot skills, rejoin grants and each peer's session.
 struct Combat {
     team_maps: [TeamMap; 2],
+    /// What each team's bots know of the map between lives.
+    intel: [crate::intel::Intel; 2],
     map_shots: std::collections::HashMap<u64, u32>,
     /// Bullets still in flight, each with the shot that fired it.
     flights: Vec<(Event, injury::Flight)>,
@@ -823,6 +825,7 @@ impl Combat {
     fn new(history: rewind::History) -> Self {
         Self {
             team_maps: default(),
+            intel: default(),
             map_shots: default(),
             flights: vec![],
             frags: vec![],
@@ -914,6 +917,7 @@ impl Combat {
     /// Forget every effect and pose from before a fresh start.
     fn reset(&mut self) {
         self.team_maps = default();
+        self.intel = default();
         self.map_shots.clear();
         self.flights.clear();
         self.frags.clear();
@@ -5258,6 +5262,28 @@ fn serve_hosted(
             let mut callouts = Vec::new();
             nav.begin_tick();
             nav.prepare_workers(&map);
+            if ready {
+                // Each round starts with nothing checked.
+                let round = game.as_ref().map_or(0, |g| g.freeze_until);
+                for team in [Team::Gold, Team::Blue] {
+                    if !bots.iter().any(|b| b.team == Some(team)) {
+                        continue;
+                    }
+                    let intel = &mut combat.intel[team.index()];
+                    intel.begin_tick(&map, round);
+                    let looks = peers
+                        .iter()
+                        .filter(|p| p.ack >= 128 && !p.player.noclip)
+                        .map(|p| (p.id, p.team, &p.player))
+                        .chain(bots.iter().map(|b| (b.id, b.team, &b.player)));
+                    for (id, side, player) in looks {
+                        if side == Some(team) && player.health.hp > 0 {
+                            let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+                            intel.observe(&map, id, player.feet, player.eye(), forward);
+                        }
+                    }
+                }
+            }
             // Rotate first access to the bounded search queue.
             for k in 0..bots.len() {
                 let i = (k + tick as usize) % bots.len();
@@ -5301,6 +5327,8 @@ fn serve_hosted(
                             p.player.eye(),
                             p.player.view_rotation(p.player.gait_sway()) * Vec3::NEG_Z,
                         )),
+                        goal: None,
+                        holding: false,
                     });
                 }
                 let humans = mates.len();
@@ -5318,6 +5346,8 @@ fn serve_hosted(
                         engaging: b.brain.engaging(),
                         flanking: b.brain.flanking(),
                         sight: None,
+                        goal: b.brain.goal(),
+                        holding: b.brain.holding(),
                     });
                     callouts.extend(b.brain.callouts());
                 }
@@ -5350,7 +5380,17 @@ fn serve_hosted(
                     attack_order(&combat.marks, side),
                     squad,
                 );
-                actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
+                let intel = side.map(|t| &mut combat.intel[t.index()]);
+                actions[i] = bot
+                    .brain
+                    .think_with(&map, &mut nav, intel, &bot.player, &opponents);
+            }
+            if ready {
+                for team in [Team::Gold, Team::Blue] {
+                    if bots.iter().any(|b| b.team == Some(team)) {
+                        combat.intel[team.index()].end_tick(&map, &mut nav);
+                    }
+                }
             }
             let mut occupied: Vec<_> = peers
                 .iter()

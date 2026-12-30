@@ -30,11 +30,64 @@ destinations. Bots still fight visible threats and take cover.
   than 4 m, the bot plans a new route. For one second after losing visual contact,
   skill 2+ bots can search up to 2 m ahead of the last observed movement. This changes
   only the search destination. A wall, new radio report or sound cancels the estimate.
-- **A patrol spawn**: when it has no order or known enemy, it walks to a random spawn at least 10 m away, then
-  picks another.
+- **A patrol goal**: when it has no order or known enemy, it explores. See
+  [Patrols, spacing and raised positions](#patrols-spacing-and-raised-positions).
 
 A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
 Cover and grenades are also not routed.
+
+## Patrols, spacing and raised positions
+
+The server keeps one record of map knowledge per team (`src/intel.rs`). It
+holds only what the team's own soldiers, humans included, have seen. It never
+records an opponent. Bots are re-created on respawn, so this record is how a
+team remembers the map between lives.
+
+- **Checked areas:** the map is split into 6 m squares. Every quarter second
+  each soldier marks the square they stand in and the squares along five view
+  rays, up to 35 m or the first wall. An area nobody has checked for 60 s
+  counts as never seen. A new round clears the record.
+- **Patrol goals:** a bot compares eight random points 12–36 m away. In modes
+  other than team deathmatch, it also compares the spawns. The score favours
+  areas nobody has checked recently and short walks. Each teammate, or
+  teammate's goal, within 14 m lowers the score. In team deathmatch, spawns
+  score lower. Without a team record (offline tools), bots patrol as before:
+  short legs in team deathmatch, otherwise from spawn to spawn.
+- **Leash:** the second bot of a pair does not follow its leader closely. It
+  closes in only when the leader is more than 14 m away or out of sight for
+  1.5 s, and stops 6 m from the leader. When it would otherwise stand still
+  for 3 s, it moves to another goal within 12 m of the leader. Escorts of
+  a human keep the closer 10 m / 5 m distances.
+- **Raised positions:** the team looks for raised floors: 1.4 m or more above
+  the ground around them, with an open view, preferably behind a parapet.
+  Some are found where teammates stood. Others come from random samples of
+  the map, checked one at a time with a route search of at most 6,000 cells.
+  The team uses only positions a route reaches. It remembers positions and
+  goals that no route reaches, and stops trying them.
+- **No camping:** at most one bot in three heads for, or holds, a raised
+  position. Each position is claimed by one bot. The bot watches for 6–10 s,
+  sweeping the open side. Then the team keeps off that position for 40 s,
+  and the bot keeps its next goal 15 m away for 30 s. A fight or a hit at the
+  position ends the watch at once, and the team stays off it for 60 s.
+- **Ladders:** routes never use ladders. A bot strafes past a ladder instead of
+  pressing into it. A bot already on a ladder climbs down.
+- **Stuck on a ledge:** after three failed routes a bot rests from routing for
+  5 s. During that time it may step down a drop of up to 2.6 m, so it does not
+  stay trapped on a ledge just above the 1.8 m safe drop. The limit stays
+  0.4 m under the server's fall damage height.
+
+To measure patrol spread, run one team of three bots per spawn on each map:
+
+```sh
+cargo test --release --no-default-features -p fc-server patrol_spread_on_maps -- --ignored --nocapture
+```
+
+Each `SPREAD` line lists the 5 m squares visited, the mean distance to the
+nearest teammate, the share of time within 4 m of one, the share of time on
+raised ground, the longest time spent within 3 m of one spot (mean and maximum),
+the raised positions found that a route reaches, and the watches held. The
+variant `stock` patrols without a team record and `intel` uses one.
+`FC_SPREAD_MAPS`, `FC_SPREAD_SEEDS` and `FC_SPREAD_SECS` narrow the run.
 
 ## Quick tactical comparisons
 

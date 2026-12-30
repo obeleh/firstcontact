@@ -13,6 +13,8 @@ pub mod bot;
 #[cfg(feature = "client")]
 #[path = "../../../src/hit_audit.rs"]
 pub mod hit_audit;
+#[path = "../../../src/intel.rs"]
+pub mod intel;
 #[cfg(feature = "client")]
 #[path = "../../../src/load_test.rs"]
 pub mod load_test;

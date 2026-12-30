@@ -26,6 +26,9 @@ const REPLAN: f32 = 4.;
 const TEAM_SPACE: f32 = 2.5;
 /// Ticks a bot walks without routes after its routes keep failing.
 const NAV_REST: u32 = 64 * 5;
+/// The deepest drop a bot resting from routing walks off, kept under the
+/// fall damage height (normally [`crate::injury::SAFE_FALL`]).
+const TRAPPED_DROP: f32 = 2.6;
 /// Patrol spawns at least this far away, in metres.
 const PATROL_MIN: f32 = 10.;
 
@@ -162,7 +165,7 @@ struct Attack {
 }
 
 /// A teammate, as a bot knows them (#179).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Mate {
     pub id: u64,
     pub feet: Vec3,
@@ -173,6 +176,10 @@ pub struct Mate {
     pub flanking: Option<u64>,
     /// Lean-aware eye and sight direction, only for human teammates.
     pub sight: Option<(Vec3, Vec3)>,
+    /// Where a bot teammate is patrolling to, so others pick elsewhere.
+    pub goal: Option<Vec3>,
+    /// A bot teammate is watching from a raised position.
+    pub holding: bool,
 }
 
 /// An enemy a teammate can see, called out to the team.
@@ -311,7 +318,57 @@ pub struct Bot {
     flank: Option<Flank>,
     /// The enemy fought in plain sight on the last tick.
     engaging: Option<u64>,
+    /// Identifies this life's claims on the team's raised positions.
+    key: u64,
+    /// The raised position this bot is walking to or watching from.
+    watch: Option<Watch>,
+    /// A position the bot just left, and the tick until which it patrols
+    /// well clear of it rather than settling back in.
+    left_post: Option<(Vec3, u32)>,
+    /// Ticks in a row the pair partner has been out of sight.
+    partner_hidden: u16,
+    /// Ticks a pair follower has stood scanning beside a still partner.
+    scan_ticks: u16,
+    /// The last patrol goal no route could reach.
+    dead_end: Option<Vec3>,
 }
+
+/// Overwatch from a team [`crate::intel::Vantage`]. Held for a few seconds
+/// at most, then given up for somewhere else: a bot never camps.
+#[derive(Clone, Copy, Debug)]
+struct Watch {
+    at: Vec3,
+    look: Vec3,
+    /// The team tick the hold ends, once the bot is in position.
+    until: Option<u32>,
+    /// The bot fought or was hit from here, so the position is given away.
+    spent: bool,
+}
+
+/// How long a bot watches from a raised position, in seconds.
+const WATCH_SECS: (f32, f32) = (6., 10.);
+/// How long the team stays off a position after a watch, in seconds, and
+/// longer after a fight from it gave the position away.
+const WATCH_REST: f32 = 40.;
+const WATCH_SPENT_REST: f32 = 60.;
+/// After leaving a position a bot patrols at least this far from it, in
+/// metres, for [`LEFT_POST_TICKS`].
+const LEFT_POST_CLEAR: f32 = 15.;
+const LEFT_POST_TICKS: u32 = 64 * 30;
+/// Patrol goals within this distance of a teammate or a teammate's goal,
+/// in metres, count as crowded.
+const CROWD: f32 = 14.;
+/// In team deathmatch, goals this close to a spawn, in metres, are
+/// avoided: enemies return there, and bots must not camp it.
+const SPAWN_CLEAR: f32 = 12.;
+/// A pair follower closes in beyond this, in metres, and stops at the
+/// second distance.
+const LEASH: (f32, f32) = (14., 6.);
+/// Ticks a partner may be out of sight before the follower closes in.
+const LEASH_HIDDEN: u16 = 96;
+/// Ticks a follower scans beside a partner who is not moving before it
+/// takes up another supporting spot nearby.
+const SCAN_TICKS: u16 = 192;
 
 #[derive(Clone)]
 struct Memory {
@@ -622,6 +679,12 @@ impl Bot {
             next_post: 0,
             flank: None,
             engaging: None,
+            key: rng | 1,
+            watch: None,
+            left_post: None,
+            partner_hidden: 0,
+            scan_ticks: 0,
+            dead_end: None,
         }
     }
 
@@ -884,18 +947,113 @@ impl Bot {
         Some(goal)
     }
 
+    /// Keep within supporting distance of the pair partner on a loose
+    /// leash: close in when they are far off or have been out of sight for
+    /// a moment, not each time they turn a corner, and stop short of them.
     fn regroup(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
-        let mate = self.partner()?;
+        let mate = *self.partner()?;
         let at = mate.feet;
+        if mate.holding && me.feet.distance_squared(at) < 20. * 20. {
+            self.regrouping = false;
+            return None;
+        }
         let delta = at + Vec3::Y * (mate.height * 0.75) - me.eye();
-        // Leave space for the point player to turn and retreat.
-        let radius: f32 = if self.regrouping { 5. } else { 10. };
+        let hidden = delta.length_squared() > 1.
+            && map
+                .ray(me.eye(), delta.normalize(), delta.length())
+                .is_some();
+        self.partner_hidden = if hidden {
+            self.partner_hidden.saturating_add(1)
+        } else {
+            0
+        };
+        // Leave space for the point player to turn and retreat. An escort
+        // keeps close to its human; a bot pair keeps a looser leash.
+        let (far, near, patience) = if self.escorting {
+            (10., 5., 0)
+        } else {
+            (LEASH.0, LEASH.1, LEASH_HIDDEN)
+        };
+        let radius: f32 = if self.regrouping { near } else { far };
         self.regrouping = me.feet.distance_squared(at) > radius.powi(2)
-            || (delta.length_squared() > 1.
-                && map
-                    .ray(me.eye(), delta.normalize(), delta.length())
-                    .is_some());
+            || if self.regrouping {
+                hidden
+            } else {
+                self.partner_hidden > patience
+            };
         self.regrouping.then_some(at)
+    }
+
+    /// The patrol goal shared with teammates.
+    pub fn goal(&self) -> Option<Vec3> {
+        self.patrol_to
+    }
+
+    /// Watching from a raised position.
+    pub fn holding(&self) -> bool {
+        self.watch.is_some_and(|w| w.until.is_some())
+    }
+
+    fn drop_watch(&mut self, intel: Option<&mut crate::intel::Intel>, rest: f32, left: bool) {
+        let Some(w) = self.watch.take() else {
+            return;
+        };
+        if let Some(intel) = intel {
+            intel.release(w.at, self.key, rest);
+        }
+        if left {
+            self.left_post = Some((w.at, self.tick.wrapping_add(LEFT_POST_TICKS)));
+        }
+        if self
+            .patrol_to
+            .is_some_and(|p| p.distance_squared(w.at) < 1.)
+        {
+            self.patrol_to = None;
+        }
+    }
+
+    /// Walk to the claimed raised position, then watch from it for a few
+    /// seconds, sweeping the open side. Returns the standing order while
+    /// the watch lasts. A fight or a hit there ends it early, and the team
+    /// stays off the position for a while afterwards.
+    fn keep_watch(
+        &mut self,
+        intel: Option<&mut crate::intel::Intel>,
+        me: &Player,
+    ) -> Option<(Vec2, bool)> {
+        let mut w = self.watch?;
+        let Some(intel) = intel else {
+            self.watch = None;
+            return None;
+        };
+        let now = intel.tick;
+        if w.spent || w.until.is_some_and(|u| now >= u) {
+            let rest = if w.spent {
+                WATCH_SPENT_REST
+            } else {
+                WATCH_REST
+            };
+            self.drop_watch(Some(intel), rest, true);
+            return None;
+        }
+        let there = (w.at - me.feet).with_y(0.).length() < 0.9 && (w.at.y - me.feet.y).abs() < 1.;
+        if w.until.is_none() {
+            if !there {
+                if self.patrol_to.is_none_or(|p| p.distance_squared(w.at) > 1.) {
+                    self.drop_watch(Some(intel), 0., false);
+                } else {
+                    intel.claim(w.at, self.key);
+                }
+                return None;
+            }
+            let secs = WATCH_SECS.0 + (WATCH_SECS.1 - WATCH_SECS.0) * self.rand();
+            w.until = Some(now.wrapping_add((secs / DT) as u32));
+            intel.claim(w.at, self.key);
+            self.watch = Some(w);
+        }
+        let base = (-w.look.x).atan2(-w.look.z);
+        self.patrol_yaw = base + 0.75 * (self.tick as f32 * DT * 1.6).sin();
+        Some((Vec2::ZERO, false))
     }
 
     /// The enemies this bot saw on its last tick, to call out to its team.
@@ -1128,6 +1286,19 @@ impl Bot {
         me: &Player,
         opponents: &[(u64, &Player)],
     ) -> Input {
+        self.think_with(map, nav, None, me, opponents)
+    }
+
+    /// [`Bot::think`] with what the team has learned about the map, which
+    /// steers patrols to areas nobody has checked and onto raised positions.
+    pub(crate) fn think_with(
+        &mut self,
+        map: &Range,
+        nav: &mut Nav,
+        intel: Option<&mut crate::intel::Intel>,
+        me: &Player,
+        opponents: &[(u64, &Player)],
+    ) -> Input {
         self.tick = self.tick.wrapping_add(1);
         let params = params_for(self.skill);
 
@@ -1269,6 +1440,12 @@ impl Bot {
 
         let wounded = me.health.hits > self.hits;
         self.hits = me.health.hits;
+        // A fight or a hit gives a raised position away.
+        if let Some(w) = &mut self.watch
+            && (wounded || self.engaging.is_some())
+        {
+            w.spent = true;
+        }
         if self.cover.is_none()
             && self.tick >= self.next_cover
             && (wounded || me.ammo == 0 || (fire && self.burst_remaining == 0))
@@ -1347,10 +1524,11 @@ impl Bot {
             Some(order) => order,
             // Hold the position while covering a teammate.
             None if suppress => (Vec2::ZERO, false),
-            None => self.move_decision(map, nav, me, target.as_ref(), &params),
+            None => self.move_decision(map, nav, intel, me, target.as_ref(), &params),
         };
         let movement = self.yield_sightline(map, me, yaw, movement);
         let movement = self.keep_footing(map, me, yaw, movement);
+        let movement = self.mind_ladders(map, me, movement);
         // A lower silhouette is useful only if we can still shoot over
         // the obstacle. Keep objective runners moving at their normal pace.
         if clear
@@ -1758,6 +1936,7 @@ impl Bot {
         &mut self,
         map: &Range,
         nav: &mut Nav,
+        mut intel: Option<&mut crate::intel::Intel>,
         me: &Player,
         target: Option<&Memory>,
         params: &Params,
@@ -1817,6 +1996,7 @@ impl Bot {
             && rally.is_none()
             && me.reload <= 0.
             && self.skill >= 2
+            && !self.partner().is_some_and(|m| m.holding)
         {
             self.bound_step(map, nav, me)
         } else {
@@ -1862,6 +2042,19 @@ impl Bot {
             }),
             None => {
                 self.flank = None;
+                if self.attack.is_some() {
+                    self.drop_watch(intel.as_deref_mut(), 5., false);
+                }
+                let watch = if self.attack.is_none() {
+                    self.keep_watch(intel.as_deref_mut(), me)
+                } else {
+                    None
+                };
+                if let Some(hold) = watch {
+                    self.trip = None;
+                    self.last_feet = me.feet;
+                    return hold;
+                }
                 if let Some(attack) = self.attack {
                     if me.feet.distance(attack.at) < POST_REACHED {
                         let dir = attack.mark - me.feet;
@@ -1873,11 +2066,28 @@ impl Bot {
                     Some(attack.at)
                 } else if scouting {
                     self.regrouping = false;
-                    self.patrol_goal(map, me)
+                    self.patrol_goal(map, me, intel.as_deref_mut(), None)
                 } else if bound.is_some() {
                     bound
                 } else if let Some(at) = self.regroup(map, me) {
                     Some(at)
+                } else if let Some(lead) = self.partner().copied().filter(|m| m.holding) {
+                    // The lead watches from a raised position: search the
+                    // ground nearby rather than standing beside them.
+                    self.patrol_goal(map, me, intel.as_deref_mut(), Some((lead.feet, 20.)))
+                } else if intel.is_some()
+                    && let Some(lead) = self.partner().copied()
+                    && (self.patrol_to.is_some() || self.scan_ticks >= SCAN_TICKS)
+                {
+                    // Standing still beside a partner who has stopped too:
+                    // move to another spot within supporting distance.
+                    self.scan_ticks = 0;
+                    self.patrol_goal(
+                        map,
+                        me,
+                        intel.as_deref_mut(),
+                        Some((lead.feet, LEASH.0 - 2.)),
+                    )
                 } else if self
                     .partner()
                     .is_some_and(|m| m.feet.distance_squared(me.feet) >= 2.5 * 2.5)
@@ -1885,6 +2095,7 @@ impl Bot {
                     // In support range: scan instead of repeatedly running
                     // away to a patrol spawn and doubling back.
                     self.trip = None;
+                    self.scan_ticks = self.scan_ticks.saturating_add(1);
                     if self.bound.distance > 0.
                         && self.bound.stopped < 2
                         && let Some(partner) = self.partner()
@@ -1897,7 +2108,7 @@ impl Bot {
                     self.last_feet = me.feet;
                     return (Vec2::ZERO, false);
                 } else {
-                    self.patrol_goal(map, me)
+                    self.patrol_goal(map, me, intel.as_deref_mut(), None)
                 }
             }
         };
@@ -1908,6 +2119,11 @@ impl Bot {
                 None
             }
         };
+        if let Some(at) = self.dead_end.take()
+            && let Some(intel) = intel
+        {
+            intel.dead_end(at);
+        }
         if let Some((dir, careful)) = routed {
             self.last_feet = me.feet;
             if target.is_none() {
@@ -2085,14 +2301,43 @@ impl Bot {
     /// strafing, backing off or heading for cover. With no safe way on, it
     /// stops. Turning away also resets the patrol, strafe and cover plans,
     /// so the bot does not walk straight back to the same edge.
+    /// Routes never use ladders, so a bot keeps off them. Pressing forward
+    /// within reach of a ladder grabs it: the bot strafes past the rungs
+    /// instead, and climbs down off a ladder it is already on.
+    fn mind_ladders(&self, map: &Range, me: &Player, movement: Vec2) -> Vec2 {
+        if map.active_ladder(me.feet).is_none() {
+            return movement;
+        }
+        if me.climbing {
+            return Vec2::new(0., 1.);
+        }
+        if movement.y >= -0.1 {
+            return movement;
+        }
+        let side = if movement.x.abs() > 0.2 {
+            movement.x.signum()
+        } else {
+            self.strafe_sign
+        };
+        Vec2::new(side, 0.)
+    }
+
     fn keep_footing(&mut self, map: &Range, me: &Player, yaw: f32, movement: Vec2) -> Vec2 {
-        if movement.length_squared() < 1e-4 {
+        if movement.length_squared() < 1e-4 || me.climbing {
             return movement;
         }
         let facing = Quat::from_rotation_y(yaw);
         let world = facing * Vec3::new(movement.x, 0.0, movement.y);
         let dir = world.normalize();
-        if safe_ground_ahead(map, me, dir) {
+        // A bot that no route gets out of may step down off a ledge the
+        // planner avoids, as long as the drop stays clear of fall damage.
+        let drop = if self.tick < self.nav_rest {
+            let harmless = me.tuning.get(crate::sim::tuning::Knob::FallHeight) - 0.4;
+            TRAPPED_DROP.min(harmless).max(SAFE_DROP)
+        } else {
+            SAFE_DROP
+        };
+        if safe_ground_ahead(map, me, dir, drop) {
             return movement;
         }
         self.strafe_sign = -self.strafe_sign;
@@ -2102,7 +2347,7 @@ impl Bot {
         let pi = std::f32::consts::PI;
         for offset in [0.45, -0.45, 1.0, -1.0, 1.57, -1.57, 2.4, -2.4, pi] {
             let d = Quat::from_rotation_y(offset) * dir;
-            if map.ray(origin, d, 1.4).is_none() && safe_ground_ahead(map, me, d) {
+            if map.ray(origin, d, 1.4).is_none() && safe_ground_ahead(map, me, d, drop) {
                 self.patrol_yaw = (-d.x).atan2(-d.z);
                 self.patrol_hold = 96;
                 let local = facing.inverse() * d * world.length().min(1.0);
@@ -2128,7 +2373,145 @@ impl Bot {
 
     /// Team Deathmatch uses local ground, never the map's spawn list.
     /// Keep a goal until reached unless the human squad moves away.
-    fn patrol_goal(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
+    /// Where to patrol next. With the team's map knowledge, weigh areas
+    /// nobody has checked lately, raised positions, the distance and room
+    /// from teammates. `leash` keeps the goal near a point, as
+    /// [`Bot::patrol_anchor`] does for a human.
+    fn patrol_goal(
+        &mut self,
+        map: &Range,
+        me: &Player,
+        intel: Option<&mut crate::intel::Intel>,
+        leash: Option<(Vec3, f32)>,
+    ) -> Option<Vec3> {
+        let Some(intel) = intel else {
+            return self.patrol_goal_blind(map, me);
+        };
+        let anchor = leash.or_else(|| {
+            self.patrol_anchor(me.feet)
+                .map(|m| (m.feet, if self.scouting() { 29. } else { 20. }))
+        });
+        if let Some(to) = self.patrol_to
+            && anchor.is_none_or(|(at, r)| at.distance_squared(to) <= r * r)
+            && (to - me.feet).with_y(0.).length() > crate::nav::REACHED + 0.2
+            && !intel.is_dead_end(to)
+        {
+            return Some(to);
+        }
+        self.explore(map, me, intel, anchor)
+    }
+
+    fn explore(
+        &mut self,
+        map: &Range,
+        me: &Player,
+        intel: &mut crate::intel::Intel,
+        anchor: Option<(Vec3, f32)>,
+    ) -> Option<Vec3> {
+        use crate::intel::STALE_SECS;
+        let mut picks: Vec<(Vec3, Option<crate::intel::Vantage>)> = Vec::with_capacity(24);
+        let (around, near, far) = anchor.map_or((me.feet, 12., 36.), |(at, r)| (at, r * 0.35, r));
+        for _ in 0..8 {
+            let yaw = self.rand() * std::f32::consts::TAU;
+            let p = around + forward_vec(yaw, 0.) * (near + self.rand() * (far - near));
+            if let Some(y) = landing(map, p.with_y(me.feet.y) + Vec3::Y)
+                && (y - me.feet.y).abs() <= 3.
+            {
+                picks.push((p.with_y(y), None));
+            }
+        }
+        // Enemies return to spawns in team deathmatch. Elsewhere spawns
+        // are where a round starts and worth checking.
+        if !self.squad.team_patrol {
+            picks.extend(map.5.spawns.iter().map(|&[x, z]| {
+                (
+                    map.spawn_point(x, z).unwrap_or(Vec3::new(x, me.feet.y, z)),
+                    None,
+                )
+            }));
+        }
+        // At most one bot in three watches from height at a time.
+        let bots = 1 + self.mates.iter().filter(|m| m.sight.is_none()).count();
+        let watching = self
+            .mates
+            .iter()
+            .filter(|m| {
+                m.holding
+                    || m.goal.is_some_and(|g| {
+                        intel.vantages.iter().any(|v| v.at.distance_squared(g) < 1.)
+                    })
+            })
+            .count();
+        if watching < bots.div_ceil(3) {
+            picks.extend(
+                intel
+                    .vantages
+                    .iter()
+                    .filter(|v| {
+                        v.free(intel.tick, self.key) && (v.at - me.feet).xz().length() < 60.
+                    })
+                    .map(|v| (v.at, Some(*v))),
+            );
+        }
+        let left = self
+            .left_post
+            .filter(|&(_, until)| self.tick < until)
+            .map(|(at, _)| at);
+        let mut best: Option<(f32, Vec3, Option<crate::intel::Vantage>)> = None;
+        for (p, vantage) in picks {
+            let d = (p - me.feet).xz().length();
+            if d < 7.
+                || !map.in_bounds(p)
+                || intel.is_dead_end(p)
+                || anchor.is_some_and(|(at, r)| at.distance_squared(p) > r * r)
+                || self.squad.loss.is_some_and(|l| l.distance_squared(p) < 64.)
+                || left.is_some_and(|at| at.distance_squared(p) < LEFT_POST_CLEAR.powi(2))
+                || (vantage.is_none() && !map.fits(p + Vec3::Y * 0.02, STAND_HEIGHT))
+            {
+                continue;
+            }
+            let mut score = intel.staleness(p) / STALE_SECS - d * 0.01 + 0.2 * self.rand();
+            for m in &self.mates {
+                for q in [Some(m.feet), m.goal].into_iter().flatten() {
+                    let gap = q.distance(p);
+                    if gap < CROWD {
+                        score -= 0.6 * (1. - gap / CROWD);
+                    }
+                }
+            }
+            if self.squad.team_patrol
+                && map
+                    .5
+                    .spawns
+                    .iter()
+                    .any(|&[x, z]| Vec2::new(x, z).distance_squared(p.xz()) < SPAWN_CLEAR.powi(2))
+            {
+                score -= 0.5;
+            }
+            if let Some(v) = vantage {
+                score += 0.8 * v.quality;
+            }
+            if best.is_none_or(|(s, _, _)| score > s) {
+                best = Some((score, p, vantage));
+            }
+        }
+        let (_, p, vantage) = best?;
+        if let Some(v) = vantage {
+            intel.claim(v.at, self.key);
+            self.watch = Some(Watch {
+                at: v.at,
+                look: v.look,
+                until: None,
+                spent: false,
+            });
+        }
+        self.patrol_to = Some(p);
+        self.patrol_to
+    }
+
+    /// Patrol without team map knowledge: short legs in team deathmatch,
+    /// otherwise from spawn to spawn.
+    fn patrol_goal_blind(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
         let anchor = self.patrol_anchor(me.feet);
         let reach = if self.scouting() { 29. } else { 20. };
         let nearby = |to: Vec3| anchor.is_none_or(|m| m.feet.distance_squared(to) <= reach * reach);
@@ -2245,6 +2628,7 @@ impl Bot {
                     });
                 }
                 Err(_) => {
+                    self.unreachable(to);
                     self.route_failed();
                     return None;
                 }
@@ -2258,6 +2642,7 @@ impl Bot {
                     trip.search = None;
                 }
                 Err(_) => {
+                    self.unreachable(to);
                     self.route_failed();
                     return None;
                 }
@@ -2310,6 +2695,13 @@ impl Bot {
                 }
                 None
             }
+        }
+    }
+
+    /// No route reaches `to`. When it is the patrol goal, tell the team.
+    fn unreachable(&mut self, to: Vec3) {
+        if self.patrol_to.is_some_and(|p| p.distance(to) < 0.01) {
+            self.dead_end = Some(to);
         }
     }
 
@@ -2665,11 +3057,11 @@ fn landing(map: &Range, at: Vec3) -> Option<f32> {
         .map(|hit| hit.point.y + crate::sim::slope_lift(hit.normal.y))
 }
 
-/// Whether the bot lands within [`SAFE_DROP`] from every point it could
+/// Whether the bot lands within `drop` metres from every point it could
 /// reach walking `dir` (a horizontal unit vector) before it could stop at its
 /// current speed. A deep drop or an open map edge is unsafe. A wall ahead ends the check, since the bot cannot walk
 /// through it.
-fn safe_ground_ahead(map: &Range, me: &Player, dir: Vec3) -> bool {
+fn safe_ground_ahead(map: &Range, me: &Player, dir: Vec3, drop: f32) -> bool {
     let speed = me.speed.with_y(0.0).length();
     // Braking runs at 24 m/s² (see `Player::walk`); allow two ticks to react.
     let reach = PLAYER_RADIUS + 0.35 + speed * speed / 48.0 + speed * 2.0 * DT;
@@ -2680,7 +3072,7 @@ fn safe_ground_ahead(map: &Range, me: &Player, dir: Vec3) -> bool {
     let steps = (reach / 0.2).ceil().max(1.0) as usize;
     (1..=steps).all(|i| {
         let at = me.feet + dir * (reach * i as f32 / steps as f32);
-        landing(map, at).is_some_and(|y| me.feet.y - y < SAFE_DROP)
+        landing(map, at).is_some_and(|y| me.feet.y - y < drop)
     })
 }
 
@@ -2864,6 +3256,8 @@ mod tests {
         };
         let feet = Vec3::Z * 10.;
         bot.mates.push(Mate {
+            goal: None,
+            holding: false,
             id: 2,
             feet: Vec3::Z * 7.,
             height: STAND_HEIGHT,
@@ -3077,6 +3471,8 @@ mod tests {
     /// What a bot tells its teammates.
     fn as_mate(id: u64, bot: &Bot, me: &Player) -> Mate {
         Mate {
+            goal: None,
+            holding: false,
             id,
             feet: me.feet,
             height: me.height,
@@ -3132,6 +3528,8 @@ mod tests {
             ..default()
         };
         let human = Mate {
+            goal: None,
+            holding: false,
             id: 1,
             feet: vec3(0., 0., -16.),
             height: STAND_HEIGHT,
@@ -3222,6 +3620,8 @@ mod tests {
     /// A human teammate standing at `feet`.
     fn human_at(feet: Vec3) -> Mate {
         Mate {
+            goal: None,
+            holding: false,
             id: 1,
             feet,
             height: STAND_HEIGHT,
@@ -3534,7 +3934,7 @@ mod tests {
                 aim_at: Some(0.7),
                 reassess: 0.,
             };
-            bot.move_decision(&map, &mut nav, &me, Some(&target), &params_for(3))
+            bot.move_decision(&map, &mut nav, None, &me, Some(&target), &params_for(3))
                 .0
         };
         assert_eq!(step(lead, 1, -20.), Vec2::ZERO);
@@ -3560,6 +3960,177 @@ mod tests {
         }
     }
 
+    /// Runs one bot on its own team for `secs`. `hit` wounds it once it
+    /// has held a raised position for a tick. Returns the ticks it held
+    /// for each time it took a post, how long the team then rests the
+    /// post, in seconds, the team's knowledge and the bot.
+    fn watch_run(
+        map: &Range,
+        secs: f32,
+        hit: bool,
+    ) -> (Vec<u32>, f32, crate::intel::Intel, Player) {
+        use crate::intel::{Intel, Vantage, tests::TOP, vantage};
+        let mut intel = Intel::default();
+        intel.begin_tick(map, 0);
+        intel.vantages.push(Vantage {
+            reached: true,
+            ..vantage(map, TOP).unwrap()
+        });
+        let mut nav = Nav::default();
+        let mut bot = fresh(3);
+        bot.squad.team_patrol = true;
+        let mut me = Player {
+            feet: vec3(-8., 0., 0.),
+            ..default()
+        };
+        let mut holds: Vec<u32> = Vec::new();
+        let mut rest = 0.;
+        let mut was = false;
+        for _ in 0..(secs / DT) as u32 {
+            nav.begin_tick();
+            intel.begin_tick(map, 0);
+            if hit && was && holds == [1] {
+                me.health.hits += 1;
+            }
+            bot.think_with(map, &mut nav, Some(&mut intel), &me, &[])
+                .apply(&mut me, map);
+            intel.end_tick(map, &mut nav);
+            let now = bot.holding();
+            if now && !was {
+                holds.push(0);
+            }
+            if was && !now {
+                rest = intel.vantages[0].rest_until.saturating_sub(intel.tick) as f32 * DT;
+            }
+            if now {
+                *holds.last_mut().unwrap() += 1;
+            }
+            was = now;
+        }
+        (holds, rest, intel, me)
+    }
+
+    #[test]
+    fn a_bot_watches_from_a_raised_post_briefly_then_leaves_it_to_rest() {
+        let map = crate::intel::tests::tower(true);
+        let (holds, rest, intel, me) = watch_run(&map, 45., false);
+        assert_eq!(holds.len(), 1, "{holds:?}");
+        let secs = holds[0] as f32 * DT;
+        assert!((WATCH_SECS.0..=WATCH_SECS.1 + DT).contains(&secs), "{secs}");
+        assert!((rest - WATCH_REST).abs() < 0.1, "{rest}");
+        let post = intel.vantages[0];
+        assert!(
+            post.holder.is_none() && post.rest_until > intel.tick,
+            "{post:?}"
+        );
+        assert!(me.feet.distance(post.at) > 3., "left the post: {}", me.feet);
+    }
+
+    #[test]
+    fn a_hit_on_a_post_ends_the_watch_and_rests_it_longer() {
+        let map = crate::intel::tests::tower(true);
+        let (holds, rest, _, _) = watch_run(&map, 30., true);
+        assert_eq!(holds.len(), 1, "{holds:?}");
+        assert!(holds[0] < 4, "{holds:?}");
+        assert!((rest - WATCH_SPENT_REST).abs() < 0.1, "{rest}");
+    }
+
+    #[test]
+    fn exploring_bots_head_for_ground_nobody_has_checked() {
+        // The whole field lies within the range's bounds.
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, -47.), vec3(44., 1., 110.), 0);
+        let me = Player {
+            feet: vec3(0., 0., -45.),
+            ..default()
+        };
+        for seed in 0..20 {
+            let mut intel = crate::intel::Intel::default();
+            intel.begin_tick(&map, 0);
+            intel.look_now(&map, me.feet, Vec3::NEG_Z);
+            let seen = me.feet + Vec3::NEG_Z * 20.;
+            assert!(intel.staleness(seen) < crate::intel::STALE_SECS * 0.5);
+            let mut bot = Bot::new(3, seed);
+            bot.squad.team_patrol = true;
+            let goal = bot
+                .patrol_goal(&map, &me, Some(&mut intel), None)
+                .expect("a goal");
+            assert!(
+                intel.staleness(goal) > crate::intel::STALE_SECS * 0.5,
+                "seed {seed}: {goal}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pair_follower_keeps_a_loose_leash_and_waits_out_a_short_loss_of_sight() {
+        let open = open_field();
+        let mut walled = open_field();
+        walled.block("wall", vec3(0., 1.5, -5.), vec3(6., 3., 0.3), 0);
+        let me = Player::default();
+        let mut bot = fresh(3);
+        let lead_at = |bot: &mut Bot, z: f32| {
+            let lead = Mate {
+                id: 7,
+                feet: vec3(0., 0., z),
+                height: STAND_HEIGHT,
+                ..Mate::default()
+            };
+            bot.see_team(&[lead], &[]);
+            bot.assign_partner(0, 1);
+        };
+        lead_at(&mut bot, -10.);
+        assert_eq!(
+            bot.regroup(&open, &me),
+            None,
+            "10 m in sight is close enough"
+        );
+        lead_at(&mut bot, -16.);
+        assert!(bot.regroup(&open, &me).is_some());
+        lead_at(&mut bot, -8.);
+        assert!(bot.regroup(&open, &me).is_some(), "closes in to 6 m");
+        lead_at(&mut bot, -5.);
+        assert_eq!(bot.regroup(&open, &me), None);
+        lead_at(&mut bot, -10.);
+        for _ in 0..LEASH_HIDDEN {
+            assert_eq!(bot.regroup(&walled, &me), None);
+        }
+        assert!(bot.regroup(&walled, &me).is_some(), "out of sight too long");
+    }
+
+    #[test]
+    fn bots_climb_down_off_ladders_and_walk_past_them() {
+        let mut map = open_field();
+        map.5.ladders.push(crate::sim::maps::Ladder {
+            base: Vec3::ZERO,
+            height: 5.,
+            normal: Vec2::Y,
+            vehicle: false,
+        });
+        let bot = fresh(3);
+        let ahead = Vec2::new(0., -1.);
+        // Halfway up the rungs.
+        let mut me = Player {
+            feet: vec3(0., 2., 0.42),
+            climbing: true,
+            ..default()
+        };
+        for _ in 0..64 * 2 {
+            let movement = bot.mind_ladders(&map, &me, ahead);
+            me.walk(&map, movement, false, DT);
+        }
+        assert!(me.feet.y < 0.05 && !me.climbing, "{}", me.feet);
+        // At its foot, pressing on would grab it.
+        me.feet = vec3(0., 0., 0.6);
+        for _ in 0..32 {
+            let movement = bot.mind_ladders(&map, &me, ahead);
+            me.walk(&map, movement, false, DT);
+            assert!(!me.climbing && me.feet.y < 0.05, "{}", me.feet);
+        }
+        me.feet = vec3(5., 0., 5.);
+        assert_eq!(bot.mind_ladders(&map, &me, ahead), ahead);
+    }
+
     #[test]
     fn team_patrol_ignores_empty_spawns_even_without_a_human() {
         let mut map = open_field();
@@ -3570,13 +4141,13 @@ mod tests {
         let mut bot = fresh(3);
         bot.squad.team_patrol = true;
         map.5.spawns = vec![[16., -14.]];
-        let goal = bot.patrol_goal(&map, &me).unwrap();
+        let goal = bot.patrol_goal(&map, &me, None, None).unwrap();
         assert!((goal.distance(me.feet) - PATROL_MIN).abs() < 0.01);
         assert!(goal.distance(Vec3::new(16., 0., -14.)) > 5.);
         map.5.spawns.clear();
         let mut other = fresh(3);
         other.squad.team_patrol = true;
-        assert_eq!(other.patrol_goal(&map, &me), Some(goal));
+        assert_eq!(other.patrol_goal(&map, &me, None, None), Some(goal));
     }
 
     #[test]
@@ -3805,6 +4376,8 @@ mod tests {
             ..default()
         };
         let mate = |flanking| Mate {
+            goal: None,
+            holding: false,
             id: 2,
             feet: vec3(12., 0., -4.),
             height: STAND_HEIGHT,
@@ -4069,6 +4642,8 @@ mod tests {
         let mut bot = Bot::new(5, 3);
         let mut me = Player::default();
         let mut mate = Mate {
+            goal: None,
+            holding: false,
             id: 2,
             feet: vec3(0.2, 0., -7.),
             height: STAND_HEIGHT,
@@ -4107,6 +4682,8 @@ mod tests {
             height: STAND_HEIGHT,
         };
         let mate = Mate {
+            goal: None,
+            holding: false,
             id: 2,
             feet: vec3(-12., 0., -20.),
             height: STAND_HEIGHT,
@@ -5046,6 +5623,224 @@ mod tests {
         }
     }
 
+    /// How far above the ground around it, in metres, a bot stands.
+    fn rise(map: &Range, feet: Vec3) -> f32 {
+        let mut grounds: Vec<f32> = (0..8)
+            .filter_map(|i| {
+                let dir =
+                    Quat::from_rotation_y(i as f32 * std::f32::consts::FRAC_PI_4) * Vec3::NEG_Z;
+                let out = feet + dir * 9.;
+                map.ray(out.with_y(feet.y + 0.5), Vec3::NEG_Y, 30.)
+                    .map(|h| h.point.y)
+            })
+            .collect();
+        if grounds.len() < 4 {
+            return 0.;
+        }
+        grounds.sort_by(f32::total_cmp);
+        feet.y - grounds[grounds.len() / 2]
+    }
+
+    struct Spread {
+        cells: usize,
+        nearest: f32,
+        bunched: f32,
+        raised: f32,
+        longest_stay: f32,
+        vantages: usize,
+        holds: usize,
+    }
+
+    /// One team of `count` bots patrols from one spawn for `secs`, with or
+    /// without the team's map knowledge.
+    fn patrol_spread(
+        map: &Range,
+        spawn: usize,
+        count: usize,
+        secs: usize,
+        team_patrol: bool,
+        informed: bool,
+        seed: u64,
+    ) -> Spread {
+        // Searches share each tick's budget, as in the offline route tests.
+        let mut nav = Nav::with_budget(crate::nav::TICK_PROBES);
+        let mut intel = crate::intel::Intel::default();
+        let [x, z] = map.5.spawns[spawn % map.5.spawns.len()];
+        let start = map.spawn_point(x, z).unwrap_or(vec3(x, 0., z));
+        let mut team: Vec<(u64, Bot, Player)> = (0..count)
+            .map(|i| {
+                let mut me = Player {
+                    feet: start + Vec3::X * (i as f32 * 0.8),
+                    ..default()
+                };
+                me.walk(map, Vec2::ZERO, false, DT);
+                (100 - i as u64, Bot::new(3, seed * 31 + i as u64 + 1), me)
+            })
+            .collect();
+        let squad = Squad {
+            team_patrol,
+            ..Squad::default()
+        };
+        let mut seen = std::collections::HashSet::new();
+        let (mut nearest, mut bunched, mut raised, mut samples) = (0., 0, 0, 0);
+        let mut stays: Vec<(Vec3, u32)> = team.iter().map(|(_, _, p)| (p.feet, 0)).collect();
+        let mut longest = 0;
+        let mut holds = 0;
+        let ticks = secs * 64;
+        for tick in 0..ticks {
+            nav.begin_tick();
+            if informed {
+                intel.begin_tick(map, 0);
+                for (id, _, p) in &team {
+                    intel.observe(
+                        map,
+                        *id,
+                        p.feet,
+                        p.eye(),
+                        Quat::from_rotation_y(p.yaw) * Vec3::NEG_Z,
+                    );
+                }
+            }
+            for k in 0..count {
+                let i = (k + tick) % count;
+                let mut mates: Vec<Mate> = team
+                    .iter()
+                    .filter(|(id, _, _)| *id != team[i].0)
+                    .map(|(id, b, p)| Mate {
+                        id: *id,
+                        feet: p.feet,
+                        height: p.height,
+                        engaging: None,
+                        flanking: None,
+                        sight: None,
+                        goal: b.goal(),
+                        holding: b.holding(),
+                    })
+                    .collect();
+                mates.sort_unstable_by_key(|m| std::cmp::Reverse(m.id));
+                let (_, bot, me) = &mut team[i];
+                let was = bot.holding();
+                let rank = i;
+                bot.see_team(&mates, &[]);
+                bot.assign_partner(0, rank);
+                bot.orders(map, me.feet, rank, None, squad);
+                let cmd = bot.think_with(map, &mut nav, informed.then_some(&mut intel), me, &[]);
+                cmd.apply(me, map);
+                holds += usize::from(!was && bot.holding());
+            }
+            if informed {
+                intel.end_tick(map, &mut nav);
+            }
+            for (i, (_, _, p)) in team.iter().enumerate() {
+                seen.insert((
+                    (p.feet.x / 5.).floor() as i32,
+                    (p.feet.z / 5.).floor() as i32,
+                ));
+                let (at, since) = &mut stays[i];
+                if at.distance(p.feet) > 3. {
+                    *at = p.feet;
+                    *since = 0;
+                } else {
+                    *since += 1;
+                    longest = longest.max(*since);
+                }
+            }
+            if tick % 16 == 0 {
+                for (i, (_, _, p)) in team.iter().enumerate() {
+                    let gap = team
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .map(|(_, (_, _, q))| q.feet.distance(p.feet))
+                        .fold(f32::MAX, f32::min);
+                    nearest += gap.min(60.);
+                    bunched += usize::from(gap < 4.);
+                    raised += usize::from(rise(map, p.feet) >= crate::intel::MIN_RISE);
+                    samples += 1;
+                }
+            }
+        }
+        Spread {
+            cells: seen.len(),
+            nearest: nearest / samples as f32,
+            bunched: bunched as f32 / samples as f32,
+            raised: raised as f32 / samples as f32,
+            longest_stay: longest as f32 * DT,
+            vantages: intel.vantages.iter().filter(|v| v.reached).count(),
+            holds,
+        }
+    }
+
+    /// Patrol spread with and without team map knowledge on the bundled
+    /// and server maps. Run with `cargo test --release --no-default-features
+    /// -p fc-server patrol_spread_on_maps -- --ignored --nocapture`.
+    /// `FC_SPREAD_SEEDS` sets the seeds per map and spawn (default 4).
+    #[test]
+    #[ignore]
+    fn patrol_spread_on_maps() {
+        let seeds: u64 = std::env::var("FC_SPREAD_SEEDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let only = std::env::var("FC_SPREAD_MAPS").unwrap_or_default();
+        let secs: usize = std::env::var("FC_SPREAD_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(60);
+        let maps = [
+            "assets/maps/embassy.map.json",
+            "assets/maps/castle.map.json",
+            "assets/maps/oasis.map.json",
+            "assets/maps/temple.map.json",
+            "assets/maps/waldau.map.json",
+            "server-maps/kestrel-pass/assets/maps/kestrel-pass.map.json",
+            "server-maps/the-country/assets/maps/the-country.map.json",
+        ];
+        std::thread::scope(|scope| {
+            for path in maps
+                .into_iter()
+                .filter(|p| only.is_empty() || only.split(',').any(|m| p.contains(m)))
+            {
+                let root = root.clone();
+                scope.spawn(move || {
+                    let bytes = std::fs::read(root.join(path)).unwrap();
+                    let file: crate::sim::maps::MapFile = serde_json::from_slice(&bytes).unwrap();
+                    let name = path.rsplit('/').next().unwrap().trim_end_matches(".map.json");
+                    let map = file
+                        .to_range(crate::sim::maps::level_for_slug(name))
+                        .unwrap();
+                    for team_patrol in [true, false] {
+                        for informed in [false, true] {
+                            let runs: Vec<Spread> = (0..seeds)
+                                .flat_map(|seed| {
+                                    [0, 1].map(|spawn| {
+                                        patrol_spread(&map, spawn * 3, 3, secs, team_patrol, informed, seed)
+                                    })
+                                })
+                                .collect();
+                            let n = runs.len() as f32;
+                            let mean = |f: fn(&Spread) -> f32| runs.iter().map(f).sum::<f32>() / n;
+                            println!(
+                                "SPREAD,{name},{},{},{:.1},{:.1},{:.3},{:.3},{:.1},{:.1},{:.1},{:.1}",
+                                if team_patrol { "tdm" } else { "elim" },
+                                if informed { "intel" } else { "stock" },
+                                mean(|s| s.cells as f32),
+                                mean(|s| s.nearest),
+                                mean(|s| s.bunched),
+                                mean(|s| s.raised),
+                                mean(|s| s.longest_stay),
+                                runs.iter().map(|s| s.longest_stay).fold(0., f32::max),
+                                mean(|s| s.vantages as f32),
+                                mean(|s| s.holds as f32),
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn a_bot_still_steps_off_a_curb_and_walks_down_stairs() {
         // A kerb: the bot chases a distant enemy off a 30 cm step.
@@ -5370,7 +6165,7 @@ mod tests {
                 .patrol_to
                 .expect("even a paired support bot should scout");
             assert!(goal.x * if rank == 1 { 1. } else { -1. } > 2.);
-            assert_eq!(bot.patrol_goal(&map, &me), Some(goal));
+            assert_eq!(bot.patrol_goal(&map, &me, None, None), Some(goal));
             bot.orders(&map, me.feet, rank, Some(Vec3::X * 14.), squad);
             assert!(!bot.scouting());
             bot.orders(
