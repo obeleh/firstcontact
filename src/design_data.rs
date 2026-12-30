@@ -37,19 +37,34 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// Only the generated stone and plaster walls in Temple have these
-/// collision proxies. Live edits additionally require the complete matching
-/// set of visible courses or plaster, roof and footing (see wall_edit).
-pub fn temple_wall_proxy(file: &MapFile, index: usize) -> bool {
-    file.id == "temple"
-        && file.solids.get(index).is_some_and(|s| {
-            s.collision_only
-                && s.name == "stone"
-                && matches!(s.size[2], 0.7 | 0.8)
-                && s.rot[0] == 0.
-                && s.rot[2] == 0.
-        })
-        && !file.scene_objects.values().any(|o| o.solid == index)
+/// Only static, upright structural collision boxes can be paired with
+/// loose decorations. Terrain, gameplay fixtures and imported scene objects
+/// have separate owners and must never be treated as compound geometry.
+pub fn compound_proxy(file: &MapFile, index: usize) -> bool {
+    file.solids.get(index).is_some_and(|s| {
+        s.collision_only
+            && s.rot[0] == 0.
+            && s.rot[2] == 0.
+            && !matches!(
+                s.name.as_str(),
+                "ground"
+                    | "water"
+                    | "lawn"
+                    | "backstop"
+                    | "board"
+                    | "bank"
+                    | "trunk"
+                    | "moving plate"
+                    | "step"
+                    | "stair"
+                    | "floor"
+                    | "asphalt"
+                    | "cobble"
+                    | "gravel"
+                    | "threshold"
+                    | "glass"
+            )
+    }) && !file.scene_objects.values().any(|o| o.solid == index)
 }
 
 impl Design {
@@ -76,7 +91,7 @@ impl Design {
         {
             for &i in &group.solids {
                 if !(file.solids.get(i).is_some_and(|s| s.texturable())
-                    || removed && temple_wall_proxy(file, i))
+                    || removed && compound_proxy(file, i))
                     || !assigned.solids.insert(i)
                 {
                     return Err(invalid("Invalid or overlapping assembly solid"));

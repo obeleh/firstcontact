@@ -10,15 +10,15 @@ use std::collections::BTreeMap;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
-    RemoveWall {
-        indices: Vec<usize>,
-    },
-    LevelWall {
-        indices: Vec<usize>,
-        top_m: f32,
-    },
     Restore {
         delta: Box<Delta>,
+    },
+    RemoveCompound {
+        components: Vec<compound::Component>,
+    },
+    LevelCompound {
+        components: Vec<compound::Component>,
+        top_m: f32,
     },
     Group {
         id: String,
@@ -45,7 +45,8 @@ pub enum Operation {
         decorations: Vec<Decoration>,
     },
     Transform {
-        id: String,
+        id: Option<String>,
+        ids: Option<Vec<String>>,
         translation: [f32; 3],
         yaw_deg: f32,
         scale: f32,
@@ -147,8 +148,6 @@ fn append(
 impl Operation {
     pub fn edit(self, f: &mut MapFile) -> Result<(), String> {
         match self {
-            Self::RemoveWall { indices } => wall_edit::edit(f, indices, None)?,
-            Self::LevelWall { indices, top_m } => wall_edit::edit(f, indices, Some(top_m))?,
             Self::Restore { delta } => {
                 if delta
                     .solids
@@ -167,7 +166,7 @@ impl Operation {
                 {
                     return Err("Checkpoint would change protected geometry".into());
                 }
-                // Leave already removed wall proxies alone during unrelated restores.
+                // Leave already removed proxies alone during unrelated restores.
                 if delta.removed.as_ref().is_some_and(|next| {
                     next.solids
                         .symmetric_difference(&f.design.removed.solids)
@@ -176,6 +175,10 @@ impl Operation {
                     return Err("Checkpoint changes protected geometry".into());
                 }
                 delta.apply(f).map_err(|e| e.to_string())?;
+            }
+            Self::RemoveCompound { components } => compound::edit(f, components, None)?,
+            Self::LevelCompound { components, top_m } => {
+                compound::edit(f, components, Some(top_m))?
             }
             Self::Group { id, members } => register(f, id, members)?,
             Self::Ungroup { id } => {
@@ -214,13 +217,29 @@ impl Operation {
             }
             Self::Transform {
                 id,
+                ids,
                 translation,
                 yaw_deg,
                 scale,
                 duplicate_as,
             } => {
-                let g = object(f, &id)?;
-                check(f, &g)?;
+                let ids = match (id, ids) {
+                    (Some(id), None) => vec![id],
+                    (None, Some(ids)) if (1..=128).contains(&ids.len()) => ids,
+                    _ => return Err("Supply either id or 1 to 128 distinct ids".into()),
+                };
+                let mut g = Assembly::default();
+                for id in ids {
+                    let part = object(f, &id)?;
+                    check(f, &part)?;
+                    if !g.solids.is_disjoint(&part.solids)
+                        || !g.decorations.is_disjoint(&part.decorations)
+                    {
+                        return Err("Select each member only once".into());
+                    }
+                    g.solids.extend(part.solids);
+                    g.decorations.extend(part.decorations);
+                }
                 if !(0.1..=4.).contains(&scale) || !yaw_deg.is_finite() {
                     return Err("Invalid rotation or scale".into());
                 }
@@ -531,6 +550,43 @@ mod tests {
             serde_json::to_value(file).unwrap(),
             serde_json::to_value(before).unwrap()
         );
+    }
+
+    #[test]
+    fn mixed_transform_uses_one_pivot_and_preserves_groups() {
+        let mut f = crate::sim::maps::fixture(Level::Range);
+        let i = f.solids.iter().position(movable).unwrap();
+        let j = f.decorations.len();
+        let detail = serde_json::from_value(json!({"shape":"box","pos":[1,1,1],"size":[1,1,1],
+                "rot":[0,0,0,1],"material":{"color":123,"roughness":0.8,"metallic":0}}))
+        .unwrap();
+        f.decorations.push(detail);
+        let transform = |ids: Vec<String>| {
+            serde_json::from_value::<Operation>(json!({
+                "kind":"transform","ids":ids,"translation":[1,0,0],"yaw_deg":180,"scale":1
+            }))
+            .unwrap()
+        };
+        let solid = format!("solid-{i}");
+        let detail = format!("detail-{j}");
+        let before: MapFile = serde_json::from_slice(&serde_json::to_vec(&f).unwrap()).unwrap();
+        assert!(
+            transform(vec![solid.clone(), solid.clone()])
+                .edit(&mut f)
+                .is_err()
+        );
+        assert!(
+            transform(vec![solid.clone(), "detail-999999".into()])
+                .edit(&mut f)
+                .is_err()
+        );
+        assert_eq!(f, before);
+        transform(vec![solid, detail]).edit(&mut f).unwrap();
+        assert!((f.solids[i].pos[0] - 2.).abs() < 1e-4);
+        assert!((f.decorations[j].pos[0] - before.solids[i].pos[0] - 1.).abs() < 1e-4);
+        assert_eq!(f.design, before.design);
+        Delta::between(&f, &before).apply(&mut f).unwrap();
+        assert_eq!(f, before);
     }
 
     #[test]

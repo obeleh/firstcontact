@@ -245,37 +245,63 @@ reports access. With permission, an already signed-in admin can request
    page and the list of finishes. Assembly summaries show the first 128
    indices of each kind. Read the new selection after every operation.
 
-### Remove a Temple wall or level its roof
+### Move several objects together
 
-Call `inspect_selection(include_nearby=true)`. In `vicinity.wall_bays`,
-match the solid `index` to `pose.hit_index` and check adjacent positions.
-The list covers intact generated stone and plaster bays within 24 m of
-the camera. A single wall can span several bays. Use their solid indices,
-not the decoration indices in `parts`. Reinspect after a reload or edit.
+Use `inspect_selection(include_nearby=true)` and look for `transform` in
+`capabilities`. Use the reported `id`, which can be a whole existing
+assembly. The `member_id` identifies the individual `solid-N` or `detail-N`
+even when the assembly owns it. Transform, delete and replace act on the
+whole `id`. Use the numeric index for `modify` and `set_new_texture`, or pin
+the target for a wall `surface` change or a scene object `remove`. A
+`model-N` or `plant-N` with no capabilities is a reference for placement.
 
-Pass one operation to `preview_object(selection, operation)`. For example,
-these indices correspond to the original bundled Temple layout.
-
-```json
-{"kind":"remove_wall","indices":[238,239,240,241,242,243,260,261,262,263]}
-```
-
-This removes both legs of a stone corner, including their collision,
-masonry and soil bands. Separate loose rock models stay in the scene.
+Pass one `id` or up to 128 distinct `ids` to `preview_object`.
 
 ```json
-{"kind":"level_wall","indices":[294,295],"top_m":3.08}
+{"kind":"transform","ids":["solid-42","detail-103","gate"],"translation":[0,0.2,0],"yaw_deg":15}
 ```
 
-For plaster bays with `can_level: true`, use an adjoining bay's `top_m`
-as the target world Y. The ridge, eaves, plaster, end posts and collision
-change together. The footing stays fixed. Each ridge can move up or down
-by at most one metre per edit.
+All members rotate and scale about their common centre, then translate
+in world coordinates. Existing groups survive. Supply `duplicate_as` to
+make the transformed copy a new assembly. Overlapping selections fail
+together. A single undo reverses the batch.
 
-Select 1–16 distinct bays per operation. Inspect the preview, then commit
-or discard it. A committed operation is one shared undo step. Persist it
-with a separate authorized server save. No map upload or restart is needed
-for either edit once the updated editor and server are running.
+### Edit structures with separate collision and visible parts
+
+`inspect_selection(include_nearby=true)` checks the nearest 32 eligible
+upright collision boxes within 24 m of the camera, prioritizing the pin.
+In `vicinity.compounds`, match `solid` to the hit index and examine each
+candidate detail's `index`, shape, texture, centre `offset` and full
+`extent` in the box's local axes. Candidates are spatial matches. Check
+membership in the view before selecting them. Omit unrelated objects
+and assign each detail to only one box.
+
+Pass 1–16 components to `preview_object`, each with up to 64 details
+total. These examples use indices from the original bundled Temple map.
+Read fresh indices on other layouts or after any change.
+
+```json
+{"kind":"remove_compound","components":[{"solid":238,"parts":[1911,1912,1913,1914,1915]},{"solid":239,"parts":[1916,1917,1918,1919,1920]}]}
+```
+
+This removes two collision boxes and exactly the listed details. Include
+every visual layer you want gone. Independent rock models stay in place.
+
+```json
+{"kind":"level_compound","components":[{"solid":294,"parts":[2343],"translate":[2344,2345,2346,2347,2348]},{"solid":295,"parts":[2353],"translate":[2354,2355,2356,2357,2358]}],"top_m":3.08}
+```
+
+Use the adjacent box's `top_m` for the target world Y. Each collision
+top can move up or down by at most one metre. List upright bodies in
+`parts` to resize from their bases, and upper trim such as sloping roofs
+in `translate` to move it rigidly. Leave footings out to keep them fixed.
+Only ungrouped static details that fit their box and together span the
+body and upper part qualify. Imported scene objects, terrain and gameplay
+fixtures have separate protections.
+
+Inspect the preview with `capture_view`, then commit or discard. Each
+commit is one shared undo step. Persist with a separately authorized
+save. Neither operation requires uploading a layout or restarting.
 
 ### Reduce texture repetition
 

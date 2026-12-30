@@ -47,9 +47,9 @@ Use pose.surface and preview_object for assemblies, replacement, per-face finish
 and grime or runoff decals. Check design_catalog first. design_view can select
 away from the player. A staged change is private until confirmed.
 Choose an operation by what should change:
-- For Temple masonry use preview_object with remove_wall or level_wall and
-  indices from vicinity.wall_bays. These include the collision and facing.
-  Match a plaster roof to its neighbours using their absolute top_m.
+- For collision-backed structures inspect vicinity.compounds and select only
+  the matching static detail indices. Use remove_compound for the full assembly
+  or level_compound with body parts, rigid trim in translate and absolute top_m.
 - For walkable or blocking geometry use create with solid boxes in
   world coordinates. Make openings from separate jambs and a lintel. For a
   rooftop shelter on a horizontal roof at height H, put four 0.12 m square
@@ -600,15 +600,21 @@ class Group(Edit):
     members: Members
 
 
-class RemoveWall(Edit):
-    kind: Literal["remove_wall"]
-    indices: list[int] = Field(min_length=1, max_length=16)
+class Component(Edit):
+    solid: int = Field(ge=0, description="Collision index from vicinity.compounds")
+    parts: list[int] = Field(min_length=1, max_length=64, description="Detail indices to remove or stretch")
+    translate: list[int] = Field(default_factory=list, max_length=64, description="Upper trim to move rigidly when leveling")
 
 
-class LevelWall(Edit):
-    kind: Literal["level_wall"]
-    indices: list[int] = Field(min_length=1, max_length=16)
-    top_m: float = Field(description="Absolute world Y of the ridge in metres")
+class RemoveCompound(Edit):
+    kind: Literal["remove_compound"]
+    components: list[Component] = Field(min_length=1, max_length=16)
+
+
+class LevelCompound(Edit):
+    kind: Literal["level_compound"]
+    components: list[Component] = Field(min_length=1, max_length=16)
+    top_m: float = Field(description="Absolute world Y of the new collision top in metres")
 
 
 class ObjectAction(Edit):
@@ -618,7 +624,8 @@ class ObjectAction(Edit):
 
 class ObjectTransform(Edit):
     kind: Literal["transform"]
-    id: str
+    id: str | None = None
+    ids: list[str] | None = Field(default=None, min_length=1, max_length=128)
     translation: list[float] = Field(
         default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3
     )
@@ -865,9 +872,11 @@ class Finish(Edit):
 @app.tool()
 def preview_object(
     selection: int,
-    operation: Group | RemoveWall | LevelWall | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
+    operation: Group | RemoveCompound | LevelCompound | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. For Temple walls, call inspect_selection(include_nearby=true) to discover vicinity.wall_bays within 24 m of the camera. Use 1 to 16 distinct bay indices. remove_wall deletes those bays including collision. level_wall changes plaster bays with can_level=true to an absolute ridge top_m, moving at most 1 m per bay and preserving the footing. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    """Stage a single undoable world edit. Use inspect_selection(include_nearby=true) for vicinity.compounds within 24 m. Verify candidate ownership from local offset and extent. remove_compound removes each collision solid and its listed parts. level_compound moves each top by up to 1 m to world top_m, stretching upright parts, moving translate indices rigidly and leaving omitted details like footings fixed. Group indices into a named assembly or use solid-N/detail-N IDs. Transform one id or up to 128 distinct ids together around their shared centre. Use transform-capable solid-N/detail-N or assembly IDs. Set duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    if isinstance(operation, ObjectTransform) and (operation.id is None) == (operation.ids is None):
+        return {"error": "Supply either id or ids"}
     data = operation.model_dump(exclude_none=True)
     return rpc("stage", selection=selection, patch={"operation": data})
 
