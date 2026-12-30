@@ -723,7 +723,12 @@ pub(super) fn browse(
     }
     // Unexpected disconnect or server shutdown: return cleanly to the in-game lobby
     // with the failure reason and refresh the server list (#67).
-    if let Some(err) = link.as_ref().and_then(|l| l.error.as_deref()) {
+    // Keep the session while a map download is recovering automatically.
+    if let Some(err) = link
+        .as_ref()
+        .filter(|l| l.map_switching().is_none())
+        .and_then(|l| l.error.as_deref())
+    {
         let reason = err.to_owned();
         commands.remove_resource::<net::Client>();
         commands.insert_resource(super::frag::Grenades::default());
@@ -1415,7 +1420,28 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
         .resource_mut::<ButtonInput<KeyCode>>()
         .release(KeyCode::KeyD);
     app.world_mut().resource_mut::<Browser>().open = false;
-    let mut dropped = net::Client::with_latency(&addr, 0).expect("rejoin local server");
+    // A server-directed switch must never send the player through the lobby.
+    let mut session = net::Client::with_latency(&addr, 0).expect("rejoin local server");
+    let (mut map, mut player) = session.world();
+    session.say("/map range".into());
+    app.world_mut().insert_resource(session);
+    let started = std::time::Instant::now();
+    loop {
+        app.world_mut()
+            .resource_mut::<net::Client>()
+            .update(default(), &mut player, &mut map)
+            .unwrap();
+        app.update();
+        assert!(!app.world().resource::<Browser>().open);
+        let link = app.world().resource::<net::Client>();
+        assert!(link.error.is_none());
+        if link.level == super::Level::Range && link.id != 0 {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    let mut dropped = app.world_mut().remove_resource::<net::Client>().unwrap();
     dropped.error = Some("server closed connection".into());
     app.world_mut().insert_resource(dropped);
     app.update();
