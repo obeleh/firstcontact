@@ -25,13 +25,25 @@ pub struct InHand(pub rifle_models::Owner);
 pub struct ViewGlasses;
 
 /// A first-person glove round one barrel. Its sleeve, [`ViewSleeve`], runs
-/// back from it to the shoulder.
+/// back from it to the elbow and on to the shoulder.
 #[derive(Component)]
 pub struct ViewHand;
 
-/// The sleeve from a [`ViewHand`] back to that shoulder, -1 left, 1 right.
+/// One sleeve segment of a [`ViewHand`]'s arm, -1 left, 1 right: the
+/// forearm from wrist to elbow, or the upper arm from elbow to shoulder.
 #[derive(Component)]
-pub struct ViewSleeve(f32);
+pub struct ViewSleeve(f32, bool);
+
+/// The elbows, in the camera's frame, hang low beside the chest so each
+/// forearm rises to its glove and the arm reads as bent (#956).
+fn elbow(side: f32) -> Vec3 {
+    vec3(side * 0.24, -0.46, -0.16)
+}
+
+/// The shoulders, in the camera's frame, behind and below the eyes.
+fn shoulder(side: f32) -> Vec3 {
+    vec3(side * 0.19, -0.2, 0.12)
+}
 
 /// The closed firing glove, the same one that holds the rifle grip.
 const GLOVE: &str = "kit/hands-view.glb";
@@ -189,7 +201,9 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
         let glove = assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVE));
         for side in [-1., 1.] {
             parent.spawn((WorldAssetRoot(glove.clone()), ViewHand, hand_pose(side)));
-            parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side)));
+            for upper in [false, true] {
+                parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side, upper)));
+            }
         }
     }
 }
@@ -263,16 +277,17 @@ pub fn view(
     if shown {
         let equip = (p.equip / sim::EQUIP_SECONDS).clamp(0., 1.);
         *glasses.0 = view_pose(ads / sim::SCOPE_ADS, equip);
-        // Sleeves run from the shoulders, which stay put in the camera's
-        // frame, to the gloves, which move with the binoculars.
+        // Shoulders and elbows stay put in the camera's frame. The forearms
+        // follow the gloves, which move with the binoculars.
         let to_glasses = glasses.0.to_matrix().inverse();
         for (sleeve, mut pose) in &mut sleeves {
             let hand =
                 Transform::from_matrix(glasses.0.to_matrix() * hand_pose(sleeve.0).to_matrix());
-            let arm = kit::segment(
-                vec3(sleeve.0 * 0.215, -0.25, -0.1),
-                hand.transform_point(WRIST),
-            );
+            let arm = if sleeve.1 {
+                kit::segment(shoulder(sleeve.0), elbow(sleeve.0))
+            } else {
+                kit::segment(elbow(sleeve.0), hand.transform_point(WRIST))
+            };
             *pose = Transform::from_matrix(to_glasses * arm.to_matrix());
         }
     }
