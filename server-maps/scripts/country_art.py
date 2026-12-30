@@ -757,13 +757,14 @@ class Valley(Scene):
                         continue
                     if min(abs(z1 - bridge) for bridge in BRIDGES) < 3 and abs(x1 - river(z1)) < 7:
                         continue
+                    self.sand_drift(px, pz, dx, dz, ground, moisture)
                     # A patch climbs the rock, then trails off in smaller
                     # cushions along the slope. Keep some exposed fractures.
                     width = rng.uniform(0.36, 0.54) + moisture * 0.12
                     if not on_path(px, pz, width):
                         if rng.random() > 0.48 + moisture * 0.5:
                             width *= 0.68
-                        self.moss_bank(px, pz, dx, dz, width, ground, rng)
+                        self.moss_bank(px - dz * width * 0.62, pz + dx * width * 0.62, dx, dz, width * 0.84, ground, rng)
                         side = rng.choice((-1, 1)) * width * 0.67
                         for offset, scale in ((side, 0.62), (-side * 0.78, 0.38)):
                             a, b = x1 - dz * offset, z1 + dx * offset
@@ -779,6 +780,49 @@ class Valley(Scene):
                             self.crag(a, ground(a, b) - size * 0.22, b, size, size * 0.81, True)
         finally:
             self.r = scenery_rng
+
+    def sand_drift(self, x, z, dx, dz, ground, moisture):
+        # A scalloped bank of fine sediment, thick at the stone and feathered
+        # at the toe. Start inside the rock to cover overhangs on slopes.
+        rng = random.Random(round(x * 8191 + z * 3911))
+        width = rng.uniform(0.82, 1.28)
+        depth = rng.uniform(0.68, 1.12)
+        height = rng.uniform(0.22, 0.33)
+        verts, faces = [], []
+        profile = ((-0.44, -0.07), (-0.22, 0.92), (0, 1), (0.18, 0.58),
+                   (0.4, 0.28), (0.65, 0.10), (0.86, 0.045), (1, -0.08))
+        for i in range(13):
+            t = (i - 6) / 6
+            taper = (1 - t * t) * (0.88 + 0.12 * sin(7 * t + x))
+            spread = depth * (0.45 + taper * 0.55) * rng.uniform(0.86, 1.1)
+            for j, (distance, rise) in enumerate(profile):
+                out = distance * spread - 0.24 * t * t
+                a = x + dx * out - dz * width * t
+                b = z + dz * out + dx * width * t
+                h = height * taper * rise if rise > 0 else rise
+                y = ground(a, b) + h - 0.06 * t ** 8
+                # Wet, shaded sediment against stone grades into pale dry grains.
+                light = (0.61 + 0.39 * min(1, max(0, distance * 3))) * (1 - moisture * 0.12)
+                edge = min(1, taper * 1.8, (1 - distance) * 1.72)
+                alpha = round(255 * edge * edge)
+                sand = tint(0xFFE7B3, light)
+                turf = tint(0xA8BF67, light)
+                color = tuple(round(u + (v - u) * edge) for u, v in zip(turf[:3], sand[:3])) + (alpha,)
+                verts.append(((a, y, b), (0, 1, 0), color, (a * 4.2, b * 4.2)))
+                if i and j:
+                    k = len(verts) - 1
+                    m = k - len(profile)
+                    faces.extend((m - 1, k - 1, m, m, k - 1, k))
+        # Smooth normals from the actual slope, including the raised crest.
+        normals = [[0., 0., 0.] for _ in verts]
+        for j in range(0, len(faces), 3):
+            tri = faces[j:j + 3]
+            a, b, c = (verts[k][0] for k in tri)
+            normal = cross(minus(b, a), minus(c, a))
+            for k in tri:
+                for axis in range(3):
+                    normals[k][axis] += normal[axis]
+        self.add("path", [(p, unit(n), c, uv) for (p, _, c, uv), n in zip(verts, normals)], faces)
 
     def moss_bank(self, x, z, dx, dz, width, ground, rng):
         # Uneven lobes with a buried outer skirt. Sample the actual triangles
