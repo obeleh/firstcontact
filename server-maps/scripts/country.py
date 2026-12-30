@@ -1763,6 +1763,20 @@ RING = [
 ]
 
 
+def rendered_ground(x, z):
+    """Height of the triangular meadow surface between its metre samples."""
+    vertices, _ = art.meadow
+    i, j = min(199, max(0, int(x // 1) + 100)), min(199, max(0, int(z // 1) + 100))
+    u, v = x + 100 - i, z + 100 - j
+    if not (0 <= u <= 1 and 0 <= v <= 1):
+        return ground(x, z)
+    a = j * 201 + i
+    sw, se, nw, ne = [vertices[k][0][1] for k in (a, a + 1, a + 201, a + 202)]
+    if u + v <= 1:
+        return sw + (se - sw) * u + (nw - sw) * v
+    return ne + (nw - ne) * (1 - u) + (se - ne) * (1 - v)
+
+
 def rock(x, z, r, h):
     # Push a stone off any spawn ring site so no site lands inside it.
     for _ in range(3):
@@ -1779,17 +1793,20 @@ def rock(x, z, r, h):
                 x, z = ax + (x - ax) * f, az + (z - az) * f
     y = ground(x, z)
     rocks.append((x, z, r))
+    bank_distance = abs(x - river(z))
+    moisture = 1 - smooth((bank_distance - 3) / 12)
+    dress = r >= 1.22 and 1.9 < bank_distance < 17
     removed = on_path(x, z, r * 1.35)
     if removed:
         cleared_rocks.add((x, z, r))
     elif h > 1.5 * r:
         # A tor, not a standing stone: a broad seated block with a capstone.
-        art.boulder(x, y, z, min(2.65, r * 1.2), h * 0.6, ground)
+        art.boulder(x, y, z, min(2.65, r * 1.2), h * 0.6, rendered_ground, moisture, dress)
         top = y + h * 0.51
         t = random.Random(round(x * 13 + z * 7)).uniform(0, tau)
-        art.boulder(x + r * 0.22 * cos(t), top, z + r * 0.22 * sin(t), r * 0.8, h * 0.49, lambda a, b: top)
+        art.boulder(x + r * 0.22 * cos(t), top, z + r * 0.22 * sin(t), r * 0.8, h * 0.49, rendered_ground, moisture)
     else:
-        art.boulder(x, y, z, r, h, ground)
+        art.boulder(x, y, z, r, h, rendered_ground, moisture, dress)
     if not removed and abs(x - river(z)) < r + 2.9:
         for j in range(9):
             a = tau * j / 9
@@ -2990,7 +3007,10 @@ for i, (x, z) in enumerate(huts):
 art.r.setstate(saved)
 trunks = [(q["pos"][0], q["pos"][2]) for q in m["solids"] if q["name"] == "trunk"]
 rocks = [rock for rock in rocks if rock not in cleared_rocks]
-art.forest_floor(ground, river, huts, rocks, trunks)
+art.dress_rock_contacts(rendered_ground, river, on_path)
+dressed_rocks = {(x, z) for x, z, _, edges in art.rock_contacts if edges}
+round_rock_shadows = [(x, z, r) for x, z, r in rocks if (x, z) not in dressed_rocks]
+art.forest_floor(ground, river, huts, round_rock_shadows, trunks)
 # Sun-cured dry patches break the meadow into olive, straw and green.
 drypick = random.Random(777)
 art.dry = []
@@ -3001,7 +3021,7 @@ while len(art.dry) < 44:
     if any((x - a) ** 2 + (z - b) ** 2 < 36 for a, b in trunks) or any((x - a) ** 2 + (z - b) ** 2 < 25 for a, b, _ in art.dry):
         continue
     art.dry.append((x, z, drypick.uniform(2.6, 4.6)))
-art.contact(rocks, huts, trunks)
+art.contact(round_rock_shadows, huts, trunks)
 windows = []
 for i, (hx, hz) in enumerate(huts):
     A = HUT_YAW.get(i, 0)
@@ -3026,6 +3046,8 @@ if perimeter:
 print("Silver firs", (art.firs+1)//3, "of", art.firs)
 print("Instances", {name: len(sites) for name, sites in art.instances.items()})
 data = art.encode()
+if len(data) > 64 * 1024 * 1024:
+    raise ValueError(f"Scene exceeds the 64 MiB client download limit ({len(data)} bytes)")
 scene = "fc-" + hashlib.sha256(data).hexdigest() + ".glb"
 (root / scene).write_bytes(data)
 m["visual_scene"] = scene
