@@ -102,6 +102,8 @@ mod creek;
 mod embassy_light;
 #[path = "facade_batches.rs"]
 mod facade_batches;
+#[path = "geranium.rs"]
+mod geranium;
 #[path = "indirect.rs"]
 mod indirect;
 pub use indirect::bake_map;
