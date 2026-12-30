@@ -2431,7 +2431,7 @@ fn spawn_solids(
     }
     let textured: std::collections::HashSet<_> = palette.keys().copied().collect();
     let mut fallback_palette: std::collections::HashMap<
-        (&'static str, u32),
+        (&'static str, u32, bool),
         Handle<StandardMaterial>,
     > = std::collections::HashMap::new();
     if map.3 != Level::Range {
@@ -2439,8 +2439,9 @@ fn spawn_solids(
             if s.name == "trunk" || s.collision_only || textured.contains(&s.color) {
                 continue;
             }
+            let striped = striped_lawn(map, s);
             fallback_palette
-                .entry((s.name, s.color))
+                .entry((s.name, s.color, striped))
                 .or_insert_with(|| {
                     // Embassy's upper panes are painted on the wall. A glossy
                     // untextured pane reflects the sky like glass, where the
@@ -2453,12 +2454,20 @@ fn spawn_solids(
                             ..default()
                         });
                     }
-                    let (tex_path, _period, roughness) = fallback_surface(s.name);
+                    let (mut tex_path, _period, roughness) = fallback_surface(s.name);
+                    if striped {
+                        tex_path = "embassy-lawn.jpg";
+                    }
                     let texture = load_repeating_texture(assets, tex_path);
                     let material = materials.add(StandardMaterial {
                         base_color_texture: Some(texture),
                         stochastic_tiling: anti_tile(tex_path),
-                        base_color: soft_surface_tint(s.color),
+                        // The turf is painted in its own green.
+                        base_color: if striped {
+                            Color::WHITE
+                        } else {
+                            soft_surface_tint(s.color)
+                        },
                         perceptual_roughness: roughness,
                         metallic: if matches!(
                             s.name,
@@ -2476,7 +2485,11 @@ fn spawn_solids(
                         ..default()
                     });
                     if map.3 == Level::Embassy {
-                        let period = embassy_texture_period(s.color, s.name);
+                        let period = if striped {
+                            super::embassy_light::TURF
+                        } else {
+                            embassy_texture_period(s.color, s.name)
+                        };
                         super::parallax::register(
                             commands.commands_mut(),
                             material.id(),
@@ -2674,7 +2687,7 @@ fn spawn_solids(
             && s.pose.rotation == Quat::IDENTITY
         {
             let lawn =
-                super::embassy_light::floor(s.size, s.size / 3.5, s.pose.translation, map, true);
+                super::embassy_light::floor(s.size, Vec3::ONE, s.pose.translation, map, true);
             mesh_budget -= lawn.count_vertices() as i64;
             clipped = meshes.add(lawn);
             &clipped
@@ -2702,9 +2715,13 @@ fn spawn_solids(
         } else {
             &cube
         };
-        let (mesh, mat, pose, rule) = if let Some(mat) = fallback_palette.get(&(s.name, s.color)) {
+        let striped = striped_lawn(map, s);
+        let key = (s.name, s.color, striped);
+        let (mesh, mat, pose, rule) = if let Some(mat) = fallback_palette.get(&key) {
             let rule = if s.name == "glass" {
                 None
+            } else if striped {
+                rule_for("embassy-lawn.jpg")
             } else {
                 rule_for(fallback_surface(s.name).0)
             };
@@ -4338,6 +4355,7 @@ fn anti_tile(path: &str) -> bool {
             | "sand.jpg"
             | "clay_plaster.jpg"
             | "embassy-lime.jpg"
+            | "embassy-lawn.jpg"
             | "embassy-stucco.png"
     ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
 }
@@ -4397,6 +4415,13 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         _ if name == "facade" => 1.,
         _ => fallback_surface(name).1,
     }
+}
+
+/// The Embassy's mown lawns; its playground keeps the plain grass.
+fn striped_lawn(map: &Range, s: &Solid) -> bool {
+    map.3 == Level::Embassy
+        && s.name == "lawn"
+        && super::embassy_light::striped(s.pose.translation.z)
 }
 
 /// Lift dark fallback tints gently toward neutral white so tiled PBR textures
@@ -6649,7 +6674,8 @@ mod tests {
         // Every collision box in the bond, sampled at its corners, edges
         // and centre, is inside some drawn piece (a cylinder's crossed
         // boxes may reach a little past its round shell).
-        let bond = |p: Vec3| (-40. ..-30.).contains(&p.x) && (-23. ..-10.).contains(&p.z);
+        // The passage's stone gateway stands in the wall, before -22.6.
+        let bond = |p: Vec3| (-40. ..-30.).contains(&p.x) && (-22.6..-10.).contains(&p.z);
         let mut checked = 0;
         for solid in map.solids.iter().filter(|s| s.collision_only) {
             let centre = Vec3::from_array(solid.pos);

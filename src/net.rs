@@ -4,6 +4,7 @@ use crate::shot_trace::{self, ShotTrace};
 use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::*;
 use bevy::prelude::*;
+use respawns::Respawns;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
@@ -22,6 +23,8 @@ mod delta;
 pub mod editing;
 #[path = "radar.rs"]
 pub mod radar;
+#[path = "respawns.rs"]
+pub mod respawns;
 // At 64 Hz, allow up to 94 ms for a split input batch to arrive.
 const INPUT_GRACE: u8 = 6;
 #[path = "game_log.rs"]
@@ -749,6 +752,8 @@ struct Combat {
     damage: std::collections::HashMap<u64, Vec<u64>>,
     /// Poses sent to clients, for lag compensation (#162).
     history: rewind::History,
+    /// Respawns used since this round or match went live.
+    respawns: respawns::Used,
 }
 
 #[derive(Default)]
@@ -828,6 +833,7 @@ impl Combat {
             marks: vec![],
             damage: default(),
             history,
+            respawns: default(),
         }
     }
 
@@ -918,6 +924,7 @@ impl Combat {
         self.marks.clear();
         self.damage.clear();
         self.history.clear();
+        self.respawns = default();
     }
 }
 
@@ -1403,6 +1410,8 @@ struct Game {
     capture_ticks: [i32; 2],
     round_reset: bool,
     round_notice: Option<String>,
+    /// The admin's limit on respawns.
+    respawns: Respawns,
     /// Seconds of freeze time the next round starts with.
     freeze: u8,
     freeze_until: u64,
@@ -1588,7 +1597,24 @@ impl Game {
         self.elimination || self.capture || self.snd
     }
     fn allow_respawn(&self) -> bool {
-        !((self.elimination || self.snd) && self.phase == Phase::Live)
+        self.phase != Phase::Live || self.respawns.in_mode(self.mode()) != Respawns::None
+    }
+    fn mode(&self) -> GameMode {
+        if self.snd {
+            GameMode::SearchAndDestroy
+        } else if self.elimination {
+            GameMode::Elimination
+        } else if self.capture {
+            GameMode::Capture
+        } else {
+            GameMode::Team
+        }
+    }
+    /// The teams with players of whom nobody is up or may come back, while
+    /// respawns are limited. `living` counts those who are or may.
+    fn beaten(&self, sizes: [usize; 2], living: [usize; 2]) -> [bool; 2] {
+        let limited = self.respawns.in_mode(self.mode()) != Respawns::Unlimited;
+        [0, 1].map(|i| limited && sizes[i] > 0 && living[i] == 0)
     }
     fn round_ticks(&self) -> u64 {
         if self.round_based() {
@@ -1608,6 +1634,7 @@ impl Game {
     fn advance(&mut self, tick: u64, sizes: [usize; 2]) -> Option<Phase> {
         self.advance_with_living(tick, sizes, sizes, [0, 0])
     }
+    /// `living` counts players who are up or may still respawn this round.
     #[cfg_attr(not(test), allow(dead_code))]
     fn advance_with_living(
         &mut self,
@@ -1731,12 +1758,17 @@ impl Game {
                         }
                     }
                 }
-                let expired = tick >= self.until;
+                let beaten = self.beaten(sizes, living);
+                let expired = tick >= self.until || beaten == [true, true];
                 let round_winner = if self.capture_ticks[0] >= CAPTURE_HOLD_TICKS {
                     self.site = Site::Captured(Team::Gold);
                     Some(Some(Team::Gold))
                 } else if self.capture_ticks[1] >= CAPTURE_HOLD_TICKS {
                     self.site = Site::Captured(Team::Blue);
+                    Some(Some(Team::Blue))
+                } else if beaten == [false, true] {
+                    Some(Some(Team::Gold))
+                } else if beaten == [true, false] {
                     Some(Some(Team::Blue))
                 } else if expired {
                     Some(match self.capture_ticks[0].cmp(&self.capture_ticks[1]) {
@@ -1763,6 +1795,11 @@ impl Game {
                     self.round_reset = true;
                     let [red, blue] = self.score;
                     self.round_notice = Some(match winner {
+                        Some(t) if beaten != [false; 2] => format!(
+                            "{} wins the round: the other team is out of respawns ({red} to {blue}). Next round in {} seconds.",
+                            t.name(),
+                            ELIMINATION_RESET_TICKS / 64
+                        ),
                         Some(t) => format!(
                             "{} captured the smoke zone ({red} to {blue}). Next round in {} seconds.",
                             t.name(),
@@ -1818,14 +1855,18 @@ impl Game {
                 }
             }
             Phase::Live
-                if tick >= self.until || self.score.iter().any(|&s| s >= self.score_limit()) =>
+                if tick >= self.until
+                    || self.score.iter().any(|&s| s >= self.score_limit())
+                    || self.beaten(sizes, living) != [false; 2] =>
             {
                 self.until = tick + RESULT_TICKS;
                 let [red, blue] = self.score;
-                Phase::Over(match red.cmp(&blue) {
-                    std::cmp::Ordering::Greater => Some(Team::Gold),
-                    std::cmp::Ordering::Less => Some(Team::Blue),
-                    std::cmp::Ordering::Equal => None,
+                Phase::Over(match (self.beaten(sizes, living), red.cmp(&blue)) {
+                    ([false, true], _) => Some(Team::Gold),
+                    ([true, false], _) => Some(Team::Blue),
+                    (_, std::cmp::Ordering::Greater) => Some(Team::Gold),
+                    (_, std::cmp::Ordering::Less) => Some(Team::Blue),
+                    (_, std::cmp::Ordering::Equal) => None,
                 })
             }
             Phase::Over(_) if tick >= self.until => {
@@ -1879,15 +1920,7 @@ impl Game {
             },
             score: self.score,
             limit: self.score_limit(),
-            mode: if self.snd {
-                GameMode::SearchAndDestroy
-            } else if self.elimination {
-                GameMode::Elimination
-            } else if self.capture {
-                GameMode::Capture
-            } else {
-                GameMode::Team
-            },
+            mode: self.mode(),
             respawns: self.allow_respawn(),
             freeze: self.freeze,
             freeze_until: self.freeze_until,
@@ -2288,12 +2321,14 @@ Admins only:
   /iff names|los|reticle|off   set teammate name visibility
   /minimap all|off|los+noise+sensor   set which enemies the minimap shows; name any of the three
   /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
+  /sun 1-360|auto     turn the sun or moon to a side: 90 is right on the minimap, 360 the top
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /tune <knob>=<value>  try another speed, height, throw or smoke; /tune reset
   /ammo on|off        your own ammunition and utility never run out
   /heal               restore your own health
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
+  /respawns unlimited|none|individual <n>|team <n>   limit respawns in a round or match
   /teamtime 5|10|15   set the team-deathmatch clock
   /teamkills 1-999    set the team-deathmatch winning score
   /kick <id or name>  disconnect a player
@@ -2581,6 +2616,8 @@ struct Peer {
     owe_maps: bool,
     told_iff: Option<Iff>,
     told_enemy_map: Option<radar::EnemyMap>,
+    /// The respawn rule and this player's respawns left, as last told.
+    told_respawns: Option<(Respawns, Option<u8>)>,
     /// The tuning and endless ammunition this client last heard of.
     told_tuning: Option<(Tuning, bool)>,
     /// The glass panes' states this client was last told (#366).
@@ -3577,6 +3614,28 @@ fn deathmatch_result(scores: &[Score]) -> String {
     }
 }
 
+/// What the server says once a deathmatch with limited respawns is decided:
+/// at most one of several players is up or may come back. A player alone
+/// plays until they are out. `soldiers` holds ids and who is still in it.
+fn last_one_standing(soldiers: &[(u64, bool)], scores: &[Score]) -> Option<String> {
+    let mut left = soldiers.iter().filter(|(_, playing)| *playing);
+    let winner = left.next();
+    let decided = match winner {
+        Some(_) => soldiers.len() > 1 && left.next().is_none(),
+        None => !soldiers.is_empty(),
+    };
+    let next = ELIMINATION_RESET_TICKS / 64;
+    decided.then(|| {
+        match winner.and_then(|(id, _)| scores.iter().find(|row| row.id == *id)) {
+            Some(row) => format!(
+                "{} is the last one standing and wins the deathmatch. Next match in {next} seconds.",
+                row.name
+            ),
+            None => format!("Nobody has a respawn left. Next match in {next} seconds."),
+        }
+    })
+}
+
 /// Put everyone back at a spawn as a match or round goes live, with the
 /// doors shut and no combat left over from before (#347).
 fn start_match(
@@ -3841,7 +3900,10 @@ fn serve_hosted(
     // Players and bots together never take more seats than this.
     let seats = hosting.map_or(MAX_PLAYERS, |h| h.max_players.into());
     // The admin's time of day and weather; each map starts at its own (#491).
-    let mut environment = rules.map_or_else(default, |r| r.environment);
+    let mut environment = rules.map_or_else(default, |r| crate::weather::Environment {
+        sun: r.sun,
+        ..r.environment
+    });
     let mut enemy_map = rules.map_or_else(default, |r| r.enemy_map);
     // Values an admin is trying out; they outlast a map switch.
     let mut tuning = Tuning::default();
@@ -3997,6 +4059,9 @@ fn serve_hosted(
     // The deathmatch time limit in minutes, and when the running one ends (#360).
     let mut time_limit: Option<u32> = rules.and_then(|r| r.time_limit);
     let mut deathmatch_until = deathmatch_end(time_limit, 0);
+    // The deathmatch was won by the last one up, and restarts shortly.
+    let mut last_standing = false;
+    let mut respawns = rules.map_or_else(default, |r| r.respawns);
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
@@ -4117,15 +4182,23 @@ fn serve_hosted(
                 killer.1 = *eye;
             }
         }
-        let allow_respawn = game.as_ref().is_none_or(Game::allow_respawn);
+        // Outside a live round everyone comes back.
+        let limit = match &game {
+            Some(g) if g.phase != Phase::Live => Respawns::Unlimited,
+            Some(g) => respawns.in_mode(g.mode()),
+            None => respawns.in_mode(GameMode::Deathmatch),
+        };
         let frozen = game.as_ref().is_some_and(|g| g.frozen(tick));
-        for peer in &mut peers {
-            peer.allow_respawn = allow_respawn;
+        peers.retain_mut(|peer| {
             peer.frozen = frozen;
-        }
-        peers.retain_mut(
-            |peer| match peer.step(&map, &mut tickets, &mut occupied, missed) {
+            // Checked per player: teammates may share the last respawn.
+            peer.allow_respawn = combat.respawns.left(limit, peer.id, peer.team) != Some(0);
+            let down = peer.player.health.hp == 0;
+            match peer.step(&map, &mut tickets, &mut occupied, missed) {
                 Ok(shot) => {
+                    if down && peer.player.health.hp > 0 {
+                        combat.respawns.spend(peer.id, peer.team);
+                    }
                     if let Some(shot) = shot {
                         shot_id += 1;
                         events.push(Event {
@@ -4146,8 +4219,8 @@ fn serve_hosted(
                     println!("leave {} {e}", peer.id);
                     false
                 }
-            },
-        );
+            }
+        });
         let mut door_users: Vec<usize> = vec![];
         for p in &mut peers {
             if std::mem::take(&mut p.use_door)
@@ -4204,7 +4277,7 @@ fn serve_hosted(
             .filter(|p| p.told_environment != Some(environment))
         {
             if p.wire
-                .send(&transport::Reply::Environment(environment))
+                .send(&transport::Reply::Environment(environment, environment.sun))
                 .is_ok()
             {
                 p.told_environment = Some(environment);
@@ -4221,6 +4294,17 @@ fn serve_hosted(
         {
             if p.wire.send(&transport::Reply::EnemyMap(enemy_map)).is_ok() {
                 p.told_enemy_map = Some(enemy_map);
+            }
+        }
+        for p in &mut peers {
+            let left = combat.respawns.left(limit, p.id, p.team);
+            let due = Some((respawns, left));
+            if p.told_respawns != due
+                && p.wire
+                    .send(&transport::Reply::Respawns(respawns, left))
+                    .is_ok()
+            {
+                p.told_respawns = due;
             }
         }
         for b in &mut bots {
@@ -4452,13 +4536,35 @@ fn serve_hosted(
                         "Usage: /freeze <0 to {MAX_FREEZE_SECONDS} seconds>"
                     )),
                 }
+            } else if first == Some("/respawns") {
+                let mode = game.as_ref().map_or(GameMode::Deathmatch, Game::mode);
+                match Respawns::parse(text.split_whitespace().skip(1)) {
+                    _ if !admin => Err("Only server admins can change respawns.".into()),
+                    None => Err(respawns::USAGE.into()),
+                    Some(Respawns::Team(_)) if mode == GameMode::Deathmatch => {
+                        Err("Deathmatch has no teams. Use /respawns individual.".into())
+                    }
+                    Some(rule) if !rule.fits(mode) => Err(format!(
+                        "{} ends a round when a team is down. Limit the respawns instead.",
+                        mode.label()
+                    )),
+                    Some(rule) => {
+                        // Another kind of limit starts counting from now; a
+                        // new number keeps what is used.
+                        if !rule.same_kind(respawns.in_mode(mode)) {
+                            combat.respawns = default();
+                        }
+                        respawns = rule;
+                        Ok(format!("set respawns to {}", rule.describe()))
+                    }
+                }
             } else if first == Some("/timelimit") {
                 let mut args = text.split_whitespace().skip(1);
                 match (args.next().and_then(parse_time_limit), args.next()) {
                     _ if !admin => Err("Only server admins can change the time limit.".into()),
                     (Some(limit), None) => {
                         time_limit = limit;
-                        if game.is_none() {
+                        if game.is_none() && !last_standing {
                             // The new clock starts now.
                             deathmatch_until = deathmatch_end(limit, tick);
                         }
@@ -4500,8 +4606,8 @@ fn serve_hosted(
                     _ if command == "/teamtime" => Err("Usage: /teamtime 5 | 10 | 15".into()),
                     _ => Err(format!("Usage: /teamkills <1-{TEAM_KILLS_MAX}>")),
                 }
-            } else if let Some(command @ ("/time" | "/weather")) = first {
-                use crate::weather::{TimeOfDay, Weather};
+            } else if let Some(command @ ("/time" | "/weather" | "/sun")) = first {
+                use crate::weather::{TimeOfDay, Weather, parse_sun, sun_name};
                 let word = text
                     .split_whitespace()
                     .skip(1)
@@ -4520,6 +4626,16 @@ fn serve_hosted(
                             Ok(format!("set the time of day to {}", time.name()))
                         }
                         None => Err(format!("Usage: /time {} | hh:mm", times.join(" | "))),
+                    },
+                    "/sun" => match parse_sun(&word) {
+                        Some(sun) => {
+                            environment.sun = sun;
+                            Ok(match sun {
+                                Some(_) => format!("set the sun to {} degrees", sun_name(sun)),
+                                None => "set the sun to follow the time of day".into(),
+                            })
+                        }
+                        None => Err("Usage: /sun 1-360 | auto".into()),
                     },
                     _ => match Weather::parse(&word) {
                         Some(weather) => {
@@ -4959,6 +5075,7 @@ fn serve_hosted(
                                 );
                                 rescore = true;
                                 announced = None;
+                                last_standing = false;
                                 deathmatch_until = deathmatch_end(
                                     time_limit.filter(|_| target == GameMode::Deathmatch),
                                     tick,
@@ -5062,6 +5179,7 @@ fn serve_hosted(
             visibility = crate::bot::Visibility::new(&map, environment);
             nav = crate::nav::Nav::default();
             combat.reset();
+            last_standing = false;
             deathmatch_until = deathmatch_end(time_limit, tick);
             println!(
                 "switched map to {current_slug} ({level:?}) revision {}",
@@ -5250,9 +5368,10 @@ fn serve_hosted(
             }
             for (b, action) in bots.iter_mut().zip(actions) {
                 if b.player.health.hp == 0 {
-                    if allow_respawn {
+                    if combat.respawns.left(limit, b.id, b.team) != Some(0) {
                         b.respawn(&map, tick, &occupied);
                         if b.player.health.hp > 0 {
+                            combat.respawns.spend(b.id, b.team);
                             occupied.push((b.player.feet, b.team));
                         }
                     }
@@ -5772,6 +5891,7 @@ fn serve_hosted(
         }
         if let Some(g) = &mut game {
             g.freeze = freeze;
+            g.respawns = respawns;
             if g.phase == Phase::Live && !g.round_based() {
                 for (score, change) in g.score.iter_mut().zip(tally) {
                     *score += change;
@@ -5780,21 +5900,21 @@ fn serve_hosted(
             let mut sizes = [0; 2];
             let mut living = [0; 2];
             let mut in_zone = [0; 2];
-            for (team, alive, feet) in peers
+            for (id, team, alive, feet) in peers
                 .iter()
-                .map(|p| (p.team, p.player.health.hp > 0, p.player.feet))
+                .map(|p| (p.id, p.team, p.player.health.hp > 0, p.player.feet))
                 .chain(
                     bots.iter()
-                        .map(|b| (b.team, b.player.health.hp > 0, b.player.feet)),
+                        .map(|b| (b.id, b.team, b.player.health.hp > 0, b.player.feet)),
                 )
             {
-                if let Some(team) = team {
-                    sizes[team.index()] += 1;
-                    if alive {
-                        living[team.index()] += 1;
-                        if in_capture_zone(feet, true) {
-                            in_zone[team.index()] += 1;
-                        }
+                if let Some(side) = team {
+                    sizes[side.index()] += 1;
+                    if alive || combat.respawns.left(limit, id, team) != Some(0) {
+                        living[side.index()] += 1;
+                    }
+                    if in_capture_zone(feet, alive) {
+                        in_zone[side.index()] += 1;
                     }
                 }
             }
@@ -5858,13 +5978,32 @@ fn serve_hosted(
                 peers.retain_mut(|p| p.wire.send(&reply).is_ok());
             }
         } else {
+            // With limited respawns the last one up wins. Leave the result
+            // on screen for a moment, as between rounds.
+            if !last_standing && !peers.is_empty() {
+                let soldiers: Vec<_> = peers
+                    .iter()
+                    .map(|p| (p.id, p.player.health.hp > 0))
+                    .chain(bots.iter().map(|b| (b.id, b.player.health.hp > 0)))
+                    .map(|(id, up)| (id, up || combat.respawns.left(limit, id, None) != Some(0)))
+                    .collect();
+                if let Some(result) = last_one_standing(&soldiers, &scores) {
+                    println!("{result}");
+                    let notice = transport::Reply::Notice(result);
+                    peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                    last_standing = true;
+                    deathmatch_until = Some(tick + ELIMINATION_RESET_TICKS);
+                }
+            }
             // Deathmatch: when time runs out, name the winner and start a
             // fresh match on the same map (#360).
             if deathmatch_until.is_some_and(|until| tick >= until) {
-                let result = deathmatch_result(&scores);
-                println!("{result}");
-                let notice = transport::Reply::Notice(result);
-                peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                if !std::mem::take(&mut last_standing) {
+                    let result = deathmatch_result(&scores);
+                    println!("{result}");
+                    let notice = transport::Reply::Notice(result);
+                    peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                }
                 start_match(
                     &mut peers,
                     &mut bots,
@@ -5876,7 +6015,10 @@ fn serve_hosted(
                 rescore = true;
                 deathmatch_until = deathmatch_end(time_limit, tick);
             }
-            let state = deathmatch_state(deathmatch_until, tick);
+            let state = Match {
+                respawns: respawns != Respawns::None,
+                ..deathmatch_state(deathmatch_until, tick)
+            };
             if announced != Some(state) {
                 announced = Some(state);
                 let reply = transport::Reply::Match(state);
@@ -6054,6 +6196,7 @@ fn serve_hosted(
                 owe_maps: true,
                 told_iff: None,
                 told_enemy_map: None,
+                told_respawns: None,
                 told_tuning: None,
                 told_panes: None,
                 told_spins: None,
@@ -6438,6 +6581,15 @@ mod prediction {
         /// Hide labels until the server supplies its policy.
         pub fn iff(&self) -> Iff {
             self.channel.iff.unwrap_or(Iff::Off)
+        }
+        /// The respawn rule an admin set on the server.
+        pub fn respawns(&self) -> Respawns {
+            self.channel.respawns
+        }
+        /// How often this player may still come back in the running round or
+        /// match, `None` for no limit.
+        pub fn respawns_left(&self) -> Option<u8> {
+            self.channel.respawns_left
         }
         /// Which enemies the server lets the minimap show.
         pub fn enemy_map(&self) -> radar::EnemyMap {
@@ -7932,6 +8084,137 @@ mod tests {
         assert_eq!(game.advance(701, [1, 0]), None, "back to team selection");
         game.advance(702, [1, 1]);
         assert_eq!(game.force("/match end", 703).unwrap().0, Phase::Warmup);
+    }
+
+    #[test]
+    fn a_team_out_of_limited_respawns_loses_at_once() {
+        let live = |mut game: Game, respawns| {
+            game.respawns = respawns;
+            game.advance(1, [2, 2]);
+            game.advance(1 + COUNTDOWN_TICKS, [2, 2]);
+            assert_eq!(game.phase, Phase::Live);
+            game
+        };
+        let at = 2 + COUNTDOWN_TICKS;
+        let limit = Respawns::Team(4);
+
+        let mut game = live(Game::new(false), limit);
+        assert!(game.allow_respawn());
+        game.score = [0, 9];
+        assert_eq!(game.advance_with_living(at, [2, 2], [1, 1], [0; 2]), None);
+        assert_eq!(
+            game.advance_with_living(at, [2, 2], [1, 0], [0; 2]),
+            Some(Phase::Over(Some(Team::Gold))),
+            "whatever the score"
+        );
+        let mut both = live(Game::new(false), Respawns::None);
+        assert!(!both.allow_respawn());
+        both.score = [3, 9];
+        assert_eq!(
+            both.advance_with_living(at, [2, 2], [0, 0], [0; 2]),
+            Some(Phase::Over(Some(Team::Blue))),
+            "the score decides when both are out"
+        );
+        let mut open = live(Game::new(false), Respawns::Unlimited);
+        assert_eq!(open.advance_with_living(at, [2, 2], [1, 0], [0; 2]), None);
+        let mut alone = live(Game::new(false), limit);
+        assert_eq!(alone.advance_with_living(at, [1, 0], [1, 0], [0; 2]), None);
+
+        let mut capture = live(Game::new_capture(), limit);
+        assert_eq!(
+            capture.advance_with_living(at, [2, 2], [0, 2], [0; 2]),
+            Some(Phase::Countdown)
+        );
+        assert_eq!(capture.score, [0, 1]);
+        assert!(capture.announcement().contains("out of respawns"));
+
+        let elimination = live(Game::new(true), Respawns::Individual(2));
+        assert!(elimination.allow_respawn(), "an admin may allow some");
+    }
+
+    #[test]
+    fn the_last_one_standing_wins_a_deathmatch() {
+        let scores = [1, 2].map(|id| Score {
+            id,
+            name: format!("P{id}"),
+            ..default()
+        });
+        let end = |soldiers: &[(u64, bool)]| last_one_standing(soldiers, &scores);
+        assert_eq!(end(&[(1, true), (2, true)]), None);
+        assert!(end(&[(1, false), (2, true)]).unwrap().starts_with("P2 is"));
+        assert!(end(&[(1, false), (2, false)]).unwrap().contains("Nobody"));
+        assert_eq!(end(&[(1, true)]), None, "alone until out");
+        assert!(end(&[(1, false)]).is_some());
+        assert_eq!(end(&[]), None);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn limited_respawns_run_out_and_return_with_the_next_match() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut other, mut soldier) = guest.world();
+        // Runs both clients until `done`, always asking to respawn.
+        let mut run = |order: Option<&str>,
+                       seconds: f32,
+                       done: &dyn Fn(&Client, u8, u8) -> bool| {
+            // The server takes one command a second.
+            for tick in 0..70 + (seconds / DT) as u32 {
+                if tick == 70
+                    && let Some(order) = order
+                {
+                    host.say(order.into());
+                }
+                let cmd = Input {
+                    respawn: true,
+                    ..default()
+                };
+                host.update(cmd, &mut player, &mut map).unwrap();
+                guest.update(cmd, &mut soldier, &mut other).unwrap();
+                if tick > 70 && done(&host, player.health.hp, guest.respawns_left().unwrap_or(99)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            false
+        };
+        let one = Respawns::Individual(1);
+        assert!(run(Some("/respawns individual 1"), 3., &|h, _, guest| {
+            h.respawns() == one && h.respawns_left() == Some(1) && guest == 1
+        }));
+        assert!(run(Some("/respawns team 3"), 3., &|h, _, _| h
+            .console()
+            .iter()
+            .any(|l| l.contains("Deathmatch has no teams"))));
+        assert!(run(Some("/kill"), 3., &|_, hp, _| hp == 0));
+        assert!(
+            run(None, 6., &|h, hp, guest| hp > 0
+                && h.respawns_left() == Some(0)
+                && guest == 1),
+            "comes back once, at no cost to others"
+        );
+        assert!(run(Some("/kill"), 3., &|_, hp, _| hp == 0));
+        assert!(
+            !run(None, 2.5, &|_, hp, _| hp > 0),
+            "stays down past the respawn delay"
+        );
+        assert!(
+            run(None, 6., &|h, hp, _| hp > 0 && h.respawns_left() == Some(1)),
+            "the next match gives the respawn back"
+        );
+        assert!(
+            host.console()
+                .iter()
+                .any(|l| l.contains("is the last one standing")),
+            "{:?}",
+            host.console()
+        );
     }
 
     #[test]
@@ -10353,6 +10636,7 @@ mod tests {
             owe_maps: true,
             told_iff: None,
             told_enemy_map: None,
+            told_respawns: None,
             told_tuning: None,
             told_panes: None,
             told_spins: None,
@@ -11110,8 +11394,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC75"),
-            "expected FC75 tag, got {:?}",
+            encoded.starts_with(b"FC77"),
+            "expected FC77 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11134,7 +11418,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74",
+            b"FC74", b"FC75", b"FC76",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -11918,7 +12202,7 @@ mod tests {
         });
         let night = Environment {
             time: TimeOfDay::Night,
-            weather: Weather::Default,
+            ..default()
         };
         step(true, "/time night", &|h, g| {
             h.environment() == night && g.environment() == night
@@ -11946,6 +12230,19 @@ mod tests {
             ..night
         };
         step(true, "/weather snow", &|h, g| {
+            h.environment() == snow && g.environment() == snow
+        });
+        step(false, "/sun 90", &|_, g| {
+            console_has(g, "Only server admins") && g.environment() == snow
+        });
+        step(true, "/sun 361", &|h, _| {
+            console_has(h, "Usage: /sun") && h.environment() == snow
+        });
+        let snow = Environment {
+            sun: Some(270),
+            ..snow
+        };
+        step(true, "/sun 270", &|h, g| {
             h.environment() == snow && g.environment() == snow
         });
         // A player who joins now is told at once.

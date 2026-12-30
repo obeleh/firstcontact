@@ -1,6 +1,7 @@
 //! The Escape menu in a match or on the range (#418). Escape opens it and
-//! frees the cursor. RESUME, or Escape again, closes it. MAIN MENU leaves
-//! the match and opens the main menu (#339) over the offline range.
+//! frees the cursor. RESUME, or Escape again, closes it. SETTINGS and SERVER
+//! BROWSER open their panels, which return here. MAIN MENU leaves the match
+//! and opens the main menu (#339) over the offline range.
 
 use super::*;
 
@@ -15,6 +16,8 @@ pub(super) struct EscapePanel;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Choice {
     Resume,
+    Settings,
+    ServerBrowser,
     MainMenu,
 }
 
@@ -23,15 +26,20 @@ pub(super) fn setup(mut commands: Commands) {
         &mut commands,
         (EscapePanel, GlobalZIndex(24)),
         None,
-        &[(Choice::Resume, "RESUME"), (Choice::MainMenu, "MAIN MENU")],
+        &[
+            (Choice::Resume, "RESUME"),
+            (Choice::Settings, "SETTINGS"),
+            (Choice::ServerBrowser, "SERVER BROWSER"),
+            (Choice::MainMenu, "MAIN MENU"),
+        ],
     );
 }
 
 /// The panels that take Escape for themselves. While one is open, Escape
 /// closes it and leaves this menu alone, and this menu stays hidden.
 type Busy<'w> = (
-    Res<'w, browser::Browser>,
-    Res<'w, settings::Settings>,
+    ResMut<'w, browser::Browser>,
+    ResMut<'w, settings::Settings>,
     Res<'w, server_controls::ServerControls>,
     Res<'w, level_editor::LevelEditor>,
     Res<'w, kit_menu::KitMenu>,
@@ -63,7 +71,8 @@ pub(super) fn update(
     mut state: ResMut<EscapeMenu>,
     mut menu: ResMut<main_menu::MainMenu>,
     mut lobby: ResMut<match_lobby::MatchLobby>,
-    panels: Busy,
+    mut panels: Busy,
+    link: Option<Res<net::Client>>,
     keys: Res<ButtonInput<KeyCode>>,
     (mut map, mut p, mut c): (ResMut<Range>, ResMut<Player>, ResMut<Controls>),
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
@@ -71,6 +80,10 @@ pub(super) fn update(
     mut buttons: main_menu::Buttons<Choice>,
 ) {
     let busy = busy(&panels, &menu, &c);
+    // Joined another server from the browser: play there, not in this menu.
+    if link.is_some_and(|l| l.is_added()) {
+        state.open = false;
+    }
     if keys.just_pressed(KeyCode::Escape) && !busy {
         state.open = !state.open;
     }
@@ -81,7 +94,12 @@ pub(super) fn update(
         if !shown || !pointer.just_pressed() {
             continue;
         }
-        state.open = false;
+        match choice {
+            // The menu waits behind these panels and is back when they close.
+            Choice::Settings => panels.1.open = true,
+            Choice::ServerBrowser => panels.0.refresh(),
+            Choice::Resume | Choice::MainMenu => state.open = false,
+        }
         if *choice == Choice::MainMenu {
             // Leave the server as the browser's Disconnect does, and put the
             // offline range back under the menu.
@@ -184,6 +202,28 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_the_server_browser_open_from_here_and_return() {
+        let mut app = app();
+        escape(&mut app);
+        press(&mut app, Choice::Settings);
+        app.update();
+        assert!(app.world().resource::<settings::Settings>().open);
+        assert!(!shown(&mut app), "the settings take its place");
+        app.world_mut().resource_mut::<settings::Settings>().open = false;
+        app.update();
+        assert!(shown(&mut app), "back when they close");
+
+        press(&mut app, Choice::ServerBrowser);
+        app.update();
+        assert!(app.world().resource::<browser::Browser>().open);
+        assert!(!shown(&mut app));
+        app.world_mut().resource_mut::<browser::Browser>().open = false;
+        app.update();
+        assert!(shown(&mut app));
+        assert!(!app.world().resource::<main_menu::MainMenu>().open);
+    }
+
+    #[test]
     fn escape_belongs_to_an_open_panel() {
         let mut app = app();
         app.world_mut().resource_mut::<settings::Settings>().open = true;
@@ -217,9 +257,13 @@ mod tests {
         let session = net::Client::with_latency(&addr, 0).expect("joins a local Embassy server");
         let (embassy, player) = session.world();
         assert_eq!(embassy.3, Level::Embassy);
+        escape(&mut app);
+        assert!(shown(&mut app));
         app.insert_resource(session)
             .insert_resource(embassy)
             .insert_resource(player);
+        app.update();
+        assert!(!shown(&mut app), "joining a server starts in play");
         app.world_mut()
             .resource_mut::<match_lobby::MatchLobby>()
             .open = true;

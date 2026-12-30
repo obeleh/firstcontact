@@ -5,9 +5,13 @@ A player gets admin rights on a game server in one of two ways:
 - **Lobby account.** The server's private admin list contains the player's email address. The player signs in on the website and joins from there.
 - **Admin password.** The player presses **F5** and enters the password, or runs `/login <password>`.
 
-Admin rights unlock **Server Controls** (F5), where an admin can control the match, add and remove bots, switch maps, set the time of day and weather, kick players and change the password.
+Admin rights unlock **Server Controls** (F5), where an admin can control the match, add and remove bots, switch maps, set the time of day, sun direction and weather, kick players and change the password.
 
 The **Clock** under **Time of Day** moves the sun in 30-minute steps: `<<` goes earlier and `>>` later, on past midnight. Click the time between them to type one, or run `/time 14:30`. The change reaches every player, with matching light, shadows and sky. Quick clicks add up and are sent about once a second. **Default** returns to the map's own light, as does switching maps.
+
+**Sun Direction** below the clock turns the sun, or the moon at night, to any side from 1 to 360 degrees: on the minimap, 90 is right, 180 down, 270 left and 360 up. The time of day still sets its height. `<<` and `>>` turn it 10 degrees; click the number to type one, or run `/sun 90`. **Auto** (`/sun auto`), or switching maps, puts it back where the time of day has it.
+
+**HOST GAME** in the main menu has the respawn limit and the sun direction too, and the server starts with them. Offline, on the shooting range, both are in the F5 range tools and apply at once; **Reset Range** gives every respawn back.
 
 Either way, the server keeps the grant for that connection only. Respawns, new rounds and map switches keep it. It ends when the player disconnects, joins another server or presses **Sign Out** (`/logout`). A new connection starts without it.
 

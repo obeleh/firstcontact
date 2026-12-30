@@ -3,9 +3,57 @@
 use super::*;
 use bevy::mesh::{Indices, PrimitiveTopology};
 
+/// The width of one pass of the mower over the Embassy's lawns, in metres.
+/// Whole passes fill the strips beside the building exactly.
+const PASS: f32 = 1.65;
+
+/// The width of one repeat of embassy-lawn.jpg, in metres.
+pub(super) const TURF: f32 = 1.6;
+
+/// Whether the gardeners mow the lawn here in stripes. They do all round the
+/// Embassy; the playground behind it keeps its plain, rougher grass.
+pub(super) fn striped(z: f32) -> bool {
+    z > -48.9
+}
+
+/// Which way the grass lies on the Embassy's lawns: 1 where the mower went
+/// away from the gate, -1 where it came back. Passes run north to south.
+pub(super) fn mown(x: f32) -> f32 {
+    let along = (x / PASS).rem_euclid(2.);
+    // Neighbouring passes mix over a hand's width at each seam.
+    let seam = along.fract().min(1. - along.fract()) * 16.;
+    seam.min(1.) * if along < 1. { 1. } else { -1. }
+}
+
+/// Grid lines across a lawn: close together at the seams between passes.
+fn passes(centre: f32, width: f32) -> Vec<f32> {
+    let (from, to) = (centre - width * 0.5, centre + width * 0.5);
+    let first = (from / PASS).floor() as i32;
+    let last = (to / PASS).ceil() as i32;
+    let mut lines = vec![0.];
+    for k in first..=last {
+        for step in [0., 0.06, 0.21, 0.36, 0.5, 0.64, 0.79, 0.94] {
+            let x = (k as f32 + step) * PASS;
+            if x > from + 0.01 && x < to - 0.01 {
+                lines.push((x - from) / width);
+            }
+        }
+    }
+    lines.push(1.);
+    lines
+}
+
 pub(super) fn floor(size: Vec3, repeats: Vec3, origin: Vec3, map: &Range, lawn: bool) -> Mesh {
     let count = |d: f32| (d * 4.).ceil().clamp(2., 112.) as u32;
-    let (nx, nz) = (count(size.x), count(size.z));
+    let nz = count(size.z);
+    let striped = lawn && striped(origin.z);
+    let columns = if striped {
+        passes(origin.x, size.x)
+    } else {
+        let nx = count(size.x);
+        (0..=nx).map(|x| x as f32 / nx as f32).collect()
+    };
+    let nx = columns.len() as u32 - 1;
     let mut pos = Vec::new();
     let mut uv = Vec::new();
     let mut colors = Vec::new();
@@ -20,13 +68,14 @@ pub(super) fn floor(size: Vec3, repeats: Vec3, origin: Vec3, map: &Range, lawn: 
         .take(96)
         .collect();
     for z in 0..=nz {
-        for x in 0..=nx {
-            let u = x as f32 / nx as f32;
+        for (x, &u) in (0..).zip(&columns) {
             let v = z as f32 / nz as f32;
             let local = vec3(u - 0.5, 0.5, v - 0.5);
             let p = local * size + origin;
             pos.push(local.to_array());
-            uv.push(if lawn {
+            uv.push(if striped {
+                [p.x / TURF, p.z / TURF]
+            } else if lawn {
                 [p.x / 3.5, p.z / 3.5]
             } else {
                 [u * repeats.x, v * repeats.z]
@@ -38,7 +87,13 @@ pub(super) fn floor(size: Vec3, repeats: Vec3, origin: Vec3, map: &Range, lawn: 
                 distance = distance.min(d.length());
             }
             let shade = 1. - 0.44 * (-distance * 3.).exp() - 0.20 * (-distance * 0.75).exp();
-            let tint = if lawn {
+            let tint = if striped {
+                // Fed, watered and rolled: no dry rim, hardly any patchiness,
+                // and light or dark by the way the mower laid the grass.
+                let variation = 2. * super::sky::fbm_3d(p * 0.9, 3) - 1.;
+                let lay = 0.5 + 0.5 * mown(p.x);
+                vec3(0.50, 0.58, 0.54).lerp(vec3(1.16, 1.14, 1.04), lay) * (1. + 0.06 * variation)
+            } else if lawn {
                 let edge = ((0.5 - local.x.abs()) * size.x).min((0.5 - local.z.abs()) * size.z);
                 let variation = 2. * super::sky::fbm_3d(p * 1.7, 4) - 1.;
                 let dry = (1. - edge * 2.5 + variation * 0.38).clamp(0., 1.);

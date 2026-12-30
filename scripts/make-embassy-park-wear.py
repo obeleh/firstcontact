@@ -4,8 +4,8 @@
     python3 scripts/make-embassy-park-wear.py   (numpy and pillow; from the repository root)
 
 Bare earth where feet land and scuff: off the slide, under the swings, at the
-benches, round the carousel, and the trail children run from the slide back to
-the steps. Flat patches with ragged, see-through edges lie just over the lawn,
+benches, the picnic table and the balance log, round the carousel, the sandpit
+and the trees, and the trails children run between them and in from the lane. Flat patches with ragged, see-through edges lie just over the lawn,
 in map coordinates. The model stands at the origin. It shares the mesh and
 glTF helpers of make-embassy-bookstore.py; the earth is drawn here.
 """
@@ -132,14 +132,14 @@ def path(z, knots, wide):
             t = i / 8
             pts.append(tuple(0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t ** 3) for q in (0, 1)))
     pts.append(knots[-1])
-    run, rows = 0.0, []
+    run, rows, y, start = 0.0, [], LAWN - rng.uniform(0.0006, 0.0028), rng.random()  # crossings stay apart
     for i, p in enumerate(pts):
         a, b = pts[max(i - 1, 0)], pts[min(i + 1, len(pts) - 1)]
         dx, dz = b[0] - a[0], b[1] - a[1]
         L = math.hypot(dx, dz)
         run += math.dist(p, pts[i - 1]) if i else 0
         w = wide * min(1, 0.35 + 0.65 * min(i, len(pts) - 1 - i) / 4) / 2
-        rows.append((V(p[0] - dz / L * w, LAWN - 0.0015, p[1] + dx / L * w), V(p[0] + dz / L * w, LAWN - 0.0015, p[1] - dx / L * w), run / 2.6))
+        rows.append((V(p[0] - dz / L * w, y, p[1] + dx / L * w), V(p[0] + dz / L * w, y, p[1] - dx / L * w), start + run / 2.6))
     for a, b in zip(rows, rows[1:]):
         z.quad("trail", [a[0], a[1], b[1], b[0]], [(a[2], 0.01), (a[2], 0.99), (b[2], 0.99), (b[2], 0.01)], (1, 1, 1), Y)
 
@@ -149,6 +149,15 @@ def main():
     path(z, [(2.7, -50.2), (1.55, -51.6), (1.25, -54.5), (1.45, -57.8), (2.75, -59.6)], 0.95)
     path(z, [(0.2, -49.1), (-0.9, -51.5), (-2.0, -54.6), (-2.1, -56.0)], 0.85)
     path(z, [(3.3, -49.2), (3.1, -50.2)], 1.2)
+    # In from the lane, and the short cuts between one thing and the next.
+    path(z, [(-5.7, -49.1), (-6.3, -51.0), (-7.4, -52.9)], 0.85)
+    path(z, [(-10.5, -56.9), (-12.3, -57.9), (-14.1, -58.2)], 0.75)
+    path(z, [(-12.9, -49.1), (-13.6, -51.6), (-13.9, -54.0), (-14.7, -55.9)], 0.75)
+    path(z, [(-6.6, -56.9), (-5.2, -57.4), (-3.9, -57.2)], 0.80)
+    path(z, [(7.9, -56.6), (9.0, -56.9), (10.1, -56.7)], 0.90)
+    path(z, [(13.5, -56.4), (14.5, -56.3), (15.3, -56.6)], 0.80)
+    path(z, [(8.6, -49.1), (7.9, -50.7), (7.6, -52.2)], 0.80)
+    path(z, [(15.6, -49.1), (14.9, -51.2), (13.5, -53.3), (12.6, -54.9)], 0.95)
     patch(z, 0, 2.85, -50.05, 2.1, 2.7)  # off the slide
     patch(z, 0, 2.85, -59.75, 1.5, 1.5, math.pi)  # the foot of the steps
     for x in (-3.07, -1.17):  # under each swing
@@ -167,11 +176,24 @@ def main():
         patch(z, 1, 15.8, zz, 1.3, 1.1)
     patch(z, 1, 15.8, -56.6, 1.1, 3.0)
     patch(z, 2, -8.4, -53.55, 2.6, 0.75)  # over the sandpit's edge
+    patch(z, 2, -8.3, -57.05, 2.3, 0.80, math.pi)
+    for s in (-1, 1):  # under both benches of the picnic table
+        patch(z, 2, -15.6, -57.2 + s * 1.02, 2.3, 0.95, 0 if s > 0 else math.pi)
+    patch(z, 2, -16.25, -53.4, 3.2, 0.90, math.pi / 2)  # along the balance log
+    patch(z, 1, -15.0, -50.2, 2.5, 1.9, 1.3)  # hopping between the stumps
+    patch(z, 0, -2.5, -49.95, 1.3, 1.2)  # at the litter bin
+    for x, zz in TREES:  # roots and shade keep the grass thin round the trunks
+        patch(z, 1, x + rng.uniform(-0.15, 0.15), zz + rng.uniform(-0.15, 0.15), rng.uniform(1.5, 1.9), rng.uniform(1.5, 1.9), rng.random() * 3, 0.92)
+    for x, zz, w in ((5.0, -51.5, 1.3), (-10.9, -51.0, 1.1), (10.2, -58.9, 1.4), (-4.6, -60.7, 1.2), (3.9, -60.9, 1.5), (0.9, -52.9, 0.9)):  # ball games
+        patch(z, 1, x, zz, w, w * rng.uniform(0.7, 1.2), rng.random() * 3)
     kit.write({"patches": png(patches()), "trail": png(trail())}, "scripts/make-embassy-park-wear.py")
 
 
 # Position and facing of the slatted benches, as the playground model has them.
 BENCHES = [(-11.97, -55.83, 1.5708), (11.69, -50.38, 3.1416), (-2.87, -61.54, -0.0000), (8.12, -60.35, -0.0000)]
+
+# The trunks of the trees on the lawn.
+TREES = [(-12.9, -52.5), (12.5, -52.2), (-13.9, -61.6), (13.8, -61.1), (-6.0, -59.5), (1.4, -62.1)]
 
 if __name__ == "__main__":
     main()

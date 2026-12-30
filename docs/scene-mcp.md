@@ -8,9 +8,9 @@ decorations do not stop the ray. The pin records the static decoration
 the ray passes through first as `aimed_detail`. Detail edits measure from
 that decoration, so a prop you added can be pinned and changed.
 
-## F1 agent preferences
+## Agent preferences
 
-Open **F1 → Agent** and choose **Apply** to save the settings on this computer.
+Press **Escape**, open **SETTINGS → Agent** and choose **Apply** to save the settings on this computer.
 The desktop Designer listener uses these choices. On macOS, the regular client (including browser joins) runs an optional
 personal executable at `~/Library/Application Support/firstcontact/start-agent`
 when the server grants this client editing or when you first open F7 offline.
@@ -405,7 +405,7 @@ the stdio companion can instead own a game using `start_design`.
 
 ## Multiplayer
 
-Use matching FC75 builds for the server and every player. Set
+Use matching FC77 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Several admins can edit at the same time.

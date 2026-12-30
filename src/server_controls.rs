@@ -15,10 +15,11 @@
 use super::{Controls, browser, hud_style, pick_list, scene, settings};
 use crate::client::hud_style::Button;
 use crate::net::radar::{EnemyMap, Sense};
+use crate::net::respawns::{self, Respawns};
 use crate::net::{self, Match, Phase, Score};
 use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::{Player, Range};
-use crate::weather::{Environment, TIME_STEP, TimeOfDay, Weather};
+use crate::weather::{self, Atmosphere, Environment, TIME_STEP, TimeOfDay, Weather};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use std::time::{Duration, Instant};
@@ -83,9 +84,23 @@ pub enum AdminAction {
     Later,
     /// Open or close the clock for typing a time.
     Clock,
+    /// The sun where the time of day puts it.
+    SunAuto,
+    /// Turn the sun one step back or on, clockwise on the minimap.
+    SunBack,
+    SunOn,
+    /// Open or close the sun's direction for typing.
+    SunDegrees,
     Weather(Weather),
     /// Seconds of freeze time at the start of each round (#257).
     Freeze(u8),
+    /// Pick how respawns are limited.
+    Respawns(Respawns),
+    /// One respawn fewer or more.
+    LessRespawns,
+    MoreRespawns,
+    /// Open or close the number of respawns for typing.
+    RespawnCount,
     /// Minutes a deathmatch lasts, 0 for no limit (#360).
     TimeLimit(u8),
     TeamTime(u8),
@@ -248,9 +263,15 @@ impl AdminAction {
             Self::Endless => "Infinite Ammo",
             Self::Heal => "Heal Player",
             Self::TimeOfDay(time) => time.label(),
-            Self::Earlier | Self::Less(_) => "<<",
-            Self::Later | Self::More(_) => ">>",
+            Self::Earlier | Self::Less(_) | Self::LessRespawns => "<<",
+            Self::Later | Self::More(_) | Self::MoreRespawns => ">>",
+            Self::Respawns(rule) => rule.label(),
+            Self::RespawnCount => "Respawns",
             Self::Clock => "Clock",
+            Self::SunAuto => "Auto",
+            Self::SunBack => "<<",
+            Self::SunOn => ">>",
+            Self::SunDegrees => "Sun direction",
             Self::Weather(weather) => weather.label(),
             Self::Iff(mode) => mode.label(),
             Self::Sense(sense) => sense.label(),
@@ -311,8 +332,12 @@ pub(super) enum Field {
     NewPassword,
     /// A team deathmatch winning score, in digits (#641).
     WinningScore,
+    /// A number of respawns.
+    Respawns,
     /// A time of day, as `14:30`.
     Time,
+    /// The bearing the sun shines from.
+    Sun,
     /// A tuned value, as `16.5`.
     Knob(Knob),
 }
@@ -321,7 +346,7 @@ impl Field {
     /// Whether `c` may be typed into this field.
     fn takes(self, c: char) -> bool {
         match self {
-            Self::WinningScore => c.is_ascii_digit(),
+            Self::WinningScore | Self::Respawns | Self::Sun => c.is_ascii_digit(),
             Self::Time => c.is_ascii_digit() || c == ':',
             Self::Knob(_) => c.is_ascii_digit() || c == '.',
             Self::Login | Self::NewPassword => c.is_ascii_graphic(),
@@ -332,6 +357,8 @@ impl Field {
     fn limit(self) -> usize {
         match self {
             Self::WinningScore => net::TEAM_KILLS_MAX.to_string().len(),
+            Self::Respawns => respawns::MAX.to_string().len(),
+            Self::Sun => "360".len(),
             Self::Time | Self::Knob(_) => "00:00".len(),
             Self::Login | Self::NewPassword => PASSWORD_LIMIT,
         }
@@ -354,6 +381,45 @@ enum TestOrder {
 /// What the minimap should show, on its way to the server.
 struct PendingMinimap {
     shown: EnemyMap,
+    sends: u8,
+}
+
+/// Respawns and the sun's direction where there is no server to keep them.
+#[derive(Resource, Default)]
+pub(super) struct Offline {
+    respawns: Respawns,
+    used: u8,
+    pub sun: Option<u16>,
+}
+
+impl Offline {
+    /// How often the player may still come back, `None` for no limit.
+    pub fn left(&self) -> Option<u8> {
+        match self.respawns {
+            Respawns::Unlimited => None,
+            rule => Some(rule.count().unwrap_or(0).saturating_sub(self.used)),
+        }
+    }
+
+    pub fn spend(&mut self) {
+        self.used = self.used.saturating_add(1);
+    }
+
+    /// The range starts over, with every respawn back.
+    pub fn restart(&mut self) {
+        self.used = 0;
+    }
+}
+
+/// A respawn rule on its way to the server.
+struct PendingRespawns {
+    rule: Respawns,
+    sends: u8,
+}
+
+/// A sun direction on its way to the server; `None` is Auto.
+struct PendingSun {
+    sun: Option<u16>,
     sends: u8,
 }
 
@@ -385,9 +451,23 @@ pub(super) struct ServerControls {
     /// The server's time of day, and the one asked of it.
     live_time: TimeOfDay,
     pending_time: Option<PendingTime>,
+    /// Whether the sun's direction is being typed.
+    aiming: bool,
+    /// The server's sun direction, where the time of day alone puts the sun,
+    /// and what was asked of the server.
+    live_sun: Option<u16>,
+    auto_sun: u16,
+    pending_sun: Option<PendingSun>,
     /// What the server's minimap shows, and what was asked of it.
     live_minimap: EnemyMap,
     pending_minimap: Option<PendingMinimap>,
+    /// The respawn rule in force, the mode it is played in, and what was
+    /// asked of the server.
+    live_respawns: Respawns,
+    live_mode: net::GameMode,
+    pending_respawns: Option<PendingRespawns>,
+    /// Whether the number of respawns is being typed.
+    counting: bool,
     /// The tuned value being typed.
     tuned: Option<Knob>,
     /// The tuning and endless ammunition in force, and what was asked.
@@ -437,6 +517,8 @@ impl ServerControls {
         self.changing = false;
         self.scoring = false;
         self.timing = false;
+        self.aiming = false;
+        self.counting = false;
         self.tuned = None;
         self.typed.clear();
     }
@@ -604,6 +686,28 @@ impl ServerControls {
                 }
                 return None;
             }
+            AdminAction::SunAuto => {
+                self.stop_typing();
+                self.ask_sun(None);
+                return None;
+            }
+            AdminAction::SunBack | AdminAction::SunOn => {
+                self.stop_typing();
+                let from = self.shown_sun().unwrap_or(self.auto_sun);
+                self.ask_sun(Some(weather::turned(from, action == AdminAction::SunOn)));
+                return None;
+            }
+            AdminAction::SunDegrees => {
+                let open = !self.aiming;
+                self.stop_typing();
+                self.aiming = open;
+                if open {
+                    self.feedback = "Type 1 to 360 degrees and press Enter. On the minimap, \
+                                     90 is right, 180 down and 360 up."
+                        .into();
+                }
+                return None;
+            }
             AdminAction::Weather(weather) => format!("/weather {}", weather.slug()),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
             AdminAction::Sense(sense) => {
@@ -612,6 +716,41 @@ impl ServerControls {
             }
             AdminAction::Senses(on) => {
                 self.ask_minimap(if on { EnemyMap::ON } else { EnemyMap::OFF });
+                return None;
+            }
+            AdminAction::Respawns(rule) => {
+                // The one in force keeps its number.
+                if !rule.fits(self.live_mode) {
+                    self.feedback = format!("{} has no such respawns.", self.live_mode.label());
+                } else if !rule.same_kind(self.shown_respawns()) {
+                    self.stop_typing();
+                    self.ask_respawns(rule);
+                }
+                return None;
+            }
+            AdminAction::LessRespawns | AdminAction::MoreRespawns => {
+                let rule = self.shown_respawns();
+                // Greyed out without a number to change.
+                let n = rule.count()?;
+                self.stop_typing();
+                self.ask_respawns(rule.with_count(if action == AdminAction::MoreRespawns {
+                    n.saturating_add(1)
+                } else {
+                    n.saturating_sub(1)
+                }));
+                return None;
+            }
+            AdminAction::RespawnCount => {
+                self.shown_respawns().count()?;
+                let open = !self.counting;
+                self.stop_typing();
+                self.counting = open;
+                if open {
+                    self.feedback = format!(
+                        "Type a number of respawns from 1 to {} and press Enter.",
+                        respawns::MAX
+                    );
+                }
                 return None;
             }
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
@@ -683,6 +822,138 @@ impl ServerControls {
             "/time {}",
             pending.time.name().to_ascii_lowercase()
         ))
+    }
+
+    /// The sun direction the menu shows: the one asked for, else the server's.
+    fn shown_sun(&self) -> Option<u16> {
+        self.pending_sun
+            .as_ref()
+            .map_or(self.live_sun, |pending| pending.sun)
+    }
+
+    fn ask_sun(&mut self, sun: Option<u16>) {
+        self.feedback = match sun {
+            Some(degrees) => format!("Turning the sun to {degrees} degrees."),
+            None => "The sun follows the time of day.".into(),
+        };
+        self.pending_sun = Some(PendingSun { sun, sends: 0 });
+    }
+
+    /// Follow the server's sun direction. Returns the command that asks for
+    /// the pending one, once the server will take another command.
+    fn due_sun(&mut self, live: Option<u16>, now: Instant) -> Option<String> {
+        self.live_sun = live;
+        let pending = self.pending_sun.as_mut()?;
+        if self
+            .last_order
+            .is_some_and(|last| now.duration_since(last) < ORDER_GAP)
+        {
+            return None;
+        }
+        if pending.sun == live {
+            self.pending_sun = None;
+            return None;
+        }
+        if pending.sends == TIME_SENDS {
+            self.pending_sun = None;
+            self.feedback = "The server did not turn the sun.".into();
+            return None;
+        }
+        pending.sends += 1;
+        self.last_order = Some(now);
+        Some(format!("/sun {}", weather::sun_name(pending.sun)))
+    }
+
+    /// Whether a respawn or sun control, which also work offline, is lit.
+    /// `None` for every other action.
+    fn kept_lit(&self, action: AdminAction) -> Option<bool> {
+        Some(match action {
+            AdminAction::Respawns(rule) => rule.same_kind(self.shown_respawns()),
+            AdminAction::RespawnCount => self.counting,
+            AdminAction::LessRespawns | AdminAction::MoreRespawns => false,
+            AdminAction::SunAuto => self.shown_sun().is_none(),
+            AdminAction::SunDegrees => self.aiming,
+            AdminAction::SunBack | AdminAction::SunOn => false,
+            _ => return None,
+        })
+    }
+
+    /// What the sun's direction between its arrows reads: under Auto, where
+    /// the time of day puts it.
+    fn sun_text(&self) -> String {
+        if self.aiming {
+            return format!("{}_", self.typed);
+        }
+        self.shown_sun().unwrap_or(self.auto_sun).to_string()
+    }
+
+    /// The respawn rule the menu shows: the one asked for, else the server's,
+    /// as the running mode plays it.
+    fn shown_respawns(&self) -> Respawns {
+        self.pending_respawns
+            .as_ref()
+            .map_or(self.live_respawns, |pending| pending.rule)
+            .in_mode(self.live_mode)
+    }
+
+    fn ask_respawns(&mut self, rule: Respawns) {
+        self.feedback = format!("Setting respawns to {}.", rule.describe());
+        self.pending_respawns = Some(PendingRespawns { rule, sends: 0 });
+    }
+
+    /// Follow the server's respawn rule. Returns the command that asks for
+    /// the pending one, once the server will take another command.
+    fn due_respawns(
+        &mut self,
+        live: Respawns,
+        mode: net::GameMode,
+        now: Instant,
+    ) -> Option<String> {
+        (self.live_respawns, self.live_mode) = (live, mode);
+        if self.counting && self.shown_respawns().count().is_none() {
+            self.stop_typing();
+        }
+        let pending = self.pending_respawns.as_mut()?;
+        if self
+            .last_order
+            .is_some_and(|last| now.duration_since(last) < ORDER_GAP)
+        {
+            return None;
+        }
+        if pending.rule == live.in_mode(mode) {
+            self.pending_respawns = None;
+            return None;
+        }
+        if pending.sends == TIME_SENDS || !pending.rule.fits(mode) {
+            self.pending_respawns = None;
+            self.feedback = "The server did not change the respawns.".into();
+            return None;
+        }
+        pending.sends += 1;
+        self.last_order = Some(now);
+        Some(pending.rule.command())
+    }
+
+    /// What the field between the respawn arrows reads.
+    fn respawns_text(&self) -> String {
+        if self.counting {
+            return format!("{}_", self.typed);
+        }
+        match self.shown_respawns() {
+            Respawns::Unlimited => "--".into(),
+            rule => rule.count().unwrap_or(0).to_string(),
+        }
+    }
+
+    /// Whether `action` is a respawn control with nothing to do now.
+    fn respawns_off(&self, action: AdminAction) -> bool {
+        match action {
+            AdminAction::Respawns(rule) => !rule.fits(self.live_mode),
+            AdminAction::LessRespawns | AdminAction::MoreRespawns | AdminAction::RespawnCount => {
+                self.shown_respawns().count().is_none()
+            }
+            _ => false,
+        }
     }
 
     /// What the minimap boxes show: what was asked for, else the server's.
@@ -780,6 +1051,22 @@ impl ServerControls {
         Some(command)
     }
 
+    /// Offline there is no server to ask: the respawn rule and the sun change
+    /// at once. There are no teams, as in a deathmatch.
+    fn settle_offline(&mut self, offline: &mut Offline) {
+        if let Some(pending) = self.pending_respawns.take() {
+            if !pending.rule.same_kind(offline.respawns) {
+                offline.restart();
+            }
+            offline.respawns = pending.rule;
+        }
+        if let Some(pending) = self.pending_sun.take() {
+            offline.sun = pending.sun;
+        }
+        self.live_mode = net::GameMode::Deathmatch;
+        (self.live_respawns, self.live_sun) = (offline.respawns, offline.sun);
+    }
+
     /// Offline there is no server to ask: change the player at once.
     fn test_offline(&mut self, p: &mut Player) {
         if let Some(pending) = self.pending_tuning.take() {
@@ -838,6 +1125,31 @@ impl ServerControls {
                     }
                     None => {
                         self.feedback = "A time runs from 00:00 to 23:59, such as 14:30.".into();
+                    }
+                }
+                return None;
+            }
+            Field::Sun => {
+                match weather::parse_sun(&typed) {
+                    Some(sun) => {
+                        self.aiming = false;
+                        self.ask_sun(sun);
+                    }
+                    None => {
+                        self.feedback = "A direction is a whole number from 1 to 360.".into();
+                    }
+                }
+                return None;
+            }
+            Field::Respawns => {
+                match typed.parse() {
+                    Ok(n @ 1..=respawns::MAX) => {
+                        self.counting = false;
+                        self.ask_respawns(self.shown_respawns().with_count(n));
+                    }
+                    _ => {
+                        self.feedback =
+                            format!("Respawns are a whole number from 1 to {}.", respawns::MAX);
                     }
                 }
                 return None;
@@ -908,6 +1220,8 @@ impl ServerControls {
             (true, true, _) => Some(Field::NewPassword),
             (true, false, true) => Some(Field::WinningScore),
             (true, false, false) if self.timing => Some(Field::Time),
+            (true, false, false) if self.aiming => Some(Field::Sun),
+            (true, false, false) if self.counting => Some(Field::Respawns),
             (true, false, false) => self.tuned.map(Field::Knob),
         }
     }
@@ -965,6 +1279,9 @@ pub(super) fn round_controls_view(
 
 #[derive(Component)]
 pub(super) struct ToolsView;
+/// The settings of a match that also work without a server.
+#[derive(Component)]
+pub(super) struct OfflineView;
 #[derive(Component)]
 pub(super) struct TabBar;
 #[derive(Component)]
@@ -993,6 +1310,10 @@ pub(super) struct PlayersLabel;
 pub(super) struct SkillText;
 #[derive(Component)]
 pub(super) struct ClockText;
+#[derive(Component)]
+pub(super) struct SunText;
+#[derive(Component)]
+pub(super) struct RespawnsText;
 #[derive(Component)]
 pub(super) struct LoginHint;
 #[derive(Component)]
@@ -1128,7 +1449,15 @@ fn chip(action: AdminAction, accent: Color) -> impl Bundle {
     // Keep these choices on as few lines as they fit, beside their label.
     let inset = if matches!(
         action,
-        AdminAction::Iff(_) | AdminAction::TeamKills(_) | AdminAction::CustomKills
+        AdminAction::Iff(_)
+            | AdminAction::TeamKills(_)
+            | AdminAction::CustomKills
+            | AdminAction::Respawns(_)
+            | AdminAction::LessRespawns
+            | AdminAction::MoreRespawns
+            | AdminAction::SunAuto
+            | AdminAction::SunBack
+            | AdminAction::SunOn
     ) {
         5
     } else {
@@ -1163,6 +1492,67 @@ fn clock_field(accent: Color) -> impl Bundle {
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
         children![(ClockText, label("--:--", 12., hud_style::MENU_TEXT))],
+    )
+}
+
+/// The degrees between the sun's arrows. A press opens them for typing.
+fn sun_field(accent: Color) -> impl Bundle {
+    (
+        Button,
+        ControlBtn(AdminAction::SunDegrees),
+        Node {
+            width: px(44),
+            justify_content: JustifyContent::Center,
+            padding: UiRect::axes(px(5), px(4)),
+            border: UiRect::all(px(1.)),
+            ..default()
+        },
+        BackgroundColor(BUTTON_BACKGROUND),
+        BorderColor::all(accent),
+        children![(SunText, label("--", 12., hud_style::MENU_TEXT))],
+    )
+}
+
+/// `Auto`, and the sun's direction between its arrows.
+fn sun_controls(row: &mut ChildSpawnerCommands, accent: Color) {
+    row.spawn(chip(AdminAction::SunAuto, accent));
+    row.spawn(chip(AdminAction::SunBack, accent));
+    row.spawn(sun_field(accent));
+    row.spawn(chip(AdminAction::SunOn, accent));
+}
+
+/// The kinds of respawn rule, and the number between its arrows.
+fn respawn_controls(row: &mut ChildSpawnerCommands, accent: Color) {
+    for rule in Respawns::ALL {
+        row.spawn(chip(AdminAction::Respawns(rule), accent));
+    }
+    // One piece, so the arrows never part from the number.
+    row.spawn(Node {
+        column_gap: px(6),
+        ..default()
+    })
+    .with_children(|number| {
+        number.spawn(chip(AdminAction::LessRespawns, accent));
+        number.spawn(respawns_field(accent));
+        number.spawn(chip(AdminAction::MoreRespawns, accent));
+    });
+}
+
+/// The number between the respawn arrows. A press opens it for typing.
+fn respawns_field(accent: Color) -> impl Bundle {
+    (
+        Button,
+        ControlBtn(AdminAction::RespawnCount),
+        Node {
+            width: px(34),
+            justify_content: JustifyContent::Center,
+            padding: UiRect::axes(px(5), px(4)),
+            border: UiRect::all(px(1.)),
+            ..default()
+        },
+        BackgroundColor(BUTTON_BACKGROUND),
+        BorderColor::all(accent),
+        children![(RespawnsText, label("--", 12., hud_style::MENU_TEXT))],
     )
 }
 
@@ -1335,7 +1725,6 @@ pub(super) fn setting(
 pub(super) fn column() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
-        // The tallest mode, Team Deathmatch, still fits 720 px.
         row_gap: px(7),
         flex_grow: 1.,
         flex_basis: px(0),
@@ -1463,7 +1852,14 @@ pub(super) fn setup(mut commands: Commands) {
                         },
                     ))
                     .with_children(|columns| {
-                        columns.spawn(column()).with_children(|left| {
+                        // Wide enough for the respawn controls on one line,
+                        // and close enough for Team Deathmatch to fit 720 px.
+                        let wide = Node {
+                            flex_grow: 1.4,
+                            row_gap: px(5),
+                            ..column()
+                        };
+                        columns.spawn(wide).with_children(|left| {
                             left.spawn(heading("MATCH", amber));
                             left.spawn((RoundControl, row())).with_children(|row| {
                                 row.spawn(btn(AdminAction::MatchStart, go));
@@ -1497,6 +1893,9 @@ pub(super) fn setup(mut commands: Commands) {
                                 for seconds in FREEZE_CHOICES {
                                     row.spawn(chip(AdminAction::Freeze(seconds), calm));
                                 }
+                            });
+                            setting(left, "RESPAWNS", muted, |row| {
+                                respawn_controls(row, calm);
                             });
                             for (mode, choices, action) in [
                                 (
@@ -1665,6 +2064,10 @@ pub(super) fn setup(mut commands: Commands) {
                                 row.spawn(clock_field(calm));
                                 row.spawn(chip(AdminAction::Later, calm));
                             });
+                            side.spawn(label("SUN DIRECTION (DEGREES)", 11., muted));
+                            side.spawn(row()).with_children(|row| {
+                                sun_controls(row, calm);
+                            });
                         });
                         columns.spawn(column()).with_children(|side| {
                             side.spawn(heading("WEATHER", amber));
@@ -1722,6 +2125,18 @@ pub(super) fn setup(mut commands: Commands) {
                                 });
                         });
                     });
+                let offline = Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(7),
+                    ..default()
+                };
+                tools.spawn((OfflineView, offline)).with_children(|part| {
+                    part.spawn(heading("RESPAWNS & SUN", amber));
+                    setting(part, "RESPAWNS", muted, |row| respawn_controls(row, calm));
+                    setting(part, "SUN DIRECTION (DEGREES)", muted, |row| {
+                        sun_controls(row, calm);
+                    });
+                });
                 tools.spawn(heading("TOOLS", amber));
                 tools.spawn(row()).with_children(|row| {
                     for action in TOOLS.into_iter().filter(|a| !CHECKS.contains(a)) {
@@ -1805,6 +2220,7 @@ pub(super) fn update(
     )>,
     interactions: Query<&ControlBtn, Added<hud_style::Pressed>>,
     mut buttons: Query<(&ControlBtn, &mut BackgroundColor)>,
+    mut range: ResMut<Offline>,
 ) {
     let online = link
         .as_deref()
@@ -1872,11 +2288,7 @@ pub(super) fn update(
         .unwrap_or((&[], crate::sim::maps::id(map.3)));
     let changed = state.sync_maps(maps, current_slug);
     let mut orders = vec![];
-    let field = if offline {
-        state.tuned.map(Field::Knob)
-    } else {
-        state.field(admin)
-    };
+    let field = state.field(admin || offline);
     match field {
         Some(field) if type_into(&mut state.typed, field, &mut keyboard) => {
             orders.extend(state.submit(field));
@@ -1910,6 +2322,7 @@ pub(super) fn update(
             state.pending_confirm = None;
             state.feedback = said;
             if *action == AdminAction::ResetRange {
+                range.restart();
                 state.open = false;
             }
         } else {
@@ -2014,7 +2427,7 @@ pub(super) fn update(
         match kind {
             Field::NewPassword => boxes.push((parent.parent(), state.changing)),
             Field::WinningScore => boxes.push((parent.parent(), state.scoring)),
-            Field::Login | Field::Time | Field::Knob(_) => {}
+            Field::Login | Field::Respawns | Field::Sun | Field::Time | Field::Knob(_) => {}
         }
     }
     for (entity, shown) in boxes {
@@ -2050,8 +2463,8 @@ pub(super) fn update(
             && state.choice.is_none()
         {
             DISABLED
-        } else if TOOLS.contains(action) {
-            continue; // lit by `tools_view`
+        } else if TOOLS.contains(action) || state.kept_lit(*action).is_some() {
+            continue; // lit by `tools_view` and `respawns_view`
         } else {
             BUTTON_BACKGROUND
         };
@@ -2071,14 +2484,34 @@ pub(super) fn update(
     }
 }
 
-/// Sends the time the admin stepped or typed and the minimap boxes ticked,
-/// also just after the menu closes, and shows the time on the clock.
+/// Sends the time and sun direction the admin stepped or typed and the
+/// minimap boxes ticked, also just after the menu closes, and shows the time
+/// on the clock and the direction below it.
 pub(super) fn clock(
     mut link: Option<ResMut<net::Client>>,
     mut state: ResMut<ServerControls>,
+    map: Res<Range>,
     mut text: Single<&mut Text, With<ClockText>>,
+    mut degrees: Query<&mut Text, (With<SunText>, Without<ClockText>)>,
 ) {
+    if state.open {
+        let env = link
+            .as_deref()
+            .map_or_else(default, net::Client::environment);
+        let sky = Atmosphere::new(map.5.environment.as_ref(), Environment { sun: None, ..env });
+        state.auto_sun = weather::bearing(sky.sun_direction);
+        let shown = state.sun_text();
+        for mut text in &mut degrees {
+            if text.0 != shown {
+                text.0.clone_from(&shown);
+            }
+        }
+    }
     let admin = |l: &&mut ResMut<net::Client>| l.error.is_none() && !l.retrying() && l.admin();
+    // Offline `respawns_view` turns the sun.
+    if link.is_some() && link.as_mut().filter(admin).is_none() {
+        state.pending_sun = None;
+    }
     let Some(link) = link.as_mut().filter(admin) else {
         state.pending_time = None;
         state.pending_minimap = None;
@@ -2088,12 +2521,68 @@ pub(super) fn clock(
     if let Some(order) = state.due_time(link.environment().time, now) {
         link.say(order);
     }
+    if let Some(order) = state.due_sun(link.environment().sun, now) {
+        link.say(order);
+    }
     if let Some(order) = state.due_minimap(link.enemy_map(), now) {
         link.say(order);
     }
     let shown = state.clock_text();
     if text.0 != shown {
         text.0 = shown;
+    }
+}
+
+/// Sends the respawn rule the admin picked, stepped or typed, also just after
+/// the menu closes, and shows it. Offline it and the sun's direction apply at
+/// once. Controls without a use are greyed out.
+pub(super) fn respawns_view(
+    mut link: Option<ResMut<net::Client>>,
+    mut state: ResMut<ServerControls>,
+    mut offline: ResMut<Offline>,
+    mut numbers: Query<&mut Text, With<RespawnsText>>,
+    mut buttons: Query<(&ControlBtn, &Children, &mut BackgroundColor)>,
+    mut colours: Query<&mut TextColor>,
+) {
+    match link.as_mut() {
+        None => state.settle_offline(&mut offline),
+        Some(link) if link.error.is_none() && !link.retrying() && link.admin() => {
+            let mode = link.game().map_or(net::GameMode::Deathmatch, |g| g.mode);
+            if let Some(order) = state.due_respawns(link.respawns(), mode, Instant::now()) {
+                link.say(order);
+            }
+        }
+        Some(_) => {
+            state.pending_respawns = None;
+            return;
+        }
+    }
+    if !state.open {
+        return;
+    }
+    let shown = state.respawns_text();
+    for mut number in &mut numbers {
+        if number.0 != shown {
+            number.0.clone_from(&shown);
+        }
+    }
+    for (ControlBtn(action), children, mut fill) in &mut buttons {
+        let Some(lit) = state.kept_lit(*action) else {
+            continue;
+        };
+        let (colour, shade) = if state.respawns_off(*action) {
+            let muted = scene::color(hud_style::TEXT_MUTED).with_alpha(0.55);
+            (muted, DISABLED)
+        } else {
+            let shade = if lit { LIT } else { BUTTON_BACKGROUND };
+            (hud_style::MENU_TEXT, shade)
+        };
+        fill.set_if_neq(BackgroundColor(shade));
+        for child in children {
+            if let Ok(mut text) = colours.get_mut(*child) {
+                text.set_if_neq(TextColor(colour));
+            }
+        }
     }
 }
 
@@ -2155,12 +2644,14 @@ pub(super) fn tab_bar(link: Option<Res<net::Client>>, mut bar: Single<&mut Node,
 }
 
 /// Shows the range tools this session may use, lit while on (#288).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn tools_view(
     link: Option<Res<net::Client>>,
     state: Res<ServerControls>,
     controls: Res<Controls>,
     player: Res<Player>,
     mut view: Single<&mut Node, With<ToolsView>>,
+    mut extra: Single<&mut Node, (With<OfflineView>, Without<ToolsView>, Without<ControlBtn>)>,
     mut title: Single<&mut Text, With<Title>>,
     mut buttons: Query<(&ControlBtn, &mut Node, &mut BackgroundColor), Without<ToolsView>>,
 ) {
@@ -2170,6 +2661,11 @@ pub(super) fn tools_view(
     let offline = link.is_none();
     let allowed = tools(offline, link.as_deref().is_some_and(net::Client::admin));
     view.display = if offline || !allowed.is_empty() && state.tab == Tab::Diagnostics {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    extra.display = if offline {
         Display::Flex
     } else {
         Display::None
@@ -2233,6 +2729,74 @@ mod tests {
         ctrl.sync_maps(&maps, "range");
         assert_eq!(ctrl.choice, None);
         assert!(ctrl.feedback.ends_with("is running."), "{}", ctrl.feedback);
+    }
+
+    #[test]
+    fn respawns_start_at_four_and_grey_out_without_a_number() {
+        use AdminAction::{LessRespawns, MoreRespawns, RespawnCount};
+        use net::GameMode;
+        let mut ctrl = ServerControls::default();
+        let mut now = Instant::now();
+        let mut live = Respawns::Unlimited;
+        let steppers = [LessRespawns, MoreRespawns, RespawnCount];
+        // The server takes what is due, one command at a time.
+        let mut settle = |ctrl: &mut ServerControls, mode| {
+            for _ in 0..4 {
+                now += ORDER_GAP;
+                if let Some(order) = ctrl.due_respawns(live, mode, now) {
+                    live = Respawns::parse(order.split_whitespace().skip(1)).unwrap();
+                }
+            }
+            live
+        };
+        settle(&mut ctrl, GameMode::Team);
+        assert_eq!(ctrl.respawns_text(), "--");
+        for (kind, text) in [
+            (Respawns::None, "0"),
+            (Respawns::Individual(4), "4"),
+            (Respawns::None, "0"),
+            (Respawns::Team(4), "4"),
+        ] {
+            ctrl.trigger(AdminAction::Respawns(kind));
+            assert_eq!(ctrl.respawns_text(), text);
+            assert_eq!(settle(&mut ctrl, GameMode::Team), kind);
+            for action in steppers {
+                assert_eq!(ctrl.respawns_off(action), text == "0");
+            }
+        }
+        // Quick presses go out as one number, and the kind in force keeps it.
+        for _ in 0..3 {
+            ctrl.trigger(MoreRespawns);
+        }
+        ctrl.trigger(LessRespawns);
+        assert_eq!(ctrl.respawns_text(), "6");
+        assert_eq!(settle(&mut ctrl, GameMode::Team), Respawns::Team(6));
+        ctrl.trigger(AdminAction::Respawns(Respawns::Team(4)));
+        assert_eq!(ctrl.respawns_text(), "6");
+        // Typing.
+        ctrl.trigger(RespawnCount);
+        assert_eq!(ctrl.field(true), Some(Field::Respawns));
+        ctrl.typed = "0".into();
+        ctrl.submit(Field::Respawns);
+        assert!(ctrl.counting, "0 is None's");
+        ctrl.typed = "12".into();
+        ctrl.submit(Field::Respawns);
+        assert_eq!(settle(&mut ctrl, GameMode::Team), Respawns::Team(12));
+        // None blocks every change.
+        ctrl.trigger(AdminAction::Respawns(Respawns::None));
+        for action in steppers {
+            ctrl.trigger(action);
+        }
+        assert!(!ctrl.counting);
+        assert_eq!(ctrl.respawns_text(), "0");
+        assert_eq!(settle(&mut ctrl, GameMode::Team), Respawns::None);
+        // A deathmatch has no teams, an Elimination round always a limit.
+        settle(&mut ctrl, GameMode::Deathmatch);
+        assert!(ctrl.respawns_off(AdminAction::Respawns(Respawns::Team(4))));
+        settle(&mut ctrl, GameMode::Elimination);
+        assert!(ctrl.respawns_off(AdminAction::Respawns(Respawns::Unlimited)));
+        ctrl.trigger(AdminAction::Respawns(Respawns::Unlimited));
+        assert_eq!(settle(&mut ctrl, GameMode::Elimination), Respawns::None);
     }
 
     #[test]
@@ -2576,6 +3140,7 @@ mod tests {
         let live = Environment {
             time: TimeOfDay::Night,
             weather: Weather::DenseFog,
+            sun: None,
         };
         let lit = |action| selected(action, None, net::Iff::Off, default(), 3, live);
         for time in TimeOfDay::ALL {
@@ -2733,6 +3298,97 @@ mod tests {
         assert_eq!(p.tuning.text(Knob::JumpHeight), "1.5 m");
         assert!(p.endless && p.health.hp == 100);
         assert_eq!(ctrl.knob_text(Knob::JumpHeight), "1.5 m");
+    }
+
+    #[test]
+    fn the_sun_turns_by_steps_or_a_typed_number_and_returns_to_auto() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut ctrl = ServerControls {
+            auto_sun: 287,
+            ..default()
+        };
+        assert_eq!(ctrl.sun_text(), "287", "where the time of day puts it");
+        // Quick presses add up and go out as one.
+        assert_eq!(ctrl.trigger(AdminAction::SunOn), None);
+        ctrl.trigger(AdminAction::SunOn);
+        assert_eq!(ctrl.sun_text(), "300");
+        assert_eq!(ctrl.due_sun(None, ms(0)).as_deref(), Some("/sun 300"));
+        ctrl.trigger(AdminAction::SunBack);
+        assert_eq!(ctrl.due_sun(Some(300), ms(500)), None);
+        let sent = ctrl.due_sun(Some(300), ms(1100));
+        assert_eq!(sent.as_deref(), Some("/sun 290"));
+        assert_eq!(ctrl.due_sun(Some(290), ms(2200)), None);
+        assert!(ctrl.pending_sun.is_none());
+
+        ctrl.trigger(AdminAction::SunDegrees);
+        assert_eq!(ctrl.field(true), Some(Field::Sun));
+        assert!(Field::Sun.takes('9') && !Field::Sun.takes('-'));
+        ctrl.typed = "361".into();
+        assert_eq!(ctrl.sun_text(), "361_");
+        ctrl.submit(Field::Sun);
+        assert!(ctrl.aiming && ctrl.pending_sun.is_none());
+        ctrl.typed = "45".into();
+        ctrl.submit(Field::Sun);
+        assert!(!ctrl.aiming);
+        let sent = ctrl.due_sun(Some(290), ms(3300));
+        assert_eq!(sent.as_deref(), Some("/sun 45"));
+
+        ctrl.trigger(AdminAction::SunAuto);
+        assert_eq!(ctrl.sun_text(), "287");
+        let sent = ctrl.due_sun(Some(45), ms(4400));
+        assert_eq!(sent.as_deref(), Some("/sun auto"));
+        // A server that never agrees is asked a few times, not for ever.
+        let sent = (5..20).filter(|&s| ctrl.due_sun(Some(45), ms(s * 1200)).is_some());
+        assert_eq!(sent.count(), usize::from(TIME_SENDS) - 1);
+        assert_eq!(ctrl.sun_text(), "45");
+    }
+
+    #[test]
+    fn respawns_and_the_sun_also_work_offline() {
+        let mut ctrl = ServerControls::default();
+        let mut range = Offline::default();
+        ctrl.settle_offline(&mut range);
+        assert_eq!((range.left(), ctrl.respawns_text().as_str()), (None, "--"));
+        assert!(ctrl.respawns_off(AdminAction::Respawns(Respawns::Team(4))));
+        ctrl.trigger(AdminAction::Respawns(Respawns::Individual(4)));
+        ctrl.trigger(AdminAction::LessRespawns);
+        ctrl.trigger(AdminAction::SunDegrees);
+        assert_eq!(ctrl.field(true), Some(Field::Sun));
+        ctrl.typed = "200".into();
+        ctrl.submit(Field::Sun);
+        ctrl.settle_offline(&mut range);
+        assert_eq!((range.left(), range.sun), (Some(3), Some(200)));
+        assert_eq!(ctrl.sun_text(), "200");
+        for left in [2, 1, 0, 0] {
+            range.spend();
+            assert_eq!(range.left(), Some(left));
+        }
+        // One more on top of those used, then the range starts over.
+        ctrl.trigger(AdminAction::MoreRespawns);
+        ctrl.trigger(AdminAction::MoreRespawns);
+        ctrl.settle_offline(&mut range);
+        assert_eq!(range.left(), Some(1));
+        range.restart();
+        assert_eq!(range.left(), Some(5));
+        let mut app = App::new();
+        app.init_resource::<ServerControls>()
+            .init_resource::<Offline>()
+            .insert_resource(crate::sim::Level::Range.build())
+            .add_systems(Update, (clock, respawns_view).chain());
+        app.world_mut().spawn((ClockText, Text::default()));
+        let mut panel = app.world_mut().resource_mut::<ServerControls>();
+        panel.trigger(AdminAction::SunOn);
+        panel.trigger(AdminAction::Respawns(Respawns::None));
+        app.update();
+        let kept = app.world().resource::<Offline>();
+        assert_eq!((kept.left(), kept.sun), (Some(0), Some(10)));
+
+        ctrl.trigger(AdminAction::Respawns(Respawns::None));
+        ctrl.trigger(AdminAction::SunAuto);
+        ctrl.settle_offline(&mut range);
+        assert_eq!((range.left(), range.sun), (Some(0), None));
+        assert_eq!(ctrl.respawns_text(), "0");
     }
 
     #[test]

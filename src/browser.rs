@@ -406,19 +406,6 @@ pub(super) fn browse(
         set_panel(&mut layout_nodes, Display::Flex);
         return;
     }
-    if keys.just_pressed(F2) && !b.open && c.draft.is_none() {
-        b.refresh();
-        c.active = false;
-        c.fire = false;
-        c.held = false;
-        c.aim.block();
-        c.movement = Vec2::ZERO;
-        c.peek = 0;
-        c.jump = false;
-        c.reload = false;
-        p.jog = false;
-        super::release_cursor(&mut cursor);
-    }
     set_panel(
         &mut layout_nodes,
         if b.open { Display::Flex } else { Display::None },

@@ -1230,6 +1230,7 @@ fn launch(
         .init_resource::<minimap::KillerView>()
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
+        .init_resource::<server_controls::Offline>()
         .init_resource::<dynamic_res::DynamicRes>()
         .init_resource::<frame_cap::FrameCap>()
         .add_systems(Last, frame_cap::limit)
@@ -1420,6 +1421,7 @@ fn launch(
                         pick_list::scroll,
                         server_controls::update,
                         server_controls::clock,
+                        server_controls::respawns_view,
                         server_controls::diagnostics,
                         server_controls::tab_bar,
                         server_controls::killzone_tip,
@@ -1705,10 +1707,11 @@ fn input(
     mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
-    (mut nvg, mut history, mut glasses): (
+    (mut nvg, mut history, mut glasses, mut range): (
         ResMut<night_vision::NightVision>,
         ResMut<console::History>,
         ResMut<binoculars::Binoculars>,
+        ResMut<server_controls::Offline>,
     ),
     overlays: Overlays,
 ) {
@@ -1753,14 +1756,6 @@ fn input(
     {
         *detail = prefs.cycle_graphics();
     }
-    if !browser.open
-        && c.draft.is_none()
-        && c.console.is_none()
-        && window.focused
-        && keys.just_pressed(F1)
-    {
-        prefs.open = true;
-    }
     // Consume the closing click as well as clicks used to edit bindings.
     if std::mem::replace(&mut *menu_was_open, prefs.open) || prefs.open {
         release_cursor(&mut cursor);
@@ -1776,7 +1771,7 @@ fn input(
         keyboard.clear();
         return;
     }
-    if browser.open || keys.just_pressed(KeyCode::F2) || overlays.6.open {
+    if browser.open || overlays.6.open {
         c.aim.block();
         keyboard.clear();
         return;
@@ -1954,7 +1949,11 @@ fn input(
             && !c.killcam
             && !c.spectating
         {
+            if offline && range.left() == Some(0) {
+                return;
+            }
             if offline {
+                range.spend();
                 *p = Player {
                     tuning: p.tuning,
                     endless: p.endless,
@@ -3208,6 +3207,8 @@ fn panes(
 fn respawn_message(
     c: Res<Controls>,
     p: Res<Player>,
+    link: Option<Res<net::Client>>,
+    range: Res<server_controls::Offline>,
     mut panel: Single<&mut Node, With<DownPromptPanel>>,
     mut prompt: Single<&mut Text, With<DownPrompt>>,
 ) {
@@ -3216,12 +3217,46 @@ fn respawn_message(
         return;
     }
     panel.display = Display::Flex;
-    let wait = respawn_wait(c.down_since);
-    prompt.0 = if wait == 0 {
+    if link.is_none() && range.left() == Some(0) {
+        prompt.0 = "NO RESPAWNS LEFT. PRESS F5 AND RESET RANGE TO START OVER".into();
+        return;
+    }
+    let left = link
+        .as_ref()
+        .map_or_else(|| range.left(), |l| l.respawns_left());
+    let mode = link.as_ref().and_then(|l| l.game()).map(|g| g.mode);
+    prompt.0 = down_prompt(respawn_wait(c.down_since), left, mode);
+}
+
+/// What a downed player reads: `left` respawns remain, `None` for no limit.
+fn down_prompt(wait: u64, left: Option<u8>, mode: Option<net::GameMode>) -> String {
+    use net::GameMode::{Deathmatch, Team};
+    if left == Some(0) {
+        let next = match mode {
+            None | Some(Deathmatch | Team) => "MATCH",
+            Some(_) => "ROUND",
+        };
+        return format!("NO RESPAWNS LEFT. WAIT FOR THE NEXT {next}");
+    }
+    let prompt = if wait == 0 {
         "LEFT-CLICK TO RESPAWN".into()
     } else {
         format!("RESPAWN IN {wait}...")
     };
+    left.map_or(prompt.clone(), |n| format!("{prompt}   ({n} LEFT)"))
+}
+
+#[test]
+fn the_down_prompt_counts_respawns_and_names_the_wait() {
+    use net::GameMode::*;
+    assert_eq!(down_prompt(2, None, None), "RESPAWN IN 2...");
+    assert_eq!(
+        down_prompt(0, Some(3), Some(Team)),
+        "LEFT-CLICK TO RESPAWN   (3 LEFT)"
+    );
+    let out = |mode| down_prompt(0, Some(0), Some(mode));
+    assert!(out(Deathmatch).ends_with("NEXT MATCH"));
+    assert!(out(Elimination).ends_with("NEXT ROUND"));
 }
 
 /// How far the rifle is canted to work its bolt, `t` of the way through the
@@ -3393,7 +3428,7 @@ fn display(
     use KeyCode::*;
     let help = if c.active {
         format!(
-            "{} run   {}/{} peek   {} down   {} up/jump   {} mode   {} reload   F1 Settings   F2 Servers",
+            "{} run   {}/{} peek   {} down   {} up/jump   {} mode   {} reload   Esc Menu",
             prefs.label(ShiftLeft),
             prefs.label(KeyQ),
             prefs.label(KeyE),
@@ -3404,7 +3439,7 @@ fn display(
         )
     } else {
         format!(
-            "Click to enter {}   F1 Settings   F2 Server browser   F8 Feedback   F12 Screenshot",
+            "Click to enter {}   Esc Menu   F8 Feedback   F12 Screenshot",
             map.title()
         )
     };

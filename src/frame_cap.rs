@@ -1,4 +1,4 @@
-//! The frame rate cap the player picks in F1 → Graphics (#615). The window
+//! The frame rate cap the player picks in Settings → Graphics (#615). The window
 //! presents without vsync, so an uncapped game draws as fast as it can.
 //! With a cap set, the end of every frame waits until that frame's slot is
 //! over. The wait sleeps through most of the slot and spins the last

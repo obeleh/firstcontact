@@ -1,6 +1,6 @@
 //! Main menu shown when the client starts without a server (#339): Join Game
 //! opens the server browser, Host Game sets up a server, Shooting Range drops into the offline range,
-//! Replays opens the recordings list (F10), Settings opens the F1 panel and
+//! Replays opens the recordings list, Settings opens the settings panel and
 //! Quit closes the game. Leaving the browser, the recordings or the settings
 //! returns here until a match, the range or a recording starts.
 
@@ -407,6 +407,13 @@ pub(super) fn update(
             Choice::Range => {
                 commands.insert_resource(Level::Range.build());
                 commands.insert_resource(Level::Range.spawn(0));
+                commands.queue(|world: &mut World| {
+                    if let Some(mut range) =
+                        world.get_resource_mut::<super::server_controls::Offline>()
+                    {
+                        range.restart();
+                    }
+                });
                 menu.open = false;
             }
             Choice::Replays => theater.show(settings::replays_dir()),

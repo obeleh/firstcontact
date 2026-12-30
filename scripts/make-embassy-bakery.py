@@ -5,7 +5,8 @@
 
 It shares the mesh and glTF helpers of make-embassy-bookstore.py. The model
 stands at (5.45, 0, 12) and holds the patterned cement tiles, the goods on the
-three shelves behind the counter and those in the glass case. All of it is
+three shelves behind the counter, those in the glass case, and the bronze strips
+in its doorway and that of the law office next door. All of it is
 drawn here; the tile is a common historic pattern of stars in scalloped rounds.
 """
 
@@ -28,6 +29,7 @@ kit.ORIGIN = np.zeros(3)
 ORIGIN = V(5.45, 0, 12)
 rng = random.Random(1911)
 kit.MATERIALS = {
+    "bronze": (None, 0.55, 0.42, None),
     "tiles": ("tiles", 0, 0.42, None), "border": ("border", 0, 0.42, None), "crust": (None, 0, 0.62, None), "sugar": (None, 0, 0.35, None),
     "plain": (None, 0, 0.75, None), "wicker": (None, 0, 0.85, None), "fruit": (None, 0, 0.22, None), "steel": (None, 0.7, 0.35, None),
     "leaf": (None, 0, 0.55, None), "ceramic": (None, 0, 0.25, None),
@@ -505,6 +507,9 @@ def stock():
 def main():
     kit.ORIGIN = ORIGIN
     floor(Zone("floor"))
+    strips = Zone("thresholds")
+    kit.threshold(strips, 1.10, 3.00, 8.700, 0.014)
+    kit.threshold(strips, -1.00, 0.90, 9.090, 0.012)  # the law office next door
     kit.ORIGIN = np.zeros(3)
     stock()
     kit.write({"tiles": kit.jpeg(tiles(), 92), "border": kit.jpeg(border(), 92)}, "scripts/make-embassy-bakery.py")

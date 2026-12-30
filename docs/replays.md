@@ -50,13 +50,13 @@ A file that a crash cut off plays up to its last complete chunk.
 
 ## Replays menu
 
-Press **F10**, or **REPLAYS** in the match bar, to list your recordings, newest first. Each row shows:
+Choose **REPLAYS** in the main menu or in the match bar to list your recordings, newest first. Each row shows:
 - the date and time the recording started, in UTC;
 - the map and the mode;
 - how long the match ran;
 - the final team score, or the deathmatch leader's kills.
 
-Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see its scoreboard and the game version that recorded it. A file that cannot be played is listed in orange with the reason. **Enter** or **WATCH** plays the chosen recording in the game world. **Esc** or **F10** closes the menu. The menu reads the `replays/` folder again each time it opens.
+Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see its scoreboard and the game version that recorded it. A file that cannot be played is listed in orange with the reason. **Enter** or **WATCH** plays the chosen recording in the game world. **Esc** closes the menu. The menu reads the `replays/` folder again each time it opens.
 
 ## Watch a recording
 

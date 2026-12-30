@@ -6,7 +6,9 @@
 //! the process list. The server ends when that input closes, so it cannot
 //! outlive the game that started it.
 use super::{
-    GameMode, Iff, MAX_FREEZE_SECONDS, MAX_PLAYERS, TEAM_KILLS_MAX, Wire, radar, transport,
+    GameMode, Iff, MAX_FREEZE_SECONDS, MAX_PLAYERS, TEAM_KILLS_MAX, Wire, radar,
+    respawns::{self, Respawns},
+    transport,
 };
 use crate::weather::Environment;
 use serde::{Deserialize, Serialize};
@@ -59,7 +61,11 @@ pub struct Rules {
     pub team_kills: u32,
     pub bots: u8,
     pub bot_skill: u8,
+    pub respawns: Respawns,
     pub environment: Environment,
+    /// The sun's bearing, on its own because [`Environment::sun`] is left out
+    /// when it is saved or sent.
+    pub sun: Option<u16>,
 }
 
 impl Default for Rules {
@@ -74,7 +80,9 @@ impl Default for Rules {
             team_kills: team.kills as u32,
             bots: 0,
             bot_skill: 3,
+            respawns: Respawns::default(),
             environment: Environment::default(),
+            sun: None,
         }
     }
 }
@@ -132,6 +140,11 @@ impl Hosting {
                 .time_limit
                 .is_none_or(|m| super::DEATHMATCH_LIMITS.contains(&m))
             && matches!(rules.team_minutes, 5 | 10 | 15)
+            && rules
+                .respawns
+                .count()
+                .is_none_or(|n| (1..=respawns::MAX).contains(&n))
+            && rules.sun.is_none_or(|d| (1..=360).contains(&d))
             && (1..=TEAM_KILLS_MAX).contains(&rules.team_kills);
         if fits {
             Ok(())
@@ -737,6 +750,8 @@ mod tests {
             enemy_map: radar::EnemyMap::OFF,
             team_kills: 7,
             bots: 1,
+            respawns: Respawns::Team(6),
+            sun: Some(120),
             ..Rules::default()
         };
         let address = start(&open);
@@ -744,6 +759,8 @@ mod tests {
         play(&mut host, |c| c.admin() && c.scores().len() == 2);
         assert_eq!(host.iff(), Iff::Off);
         assert_eq!(host.enemy_map(), radar::EnemyMap::OFF);
+        assert_eq!(host.respawns(), Respawns::Team(6));
+        assert_eq!(host.environment().sun, Some(120));
         assert_eq!(host.game().unwrap().mode, GameMode::Team);
         assert!(host.console().iter().any(|l| l.contains("You host")));
         // The default password lets nobody take over.

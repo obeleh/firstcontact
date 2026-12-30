@@ -3,7 +3,8 @@
 //! The server keeps one [`Environment`] and sends it to every client,
 //! late joiners included. A client turns it into an [`Atmosphere`] with the
 //! map's own lighting as the base: `Default` keeps the map's value, and any
-//! other preset replaces or scales it. A change applies at once, with no
+//! other preset replaces or scales it. The admin can also turn the sun to any
+//! side; the time of day still sets its height. A change applies at once, with no
 //! transition; only the ambient sound beds crossfade.
 use crate::sim::maps::MapEnvironment;
 use serde::{Deserialize, Serialize};
@@ -34,11 +35,58 @@ pub enum Weather {
     Snow,
 }
 
-/// What the server sends: the admin's time of day and weather.
+/// What the server sends: the admin's time of day, weather and sun direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     pub time: TimeOfDay,
     pub weather: Weather,
+    /// The bearing the sun or moon shines from, 1 to 360, or `None` for where
+    /// the time of day puts it. Skipped here so replays saved before it still
+    /// load: [`crate::net::replay`] and the transport carry it on its own.
+    #[serde(skip)]
+    pub sun: Option<u16>,
+}
+
+/// How far one press of the sun's `<<` or `>>` turns it, in degrees.
+const SUN_STEP: u16 = 10;
+
+/// The side `direction` lies on, in degrees clockwise on the minimap: 90 is
+/// its right edge, 180 the bottom and 360 the top.
+pub fn bearing(direction: [f32; 3]) -> u16 {
+    let degrees = direction[0].atan2(-direction[2]).to_degrees();
+    match degrees.rem_euclid(360.).round() as u16 {
+        0 => 360,
+        degrees => degrees,
+    }
+}
+
+/// The next round bearing after `from`, or the one before it, running on
+/// past 360.
+pub fn turned(from: u16, on: bool) -> u16 {
+    let tens = if on {
+        from / SUN_STEP + 1
+    } else {
+        from.div_ceil(SUN_STEP) + 360 / SUN_STEP - 1
+    };
+    match tens * SUN_STEP % 360 {
+        0 => 360,
+        degrees => degrees,
+    }
+}
+
+/// `auto`, or a whole number of degrees from 1 to 360.
+pub fn parse_sun(word: &str) -> Option<Option<u16>> {
+    if word.eq_ignore_ascii_case("auto") {
+        return Some(None);
+    }
+    let digits = !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    let degrees = word.parse().ok().filter(|d| (1..=360).contains(d))?;
+    digits.then_some(Some(degrees))
+}
+
+/// What `/sun` takes for this direction.
+pub fn sun_name(sun: Option<u16>) -> String {
+    sun.map_or("auto".into(), |degrees| degrees.to_string())
 }
 
 /// Minutes in a day.
@@ -434,6 +482,13 @@ impl Atmosphere {
             a.sky_tint = light.sky_tint;
             a.fog_color = mul(rgb(FOG_COLOR), light.sky_tint);
         }
+        // The admin's side of the sky, at the height the time of day gives.
+        if let Some(degrees) = env.sun {
+            let [x, y, z] = a.sun_direction;
+            let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
+            let out = x.hypot(z);
+            a.sun_direction = [sin * out, y, -cos * out];
+        }
         // Weather dims the sun, closes in the fog and brings rain.
         let w = match env.weather {
             Weather::Default => None,
@@ -618,7 +673,16 @@ mod tests {
 
     #[test]
     fn presets_order_light_visibility_and_rain_as_named() {
-        let at = |time, weather| Atmosphere::new(None, Environment { time, weather });
+        let at = |time, weather| {
+            Atmosphere::new(
+                None,
+                Environment {
+                    time,
+                    weather,
+                    sun: None,
+                },
+            )
+        };
         let (day, dawn, night) = (
             at(TimeOfDay::Day, Weather::Default),
             at(TimeOfDay::Dawn, Weather::Default),
@@ -692,6 +756,60 @@ mod tests {
         let storm_night = at(TimeOfDay::Night, Weather::Storm);
         assert!(storm_night.sun_illuminance < night.sun_illuminance);
         assert!(storm_night.sky_tint.iter().all(|&c| c < 0.1));
+    }
+
+    #[test]
+    fn the_sun_turns_to_any_side_and_keeps_its_height_and_light() {
+        let mut times = TimeOfDay::ALL.to_vec();
+        times.extend((0..24).map(|hour| TimeOfDay::At(hour * 60)));
+        for time in times {
+            let env = Environment {
+                time,
+                ..Default::default()
+            };
+            let auto = Atmosphere::new(None, env);
+            for degrees in [1, 45, 90, 180, 233, 270, 360] {
+                let sun = Some(degrees);
+                let a = Atmosphere::new(None, Environment { sun, ..env });
+                assert_eq!(bearing(a.sun_direction), degrees, "{time:?}");
+                assert_eq!(a.sun_direction[1], auto.sun_direction[1]);
+                let length = |d: [f32; 3]| d.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let (now, before) = (length(a.sun_direction), length(auto.sun_direction));
+                assert!((now - before).abs() < 1e-4);
+                assert_eq!(a.sky_sun, Some(a.sun_direction), "the painted sun follows");
+                let same_place = Atmosphere {
+                    sun_direction: auto.sun_direction,
+                    sky_sun: auto.sky_sun,
+                    ..a
+                };
+                assert_eq!(same_place, auto, "nothing else changes");
+            }
+        }
+        // The top of the minimap is -Z and its right edge is +X.
+        assert_eq!(bearing([0., 1., -1.]), 360);
+        assert_eq!(bearing([1., 1., 0.]), 90);
+    }
+
+    #[test]
+    fn sun_steps_land_on_tens_and_run_on_past_360() {
+        for (from, less, more) in [(1, 360, 10), (10, 360, 20), (73, 70, 80), (180, 170, 190)] {
+            assert_eq!((turned(from, false), turned(from, true)), (less, more));
+        }
+        assert_eq!((turned(355, true), turned(360, true)), (360, 10));
+        assert_eq!((turned(355, false), turned(360, false)), (350, 350));
+    }
+
+    #[test]
+    fn sun_directions_parse_from_1_to_360_or_auto() {
+        assert_eq!(parse_sun("AUTO"), Some(None));
+        assert_eq!(parse_sun("1"), Some(Some(1)));
+        assert_eq!(parse_sun("360"), Some(Some(360)));
+        for word in ["", "0", "361", "-5", "+5", "90.5", "east", "99999"] {
+            assert_eq!(parse_sun(word), None, "{word:?}");
+        }
+        for sun in [None, Some(1), Some(360)] {
+            assert_eq!(parse_sun(&sun_name(sun)), Some(sun));
+        }
     }
 
     #[test]

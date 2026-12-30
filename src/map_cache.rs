@@ -181,7 +181,7 @@ fn hex(bytes: &[u8]) -> String {
 /// The environment variable that overrides the cache folder.
 pub const OVERRIDE: &str = "FIRST_CONTACT_MAP_CACHE";
 
-/// The folder the player chose in F1 Settings (#197), if any.
+/// The folder the player chose in Settings (#197), if any.
 static CHOSEN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 /// Where the cache folder in use comes from.
@@ -189,7 +189,7 @@ static CHOSEN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 pub enum Source {
     /// [`OVERRIDE`] is set; it takes precedence over the player's choice.
     Override,
-    /// The player chose it in F1 Settings.
+    /// The player chose it in Settings.
     Chosen,
     /// The platform's per-user cache folder.
     Default,

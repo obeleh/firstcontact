@@ -1,4 +1,4 @@
-//! Teammate spectator (#267): down in a round with no respawns, after the
+//! Teammate spectator (#267): down with no respawn left this round, after the
 //! death view and any killcam, watch a living teammate through their eyes.
 //! Left and right click cycle through the living teammates in board order.
 //! Enemies are never shown, and there is no free camera.
@@ -72,12 +72,9 @@ pub fn update(
 ) {
     let link = link.filter(|l| l.error.is_none());
     let poses = link.as_ref().map_or(&[][..], |l| l.playback.shown());
-    let watching = link.as_ref().filter(|l| {
-        p.health.hp == 0
-            && killcam.finished()
-            && l.game()
-                .is_some_and(|g| g.phase == net::Phase::Live && !g.respawns)
-    });
+    let watching = link
+        .as_ref()
+        .filter(|l| p.health.hp == 0 && killcam.finished() && l.respawns_left() == Some(0));
     let Some(squad) = watching.and_then(|l| squad(l, poses)) else {
         if spectate.target.take().is_some() {
             c.listener = None;

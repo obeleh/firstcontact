@@ -1,9 +1,9 @@
 //! The Replays menu (#255): the matches saved in `replays/` beside the
 //! game, newest first. Each row gives the date, map, mode, length and final
-//! score; a file that cannot be played says why instead. It opens with F10
-//! or from the match bar and reads the folder again each time it opens.
+//! score; a file that cannot be played says why instead. It opens from
+//! the main menu or the match bar and reads the folder again each time.
 //! Up/Down or the mouse pick a row, whose scoreboard shows below the list;
-//! Enter or WATCH plays it in the game world, and Esc or F10 close it.
+//! Enter or WATCH plays it in the game world, and Esc closes it.
 use super::{Controls, browser, hud_style, scene, settings, watch};
 use crate::client::hud_style::Button;
 use crate::net;
@@ -383,10 +383,10 @@ pub(super) fn update(
             theater.close();
         }
     } else if !theater.open {
-        if keys.just_pressed(KeyCode::F10) || !openers.is_empty() {
+        if !openers.is_empty() {
             theater.show(settings::replays_dir());
         }
-    } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::F10]) || !closers.is_empty() {
+    } else if keys.just_pressed(KeyCode::Escape) || !closers.is_empty() {
         theater.close();
     } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || !watchers.is_empty()
     {
@@ -450,7 +450,7 @@ pub(super) fn update(
             theater.notice.clone().unwrap_or_else(|| e.detail.clone()),
             format!(
                 "{} of {} recordings. Up/Down or the mouse to choose, Enter to watch, \
-                 Esc or F10 to close.",
+                 Esc to close.",
                 theater.highlight + 1,
                 theater.entries.len()
             ),
@@ -458,12 +458,12 @@ pub(super) fn update(
         (None, Some(dir)) => (
             format!("No recordings in {}.", dir.display()),
             "Press F9 in an online match to record it, or add record_matches = true \
-             to settings.cfg. Esc or F10 to close."
+             to settings.cfg. Esc to close."
                 .into(),
         ),
         (None, None) => (
             "The game cannot find its folder, so it has no replays folder.".into(),
-            "Esc or F10 to close.".into(),
+            "Esc to close.".into(),
         ),
     };
     texts.p0().0 = detail;
