@@ -271,35 +271,12 @@ pub struct Appearance {
     pub opacity: Option<f32>,
     pub flat_face: Option<crate::sim::maps::FaceAxis>,
     pub size: Option<[f32; 3]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub leaf_color: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub leaf_scale: Option<f32>,
 }
 
-/// Static detail eligible for full primitive operations and assemblies.
+/// A static detail that `modify` may change. Swaying growth and culms are
+/// rebuilt from their plants instead.
 pub fn static_detail(d: &Decoration) -> bool {
     d.sway.is_none() && d.shape != Shape::Culm
-}
-
-/// Only culms support a constrained foliage edit. Keep them out of ordinary
-/// assemblies, decals and primitive changes.
-pub fn editable_detail(d: &Decoration) -> bool {
-    d.shape == Shape::Culm || static_detail(d)
-}
-
-/// Measure from the stalk at the pin height so aiming at a tall crown
-/// still exposes that culm, even if its centre is more than 6 m away.
-pub fn detail_distance(d: &Decoration, point: Vec3) -> f32 {
-    let offset = point - Vec3::from_array(d.pos);
-    if d.shape != Shape::Culm {
-        return offset.length();
-    }
-    let local = Quat::from_array(d.rot).normalize().inverse() * offset;
-    let h = d.size[1].max(0.5);
-    let t = (local.y / h + 0.5).clamp(0., 1.);
-    use crate::sim::maps::culm;
-    local.distance(culm::spine(culm::variant(d.pos), h, t))
 }
 
 /// Approximate the curved stalk by short tapered sections in its local frame.
@@ -338,7 +315,9 @@ fn aim_culm(d: &Decoration, origin: Vec3, dir: Vec3, limit: f32) -> Option<f32> 
 pub fn aimed_detail(file: &MapFile, eye: Vec3, forward: Vec3, limit: f32) -> Option<(usize, f32)> {
     let mut best: Option<(usize, f32)> = None;
     for (i, d) in file.decorations.iter().enumerate() {
-        if file.design.removed.decorations.contains(&i) || !editable_detail(d) {
+        if file.design.removed.decorations.contains(&i)
+            || !(static_detail(d) || d.shape == Shape::Culm)
+        {
             continue;
         }
         let rot = Quat::from_array(d.rot);
@@ -399,12 +378,12 @@ pub fn revised_details(
     for edit in edits {
         let i = edit.index;
         let old = file.decorations.get(i).ok_or("Unknown decoration")?;
-        if detail_distance(old, point) > 6.
+        if Vec3::from_array(old.pos).distance(point) > 6.
             || file.design.removed.decorations.contains(&i)
-            || !editable_detail(old)
+            || !static_detail(old)
             || changes.iter().any(|(j, _)| *j == i)
         {
-            return Err("Select distinct editable details within 6 m of the pin".into());
+            return Err("Select distinct static details within 6 m of the pin".into());
         }
         let mut next = old.clone();
         if let Some(color) = edit.color {
@@ -412,22 +391,6 @@ pub fn revised_details(
                 return Err("Use a 24-bit RGB color".into());
             }
             next.material.color = color;
-        }
-        if old.shape == Shape::Culm
-            && (edit.shape.is_some()
-                || edit.flat_face.is_some()
-                || edit.texture.is_some()
-                || edit.opacity.is_some()
-                || edit.size.is_some())
-        {
-            return Err("Bamboo accepts only color, leaf_scale and leaf_color".into());
-        }
-        next.leaf_scale = edit.leaf_scale.or(old.leaf_scale);
-        next.leaf_color = edit.leaf_color.or(old.leaf_color);
-        if !next.valid_leaves() {
-            return Err(
-                "Only bamboo accepts leaf_scale (0.25 to 2) and leaf_color (24-bit RGB)".into(),
-            );
         }
         if let Some(shape) = &edit.shape {
             if *shape == Shape::Culm {
@@ -538,8 +501,6 @@ fn detail(
         pos: center.to_array(),
         size,
         rot: rotation.to_array(),
-        leaf_scale: None,
-        leaf_color: None,
         texture_repeats: None,
         sway: None,
         material: DecorationMaterial {
@@ -1036,10 +997,13 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
         } else {
             Some(VisualChange::Parts { solids, dirty })
         };
-    // A variation rule can affect terrain, solid and prop materials together.
+    // Texture rules and mesh overrides can affect several render layers.
     // Ask the renderer to rebuild the whole map instead of refreshing one layer.
     after.5.live_edit = change
-        .filter(|_| before.5.texture_variations == after.5.texture_variations)
+        .filter(|_| {
+            before.5.texture_variations == after.5.texture_variations
+                && before.5.design.mesh_edits == after.5.design.mesh_edits
+        })
         .map(|change| (before.4, change));
     after.set_door_states(&before.door_states());
     after.set_pane_states(&before.pane_states());
@@ -1229,18 +1193,12 @@ impl Timeline {
             s.history.push(UndoEntry::Tile(id, old));
             s.file.to_range(s.level).map_err(|e| e.to_string())?
         } else {
-            let hit = world.ray(req.eye, req.forward, 250.);
-            if hit.map_or(usize::MAX, |h| h.surface) != req.surface {
-                return Err("Surface changed. Pin again.".into());
-            }
+            let hit = world
+                .ray(req.eye, req.forward, 250.)
+                .filter(|h| h.surface == req.surface)
+                .ok_or("Surface changed. Pin again.")?;
             if !patch.decorations.is_empty() {
-                let anchor = if let Some(h) = hit {
-                    detail_anchor(&s.file, req.eye, req.forward, h.point)
-                } else {
-                    let (_, t) = aimed_detail(&s.file, req.eye, req.forward, 250.)
-                        .ok_or("Pin a detail first")?;
-                    req.eye + req.forward * t
-                };
+                let anchor = detail_anchor(&s.file, req.eye, req.forward, hit.point);
                 let changes = revised_details(&s.file, anchor, &patch.decorations)?;
                 let old = changes
                     .into_iter()
@@ -1248,13 +1206,10 @@ impl Timeline {
                     .collect();
                 s.history.push(UndoEntry::Appearance(old));
                 s.file.to_range(s.level).map_err(|e| e.to_string())?
+            } else if patch.plant.is_some() || !patch.parts.is_empty() {
+                s.paint(hit, patch, world)?
             } else {
-                let hit = hit.ok_or("Pin a surface first")?;
-                if patch.plant.is_some() || !patch.parts.is_empty() {
-                    s.paint(hit, patch, world)?
-                } else {
-                    s.patch(hit.surface, patch, player, world)?
-                }
+                s.patch(hit.surface, patch, player, world)?
             }
         };
         let entry = s.history.pop().ok_or("No change")?;
@@ -1918,22 +1873,14 @@ mod tests {
         assert_eq!(index, 9718);
         assert!(aimed_detail(&file, eye, dir, 7.).is_none());
         let anchor = eye + dir * t;
-        #[cfg(feature = "client")]
-        {
-            let nearby = inspection::nearby(&file, eye, Some(anchor), counts(&file));
-            assert!(
-                nearby["decorations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|d| d["index"] == index && d["leaf_scale"] == 1.0)
-            );
-        }
         let original = file.decorations.clone();
         let mut session = EditorSession::from_map_file(level, PathBuf::new(), file).unwrap();
         let mut live = Live::default();
         for patch in [
-            json!({"decorations":[{"index":index,"leaf_color":0xe2ffd4,"leaf_scale":1.45}]}),
+            json!({"operation":{"kind":"mesh","edit":{
+                "target":{"kind":"detail","index":index,"primitive":1},
+                "positions":{"3":[0.1,0.2,0.3]},"uvs":{"5":[0.4,0.5]},"color":0xe2ffd4
+            }}}),
             json!({"step":-1}),
         ] {
             let undo = patch.get("step").is_some();
@@ -1947,16 +1894,17 @@ mod tests {
                 Some(serde_json::from_value(patch).unwrap()),
             )
             .unwrap();
-            let edited = &session.file.decorations;
+            assert_eq!(session.file.decorations, original);
+            assert!(map.5.live_edit.is_none());
+            assert_eq!(session.file.design.mesh_edits, map.5.design.mesh_edits);
+            let edits = &session.file.design.mesh_edits;
             if undo {
-                assert_eq!(edited, &original);
+                assert!(edits.is_empty());
             } else {
-                let mut expected = original[index].clone();
-                expected.leaf_color = Some(0xe2ffd4);
-                expected.leaf_scale = Some(1.45);
-                assert_eq!(edited[index], expected);
-                assert_eq!(edited[index - 1], original[index - 1]);
-                assert_eq!(edited[index + 1], original[index + 1]);
+                assert_eq!(edits.len(), 1);
+                assert_eq!(edits[0].target.index, index);
+                assert_eq!(edits[0].positions[&3], [0.1, 0.2, 0.3]);
+                assert_eq!(edits[0].uvs[&5], [0.4, 0.5]);
                 assert!(map.ray(eye, dir, 250.).is_none());
             }
         }
@@ -1969,8 +1917,6 @@ mod tests {
         Appearance {
             index,
             color: Some(0xff0000),
-            leaf_color: None,
-            leaf_scale: None,
             shape: None,
             texture: None,
             opacity: None,

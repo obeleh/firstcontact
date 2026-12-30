@@ -28,7 +28,6 @@ pub(super) struct Culm {
     pub diameter: f32,
     pub internodes: u32,
     pub variant: u32,
-    pub leaf_scale: f32,
 }
 
 /// Rings and sides round the culm, near and far.
@@ -42,7 +41,6 @@ impl Culm {
             diameter: prop.size[0].abs().max(0.01),
             internodes: prop.texture_repeats.map_or(1., |r| r[1]).max(1.) as u32,
             variant: culm::variant(prop.pos),
-            leaf_scale: prop.leaf_scale.unwrap_or(1.),
         }
     }
 
@@ -54,7 +52,7 @@ impl Culm {
             scale,
             self.diameter / REFERENCE_DIAMETER,
             self.internodes as f32,
-            scale.sqrt() * self.leaf_scale,
+            scale.sqrt(),
         )
     }
 
@@ -276,7 +274,6 @@ impl Culms {
                     diameter: REFERENCE_DIAMETER,
                     internodes: 1,
                     variant,
-                    leaf_scale: 1.,
                 };
                 (
                     meshes.add(super::instances::tinted(culm.stalk(NEAR))),
@@ -327,8 +324,6 @@ mod tests {
             pos: [x, height / 2., 3.],
             size: [0.1, height, 0.1],
             rot: [0., 0., 0., 1.],
-            leaf_scale: None,
-            leaf_color: None,
             texture_repeats: Some([1., (height / 0.38).ceil(), 1.]),
             sway: Some(Sway::Stem),
         })

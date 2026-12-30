@@ -55,9 +55,6 @@ Choose an operation by what should change:
   to clear space, preserve exits and avoid placing a post on the player.
 - Move a whole assembly with transform using all movable members. Camera-left
   50 cm means translation [-0.5,0,0] with camera_relative true. Preserve scale.
-- For a bamboo culm, modify only color (stalk tint), leaf_color (RGB multiplier)
-  and leaf_scale (spray size multiplier from 0.25 to 2). Use the aimed_detail
-  index in vicinity.decorations even where the sky behind it gives no solid hit.
 - Use modify on existing visible details. Group matching panels, spare unrelated
   trim. Combine shape, dimensions, flat_face, tint, texture and opacity. Use a
   capped half of a curved primitive for a flat side with a rounded back.
@@ -374,7 +371,7 @@ def select_target() -> dict:
 
 @app.tool()
 def inspect_selection(include_nearby: bool = False) -> dict:
-    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time, including bamboo stalks against sky (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (other foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
+    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
     return rpc("nearby" if include_nearby else "inspect")
 
 
@@ -925,8 +922,6 @@ class Planting(Edit):
 
 
 class Appearance(Edit):
-    leaf_scale: float | None = Field(default=None, ge=0.25, le=2.0)
-    leaf_color: int | None = Field(default=None, ge=0, le=0xFFFFFF)
     flat_face: Literal[
         "positive_x", "negative_x", "positive_y", "negative_y", "positive_z", "negative_z"
     ] | None = None
@@ -952,7 +947,7 @@ class Details(Edit):
 def preview_edit(
     selection: int, edit: Create | Transform | Surface | Planting | Details | Modify | Remove
 ) -> dict:
-    """Stage one reversible edit. Use modify with vicinity.decorations indices to reshape, resize, texture or tint details. For bamboo (culm), only color (stalk RGB), leaf_color (leaf RGB multiplier) and leaf_scale (spray size multiplier, 0.25 to 2) are supported. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
+    """Stage one reversible edit. Use modify with vicinity.decorations indices to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
     if isinstance(edit, (Create, Transform)):
         patch = {"action": edit.model_dump(exclude_none=True)}
     elif isinstance(edit, Remove):
@@ -990,7 +985,6 @@ grass, tall_grass, ground_cover, fern, bush, shrub or hedge. This affects 1.5 me
 For existing visible details, use only IDs from vicinity.decorations, never solid or hit indices.
 Return {"decorations":[{"index":12,"shape":"rounded_cylinder"},{"index":13,"color":16766720}]}.
 Change only requested fields. Size is local XYZ in metres. Rotation is preserved.
-For bamboo culms change only color, leaf_color (RGB multiplier) or leaf_scale (0.25 to 2).
 For rounder wheel shoulders use rounded_cylinder on the rubber cylinder only.
 For paint select matching panels on that object only. Preserve windows, trim and tires.
 For a flat side on a curved detail use flat_face (positive_x, negative_x, positive_y, negative_y, positive_z or negative_z). It removes that local half and caps the centre facing that direction. Use rot to convert world directions. You may set shape to sphere in the same edit to round the opposite side of a box. For a vehicle mirror the flat face usually faces the rear of the vehicle.

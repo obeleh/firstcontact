@@ -151,7 +151,7 @@ pub fn nearby(
     anchor: Option<Vec3>,
     baseline: [usize; 3],
 ) -> Value {
-    use crate::net::editing::editable_detail;
+    use crate::net::editing::static_detail;
     let mut props = Vec::new();
     let mut others = Vec::new();
     for (i, p) in file.decorations.iter().enumerate() {
@@ -159,9 +159,9 @@ pub fn nearby(
             continue;
         }
         let pos = Vec3::from_array(p.pos);
-        let from_anchor = anchor.map_or(f32::INFINITY, |a| super::detail_distance(p, a));
+        let from_anchor = anchor.map_or(f32::INFINITY, |a| a.distance(pos));
         let added = i >= baseline[1];
-        if from_anchor <= 6. && editable_detail(p) {
+        if from_anchor <= 6. && static_detail(p) {
             props.push((from_anchor, i, p, added));
         } else if eye.distance(pos) <= 18. {
             others.push((eye.distance(pos), i, p, added));
@@ -169,23 +169,7 @@ pub fn nearby(
     }
     props.sort_by(|a, b| a.0.total_cmp(&b.0));
     others.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let decorations: Vec<_> = props
-        .into_iter()
-        .take(128)
-        .map(|(_, i, p, added)| {
-            let mut entry = json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,
-           "rot":p.rot,"color":p.material.color,"added":added});
-            if p.shape == super::Shape::Culm {
-                entry["leaf_scale"] = json!(p.leaf_scale.unwrap_or(1.));
-                entry["leaf_color"] = json!(p.leaf_color.unwrap_or(0xffffff));
-            } else {
-                entry["id"] = json!(surface_id(file, DecalTarget::Decoration(i)));
-                entry["texture"] = json!(p.material.texture);
-                entry["opacity"] = json!(p.material.opacity);
-            }
-            entry
-        })
-        .collect();
+    let decorations:Vec<_>=props.into_iter().take(128).map(|(_,i,p,added)|json!({"id":surface_id(file,crate::sim::maps::DecalTarget::Decoration(i)),"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"rot":p.rot,"color":p.material.color,"texture":p.material.texture,"opacity":p.material.opacity,"added":added})).collect();
     // Read-only context: foliage and details out of modify's reach.
     let other_details:Vec<_>=others.into_iter().take(64).map(|(d,i,p,added)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"color":p.material.color,"foliage":p.sway.is_some(),"distance_m":d,"added":added})).collect();
     let mut plants: Vec<_> = file

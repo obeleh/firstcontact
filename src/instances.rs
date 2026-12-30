@@ -127,21 +127,8 @@ impl Instances {
         index as f32
     }
 
-    pub fn add_leaves(
-        &mut self,
-        entity: &mut EntityCommands,
-        material: Handle<StandardMaterial>,
-        value: Vec4,
-        rgb: u32,
-    ) {
-        self.add(entity, material, value, None);
-        self.data.push(Vec4::from_array(
-            super::scene::color(rgb).to_linear().to_f32_array(),
-        ));
-    }
-
     /// Each tag points to the UV projection or plant dimensions, followed
-    /// by the linear tint. Leaf cards multiply it by their vertex colours.
+    /// by the linear tint. Leaf cards carry their own vertex colours.
     pub fn add(
         &mut self,
         entity: &mut EntityCommands,

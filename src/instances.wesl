@@ -55,7 +55,7 @@ fn vertex(input: Vertex) -> VertexOutput {
             let root = spine + radial.xyz * (radial.w + 0.03);
             let moved = spine * plant.x + radial.xyz * (radial.w * plant.y + 0.03);
             local = vec4(moved + (v.position - root) * plant.w, 1.0);
-            out.color = v.color * placement(input.instance_index, tag + 1u);
+            out.color = v.color;
         } else {
             let spine = vec3(v.uv_b, 0.0);
             local = vec4(spine * plant.x + (v.position - spine) * plant.y, 1.0);

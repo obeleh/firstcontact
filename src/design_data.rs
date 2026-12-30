@@ -22,12 +22,126 @@ pub struct Finish {
     pub metallic: f32,
 }
 
+/// A primitive within one placed instance. Scene index 0 is the map's GLB.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshTarget {
+    pub kind: String,
+    pub index: usize,
+    pub primitive: usize,
+}
+
+/// Absolute coordinates in the source primitive's local frame. Missing keys
+/// retain the source value, never the value of an earlier override.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshEdit {
+    pub target: MeshTarget,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "vertices"
+    )]
+    pub positions: BTreeMap<usize, [f32; 3]>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "vertices"
+    )]
+    pub uvs: BTreeMap<usize, [f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture: Option<Texture>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jpeg: Option<String>,
+}
+
+// Internally tagged operations buffer JSON keys as strings. Convert explicitly
+// so sparse maps work both over the wire and in standalone map files.
+fn vertices<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<BTreeMap<usize, T>, D::Error> {
+    BTreeMap::<String, T>::deserialize(d)?
+        .into_iter()
+        .map(|(key, value)| {
+            let i = key.parse::<usize>().map_err(serde::de::Error::custom)?;
+            if key != i.to_string() || i >= 1_000_000 {
+                return Err(serde::de::Error::custom("Invalid mesh vertex index"));
+            }
+            Ok((i, value))
+        })
+        .collect()
+}
+
+impl MeshEdit {
+    pub fn empty(&self) -> bool {
+        self.positions.is_empty()
+            && self.uvs.is_empty()
+            && self.color.is_none()
+            && self.texture.is_none()
+            && self.jpeg.is_none()
+    }
+
+    pub fn validate_target(&self, file: &MapFile) -> std::io::Result<()> {
+        let t = &self.target;
+        let known = match t.kind.as_str() {
+            "detail" => file.decorations.get(t.index).is_some_and(|d| {
+                !file.design.removed.decorations.contains(&t.index)
+                    && (t.primitive == 0 || (d.shape == super::Shape::Culm && t.primitive == 1))
+            }),
+            "model" => t.index < file.models.len(),
+            "scene" => t.index == 0 && file.visual_scene.is_some(),
+            _ => false,
+        };
+        // Imported primitive and vertex counts are available to the renderer
+        // only. Never allocate a dense buffer from a supplied sparse index.
+        if !known || t.primitive >= 65536 {
+            return Err(invalid("Invalid mesh target"));
+        }
+        Ok(())
+    }
+
+    fn validate(&self, file: &MapFile) -> std::io::Result<()> {
+        self.validate_target(file)?;
+        if self.empty()
+            || self.color.is_some_and(|c| c > 0xffffff)
+            || (self.texture.is_some() && self.jpeg.is_some())
+            || self.positions.len() + self.uvs.len() > 1024
+            || self
+                .positions
+                .keys()
+                .chain(self.uvs.keys())
+                .any(|&i| i >= 1_000_000)
+            || self
+                .positions
+                .values()
+                .flatten()
+                .any(|v| !v.is_finite() || v.abs() > 4096.)
+            || self
+                .uvs
+                .values()
+                .flatten()
+                .any(|v| !v.is_finite() || v.abs() > 256.)
+            || serde_json::to_vec(self)?.len() > 28500
+        {
+            return Err(invalid("Invalid or oversized mesh override"));
+        }
+        if let Some(data) = &self.jpeg {
+            surface_tile(data)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Design {
     pub objects: BTreeMap<String, Assembly>,
     pub removed: Assembly,
     pub finishes: BTreeMap<String, Finish>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh_edits: Vec<MeshEdit>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -43,6 +157,20 @@ impl Design {
     }
 
     pub fn validate(&self, file: &MapFile) -> std::io::Result<()> {
+        if self.mesh_edits.len() > 128
+            || self.mesh_edits.iter().filter(|e| e.jpeg.is_some()).count() > 12
+        {
+            return Err(invalid(
+                "At most 128 mesh overrides and 12 custom mesh textures",
+            ));
+        }
+        let mut targets = BTreeSet::new();
+        for edit in &self.mesh_edits {
+            if !targets.insert(&edit.target) {
+                return Err(invalid("Duplicate mesh override"));
+            }
+            edit.validate(file)?;
+        }
         let mut assigned = Assembly::default();
         for (id, members) in &self.objects {
             if !valid_id(id)

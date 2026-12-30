@@ -502,8 +502,6 @@ mod tests {
             pos: pos.to_array(),
             size: size.to_array(),
             rot: [0., 0., 0., 1.],
-            leaf_scale: None,
-            leaf_color: None,
             texture_repeats: None,
             sway: Some(sway),
         };
