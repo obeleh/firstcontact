@@ -101,8 +101,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "large_red_bricks.jpg",
-        2341344,
-        "e3f36de915e73c4dac7dacea0d6b5559367f3c4c202eb19d466c49d3eac24f81",
+        2701866,
+        "22f46135856d6c44cbba59e0990afa90808198a79448e0d859ac024f894d9701",
     ),
     (
         "marble_tiles.jpg",
