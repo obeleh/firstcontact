@@ -29,16 +29,14 @@ use std::path::PathBuf;
 // Key catalogue
 // ---------------------------------------------------------------------------
 //
-// Only keys that make sense as gameplay bindings are rebindable. F1/F2/F3/Escape
-// and Enter/NumpadEnter are reserved by the client (menu, server browser,
-// chat, release cursor) and must never leak into a slot.
+// Only keys that make sense as gameplay bindings are rebindable. F3/Escape and
+// Enter/NumpadEnter are reserved by the client (graphics presets, menu, chat)
+// and must never leak into a slot.
 
 fn reserved(k: KeyCode) -> bool {
     matches!(
         k,
-        KeyCode::F1
-            | KeyCode::F2
-            | KeyCode::F3
+        KeyCode::F3
             | KeyCode::F8
             | KeyCode::F11
             | KeyCode::Escape
@@ -867,7 +865,7 @@ fn to_text(cfg: &SavedConfig) -> String {
          # Key names: A-Z, 0-9, Space, Tab, ShiftLeft, ControlLeft, AltLeft, CapsLock,\n\
          # ArrowUp, Home, PageUp, Insert, Delete, Comma, Period, Slash, Semicolon, Quote,\n\
          # Minus, Equal, BracketLeft, Backslash and their Right/other variants.\n\
-         # F1, F2, F3, F8, Escape, Enter and ` (Backquote) are reserved.\n\n",
+         # F3, F8, Escape, Enter and ` (Backquote) are reserved.\n\n",
     );
     out += &format!("sensitivity = {:.2}\n", cfg.sensitivity);
     out += &format!("invert_mouse = {}\n", cfg.invert);
@@ -4943,8 +4941,8 @@ mod tests {
         let mut s = Settings::fresh();
         let fwd = s.index_of(KeyCode::KeyW).unwrap();
         assert!(s.assign(fwd, Slot::Primary, KeyCode::Escape).is_err());
-        assert!(s.assign(fwd, Slot::Primary, KeyCode::F1).is_err());
-        assert!(s.assign(fwd, Slot::Primary, KeyCode::F2).is_err());
+        assert!(s.assign(fwd, Slot::Primary, KeyCode::F3).is_err());
+        assert!(s.assign(fwd, Slot::Primary, KeyCode::F8).is_err());
         assert!(s.assign(fwd, Slot::Alt, KeyCode::Enter).is_err());
     }
 
@@ -5128,7 +5126,7 @@ mod tests {
 
     #[test]
     fn reserved_predicate_rejects_the_expected_set() {
-        for k in [KeyCode::F1, KeyCode::F2, KeyCode::Escape, KeyCode::Enter] {
+        for k in [KeyCode::F3, KeyCode::F8, KeyCode::Escape, KeyCode::Enter] {
             assert!(reserved(k), "{k:?} must stay reserved");
         }
         for k in [KeyCode::KeyA, KeyCode::ShiftLeft, KeyCode::Space] {

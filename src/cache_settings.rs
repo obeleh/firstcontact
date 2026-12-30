@@ -1,4 +1,4 @@
-//! F1 Settings › STORAGE: the folder for downloaded maps and their assets
+//! Settings › STORAGE: the folder for downloaded maps and their assets
 //! (#197).
 //!
 //! The panel shows the folder in use and why: the platform default, the

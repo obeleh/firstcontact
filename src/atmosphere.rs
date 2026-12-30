@@ -437,14 +437,20 @@ fn glow_fog(
 fn apply(
     watch: Res<super::watch::Watch>,
     link: Option<Res<net::Client>>,
+    offline: Res<super::server_controls::Offline>,
     map: Res<Range>,
     mut sky: ResMut<Sky>,
     mut fog: Query<&mut DistanceFog, With<Camera3d>>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
 ) {
-    let env = watch
-        .environment()
-        .unwrap_or_else(|| link.map_or_else(offline_environment, |l| l.environment()));
+    let env = watch.environment().unwrap_or_else(|| match link {
+        Some(link) => link.environment(),
+        None => {
+            let env = offline_environment();
+            let sun = offline.sun.or(env.sun);
+            Environment { sun, ..env }
+        }
+    });
     let key = (map.3, map.4, env);
     if sky.key == Some(key) {
         // Only a flash changes between presets.
@@ -484,8 +490,8 @@ fn apply(
     }
 }
 
-/// Without a server, `FC_SHOT_WEATHER="night,storm"` sets the presets, so a
-/// dev screenshot can show them.
+/// Without a server, `FC_SHOT_WEATHER="night,storm,sun90"` sets the presets,
+/// so a dev screenshot can show them.
 fn offline_environment() -> Environment {
     static ENV: std::sync::OnceLock<Environment> = std::sync::OnceLock::new();
     *ENV.get_or_init(|| {
@@ -496,6 +502,8 @@ fn offline_environment() -> Environment {
                 env.time = time;
             } else if let Some(weather) = crate::weather::Weather::parse(word) {
                 env.weather = weather;
+            } else if let Some(sun) = word.strip_prefix("sun").and_then(crate::weather::parse_sun) {
+                env.sun = sun;
             }
         }
         env
@@ -902,6 +910,7 @@ mod painted_art_tests {
             Environment {
                 time,
                 weather: Weather::Default,
+                sun: None,
             },
         )
     }
@@ -997,7 +1006,14 @@ mod glow_tests {
     use crate::weather::{Environment, TimeOfDay, Weather};
 
     fn at(time: TimeOfDay, weather: Weather) -> Atmosphere {
-        Atmosphere::new(None, Environment { time, weather })
+        Atmosphere::new(
+            None,
+            Environment {
+                time,
+                weather,
+                sun: None,
+            },
+        )
     }
 
     fn linear(c: Vec3) -> Vec3 {
@@ -1042,6 +1058,16 @@ mod glow_tests {
                 // ring round a low sun exactly; the sun's aureole covers that.
                 assert!(seam < 7. / 255., "{time:?} {weather:?}: {seam}");
             }
+        }
+        // Nor when an admin turns a low sun to another side.
+        for sun in (30..=360).step_by(30).map(Some) {
+            let env = Environment {
+                time: TimeOfDay::Sunset,
+                weather: Weather::Clear,
+                sun,
+            };
+            let seam = horizon_seam(&Atmosphere::new(None, env));
+            assert!(seam < 7. / 255., "{sun:?}: {seam}");
         }
         // Plain grey fog left a bright gap under a low sun.
         let bare = Atmosphere {

@@ -282,6 +282,12 @@ impl Recorder {
         let mut plain = postcard::to_stdvec(&self.chunk).map_err(io::Error::other)?;
         let world: Vec<_> = self.chunk.iter().map(|f| &f.world).collect();
         plain.extend(postcard::to_stdvec(&world).map_err(io::Error::other)?);
+        // The sun's bearings follow only when an admin has turned it.
+        let sun = |f: &Frame| f.world.environment.and_then(|e| e.sun);
+        let suns: Vec<Option<u16>> = self.chunk.iter().map(sun).collect();
+        if suns.iter().any(Option::is_some) {
+            plain.extend(postcard::to_stdvec(&suns).map_err(io::Error::other)?);
+        }
         let mut deflate = DeflateEncoder::new(vec![], Compression::default());
         deflate.write_all(&plain)?;
         let data = deflate.finish()?;
@@ -420,13 +426,25 @@ impl Replay {
         let (mut frames, tail): (Vec<Frame>, _) = postcard::take_from_bytes(&plain)
             .map_err(|_| ReplayError::Broken("unreadable ticks"))?;
         if !tail.is_empty() {
-            let world: Vec<WorldState> = postcard::from_bytes(tail)
+            let (world, tail): (Vec<WorldState>, _) = postcard::take_from_bytes(tail)
                 .map_err(|_| ReplayError::Broken("unreadable world state"))?;
             if world.len() != frames.len() {
                 return Err(ReplayError::Broken("world state does not match ticks"));
             }
             for (frame, state) in frames.iter_mut().zip(world) {
                 frame.world = state;
+            }
+            if !tail.is_empty() {
+                let suns: Vec<Option<u16>> = postcard::from_bytes(tail)
+                    .map_err(|_| ReplayError::Broken("unreadable sun directions"))?;
+                if suns.len() != frames.len() {
+                    return Err(ReplayError::Broken("sun directions do not match ticks"));
+                }
+                for (frame, sun) in frames.iter_mut().zip(suns) {
+                    if let Some(env) = &mut frame.world.environment {
+                        env.sun = sun;
+                    }
+                }
             }
         }
         let ticks_match = frames.first().map(|f| f.tick) == Some(c.first)
@@ -886,6 +904,8 @@ mod tests {
                     environment: Some(crate::weather::Environment {
                         time: crate::weather::TimeOfDay::Night,
                         weather: crate::weather::Weather::Rain,
+                        // Turned partway, so one chunk stores none.
+                        sun: (tick - START >= 550).then_some(210),
                     }),
                     sensors: vec![Vec3::X],
                 }
@@ -972,6 +992,10 @@ mod tests {
         let env = world.environment.unwrap();
         assert_eq!(env.time, crate::weather::TimeOfDay::Night);
         assert_eq!(env.weather, crate::weather::Weather::Rain);
+        assert_eq!(env.sun, Some(210));
+        playback.seek(500. * DT);
+        let env = playback.frame().unwrap().world.environment.unwrap();
+        assert_eq!(env.sun, None);
         playback.seek(0.5);
         assert_eq!(playback.tick(), START + 32);
         assert!((feet_x(&mut playback) - 10.32).abs() < 0.01);

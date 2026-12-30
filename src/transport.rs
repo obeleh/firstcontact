@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: &[u8] = b"FC74";
+pub(super) const VERSION: &[u8] = b"FC76";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -117,8 +117,9 @@ pub(super) enum Reply {
     Supplies(Vec<super::Supplies>),
     /// Every glass pane's state, two bits a pane, whenever one changes (#366).
     Panes(crate::sim::glass::PaneStates),
-    /// The admin's time of day and weather, whenever it changes (#491).
-    Environment(crate::weather::Environment),
+    /// The admin's time of day and weather, and the sun's bearing, whenever
+    /// one changes (#491).
+    Environment(crate::weather::Environment, Option<u16>),
     /// The binocular marks this player and their team see, whenever they
     /// change (#680). Kept out of the snapshot, which has no room left.
     Marks(Vec<bevy::math::Vec3>),
@@ -136,6 +137,9 @@ pub(super) enum Reply {
     Edited([u8; 32], Vec<u8>, u64, i8),
     Capture(u64),
     Movement(u64, super::kill_view::Clip),
+    /// The admin's respawn rule, and how many times this player may still
+    /// come back in the running round or match; `None` for no limit.
+    Respawns(super::respawns::Respawns, Option<u8>),
 }
 
 pub(super) struct Route {
@@ -321,6 +325,8 @@ pub(super) struct Channel {
     pub password_verified: bool,
     pub iff: Option<super::Iff>,
     pub enemy_map: super::radar::EnemyMap,
+    pub respawns: super::respawns::Respawns,
+    pub respawns_left: Option<u8>,
     pub tuning: crate::sim::tuning::Tuning,
     pub endless: bool,
     /// The glass panes' states the server last sent (#366).
@@ -502,6 +508,9 @@ impl Channel {
                 (_, false, Reply::Console(text)) => self.print(&text),
                 (_, false, Reply::Iff(mode)) => self.iff = Some(mode),
                 (_, false, Reply::EnemyMap(mode)) => self.enemy_map = mode,
+                (_, false, Reply::Respawns(rule, left)) => {
+                    (self.respawns, self.respawns_left) = (rule, left);
+                }
                 (_, false, Reply::Tuning(tuning, endless)) => {
                     (self.tuning, self.endless) = (tuning, endless);
                 }
@@ -534,7 +543,9 @@ impl Channel {
                 (_, false, Reply::Marks(marks)) => self.marks = marks,
                 (_, false, Reply::Panes(states)) => self.panes = Some(states),
                 (_, false, Reply::Spins(states)) => self.spins = Some(states),
-                (_, false, Reply::Environment(env)) => self.environment = env,
+                (_, false, Reply::Environment(env, sun)) => {
+                    self.environment = crate::weather::Environment { sun, ..env };
+                }
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows
                         .iter()

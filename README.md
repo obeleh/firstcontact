@@ -24,7 +24,7 @@ The client and Linux dedicated server share movement and shooting physics with 6
    - **Windows or Mac ZIP** — extract the ZIP into its own folder and keep `assets/` next to the executable.
 2. **Play offline** by opening `first-contact.exe` (Windows) or `./first-contact` (macOS). Use `--map waldau`, `--map oasis`, `--map embassy` or `--map range` to go straight to a bundled map. Add `--bots 2,3 --mode team` for a local practice match. Other maps require a matching `assets/maps/<name>.map.json` in the game folder for offline play.
 3. **Play online**:
-   - Press **F2** in-game (or launch with `--lobby`) to browse and join live servers.
+   - Choose **JOIN GAME** in the main menu, or press **Escape** in-game and choose **SERVER BROWSER** (or launch with `--lobby`), to browse and join live servers.
    - Choose **HOST GAME** in the main menu to run your own server for your local network: set its name, map, mode, player limit and match settings, and make it public, password-protected or invite-only with a join code. Friends find it under **JOIN GAME**, or press **C** there and type the code. It runs until you stop it or close the game. Hosting over the internet is not available yet.
    - Or sign in at the [web lobby](https://firstcontact.kubemaster.com/), choose a nickname, and click **Join** *(on macOS open `First Contact.app` once; on Windows run `.\first-contact.exe --enable-web-join` once to register `firstcontact://`)*.
    - Or connect directly: `./first-contact --connect firstcontact.kubemaster.com:30762`.
@@ -32,7 +32,9 @@ The client and Linux dedicated server share movement and shooting physics with 6
 
 ## Mouse and Graphics Settings
 
-On macOS, **F1 → Raw mouse input** defaults to on. To use it with a USB
+Press **Escape** in-game and choose **SETTINGS**, or choose it in the main menu.
+
+On macOS, **Settings → Raw mouse input** defaults to on. To use it with a USB
 or Bluetooth mouse, add First Contact in **System Settings → Privacy &
 Security → Input Monitoring** and restart the game. With the cursor locked,
 aim uses relative mouse counts and the in-game sensitivity. Without access
@@ -65,13 +67,14 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Enemies on the minimap** are set by the server for everyone, bots included. Admins tick any mix of three ways to spot them: **Line of Sight** shows enemies you or a teammate see, **Noise** those you or a teammate hear, and **Sensor** those your side's motion sensors pick up. All three are on by default; **All ON** and **All OFF** set them together. Use the Match tab in F5, or `/minimap all|off` or any of `los`, `noise` and `sensor`, such as `/minimap los+noise`.
 - **Diagnostics tab (F5)** collects the tools for testing. Admins can change sprint, walk and shuffle speeds, jumping height, the height from which falls hurt, frag and smoke grenade throwing distance, frag damage and killzone radius, and smoke radius and burn time with `<<` and `>>`, or click a value to type it. These apply to everyone at once, bots included, last across map switches and return to normal when the server restarts; `/tune reset` or **Reset to Defaults** does it sooner. **Infinite Ammo** (`/ammo on`) and **Heal Player** (`/heal`) affect only the admin who uses them. **Red Bullet Impacts** changes only your own view.
 - **Map and mode together**: pick a map, a mode or both under **Maps & Mode** and press **Apply Map & Mode** to change them in one restart, or use `/map <name> <mode>`.
+- **Respawns** can be limited by an admin with F5 → Match or `/respawns`. **None** gives everyone one life, **Individual** gives each player a number of respawns and **Team** gives each team a number to share (1–99, 4 to start with). **Unlimited** is the default, except that Elimination and Search & Destroy always have a limit and start with None. Without a respawn left you wait for the next round or match: with a team you watch your teammates, in Deathmatch you keep your last view. A team that is down with no respawns left loses at once; in Deathmatch the last one standing wins.
 - **Freeze time** holds every player at spawn for the first seconds of each round in the team modes: they can look around, aim, reload and switch weapons, but not move or fire. Set `FC_FREEZE` to 0–30 seconds (default 10, 0 turns it off). Admins can use F5 or `/freeze <seconds>` to change it from the next round.
 - **Map rotation**: set `FC_MAP_ROTATION` to a comma-separated list of maps, for example `embassy,range,castle`. In the team modes the server moves to the next map in the list when the match results have shown. Admins can use `/map next` to move on at once. Connected players follow the server to the new map without rejoining. Without the variable the map changes only when an admin uses `/map`.
 - **Rifle finish** — Press **K** and click **Factory**, **Service** or **Field**, or use Left/Right. Press Enter to apply or Esc to cancel. A finish alone keeps your ammunition and reload progress. Other players see your choice, which stays through kit changes and respawns for this session.
 - **Common commands**: `/map <range|embassy|castle>`, `/map next`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name|all]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier> [rifle [finish]]`, `/finish <factory|service|field>` (or **K**, the kit menu), `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
 - **Bots** (`/bot add [1-5]`) plan walking routes over any map's ground, through doorways and up stairs and ramps, to the enemies they lost and to patrol spawns; see [docs/bots.md](docs/bots.md).
 - **Switching teams**: a player cannot leave their team with fewer humans than the one they join. When a bot plays on the full team, it takes the player's old place instead, so both teams keep their size. Switching during a live round still costs a life.
-- Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally). F1 Settings › STORAGE shows the cache folder; players can open it, choose another folder, or restore the platform default. `FIRST_CONTACT_MAP_CACHE=<dir>` overrides the choice. Joins and map switches load in the background and show their stage (checking the cache, downloading with percent, verifying, loading); a failed switch retries twice before offering a rejoin.
+- Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally). Settings › STORAGE shows the cache folder; players can open it, choose another folder, or restore the platform default. `FIRST_CONTACT_MAP_CACHE=<dir>` overrides the choice. Joins and map switches load in the background and show their stage (checking the cache, downloading with percent, verifying, loading); a failed switch retries twice before offering a rejoin.
 
 ## Tech Stack
 

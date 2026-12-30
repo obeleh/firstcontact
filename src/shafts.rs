@@ -253,7 +253,14 @@ mod tests {
         let maps = [None, Some(&map)];
         for time in TIMES.into_iter().chain(clock) {
             for (weather, map) in WEATHERS.into_iter().flat_map(|w| maps.map(|m| (w, m))) {
-                let a = Atmosphere::new(map, Environment { time, weather });
+                let a = Atmosphere::new(
+                    map,
+                    Environment {
+                        time,
+                        weather,
+                        sun: None,
+                    },
+                );
                 let Some(h) = haze(&a) else { continue };
                 let distance_fog =
                     |d: f32| ((d - a.fog_start) / (a.fog_end - a.fog_start)).clamp(0., 1.);
@@ -327,6 +334,7 @@ mod tests {
                 Environment {
                     time,
                     weather: Weather::Default,
+                    sun: None,
                 },
             );
             let h = haze(&a).unwrap();

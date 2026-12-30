@@ -169,7 +169,7 @@ function openAccount(next) {
   if (next !== 'verify') verificationToken = '';
   const titles = {nickname: profile.textContent, signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
   const help = {
-    nickname: 'Use 3–20 letters or numbers, with optional underscores and hyphens. Use Join here to show your nickname in the HUD, chat and scoreboard. Terminal and F2 connections play as guests.',
+    nickname: 'Use 3–20 letters or numbers, with optional underscores and hyphens. Use Join here to show your nickname in the HUD, chat and scoreboard. Terminal and in-game connections play as guests.',
     signup: 'Enter your email to receive a verification link. You’ll choose a password after verification.',
     login: 'Sign in to your lobby account. You can also download and play without signing in.',
     verify: 'Use 12 to 128 characters to finish setting up your account.'

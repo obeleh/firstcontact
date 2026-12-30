@@ -8,8 +8,9 @@ use super::{
 use crate::client::hud_style::Button;
 use crate::net::hosting::{self, Access, Hosted, Hosting, Rules};
 use crate::net::radar::{EnemyMap, Sense};
+use crate::net::respawns::{self, Respawns};
 use crate::net::{self, GameMode, Iff, MAX_PLAYERS};
-use crate::weather::{TIME_STEP, TimeOfDay, Weather};
+use crate::weather::{self, Atmosphere, Environment, TIME_STEP, TimeOfDay, Weather};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use std::{
@@ -51,6 +52,8 @@ pub(super) enum Field {
     Name,
     Password,
     Kills,
+    Respawns,
+    Sun,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +73,8 @@ enum Act {
     /// Tick or clear every way the minimap learns of enemies.
     Senses(bool),
     Freeze(u8),
+    Respawns(Respawns),
+    RespawnsBy(i8),
     /// Minutes a deathmatch lasts, 0 for no limit.
     TimeLimit(u8),
     TeamTime(u8),
@@ -78,6 +83,9 @@ enum Act {
     Skill(u8),
     Time(TimeOfDay),
     Clock(i16),
+    /// The sun where the time of day puts it, or one step back or on.
+    SunAuto,
+    SunTurn(bool),
     Weather(Weather),
     Start,
     Join,
@@ -133,8 +141,8 @@ pub(super) struct HostMenu {
     rules: Rules,
     maps: Vec<String>,
     typing: Option<Field>,
-    /// The winning score being typed.
-    kills: String,
+    /// The number being typed.
+    number: String,
     running: Option<Hosted>,
     joining: Option<Joining>,
     progress: Arc<Mutex<Option<net::Progress>>>,
@@ -157,7 +165,7 @@ impl Default for HostMenu {
             rules: Rules::default(),
             maps: crate::sim::maps::discover_maps(),
             typing: None,
-            kills: String::new(),
+            number: String::new(),
             running: None,
             joining: None,
             progress: default(),
@@ -191,12 +199,48 @@ impl HostMenu {
         }
     }
 
-    /// Takes a score being typed into the rules.
+    /// Takes a number being typed into the rules, unless it is out of range.
     fn stop_typing(&mut self) {
-        if self.typing.take() == Some(Field::Kills)
-            && let Ok(kills @ 1..=net::TEAM_KILLS_MAX) = self.kills.parse()
-        {
-            self.rules.team_kills = kills;
+        let Ok(typed) = self.number.parse::<u16>() else {
+            self.typing = None;
+            return;
+        };
+        match (self.typing.take(), typed) {
+            (Some(Field::Kills), 1..) if u32::from(typed) <= net::TEAM_KILLS_MAX => {
+                self.rules.team_kills = typed.into();
+            }
+            (Some(Field::Respawns), 1..) if typed <= respawns::MAX.into() => {
+                self.rules.respawns = self.respawns().with_count(typed as u8);
+            }
+            (Some(Field::Sun), 1..=360) => self.rules.sun = Some(typed),
+            _ => {}
+        }
+    }
+
+    /// The respawn rule as the picked mode plays it.
+    fn respawns(&self) -> Respawns {
+        self.rules.respawns.in_mode(self.mode)
+    }
+
+    /// Where the sun stands: turned by the host, or where the time of day
+    /// puts it. `None` while the map decides.
+    fn sun(&self) -> Option<u16> {
+        let time = self.rules.environment.time;
+        let auto = || {
+            let env = Environment { time, ..default() };
+            weather::bearing(Atmosphere::new(None, env).sun_direction)
+        };
+        self.rules
+            .sun
+            .or_else(|| (time != TimeOfDay::Default).then(auto))
+    }
+
+    /// Whether `act` has no use with the settings picked, so it is greyed out.
+    fn off(&self, act: Act) -> bool {
+        match act {
+            Act::Respawns(rule) => !rule.fits(self.mode),
+            Act::RespawnsBy(_) | Act::Type(Field::Respawns) => self.respawns().count().is_none(),
+            _ => false,
         }
     }
 
@@ -209,6 +253,10 @@ impl HostMenu {
 
     /// Changes a setting. Starting, joining and leaving happen in [`update`].
     fn set(&mut self, act: Act) {
+        if self.off(act) {
+            return;
+        }
+        let (respawns, sun) = (self.respawns(), self.sun());
         let rules = &mut self.rules;
         match act {
             Act::Seats(by) => {
@@ -242,6 +290,18 @@ impl HostMenu {
             Act::Sense(sense) => rules.enemy_map = rules.enemy_map.toggled(sense),
             Act::Senses(on) => rules.enemy_map = if on { EnemyMap::ON } else { EnemyMap::OFF },
             Act::Freeze(seconds) => rules.freeze = seconds,
+            // The one in force keeps its number.
+            Act::Respawns(rule) if rule.same_kind(respawns) => {}
+            Act::Respawns(rule) => rules.respawns = rule,
+            Act::RespawnsBy(by) => {
+                let n = respawns.count().unwrap_or(respawns::DEFAULT);
+                rules.respawns = respawns.with_count(n.saturating_add_signed(by));
+            }
+            Act::SunAuto => rules.sun = None,
+            Act::SunTurn(on) => {
+                let from = sun.unwrap_or(weather::bearing(weather::SUN_DIRECTION));
+                rules.sun = Some(weather::turned(from, on));
+            }
             Act::TimeLimit(0) => rules.time_limit = None,
             Act::TimeLimit(minutes) => rules.time_limit = Some(minutes.into()),
             Act::TeamTime(minutes) => rules.team_minutes = minutes.into(),
@@ -251,7 +311,10 @@ impl HostMenu {
             Act::Clock(by) => rules.environment.time = rules.environment.time.stepped(by),
             Act::Weather(weather) => rules.environment.weather = weather,
             Act::Type(field) => {
-                self.kills = rules.team_kills.to_string();
+                self.number = match field {
+                    Field::Kills => rules.team_kills.to_string(),
+                    _ => String::new(),
+                };
                 self.typing = Some(field);
             }
             Act::Internet => {
@@ -274,6 +337,8 @@ impl HostMenu {
             Act::Page(page) => self.page == page,
             Act::Sense(sense) => rules.enemy_map.has(sense),
             Act::Freeze(seconds) => rules.freeze == seconds,
+            Act::Respawns(rule) => rule.same_kind(self.respawns()),
+            Act::SunAuto => rules.sun.is_none(),
             Act::TimeLimit(minutes) => rules.time_limit.unwrap_or(0) == u32::from(minutes),
             Act::TeamTime(minutes) => rules.team_minutes == u32::from(minutes),
             Act::TeamKills(kills) => rules.team_kills == kills,
@@ -309,9 +374,16 @@ impl HostMenu {
             Shown::Field(Field::Password) => {
                 format!("{}{}", self.password, caret(Field::Password))
             }
-            Shown::Field(Field::Kills) if self.typing == Some(Field::Kills) => {
-                format!("{}_", self.kills)
+            Shown::Field(field @ (Field::Kills | Field::Respawns | Field::Sun))
+                if self.typing == Some(field) =>
+            {
+                format!("{}_", self.number)
             }
+            Shown::Field(Field::Respawns) => match self.respawns() {
+                Respawns::Unlimited => "--".into(),
+                rule => rule.count().unwrap_or(0).to_string(),
+            },
+            Shown::Field(Field::Sun) => self.sun().map_or("--".into(), |d| d.to_string()),
             Shown::Field(Field::Kills) if KILLS.contains(&self.rules.team_kills) => "Custom".into(),
             Shown::Field(Field::Kills) => self.rules.team_kills.to_string(),
             Shown::Seats => self.seats.to_string(),
@@ -331,12 +403,14 @@ impl HostMenu {
             }
             Shown::World => {
                 let sky = self.rules.environment;
+                let sun = self.rules.sun;
                 format!(
-                    "{}, {}\nTime: {}, weather: {}",
+                    "{}, {}\nTime: {}, weather: {}{}",
                     match_lobby::map_label(&self.map),
                     self.mode.label(),
                     sky.time.name(),
-                    sky.weather.label()
+                    sky.weather.label(),
+                    sun.map_or(String::new(), |d| format!(", sun: {d} degrees"))
                 )
             }
             Shown::Status => self.status.clone(),
@@ -619,6 +693,13 @@ fn world_settings(columns: &mut ChildSpawnerCommands, maps: &[String], muted: Co
                     let (less, more) = (Act::Clock(-TIME_STEP), Act::Clock(TIME_STEP));
                     stepper(row, less, Shown::Clock, more);
                 });
+                side.spawn(label("SUN DIRECTION (DEGREES)", 11., muted));
+                side.spawn(row()).with_children(|row| {
+                    row.spawn(button(Act::SunAuto, "Auto"));
+                    row.spawn(button(Act::SunTurn(false), "<<"));
+                    row.spawn(typed(Field::Sun, 44.));
+                    row.spawn(button(Act::SunTurn(true), ">>"));
+                });
             }
         });
     };
@@ -700,6 +781,16 @@ fn match_settings(right: &mut ChildSpawnerCommands, muted: Color, amber: Color) 
             }
         });
     });
+    setting(right, "RESPAWNS", muted, |row| {
+        for rule in Respawns::ALL {
+            row.spawn(button(Act::Respawns(rule), rule.label()));
+        }
+    });
+    setting(right, "", muted, |row| {
+        row.spawn(button(Act::RespawnsBy(-1), "<<"));
+        row.spawn(typed(Field::Respawns, 34.));
+        row.spawn(button(Act::RespawnsBy(1), ">>"));
+    });
     right.spawn(part(Part::Deathmatch)).with_children(|part| {
         setting(part, "TIME LIMIT", muted, |row| {
             for minutes in MINUTES {
@@ -766,7 +857,13 @@ pub(super) fn update(
     mut root: Single<&mut Node, (With<Root>, Without<Part>)>,
     mut parts: Query<(&Part, &mut Node), Without<Root>>,
     mut texts: Query<(&Shown, &mut Text)>,
-    mut buttons: Query<(&HostBtn, &hud_style::Hovered, &mut BackgroundColor)>,
+    mut buttons: Query<(
+        &HostBtn,
+        &hud_style::Hovered,
+        &mut BackgroundColor,
+        &Children,
+    )>,
+    mut labels: Query<&mut TextColor>,
     mut world: (ResMut<Range>, ResMut<Player>, ResMut<Controls>),
 ) {
     let display = |on| if on { Display::Flex } else { Display::None };
@@ -793,11 +890,12 @@ pub(super) fn update(
             let (text, limit) = match field {
                 Field::Name => (&mut menu.name, hosting::NAME_LIMIT),
                 Field::Password => (&mut menu.password, hosting::PASSWORD_LIMIT),
-                Field::Kills => (&mut menu.kills, 3),
+                Field::Kills | Field::Sun => (&mut menu.number, 3),
+                Field::Respawns => (&mut menu.number, 2),
             };
             let takes = |c: char| match field {
-                Field::Kills => c.is_ascii_digit(),
-                _ => !c.is_control(),
+                Field::Kills | Field::Respawns | Field::Sun => c.is_ascii_digit(),
+                Field::Name | Field::Password => !c.is_control(),
             };
             if type_text(text, limit, takes, &mut keyboard) || keys.just_pressed(KeyCode::Escape) {
                 menu.stop_typing();
@@ -839,8 +937,22 @@ pub(super) fn update(
             text.0 = new;
         }
     }
-    for (HostBtn(act), hovered, mut color) in &mut buttons {
-        let new = if *act == Act::Internet {
+    for (HostBtn(act), hovered, mut color, children) in &mut buttons {
+        if matches!(act, Act::Respawns(_) | Act::RespawnsBy(_))
+            || *act == Act::Type(Field::Respawns)
+        {
+            let shade = if menu.off(*act) {
+                scene::color(hud_style::TEXT_MUTED).with_alpha(0.55)
+            } else {
+                hud_style::MENU_TEXT
+            };
+            for child in children {
+                if let Ok(mut text) = labels.get_mut(*child) {
+                    text.set_if_neq(TextColor(shade));
+                }
+            }
+        }
+        let new = if *act == Act::Internet || menu.off(*act) {
             Color::srgba(0.04, 0.05, 0.05, 0.55)
         } else if menu.lit(*act) {
             Color::srgba(0.55, 0.42, 0.12, 0.96)
@@ -918,6 +1030,55 @@ mod tests {
     }
 
     #[test]
+    fn respawns_and_the_sun_reach_the_server_settings() {
+        let shown = |m: &HostMenu, field| m.text(Shown::Field(field));
+        let mut m = menu();
+        // Deathmatch: no limit to change yet, and no teams to share one.
+        assert_eq!(shown(&m, Field::Respawns), "--");
+        assert!(m.off(Act::RespawnsBy(1)) && m.off(Act::Respawns(Respawns::Team(4))));
+        m.set(Act::Respawns(Respawns::Team(4)));
+        assert_eq!(m.rules.respawns, Respawns::Unlimited);
+        m.set(Act::Respawns(Respawns::None));
+        assert_eq!(shown(&m, Field::Respawns), "0");
+        m.set(Act::RespawnsBy(1));
+        assert_eq!(m.rules.respawns, Respawns::None);
+        m.set(Act::Mode(GameMode::Team));
+        m.set(Act::Respawns(Respawns::Team(respawns::DEFAULT)));
+        assert_eq!(shown(&m, Field::Respawns), "4");
+        m.set(Act::RespawnsBy(1));
+        m.set(Act::Respawns(Respawns::Team(respawns::DEFAULT)));
+        assert_eq!(shown(&m, Field::Respawns), "5", "it keeps its number");
+        for (typed, want) in [("12", 12), ("0", 12), ("", 12)] {
+            m.set(Act::Type(Field::Respawns));
+            m.number = typed.into();
+            m.stop_typing();
+            assert_eq!(m.rules.respawns, Respawns::Team(want), "{typed:?}");
+        }
+
+        assert_eq!(shown(&m, Field::Sun), "--", "the map's own light");
+        m.set(Act::Time(TimeOfDay::Dawn));
+        let dawn: u16 = shown(&m, Field::Sun).parse().unwrap();
+        m.set(Act::SunTurn(true));
+        assert_eq!(m.rules.sun, Some(weather::turned(dawn, true)));
+        for (typed, want) in [("90", 90), ("361", 90), ("0", 90)] {
+            m.set(Act::Type(Field::Sun));
+            m.number = typed.into();
+            m.stop_typing();
+            assert_eq!(m.rules.sun, Some(want), "{typed:?}");
+        }
+        assert!(m.text(Shown::World).contains("sun: 90 degrees"));
+
+        // The server gets them as JSON, where nothing may be lost.
+        let sent = serde_json::to_string(&m.hosting()).unwrap();
+        let hosting: Hosting = serde_json::from_str(&sent).unwrap();
+        assert_eq!(hosting.check(), Ok(()));
+        assert_eq!(hosting.rules.respawns, Respawns::Team(12));
+        assert_eq!(hosting.rules.sun, Some(90));
+        m.set(Act::SunAuto);
+        assert_eq!(m.rules.sun, None);
+    }
+
+    #[test]
     fn a_password_and_a_score_are_typed() {
         let mut m = menu();
         m.set(Act::Privacy(Privacy::Password));
@@ -932,7 +1093,7 @@ mod tests {
         assert_eq!(m.hosting().access, Access::Password("sesame".into()));
         for (typed, want) in [("75", 75), ("0", 75), ("", 75)] {
             m.set(Act::Type(Field::Kills));
-            m.kills = typed.into();
+            m.number = typed.into();
             m.stop_typing();
             assert_eq!(m.rules.team_kills, want, "{typed:?}");
         }
