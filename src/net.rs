@@ -2660,7 +2660,7 @@ struct Peer {
     failed_logins: u8,
     throttle: chat::Throttle,
     message: Option<String>,
-    command: Option<String>,
+    commands: Vec<String>,
     edit: Option<editing::Request>,
     editing: bool,
     catch_up: bool,
@@ -2865,8 +2865,17 @@ impl Peer {
                     }
                 }
                 transport::Request::Chat(text) if text.trim_start().starts_with('/') => {
-                    if self.throttle.accept(&text, Instant::now()) {
-                        self.command = Some(admin_alias(text.trim()));
+                    let mut words = text.split_whitespace();
+                    let adding_bot = matches!(words.next(), Some("/bot" | "/bots"))
+                        && words.next() == Some("add");
+                    // F5 sends one command per click. Several can arrive in one server tick.
+                    let accepted = if self.admin && adding_bot {
+                        chat::valid(&text)
+                    } else {
+                        self.throttle.accept(&text, Instant::now())
+                    };
+                    if accepted {
+                        self.commands.push(admin_alias(text.trim()));
                     }
                 }
                 transport::Request::Chat(text) => {
@@ -4451,12 +4460,21 @@ fn serve_hosted(
         }
         let orders: Vec<_> = peers
             .iter_mut()
-            .filter_map(|p| {
-                let name = p.name.clone().unwrap_or_else(|| format!("Guest P{}", p.id));
-                p.command.take().map(|text| (p.id, p.admin, name, text))
+            .flat_map(|p| {
+                let sender = p.id;
+                p.commands.drain(..).map(move |text| (sender, text))
             })
             .collect();
-        for (sender, admin, name, text) in orders {
+        for (sender, text) in orders {
+            // An earlier command in the same tick may have logged out or kicked this player.
+            let Some(peer) = peers.iter().find(|p| p.id == sender) else {
+                continue;
+            };
+            let admin = peer.admin;
+            let name = peer
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Guest P{sender}"));
             let mut follow_up = None;
             let first = text.split_whitespace().next();
             // Never log or echo a password.
@@ -6273,7 +6291,7 @@ fn serve_hosted(
                 failed_logins: 0,
                 throttle: default(),
                 message: None,
-                command: None,
+                commands: Vec::new(),
                 edit: None,
                 editing: false,
                 catch_up,
@@ -10793,7 +10811,7 @@ mod tests {
             admin: false,
             throttle: default(),
             message: None,
-            command: None,
+            commands: Vec::new(),
             edit: None,
             editing: false,
             catch_up: true,
@@ -11758,6 +11776,58 @@ mod tests {
             run("/bot remove all", &mut bots).unwrap_err(),
             "No bots to remove."
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn rapid_bot_adds_reach_both_clients_and_respect_logout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let (mut other, mut soldier) = guest.world();
+        for order in [
+            "/bots add 1",
+            "/bot add 5",
+            "/bots add",
+            "/logout",
+            "/bots add 2",
+        ] {
+            host.say(order.into());
+        }
+
+        let bot_count = |client: &Client| client.scores().iter().filter(|row| row.bot).count();
+        let denied = |client: &Client| {
+            client
+                .console()
+                .iter()
+                .any(|line| line == "Only server admins can manage bots.")
+        };
+        // A server tick may fall between logout and the final add. That last
+        // request can be throttled as a guest or rejected by the admin check.
+        for _ in 0..64 {
+            host.update(default(), &mut player, &mut map).unwrap();
+            guest.update(default(), &mut soldier, &mut other).unwrap();
+            if !host.admin() && bot_count(&host) >= 3 && bot_count(&guest) >= 3 && denied(&host) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(!host.admin());
+        assert_eq!(bot_count(&host), 3);
+        assert_eq!(bot_count(&guest), 3);
+        for (index, skill) in [1, 5, 3].into_iter().enumerate() {
+            let notice = format!(
+                "added {} (bot {}, skill {skill}).",
+                bot_name(index),
+                index + 1
+            );
+            assert!(host.console().iter().any(|line| line.ends_with(&notice)));
+        }
     }
 
     #[cfg(feature = "client")]
