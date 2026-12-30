@@ -682,12 +682,12 @@ class Valley(Scene):
             pockets = min(1, max(0, 0.46 + 0.65 * coarse_growth + 0.24 * fine_growth))
             # Soil splash and damp moss vary in both height and coverage.
             # The dry spaces between pockets retain the exposed granite.
-            foot = 1 - (0.12 + 0.20 * pockets) * max(0, 1 - max(0, above) / 0.34)
+            foot = 1 - (0.22 + 0.32 * pockets) * max(0, 1 - max(0, above) / 0.46)
             ao = 0.72 + 0.28 * min(1, max(0, n[1] + 0.6))
             spots = sin(px * 1.7 + pz * 2.3) * cos(pz * 1.1 - px * 0.6) + 0.55 * sin(px * 4.3 + pz * 3.7 + py * 2.9)
             lichen = min(1, max(0, (n[1] * 1.1 - 0.3 + 0.7 * spots) * 2.6))
-            reach = (0.18 + 0.82 * pockets) * (0.46 + 0.52 * moisture)
-            ground_moss = pockets * max(0, 1 - max(0, above) / reach)
+            reach = (0.34 + 1.12 * pockets) * (0.62 + 0.48 * moisture)
+            ground_moss = (0.42 + 0.58 * pockets) * max(0, 1 - max(0, above) / reach)
             moss = max((0.55 + 0.21 * moisture) * lichen, (0.54 + 0.46 * moisture) * ground_moss)
             mottle = 1 + 0.1 * sin(px * 2.3 + py * 1.7) * cos(pz * 1.9 - px * 0.7) + 0.06 * sin(pz * 5.3 + py * 4.1)
             c = tint(base, wet * foot * ao * mottle)
@@ -712,6 +712,8 @@ class Valley(Scene):
         # never smears across a seam.
         axes = [max(range(3), key=lambda i: abs(n[i])) for _, n, _, _ in verts]
         verts = [(p, n, c, project(p, ax)) for (p, n, c, _), ax in zip(verts, axes)]
+        # Share identical projections across faces to leave room for bank details.
+        projected = {(i, ax): i for i, ax in enumerate(axes)}
         fs = []
         for tri in tris:
             if axes[tri[0]] == axes[tri[1]] == axes[tri[2]]:
@@ -720,9 +722,11 @@ class Valley(Scene):
             fn = cross(minus(verts[tri[1]][0], verts[tri[0]][0]), minus(verts[tri[2]][0], verts[tri[0]][0]))
             ax = max(range(3), key=lambda i: abs(fn[i]))
             for i in tri:
-                p, n, c, _ = verts[i]
-                fs.append(len(verts))
-                verts.append((p, n, c, project(p, ax)))
+                if (i, ax) not in projected:
+                    p, n, c, _ = verts[i]
+                    projected[i, ax] = len(verts)
+                    verts.append((p, n, c, project(p, ax)))
+                fs.append(projected[i, ax])
         used = sorted({i for tri in coarse for i in tri})
         keys = {i: self.positions.setdefault(verts[i][0], len(self.positions)) for i in used}
         self.faces.extend([keys[i] for i in tri] for tri in coarse)
@@ -753,13 +757,54 @@ class Valley(Scene):
                         continue
                     if min(abs(z1 - bridge) for bridge in BRIDGES) < 3 and abs(x1 - river(z1)) < 7:
                         continue
-                    if rng.random() < 0.68:
-                        size = rng.uniform(0.09, 0.21)
-                        self.crag(x1, y1 - size * 0.18, z1, size, size * 0.72, True)
-                    elif rng.random() < 0.18 + moisture * 0.74:
+                    # A patch climbs the rock, then trails off in smaller
+                    # cushions along the slope. Keep some exposed fractures.
+                    width = rng.uniform(0.36, 0.54) + moisture * 0.12
+                    if not on_path(px, pz, width):
+                        if rng.random() > 0.48 + moisture * 0.5:
+                            width *= 0.68
+                        self.moss_bank(px, pz, dx, dz, width, ground, rng)
+                        side = rng.choice((-1, 1)) * width * 0.67
+                        for offset, scale in ((side, 0.62), (-side * 0.78, 0.38)):
+                            a, b = x1 - dz * offset, z1 + dx * offset
+                            if not on_path(a, b, width * scale) and ground(a, b) > 0.1:
+                                self.moss_bank(a, b, dx, dz, width * scale, ground, rng)
                         self.rock_tuft(x1, z1, ground, moisture, rng)
+                    for k in range(rng.randrange(1, 4)):
+                        side = rng.uniform(-0.49, 0.49)
+                        away = rng.uniform(0.06, 0.45)
+                        a, b = x1 + dx * away - dz * side, z1 + dz * away + dx * side
+                        size = rng.uniform(0.12, 0.27) / (1 + k * 0.62)
+                        if not on_path(a, b, size) and ground(a, b) > 0.1:
+                            self.crag(a, ground(a, b) - size * 0.22, b, size, size * 0.81, True)
         finally:
             self.r = scenery_rng
+
+    def moss_bank(self, x, z, dx, dz, width, ground, rng):
+        # Uneven lobes with a buried outer skirt. Sample the actual triangles
+        # under each vertex so the downhill edge stays seated on steep banks.
+        verts, faces = [], []
+        count = 10
+        rim = [rng.uniform(0.7, 1.19) for _ in range(count)]
+        height = width * rng.uniform(0.32, 0.49)
+        for row, (radius, rise) in enumerate(((0.26, 1), (0.75, 0.52), (1, 0))):
+            for i, length in enumerate(rim):
+                angle = tau * i / count
+                u, v = cos(angle), sin(angle)
+                across = width * radius * length * u
+                out = width * (radius * length * v * 0.67 + 0.1)
+                a, b = x + dx * out - dz * across, z + dz * out + dx * across
+                y = ground(a, b) + (height * rise * rng.uniform(0.78, 1.12) if row < 2 else -0.095)
+                normal = unit(((dx * v - dz * u) * radius, 1.2 - radius, (dz * v + dx * u) * radius))
+                color = tint((0xD6E594, 0xADBD70, 0x675439)[row], rng.uniform(0.74, 1))
+                verts.append(((a, y, b), normal, color, (a * 1.55, b * 1.55)))
+                if row:
+                    j = (row - 1) * count + i
+                    k = (row - 1) * count + (i + 1) % count
+                    faces.extend((j, j + count, k, k, j + count, k + count))
+        for i in range(1, count - 1):
+            faces.extend((0, i, i + 1))
+        self.add("moss", verts, faces)
 
     def rock_tuft(self, x, z, ground, moisture, rng):
         # Fold the blades along their ribs and spread them around the root
