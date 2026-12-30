@@ -323,6 +323,7 @@ mod tests {
             recoil: 0.,
             aiming: false,
             glasses: false,
+            torch: false,
         }
     }
 

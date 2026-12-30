@@ -206,6 +206,9 @@ pub struct Input {
     /// `duck` are held keys that rise and sink.
     #[serde(default)]
     pub noclip: bool,
+    /// The rifle's flashlight is switched on.
+    #[serde(default)]
+    pub torch: bool,
 }
 impl Input {
     /// What a soldier may still do during freeze time: look, aim, reload and
@@ -242,8 +245,10 @@ impl Input {
         if p.health.hp == 0 {
             // Dying drops a building throw; the grenade stays unthrown.
             p.charge = 0.;
+            p.torch = false;
             return None;
         }
+        p.torch = self.torch && p.can_light();
         p.restock();
         p.set_prone(self.prone);
         let yaw = p.limited_yaw(self.yaw);
@@ -388,6 +393,8 @@ pub struct Pose {
     pub aiming: bool,
     /// Binoculars in hand, so others see them instead of the rifle (#723).
     pub glasses: bool,
+    /// The rifle's flashlight is lit.
+    pub torch: bool,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -413,6 +420,7 @@ impl Pose {
             recoil: p.recoil.hypot(p.kick),
             aiming: p.ads >= 0.5,
             glasses: p.slot == WeaponSlot::Binoculars,
+            torch: p.torch && p.can_light(),
         }
     }
 }
@@ -443,8 +451,9 @@ struct WirePose {
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
-    /// Rounds in bits 0 to 6 (no magazine holds more than 127), binoculars
-    /// in hand in bit 7 (#723). Older senders leave bit 7 clear.
+    /// Rounds in bits 0 to 5 (no magazine holds more than 63), the flashlight
+    /// in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
+    /// flags clear.
     ammo: u8,
 }
 impl From<Pose> for WirePose {
@@ -463,7 +472,7 @@ impl From<Pose> for WirePose {
                 | u8::from(p.shuffle) << 1
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
-            ammo: p.ammo.min(127) | u8::from(p.glasses) << 7,
+            ammo: p.ammo.min(63) | u8::from(p.torch) << 6 | u8::from(p.glasses) << 7,
         }
     }
 }
@@ -482,10 +491,11 @@ impl From<WirePose> for Pose {
             jumped: w.flags & 1 != 0,
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
-            ammo: w.ammo & 127,
+            ammo: w.ammo & 63,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
             glasses: w.ammo & 128 != 0,
+            torch: w.ammo & 64 != 0,
         }
     }
 }
@@ -10385,6 +10395,7 @@ mod tests {
                 hp: 64,
                 aiming: jumped,
                 glasses: false,
+                torch: false,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
@@ -10427,6 +10438,7 @@ mod tests {
             recoil: 0.0371,
             aiming: false,
             glasses: false,
+            torch: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -10501,19 +10513,55 @@ mod tests {
         };
         let got: Pose = transport::decode(&transport::encode(&calm).unwrap()).unwrap();
         assert_eq!((got.recoil, got.jumped, got.shuffle), (0., true, false));
-        // Binoculars share the rounds byte and leave the count alone (#723).
-        for (glasses, ammo) in [(true, 30), (false, 30), (true, 0)] {
+        // Binoculars and the flashlight share the rounds byte and leave the
+        // count alone (#723).
+        for (glasses, torch, ammo) in [
+            (true, false, 30),
+            (false, false, 30),
+            (true, false, 0),
+            (false, true, 30),
+            (false, true, 0),
+            (true, true, 63),
+        ] {
             let got: Pose = transport::decode(
                 &transport::encode(&Pose {
                     glasses,
+                    torch,
                     ammo,
                     ..sent
                 })
                 .unwrap(),
             )
             .unwrap();
-            assert_eq!((got.glasses, got.ammo), (glasses, ammo));
+            assert_eq!((got.glasses, got.torch, got.ammo), (glasses, torch, ammo));
         }
+    }
+
+    #[test]
+    fn others_see_the_flashlight_only_while_the_rifle_that_carries_it_is_up() {
+        let map = Level::Range.build();
+        let mut p = Player::default();
+        let lit = Input {
+            torch: true,
+            ..default()
+        };
+        lit.apply(&mut p, &map);
+        assert!(Pose::of(1, &p).torch);
+        lit.frozen().apply(&mut p, &map);
+        assert!(Pose::of(1, &p).torch, "freeze time leaves it on");
+        Input::default().apply(&mut p, &map);
+        assert!(!Pose::of(1, &p).torch, "switched off");
+        lit.apply(&mut p, &map);
+        p.slot = WeaponSlot::Frag;
+        assert!(!Pose::of(1, &p).torch, "the rifle is put away");
+        p.slot = WeaponSlot::Rifle;
+        p.rifle = crate::sim::RifleVariant::SniperBolt;
+        lit.apply(&mut p, &map);
+        assert!(!Pose::of(1, &p).torch, "the M24 has no lamp");
+        p.rifle = crate::sim::RifleVariant::Carbine;
+        p.health.hp = 0;
+        lit.apply(&mut p, &map);
+        assert!(!Pose::of(1, &p).torch, "it goes out with its owner");
     }
 
     #[test]
@@ -11438,8 +11486,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC78"),
-            "expected FC78 tag, got {:?}",
+            encoded.starts_with(b"FC79"),
+            "expected FC79 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11462,7 +11510,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

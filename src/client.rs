@@ -26,6 +26,8 @@ mod dynamic_res;
 mod feedback;
 #[path = "flag.rs"]
 mod flag;
+#[path = "flashlight.rs"]
+mod flashlight;
 #[path = "foliage.rs"]
 mod foliage;
 #[path = "fountain.rs"]
@@ -1231,6 +1233,8 @@ fn launch(
         .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
+        .init_resource::<flashlight::Flashlight>()
+        .init_resource::<flashlight::Lit>()
         .init_resource::<night_vision::PersonFinishes>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
@@ -1309,6 +1313,7 @@ fn launch(
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
+        .init_resource::<flashlight::Model>()
         .add_systems(
             Startup,
             (
@@ -1386,12 +1391,24 @@ fn launch(
                     binoculars::in_hand,
                     binoculars::view,
                     rifle_models::attach,
+                    flashlight::attach,
                     rifle_models::show,
                     rifle_models::work_bolts,
                 )
                     .chain(),
                 (wounds::attach_marks.after(kit::remotes), wounds::soak),
-                muzzle_flash::update.after(kit::remotes),
+                (
+                    muzzle_flash::update.after(kit::remotes),
+                    (
+                        flashlight::mount,
+                        dev_shot::torch,
+                        flashlight::update
+                            .after(killcam::camera)
+                            .after(watch::update),
+                    )
+                        .chain()
+                        .after(rifle_models::show),
+                ),
                 (
                     night_vision::update.after(muzzle_flash::update),
                     night_vision::lift_people.after(night_vision::update),
@@ -1701,7 +1718,7 @@ fn release_cursor(cursor: &mut Mut<CursorOptions>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn input(
     mut detail: ResMut<scene::Detail>,
     mut prefs: ResMut<settings::Settings>,
@@ -1721,8 +1738,9 @@ fn input(
     mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
-    (mut nvg, mut history, mut glasses, mut range): (
+    (mut nvg, mut torch, mut history, mut glasses, mut range): (
         ResMut<night_vision::NightVision>,
+        ResMut<flashlight::Flashlight>,
         ResMut<console::History>,
         ResMut<binoculars::Binoculars>,
         ResMut<server_controls::Offline>,
@@ -2003,6 +2021,9 @@ fn input(
     if prefs.just_pressed(&keys, KeyN) {
         nvg.toggle(night_vision::scene_brightness(&map, p.eye()));
     }
+    if prefs.just_pressed(&keys, KeyL) && p.can_light() {
+        torch.on = !torch.on;
+    }
     if p.noclip {
         // Flying, the stance keys rise and sink while held (#616).
         c.jump = prefs.pressed(&keys, Space);
@@ -2062,6 +2083,10 @@ fn input(
     } else if let Some(step) = wheel_step.filter(|_| p.binoculars_up()) {
         // Through the binoculars the wheel zooms instead.
         glasses.step(step);
+        None
+    } else if let Some(step) = wheel_step.filter(|_| torch.on && p.can_light()) {
+        // While the flashlight is lit the wheel sets its beam.
+        torch.step(step);
         None
     } else if prefs.scroll_weapons {
         // Wheel down moves to the next slot, as in most shooters.
@@ -2285,7 +2310,7 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
-    mut glasses: ResMut<binoculars::Binoculars>,
+    (mut glasses, torch): (ResMut<binoculars::Binoculars>, Res<flashlight::Flashlight>),
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -2323,6 +2348,7 @@ fn simulate(
         shown: if c.fire { c.click_view.take() } else { None },
         interact: std::mem::take(&mut c.interact),
         noclip: c.noclip,
+        torch: torch.on,
     };
     let input = if c.noclip { input.inspecting() } else { input };
     let mut shots = vec![];
@@ -4406,6 +4432,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         recoil: 0.,
         aiming: false,
         glasses: false,
+        torch: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -4443,6 +4470,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             recoil: 0.,
             aiming: false,
             glasses: false,
+            torch: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -4481,6 +4509,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         recoil: 0.,
         aiming: false,
         glasses: false,
+        torch: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);

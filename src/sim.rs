@@ -726,6 +726,12 @@ pub struct RifleSpecs {
 }
 
 impl RifleVariant {
+    /// Whether a flashlight clamps to its handguard: every rifle a rifleman
+    /// carries, and neither sniper rifle.
+    pub const fn takes_light(self) -> bool {
+        matches!(self, Self::Service | Self::Carbine | Self::Marksman)
+    }
+
     /// A rifle by its label, as in `M82A1` or `m24`, without spaces.
     pub fn parse(token: &str) -> Option<Self> {
         let token: String = token
@@ -1610,6 +1616,10 @@ pub struct Player {
     /// it stays off the wire: the client follows its acknowledged inputs.
     #[serde(skip)]
     pub noclip: bool,
+    /// The rifle's flashlight is lit. Poses tell the others; the player's own
+    /// client knows, so it needs no room beside the rest of the snapshot.
+    #[serde(skip)]
+    pub torch: bool,
     /// The speeds and distances in force. The server tells each client once,
     /// outside the snapshot.
     #[serde(skip)]
@@ -1677,6 +1687,7 @@ impl Default for Player {
             shuffle: false,
             speed: Vec3::ZERO,
             ads: 0.,
+            torch: false,
             climbing: false,
             lean: 0.,
             lean_speed: 0.,
@@ -1801,6 +1812,14 @@ fn hip_spread(time: f32, ammo: u8, cone: f32) -> Quat {
     Quat::from_rotation_y(radius * angle.cos()) * Quat::from_rotation_x(radius * angle.sin())
 }
 impl Player {
+    /// Whether the flashlight can shine: alive, with a rifle in hand that
+    /// carries one.
+    pub fn can_light(&self) -> bool {
+        self.health.hp > 0
+            && self.rifle.takes_light()
+            && matches!(self.slot, WeaponSlot::Rifle | WeaponSlot::Launcher)
+    }
+
     pub fn rifle_reload_progress(&self) -> f32 {
         (1. - self.reload / self.rifle.specs().reload_seconds).clamp(0., 1.)
     }

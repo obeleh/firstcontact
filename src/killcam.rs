@@ -102,6 +102,7 @@ pub fn holding(pose: &Pose, look: Look, ads: f32) -> Player {
     player.reload = pose.reload;
     player.speed = pose.speed;
     player.stride = pose.stride;
+    player.torch = pose.torch;
     player
 }
 
@@ -697,6 +698,7 @@ mod tests {
             recoil: 0.,
             aiming: false,
             glasses: false,
+            torch: false,
         }
     }
 

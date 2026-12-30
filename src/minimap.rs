@@ -1261,6 +1261,7 @@ mod tests {
             recoil: 0.,
             aiming: false,
             glasses: false,
+            torch: false,
         };
         let red = scene::color(hud_style::ALERT_RED);
         for (mine, opponent) in [

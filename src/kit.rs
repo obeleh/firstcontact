@@ -107,6 +107,7 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         owner: Owner::Local,
         stretch: false,
     });
+    gun.spawn(super::flashlight::Lamp(Owner::Local));
     // Cancel the rifle length scale before rotating either glove or sleeve.
     gun.spawn((ViewPart::Arms, Transform::default(), Visibility::Inherited))
         .with_children(|gun| {
@@ -710,6 +711,10 @@ pub fn soldier(
                     },
                     Transform::from_translation(rifle),
                 ));
+                mount.spawn((
+                    super::flashlight::Lamp(owner),
+                    Transform::from_translation(super::flashlight::THIRD_PERSON),
+                ));
                 if let Some((id, flash_assets, _)) = remote {
                     muzzle_flash::spawn_remote(mount, id, flash_assets);
                 }
@@ -813,7 +818,10 @@ pub fn remotes(
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     (time, fixed): (Res<Time>, Res<Time<Fixed>>),
-    mut held: ResMut<super::binoculars::Held>,
+    (mut held, mut lit): (
+        ResMut<super::binoculars::Held>,
+        ResMut<super::flashlight::Lit>,
+    ),
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
     (watch, shots): (
@@ -854,6 +862,11 @@ pub fn remotes(
         .iter()
         .filter(|p| p.alive() && p.glasses)
         .map(|p| (p.id, p.aiming))
+        .collect();
+    lit.0 = poses
+        .iter()
+        .filter(|p| p.alive() && p.torch)
+        .map(|p| p.id)
         .collect();
     for (entity, mut actor, mut root, children, mut visibility) in &mut existing {
         visibility.set_if_neq(if hidden == Some(actor.id) {

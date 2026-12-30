@@ -1573,6 +1573,7 @@ impl Bot {
             shown: None,
             interact,
             noclip: false,
+            torch: false,
         }
     }
 
