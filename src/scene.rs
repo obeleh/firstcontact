@@ -366,6 +366,9 @@ pub struct TreeLod {
     levels: [Option<Entity>; 3],
     shown: usize,
     frame: Option<usize>,
+    /// Beyond the standard impostor range a large tree keeps its 3D model
+    /// but, like the impostor it replaces, casts no shadow (#968).
+    pub(super) shadowless: bool,
 }
 
 fn spawn_tree_lods<'a>(
@@ -399,6 +402,7 @@ fn spawn_tree_lods<'a>(
         levels,
         shown: usize::from(near.is_none()),
         frame: None,
+        shadowless: false,
     });
     tree
 }
@@ -471,8 +475,11 @@ impl FirAtlas {
     }
 }
 
-fn tree_level(distance: f32, shown: usize) -> usize {
-    let bounds = [NEAR_TREE, SHADOWED_TREE];
+/// `size` is the tree's scale: a larger tree holds its 3D model longer
+/// before the flat impostor, as far as it looks nearer (#968). The near
+/// model keeps its fixed range, which bounds the cost of full detail.
+fn tree_level(distance: f32, shown: usize, size: f32) -> usize {
+    let bounds = [NEAR_TREE, SHADOWED_TREE * size.max(1.)];
     let mut level = shown;
     while level > 0 && distance < bounds[level - 1] - TREE_HYSTERESIS {
         level -= 1;
@@ -498,8 +505,13 @@ pub(super) fn tree_lods(
     // A scope or binoculars choose the tier for the apparent distance (#972).
     let scale = distance_scale(camera.1);
     for (pose, mut tree) in &mut trees {
-        let level = tree_level(eye.distance(pose.translation) * scale, tree.shown)
+        let distance = eye.distance(pose.translation) * scale;
+        let level = tree_level(distance, tree.shown, pose.scale.max_element())
             .max(usize::from(tree.levels[0].is_none()));
+        let shadowless = level == 1 && distance > SHADOWED_TREE;
+        if tree.shadowless != shadowless {
+            tree.shadowless = shadowless;
+        }
         if level == 2 {
             let center = Vec3::Y * 9.5;
             let local_eye = (pose.rotation.inverse() * (eye - pose.translation)) / pose.scale;
@@ -3785,7 +3797,12 @@ fn spawn_map_visuals(
         }
         if matches!(
             model.name,
-            Model::DistantFir | Model::Fir | Model::Fern02 | Model::Grass | Model::Shrub04
+            Model::DistantFir
+                | Model::Fir
+                | Model::Fern02
+                | Model::Grass
+                | Model::Shrub04
+                | Model::City
         ) {
             entity.insert(CastsNoShadow);
         }
@@ -3804,6 +3821,12 @@ fn spawn_map_visuals(
             spawn_details(layer, meshes, materials, images, assets, map, cells, None);
         });
     super::rustle::spawn_petals(commands, &cube, materials, &visuals.petals);
+    if let Some(terrain) = &visuals.terrain {
+        super::rustle::spawn_fallen_petals(commands, meshes, materials, &visuals.petals, |x, z| {
+            let (y, normal) = terrain.sample(x, z)?;
+            Some((y, normal, terrain_wear(terrain, x, z)))
+        });
+    }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
     }
@@ -6284,6 +6307,51 @@ fn trees_switch_impostor_views_without_changing_distance_tier() {
 }
 
 #[test]
+fn a_large_tree_stays_three_dimensional_as_far_as_it_looks_near() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, tree_lods);
+    let world = app.world_mut();
+    // 58 m away, as on Castle: a standard fir would be an impostor here.
+    world.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 1.05,
+            ..default()
+        }),
+        Transform::from_xyz(0., 2., 58.),
+    ));
+    let (mut big, mut small) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+    world.commands().spawn_empty().with_children(|children| {
+        big = spawn_tree_lods(
+            children,
+            Transform::from_scale(Vec3::splat(2.56)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+        small = spawn_tree_lods(
+            children,
+            Transform::from_scale(Vec3::splat(0.4)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+    });
+    world.flush();
+    app.update();
+    // The 2.56× tree looks about 23 m away. It keeps a 3D model instead of a
+    // flat card, but not the costly near model beyond that model's range.
+    assert_eq!(app.world().get::<TreeLod>(big).unwrap().shown, 1);
+    // Like the impostor it replaces there, it casts no shadow.
+    assert!(app.world().get::<TreeLod>(big).unwrap().shadowless);
+    // A smaller tree keeps the standard switch distances, not earlier ones.
+    assert_eq!(app.world().get::<TreeLod>(small).unwrap().shown, 2);
+}
+
+#[test]
 fn optics_restore_the_tree_tier_for_the_apparent_distance() {
     let mut app = App::new();
     app.init_resource::<Assets<Mesh>>()
@@ -6321,13 +6389,13 @@ fn optics_restore_the_tree_tier_for_the_apparent_distance() {
 
 #[test]
 fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
-    assert_eq!(tree_level(5., 0), 0);
-    assert_eq!(tree_level(40., 0), 1);
-    assert_eq!(tree_level(90., 0), 2, "a far spawn skips straight out");
-    assert_eq!(tree_level(NEAR_TREE + 1., 0), 0, "inside the margin");
-    assert_eq!(tree_level(NEAR_TREE - 1., 1), 1, "inside the margin");
-    assert_eq!(tree_level(SHADOWED_TREE - 1., 2), 2);
-    assert_eq!(tree_level(10., 2), 0);
+    assert_eq!(tree_level(5., 0, 1.), 0);
+    assert_eq!(tree_level(40., 0, 1.), 1);
+    assert_eq!(tree_level(90., 0, 1.), 2, "a far spawn skips straight out");
+    assert_eq!(tree_level(NEAR_TREE + 1., 0, 1.), 0, "inside the margin");
+    assert_eq!(tree_level(NEAR_TREE - 1., 1, 1.), 1, "inside the margin");
+    assert_eq!(tree_level(SHADOWED_TREE - 1., 2, 1.), 2);
+    assert_eq!(tree_level(10., 2, 1.), 0);
 }
 
 #[test]
@@ -6589,6 +6657,25 @@ mod tests {
             }
         }
         assert!(files.contains(Model::BreadDisplay.file()));
+    }
+
+    /// The city has no collision, so none of it may stand where players walk.
+    #[test]
+    fn embassy_city_stands_clear_of_the_playable_map() {
+        use crate::sim::maps::{Model, fixture};
+        let map = fixture(Level::Embassy);
+        let city = map.models.iter().find(|m| m.name == Model::City).unwrap();
+        assert_eq!((city.pos, city.scale), ([0.; 3], [1.; 3]));
+        let glb = gltf::Gltf::open(format!("assets/{}", Model::City.file())).unwrap();
+        for part in glb.meshes().flat_map(|mesh| mesh.primitives()) {
+            let reader = part.reader(|_| glb.blob.as_deref());
+            for [x, _, z] in reader.read_positions().unwrap() {
+                assert!(
+                    x.abs() > 54.9 || !(-69.9..46.9).contains(&z),
+                    "the city reaches into the map at ({x}, {z})"
+                );
+            }
+        }
     }
 
     /// Each turned noughts-and-crosses block is drawn where its collision box
@@ -7166,6 +7253,46 @@ mod tests {
     }
 
     #[test]
+    fn texture_variation_preview_binds_the_embassy_brick_shader_without_changing_live_materials() {
+        use super::super::variation::Varied;
+        use crate::net::editing::{EditorSession, preview};
+        let level = Level::Embassy;
+        let file = crate::sim::maps::fixture(level);
+        let map = file.to_range(level).unwrap();
+        let session = EditorSession::from_map_file(level, Default::default(), file).unwrap();
+        let patch = serde_json::from_value(serde_json::json!({
+            "operation":{"kind":"texture_variation","rule":{"texture":"red_brick","stochastic":true}}
+        })).unwrap();
+        let draft = preview(
+            &session,
+            &map,
+            &Player::default(),
+            Vec3::Y,
+            Vec3::NEG_Z,
+            usize::MAX,
+            &patch,
+        )
+        .unwrap();
+        assert_eq!(map.5.texture_variations, session.file.texture_variations);
+        let world = spawned(&draft);
+        let materials = world.resource::<Assets<Varied>>();
+        let brick = materials
+            .iter()
+            .map(|(_, m)| &m.base)
+            .find(|m| {
+                m.base_color_texture
+                    .as_ref()
+                    .and_then(|image| image.path())
+                    .is_some_and(|path| path.path().ends_with("red_brick_03.jpg"))
+            })
+            .expect("variation bound to the Embassy red brick palette");
+        assert_eq!(
+            brick.stochastic_tiling,
+            std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
+        );
+    }
+
+    #[test]
     fn texture_variations_keep_repeats_and_share_a_finish() {
         use super::super::variation::Varied;
         use crate::sim::maps::{Decoration, DecorationMaterial, Shape, Texture, TextureVariation};
@@ -7371,7 +7498,6 @@ mod tests {
             "limewash.png",
             "casement.png",
             "shopfront.png",
-            "log-ends.png",
             "rubble.png",
             "pantile.png",
         ];

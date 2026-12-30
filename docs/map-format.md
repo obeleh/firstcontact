@@ -47,7 +47,7 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `scenery` | A bundled `fir`, `shrub`, `grass`, or `rock` with position, rotation and per-axis scale. Add a corresponding solid when the scenery needs physical cover. |
 | `baked_light` | Optional [precomputed lighting](#precomputed-lighting) generated for this layout. |
 | `texture_variations` | Optional [texture variation](#texture-variation) rules for shared materials. |
-| `decals` | Up to 512 visual marks on walls, floors or static objects. See [Decals](#decals). |
+| `decals` | Up to 2,048 visual marks on walls, floors or static objects. See [Decals](#decals). |
 | `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
 | `models` | Bundled renderer models. Accepted names are `privet`, `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
 | `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |

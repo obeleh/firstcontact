@@ -68,6 +68,8 @@ const RELIEF: &[(&str, &str, f32)] = &[
     ),
     ("grey_roof_tiles.jpg", "grey_roof_tiles-depth.png", 0.02),
     ("wood_plank_wall.jpg", "wood_plank_wall-depth.png", 0.01),
+    // Gaps between billets and the dim second layer behind them (#943).
+    ("log-ends.png", "log-ends-depth.png", 0.02),
     ("wood.jpg", "wood-depth.png", 0.008),
     (
         "painted_metal_shutter.jpg",

@@ -541,8 +541,49 @@ def design_view(eye: list[float], look_at: list[float]) -> dict:
 
 @app.tool()
 def design_catalog(offset: int = Field(default=0, ge=0)) -> dict:
-    """List assemblies, decals (16 of each per page) and shared finishes. Use inspect_selection for spatial queries around a design_view pin."""
+    """List assemblies, decals (16 of each per page), shared finishes and all authored texture_variations. Use inspect_selection for spatial queries around a design_view pin."""
     return rpc("catalog", message=str(offset))
+
+
+class VariationSettings(Edit):
+    seed: int = Field(default=0, ge=0, le=16777215)
+    stochastic: bool = False
+    wang: bool = False
+    bricks: list[int] = Field(default_factory=lambda: [0, 0], min_length=2, max_length=2)
+    brick_color: float = Field(default=0, ge=0, le=1)
+    brick_roughness: float = Field(default=0, ge=0, le=1)
+    brick_offset: float = Field(default=0, ge=0, le=1)
+    macro_scale: float = Field(default=0, ge=0, le=10000)
+    macro_strength: float = Field(default=0, ge=0, le=1)
+    detail_scale: float = Field(default=0, ge=0, le=10000)
+    detail_strength: float = Field(default=0, ge=0, le=1)
+    triplanar_scale: float = Field(default=0, ge=0, le=10000)
+
+
+@app.tool()
+def preview_texture_variation(
+    selection: int,
+    texture: DetailTexture | Literal[
+        "soil", "track", "cobblestone", "red_brick", "granite", "pool", "damask",
+        "sand", "hills", "canal", "alps", "bamboo", "cherry_spray", "cherry_trail",
+        "limewash", "casement", "shopfront", "log_ends", "rubble",
+    ],
+    settings: VariationSettings | None,
+) -> dict:
+    """Stage a map-wide anti-tiling rule for a bundled texture. Read design_catalog first.
+    Settings replace the entire rule. Pass null to remove it and restore renderer defaults.
+    Choose at most one of stochastic (organic), wang (seamless stone), bricks [columns, even rows]
+    per texture repeat (no triplanar). Macro and triplanar use metres, detail multiplies UVs.
+    Use both scale and strength for macro/detail. Imported meshes and custom tiles are excluded.
+    Inspect with graphical capture_view before commit_preview. Headless images omit shaders."""
+    if settings is None:
+        operation = {"kind": "remove_texture_variation", "texture": texture}
+    else:
+        operation = {
+            "kind": "texture_variation",
+            "rule": {"texture": texture, **settings.model_dump(exclude_unset=True)},
+        }
+    return rpc("stage", selection=selection, patch={"operation": operation})
 
 
 class Members(Edit):

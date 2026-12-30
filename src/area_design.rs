@@ -1,7 +1,7 @@
 //! Survey the pinned hit, not the player's current position. Only report
 //! surfaces on the same side of collision geometry as the survey origin.
 use super::*;
-use crate::sim::maps::{DecalFace, DecalTarget};
+use crate::sim::maps::{DecalFace, DecalTarget, MAX_DECALS};
 
 pub fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32, pin: &Value) -> Value {
     let center = hit.point;
@@ -109,5 +109,5 @@ pub fn survey(file: &MapFile, map: &Range, hit: Hit, radius: f32, pin: &Value) -
         }
     }
     json!({"center":center,"radius_m":radius,"collision_proxies":proxies,"walls":walls.into_iter().take(32).map(|(_,v)|v).collect::<Vec<_>>(),"sites":sites,
-        "remaining_decals":512usize.saturating_sub(file.decals.len()),"remaining_details":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len())})
+        "remaining_decals":MAX_DECALS.saturating_sub(file.decals.len()),"remaining_details":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len())})
 }
