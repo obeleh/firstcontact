@@ -269,15 +269,21 @@ pub(super) struct TerrainPlant;
 #[derive(Component)]
 pub(super) struct TreeCaster(pub Entity);
 
-pub(super) fn plant_shadow_meshes(
+pub(super) fn mark_scenery_meshes(
     mut commands: Commands,
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     shadowless: Query<(), With<CastsNoShadow>>,
     trees: Query<(), With<TreeLod>>,
+    models: Query<(), With<wall_visibility::ModelVisibility>>,
 ) {
     for entity in &added {
         for ancestor in parents.iter_ancestors(entity) {
+            if models.contains(ancestor) {
+                commands
+                    .entity(entity)
+                    .insert(wall_visibility::ModelVisibility::default());
+            }
             if shadowless.contains(ancestor) {
                 commands
                     .entity(entity)
@@ -2194,6 +2200,9 @@ fn spawn_growth(
             commands.spawn((WorldAssetRoot(asset.clone()), adjusted))
         };
         plant.insert(Growth(i));
+        if map.3 == Level::Embassy {
+            plant.insert(wall_visibility::ModelVisibility::default());
+        }
         if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover") {
             plant.insert(CastsNoShadow);
         }
@@ -3527,6 +3536,9 @@ fn spawn_map_visuals(
             .with_rotation(Quat::from_array(model.rot))
             .with_scale(Vec3::from_array(model.scale));
         let mut entity = commands.spawn(pose);
+        if cells.is_some() {
+            entity.insert(wall_visibility::ModelVisibility::default());
+        }
         // Large assemblies span several cells. Let Bevy cull their
         // individual meshes rather than hiding them by their pivot.
         if matches!(
