@@ -1715,36 +1715,6 @@ pub(in super::super) fn update(
         let prior = studio.brief.clone();
         let change = match r.op.as_str() {
             "pin" | "inspect" | "nearby" | "catalog" => Ok(()),
-            "survey" => {
-                let response = match (
-                    studio.hit,
-                    r.message.as_deref().and_then(|v| v.parse::<f32>().ok()),
-                ) {
-                    _ if r.selection != Some(studio.ticket) || studio.revision != map.4 => {
-                        json!({"error":"Stale selection"})
-                    }
-                    (Some(hit), Some(radius)) if (1.0..=12.0).contains(&radius) => survey(
-                        &s.file,
-                        &map,
-                        hit,
-                        radius,
-                        &studio.pose["surface"]["target"],
-                    ),
-                    _ => json!({"error":"Pin a surface and supply a radius of 1–12 metres"}),
-                };
-                if let Err(e) = studio.reply(r.id, response) {
-                    studio.status = e.to_string();
-                }
-                return;
-            }
-            "edit" | "stage" | "confirm" | "clarify" if r.selection != Some(studio.ticket) => {
-                Err("Stale selection. Inspect again.".into())
-            }
-            "save" | "checkpoint" | "restore" | "cancel"
-                if r.selection != Some(studio.ticket) || studio.revision != map.4 =>
-            {
-                Err("Stale selection".into())
-            }
             "focus" => (|| {
                 if r.selection != Some(studio.ticket) || studio.revision != map.4 || !allowed {
                     return Err("Stale selection".into());
@@ -1780,6 +1750,36 @@ pub(in super::super) fn update(
                 studio.status = "Visual primitive selected".into();
                 Ok(())
             })(),
+            "survey" => {
+                let response = match (
+                    studio.hit,
+                    r.message.as_deref().and_then(|v| v.parse::<f32>().ok()),
+                ) {
+                    _ if r.selection != Some(studio.ticket) || studio.revision != map.4 => {
+                        json!({"error":"Stale selection"})
+                    }
+                    (Some(hit), Some(radius)) if (1.0..=12.0).contains(&radius) => survey(
+                        &s.file,
+                        &map,
+                        hit,
+                        radius,
+                        &studio.pose["surface"]["target"],
+                    ),
+                    _ => json!({"error":"Pin a surface and supply a radius of 1–12 metres"}),
+                };
+                if let Err(e) = studio.reply(r.id, response) {
+                    studio.status = e.to_string();
+                }
+                return;
+            }
+            "edit" | "stage" | "confirm" | "clarify" if r.selection != Some(studio.ticket) => {
+                Err("Stale selection. Inspect again.".into())
+            }
+            "save" | "checkpoint" | "restore" | "cancel"
+                if r.selection != Some(studio.ticket) || studio.revision != map.4 =>
+            {
+                Err("Stale selection".into())
+            }
             "cancel" => {
                 studio.preview = None;
                 studio.status = "Preview discarded".into();
