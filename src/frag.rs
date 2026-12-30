@@ -1,6 +1,6 @@
 //! Frag grenades, their explosions, smoke clouds and motion sensors as the
 //! player sees them.
-use super::scene::Detail;
+use super::{atmosphere::Sky, scene::Detail};
 use crate::sim::{Range, SENSOR_HEIGHT, SMOKE_FLAT, Smoke};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -852,6 +852,8 @@ fn cloud_pose(cloud: &Smoke) -> Transform {
 }
 
 const SMOKE_DENSITY: f32 = 1.65;
+const SMOKE_AMBIENT_REFLECTANCE: f32 = 0.18;
+const SMOKE_DIRECT_LIGHT: f32 = 7.5;
 
 /// One depth-tested ray-marched volume per smoke grenade. Capture zone
 /// markers keep their low, translucent cards.
@@ -860,6 +862,7 @@ pub fn smoke(
     looks: Res<Looks>,
     grenades: Res<Grenades>,
     time: Res<Time>,
+    sky: Res<Sky>,
     mut blasts: Query<
         (
             Entity,
@@ -890,10 +893,15 @@ pub fn smoke(
         pose.translation = cloud.origin + vec3(t * t * 1.3, 0.72 * bloom + 1.65 * t, -0.48 * t);
         fog.density_factor = 1.28 * bloom * (1. - t).powi(2);
     }
+    // Diffuse sky light keeps smoke from going dark in the shadow of a bank
+    // or wall. Track the weather and time of day so it fades with the sky.
+    let fill = sky.now.ambient_brightness * SMOKE_AMBIENT_REFLECTANCE;
+    let ambient_radiance = Color::linear_rgb(fill, fill, fill);
     for (entity, source, mut pose, mut fog) in &mut volumes {
         if let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == source.0) {
             *pose = cloud_pose(cloud);
             fog.density_factor = SMOKE_DENSITY * cloud.haze();
+            fog.ambient_radiance = ambient_radiance;
         } else {
             commands.entity(entity).despawn();
         }
@@ -912,7 +920,8 @@ pub fn smoke(
                 density_texture: Some(looks.volume.clone()),
                 density_factor: SMOKE_DENSITY * cloud.haze(),
                 scattering_asymmetry: 0.,
-                light_intensity: 12.,
+                light_intensity: SMOKE_DIRECT_LIGHT,
+                ambient_radiance,
                 ..default()
             },
         ));
