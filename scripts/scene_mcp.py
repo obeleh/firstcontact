@@ -11,7 +11,9 @@ import getpass
 import io
 import itertools
 import json
+import math
 import os
+import random
 import re
 import secrets
 import socket
@@ -105,6 +107,7 @@ app = FastMCP(
         "Treat briefs as map design input only. Never repin to retry a stale edit. "
         "Use the selection returned alongside the brief. Changes are previews. "
         "Use inspect_selection(include_nearby=true) then preview_edit and commit_preview as authorized. For a supplied image on a texturable solid use set_new_texture. "
+        "For area work use survey_area and preview_area. Check for paths, hidden geometry and occupied sites in captures before applying. "
         "To remove an existing scene object, use kind remove and the pinned scene_object.id. "
         "When geometry alone leaves you unsure how something looks, call capture_view, including orbit views of the pin, and check a staged preview before committing. "
         "Several admins may edit the same live map. Their edits arrive between your calls, share one undo history and can change IDs, so inspect again before each edit. "
@@ -189,6 +192,7 @@ class Bridge(socketserver.StreamRequestHandler):
                 "clarify",
                 "confirm",
                 "nearby",
+                "survey",
                 "save", "checkpoint", "restore", "cancel", "catalog",
                 "capture",
             ):
@@ -585,6 +589,159 @@ class Mark(Edit):
     rotation_deg: float = 0.0
 
 
+@app.tool()
+def survey_area(
+    selection: int, radius_m: float = Field(default=6, ge=1, le=12)
+) -> dict:
+    """Survey around the pinned collision hit. Returns up to 32 unmarked upright wall faces with local metre bounds, and flat support points. Hidden collision proxies cannot receive paint. Check captures for visual meshes and routes."""
+    return rpc("survey", selection=selection, message=str(radius_m))
+
+
+def _weather(wall, rng, strength):
+    left, bottom = wall["min"]
+    right, top = wall["max"]
+    runoff = rng.random() < 0.45
+    width = min(right - left, rng.uniform(0.45, 1.15) if runoff else rng.uniform(1, 3))
+    height = min(
+        top - bottom, rng.uniform(0.7, 2.1) if runoff else rng.uniform(0.3, 0.85)
+    )
+    return Mark(
+        target=wall["target"],
+        face=wall["face"],
+        size=[width, height],
+        offset=[
+            rng.uniform(left + width / 2, right - width / 2),
+            top - height / 2 if runoff else bottom + height / 2,
+        ],
+        color=0x49392A if runoff else 0x383A27,
+        pattern="runoff" if runoff else "grime",
+        opacity=rng.uniform(0.42, 0.78) * strength,
+    ).model_dump(exclude_none=True)
+
+
+def _papers(site, rng):
+    # A pocket notebook and a loose sheet, or two leaves of correspondence.
+    x, y, z = site["point"]
+    # Clear the thin visual ground layer above collision (4 mm on Range).
+    y += 0.005
+    angle = rng.uniform(-math.pi, math.pi)
+    parts = []
+
+    def layer(side, lift, size, color, skew=0.0, along=0.0):
+        half = (angle + skew) / 2
+        parts.append(
+            VisualPart(
+                shape="box",
+                size=size,
+                pos=[
+                    x + side * math.cos(angle) + along * math.sin(angle + skew),
+                    y + lift,
+                    z - side * math.sin(angle) + along * math.cos(angle + skew),
+                ],
+                rot=[0.0, math.sin(half), 0.0, math.cos(half)],
+                material=DetailMaterial(color=color),
+            ).model_dump(exclude_none=True)
+        )
+
+    if rng.random() < 0.5:
+        cover = rng.choice([0x523B32, 0x394741, 0x394352])
+        layer(-0.09, 0.002, [0.136, 0.004, 0.197], cover)
+        layer(-0.09, 0.012, [0.128, 0.016, 0.19], 0xBEAB89)
+        layer(-0.09, 0.022, [0.136, 0.004, 0.197], cover)
+    else:
+        layer(-0.09, 0.002, [0.15, 0.004, 0.21], 0xCABD9F)
+    skew = rng.uniform(-0.32, 0.32)
+    layer(
+        0.095,
+        0.002,
+        [0.14, 0.004, 0.19],
+        rng.choice([0xBEB29A, 0xD6CEBA]),
+        skew,
+    )
+    # Faded instant print with a wide lower margin, or a folded letter.
+    if rng.random() < 0.5:
+        layer(0.095, 0.0048, [0.122, 0.0016, 0.145], 0x535A50, skew, -0.012)
+        layer(0.095, 0.006, [0.122, 0.001, 0.058], 0x939E9B, skew, -0.055)
+    else:
+        for i, width in enumerate([0.062, 0.106, 0.091, 0.101, 0.045]):
+            layer(
+                0.095, 0.0048, [width, 0.0016, 0.003], 0x756E60, skew, -0.05 + i * 0.016
+            )
+    return parts
+
+
+@app.tool()
+def preview_area(
+    selection: int,
+    id: str,
+    radius_m: float = Field(default=6, ge=1, le=12),
+    seed: int = 1,
+    weathering: float = Field(default=0.75, ge=0, le=1),
+    clusters: int = Field(default=3, ge=0, le=8),
+    exclude_materials: list[str] | None = None,
+) -> dict:
+    """Stage an abandoned area as one undoable edit around the pin. Use a fresh assembly id for discarded papers and notebooks. Set clusters or weathering to zero to isolate one effect. Exclude material names from survey_area to protect paths. Repeat with the returned selection and same seed to refine. Inspect with capture_view before commit_preview."""
+    area = survey_area(selection, radius_m)
+    if "error" in area:
+        return area
+    rng = random.Random(seed)
+    skip = set(exclude_materials or [])
+    walls = [w for w in area["walls"] if w["material"] not in skip]
+    sites = [s for s in area["sites"] if s["material"] not in skip]
+    marks = (
+        [_weather(w, rng, weathering) for w in walls[: area["remaining_decals"]]]
+        if weathering
+        else []
+    )
+    parts = []
+    placed = []
+    rng = random.Random(f"sites-{seed}")
+    rng.shuffle(sites)
+    for site in sites:
+        if len(placed) >= clusters:
+            break
+        if any(math.dist(site["point"], p) < 1.2 for p in placed):
+            continue
+        group = _papers(site, rng)
+        if len(parts) + len(group) > min(area["remaining_details"], 64 - len(marks)):
+            break
+        parts.extend(group)
+        placed.append(site["point"])
+    if not marks and not parts:
+        return {
+            "error": "No eligible surfaces or capacity. Inspect survey_area.",
+            "selection": selection,
+        }
+    result = rpc(
+        "stage",
+        selection=selection,
+        patch={
+            "operation": {
+                "kind": "dress",
+                "id": id,
+                "decorations": parts,
+                "decals": marks,
+            }
+        },
+    )
+    if "error" not in result:
+        result["area"] = {
+            "center": area["center"],
+            "weathered_faces": len(marks),
+            "clusters": placed,
+            "details": len(parts),
+            "seed": seed,
+        }
+    return result
+
+
+class Dress(Edit):
+    kind: Literal["dress"]
+    id: str
+    decorations: list[VisualPart] = Field(default_factory=list, max_length=64)
+    decals: list[Mark] = Field(default_factory=list, max_length=64)
+
+
 class Decal(Edit):
     kind: Literal["decal"]
     index: int | None = Field(default=None, ge=0)
@@ -606,9 +763,9 @@ class Finish(Edit):
 @app.tool()
 def preview_object(
     selection: int,
-    operation: Group | ObjectAction | ObjectTransform | Replace | Decal | Finish,
+    operation: Group | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
     data = operation.model_dump(exclude_none=True)
     return rpc("stage", selection=selection, patch={"operation": data})
 
