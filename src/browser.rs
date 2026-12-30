@@ -299,7 +299,7 @@ fn server_background(index: usize, selected: bool, hovered: bool) -> Color {
         TABLE_SELECTED
     } else if hovered {
         Color::srgb(0.10, 0.17, 0.14)
-    } else if index % 2 == 0 {
+    } else if index.is_multiple_of(2) {
         TABLE_STRIPE
     } else {
         hud_style::MENU_PANEL
