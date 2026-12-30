@@ -689,6 +689,10 @@ class Valley(Scene):
             reach = (0.34 + 1.12 * pockets) * (0.62 + 0.48 * moisture)
             ground_moss = (0.42 + 0.58 * pockets) * max(0, 1 - max(0, above) / reach)
             moss = max((0.55 + 0.21 * moisture) * lichen, (0.54 + 0.46 * moisture) * ground_moss)
+            if dress:
+                # Climb higher in damp pockets, leaving dry faces exposed.
+                growth = min(1, pockets * (0.9 + moisture))
+                moss = min(1, moss + growth * max(0, 1 - max(0, above) / (reach + 0.28)) * 0.52)
             mottle = 1 + 0.1 * sin(px * 2.3 + py * 1.7) * cos(pz * 1.9 - px * 0.7) + 0.06 * sin(pz * 5.3 + py * 4.1)
             c = tint(base, wet * foot * ao * mottle)
             col = tuple(
@@ -765,9 +769,9 @@ class Valley(Scene):
                     if not on_path(px, pz, width):
                         if rng.random() > 0.48 + moisture * 0.5:
                             width *= 0.68
-                        self.moss_bank(px - dz * width * 0.62, pz + dx * width * 0.62, dx, dz, width * 0.84, ground, rng)
+                        self.moss_bank(px - dz * width * 0.62, pz + dx * width * 0.62, dx, dz, width * (1.03 + 0.22 * moisture), ground, rng)
                         side = rng.choice((-1, 1)) * width * 0.67
-                        for offset, scale in ((side, 0.62), (-side * 0.78, 0.38)):
+                        for offset, scale in ((side, 0.79), (-side * 0.78, 0.55)):
                             a, b = x1 - dz * offset, z1 + dx * offset
                             if not on_path(a, b, width * scale) and ground(a, b) > 0.1:
                                 self.moss_bank(a, b, dx, dz, width * scale, ground, rng)
@@ -864,7 +868,7 @@ class Valley(Scene):
                 a, b = x + dx * out - dz * across, z + dz * out + dx * across
                 y = ground(a, b) + (height * rise * rng.uniform(0.78, 1.12) if row < 2 else -0.095)
                 normal = unit(((dx * v - dz * u) * radius, 1.2 - radius, (dz * v + dx * u) * radius))
-                color = tint((0xD6E594, 0xADBD70, 0x675439)[row], rng.uniform(0.74, 1))
+                color = tint((0xD9F9AC, 0xAACB7C, 0x675439)[row], rng.uniform(0.74, 1))
                 verts.append(((a, y, b), normal, color, (a * 1.55, b * 1.55)))
                 if row:
                     j = (row - 1) * count + i
