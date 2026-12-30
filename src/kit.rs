@@ -1114,16 +1114,26 @@ impl Dummy {
     }
 }
 
+type DummyJoints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Joint,
+        &'static mut Transform,
+        Option<&'static Children>,
+    ),
+    (Without<Dummy>, Without<ArmJoint>),
+>;
+type DummyArmJoints<'w, 's> =
+    Query<'w, 's, (&'static ArmJoint, &'static mut Transform), (Without<Dummy>, Without<Joint>)>;
+
 pub fn react(
     mut commands: Commands,
     map: Res<Range>,
     time: Res<Time>,
     mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
-    mut joints: Query<
-        (&Joint, &mut Transform, Option<&Children>),
-        (Without<Dummy>, Without<ArmJoint>),
-    >,
-    mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Dummy>, Without<Joint>)>,
+    mut joints: DummyJoints,
+    mut arm_joints: DummyArmJoints,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
 ) {
     let dt = time.delta_secs();
