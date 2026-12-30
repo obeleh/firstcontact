@@ -285,10 +285,8 @@ def entrance(e, p, lot, rng):
         s.box(u - 0.02, u + 0.02, 0.9, 2.0, -0.36, -0.28, p["steel"])
     e.glow("box", s.at(10.5, 2.98, 0.7), (5.4, 0.03, 0.14), (1.0, 0.93, 0.8), 2.0)
     lot.box(s.at(8.8, 0.14, -4.4), s.at(12.6, 1.25, -3.5), p["oak"])
-    for u in (7.0, 14.0):  # potted trees beside the doors
-        c = s.at(u, 0.14, 0.75)
-        e.lathe([(0.0, 0.0), (0.34, 0.0), (0.46, 0.75), (0.4, 0.75), (0.38, 0.66), (0.0, 0.66)], c, (0, 1, 0), p["oak"], 18)
-        e.PLANTS.append({"name": "privet", "pos": [round(c[0], 3), 0.76, round(c[2], 3)], "scale": 0.95, "yaw": rng.uniform(0, math.tau)})
+    for _ in range(2):  # keeps the windows that follow as they are
+        rng.random()
     simple(Side(lot, (x0, z1), (x1, z1)), p, rng, 5, 6)
     coping(lot, [(x1, z0), (x0, z0), (x0, z1), (x1, z1), (x1, z0)], top, p["frame"], 0.1, 0.05)
     boxes(lot, p, ((-6.0, 76.0, 8.0, 5.0, 3.0), (4.5, 74.0, 3.0, 4.0, 1.8)), top - 0.9)
@@ -413,21 +411,19 @@ def prism(lot, points, y0, y1, mat, under=False):
 def forecourt(e, p, lot, rng):
     e.solid("platform", (-54.6, -0.3, 59.3), (49.6, PAVED, 67.0), e.PAVING)
     lot.box((-54.6, -0.1, 59.14), (49.6, PAVED + 0.02, 59.3), p["concrete"])
-    for i, x in enumerate((-46.5, -34.7, -16.5, 14.5, 25.0, 37.0)):
+    for x in (-46.5, -16.5, 14.5, 37.0):
         yaw = rng.uniform(0, math.tau)
         z = 64.2 if x in (-16.5, 14.5) else 60.3
         e.TREES.append({"name": "linden", "pos": [x, 0.05, z], "rot": [0.0, round(math.sin(yaw / 2), 6), 0.0, round(math.cos(yaw / 2), 6)], "scale": [round(rng.uniform(0.85, 1.0), 3)] * 3})
         lot.box((x - 0.7, 0.1, z - 0.7), (x + 0.7, PAVED + 0.02, z + 0.7), p["earth"])
-    for x0, x1 in ((-20.0, -13.0), (10.5, 18.0)):  # planted beds in the corners
-        lot.box((x0, 0.1, 65.0), (x1, 0.5, 65.5), p["cast"])
-        for i in range(int((x1 - x0) / 1.1)):
-            e.PLANTS.append({"name": "privet", "pos": [round(x0 + 0.6 + i * 1.1, 3), 0.44, 65.25], "scale": round(rng.uniform(0.5, 0.65), 3), "yaw": rng.uniform(0, math.tau)})
+    for _ in range(28):  # keeps the parked cars where they are
+        rng.random()
 
 
 def parking(e, p, lot, rng):
     """Three rows of bays along two lanes, reached from the street to the west."""
     x0, x1, z0, z1, y = -54.6, 49.6, 32.05, 59.14, 0.03
-    e.GLOW.append({"material": {"color": 0xFFFFFF, "roughness": 0.8, "metallic": 0, "texture": "asphalt"}, "texture_repeats": [round((x1 - x0) / 6, 4), 0.1, round((z1 - z0) / 6, 4)],
+    e.GLOW.append({"material": {"color": 0x46484A, "roughness": 0.95, "metallic": 0},
                    "pos": [round((x0 + x1) / 2, 4), y - 0.1, round((z0 + z1) / 2, 4)], "rot": [0.0, 0.0, 0.0, 1.0], "shape": "box", "size": [round(x1 - x0, 4), 0.2, round(z1 - z0, 4)]})
     paint = lambda a, b, c, d: lot.box((a, y, c), (b, y + 0.012, d), p["tar"], ("-y",))  # noqa: E731
     wide, deep = 2.6, 5.0
