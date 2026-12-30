@@ -37,6 +37,7 @@ pub const MAX_PETAL_FALLS: usize = 64;
 // will accept for positions, sizes, rotations and scales. The two
 // shipped maps (`range` and `embassy`) both fit comfortably within these
 // limits; the shipped-map test checks that they load.
+pub const MAX_DECALS: usize = 2_048;
 pub const MAX_DECORATIONS: usize = 14_336;
 pub const MAX_SOLIDS: usize = 8_192;
 pub const MAX_SCENERY: usize = 8_192;
@@ -1890,8 +1891,8 @@ impl MapFile {
                 )));
             }
         }
-        if self.decals.len() > 512 {
-            return Err(invalid("too many decals (max 512)"));
+        if self.decals.len() > MAX_DECALS {
+            return Err(invalid(format!("too many decals (max {MAX_DECALS})")));
         }
         for (i, decal) in self.decals.iter().enumerate() {
             let size = match decal.target {
@@ -3566,6 +3567,11 @@ mod tests {
         let after = loaded.to_range(Level::Range).unwrap();
         assert_eq!(after.5.decals, map.decals);
         assert_eq!(after.0.len(), before.0.len());
+        map.decals.resize(MAX_DECALS, map.decals[0].clone());
+        map.validate(Level::Range).unwrap();
+        map.decals.push(map.decals[0].clone());
+        assert!(map.validate(Level::Range).is_err());
+        map.decals.truncate(1);
         map.decals[0].offset[0] = 10000.;
         assert!(map.validate(Level::Range).is_err());
         map.decals[0].offset[0] = 0.;
