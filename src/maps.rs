@@ -1016,8 +1016,8 @@ pub enum Model {
     Train,
     /// The station at the north end of the east road.
     Station,
-    /// The glass shop beyond the railway tunnel.
-    GlassStore,
+    /// The hospital that fills the block beyond the railway tunnel.
+    Hospital,
     /// The row of dumpsters in the back street behind Main Street's shops.
     Dumpsters,
     /// Two older bins that repeat along the back street.
@@ -1124,7 +1124,7 @@ impl Model {
             Self::Railway => "embassy-railway.glb",
             Self::Train => "embassy-train.glb",
             Self::Station => "embassy-station.glb",
-            Self::GlassStore => "embassy-glass-store.glb",
+            Self::Hospital => "embassy-hospital.glb",
             Self::Dumpsters => "embassy-dumpsters.glb",
             Self::DumpsterPair => "embassy-dumpster-pair.glb",
             Self::BackStreet => "embassy-back-street.glb",
@@ -3417,7 +3417,7 @@ mod tests {
             Model::Railway,
             Model::Train,
             Model::Station,
-            Model::GlassStore,
+            Model::Hospital,
         ] {
             assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
         }
@@ -3433,9 +3433,9 @@ mod tests {
         assert!(on_ramp(59.).y < -0.9, "the road dips under the line");
         let inside = map.blocker(on_ramp(53.4), STAND_HEIGHT);
         assert_eq!(inside, Some(Blocker::PlayerWall));
-        // A round flies through the tunnel to the shop across the street.
+        // A round flies through the tunnel to the hospital across the street.
         let hit = map.ray(Vec3::new(45., 1.2, 0.5), Vec3::X, 60.).unwrap();
-        assert!((hit.point.x - 80.).abs() < 0.1, "{}", hit.point);
+        assert!((hit.point.x - 91.).abs() < 0.1, "{}", hit.point);
         // The bank stands 3.5 m high behind its own wall, and takes rounds.
         for z in [-40., -20., 15., 28.] {
             let foot = Vec3::new(51.1, 0.4, z);

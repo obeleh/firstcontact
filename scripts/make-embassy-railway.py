@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the Embassy's railway: bank, tunnel, train, station and glass shop.
+"""Makes the Embassy's railway: bank, tunnel, train, station and hospital.
 
     pip install bpy numpy
     python3 scripts/make-embassy-railway.py [--parts FILE] [--only NAME ...]
@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("school", HERE / "make-embassy-school.py")
 school = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(school)
+import embassy_hospital  # noqa: E402
 import embassy_train  # noqa: E402
 from mathutils import Matrix  # noqa: E402 (bpy, loaded with the school, provides it)
 
@@ -103,11 +104,9 @@ def paints(*names):
         "oak": ("Pale oak", 0xB98E5E, 0.0, 0.55), "plaster": ("White wall", 0xF1F0EC, 0.0, 0.7),
         "floor": ("Terrazzo", 0xC9C6BE, 0.0, 0.3), "black": ("Black screens", 0x0B0D10, 0.0, 0.1),
         "leaf": ("Tree leaves", 0x4C7A35, 0.0, 0.7), "bark": ("Tree bark", 0x5B4735, 0.0, 0.9),
-        "cloth1": ("Folded cloth 1", 0x34526E, 0.0, 0.9), "cloth2": ("Folded cloth 2", 0xB5643C, 0.0, 0.9),
         "paver1": ("Grass pavers 1", 0x8F8D84, 0.0, 0.92), "paver2": ("Grass pavers 2", 0x858177, 0.0, 0.92), "paver3": ("Grass pavers 3", 0x98948A, 0.0, 0.92),
         "kerb": ("Worn entrance kerb", 0x6F6B62, 0.0, 0.95),
         "soil": ("Soil in the pavers", 0x55702F, 0.0, 0.98), "blade": ("Paver grass", 0x5C8630, 0.0, 0.8), "dry": ("Dry grass", 0x8A8449, 0.0, 0.85),
-        "cloth3": ("Folded cloth 3", 0xD9CDB4, 0.0, 0.9),
     }
     p = {k: m(*v) for k, v in table.items()}
     p["slate"] = [m(f"Slate {i}", c, 0.0, 0.8) for i, c in enumerate((0x454A52, 0x3D4149, 0x4F545C))]
@@ -1019,108 +1018,17 @@ def square(p):
         stain(here, rng.uniform(42.0, 48.0), rng.uniform(-43.2, -7.8), w, w * rng.uniform(0.6, 1.1), rng.uniform(0.4, 0.65))
 
 
-# --- The glass shop --------------------------------------------------------
-def shop(p):
-    """A lit glass pavilion that closes the view through the tunnel."""
-    x0, x1, z0, z1, high = 80.0, 97.0, -12.0, 13.0, 7.2
-    mid = (z0 + z1) / 2
-    box((77.8, 0.05, z0 - 3), (x1 + 1, 0.14, z1 + 3), p["concrete"], 0.02, 1)
-    box((x0, 0.14, z0), (x1, 0.17, z1), p["oak"], 0)
-    # Stone flanks, a plaster back wall and a thin floating roof.
-    for s, z in ((-1, z0), (1, z1)):
-        for i in range(10):
-            a, b = x0 + 0.6 + (x1 - x0 - 0.6) * i / 10, x0 + 0.6 + (x1 - x0 - 0.6) * (i + 1) / 10
-            for k in range(5):
-                box((a + 0.008, 0.14 + high * k / 5 + 0.008, min(z, z + s * 0.5)), (b - 0.008, 0.14 + high * (k + 1) / 5 - 0.008, max(z, z + s * 0.5)), p["stone"], 0.006, 1)
-        box((x0 + 0.65, 0.14, min(z + s * 0.05, z + s * 0.45)), (x1, 0.1 + high, max(z + s * 0.05, z + s * 0.45)), p["shade"], 0)
-    box((x1 - 0.4, 0.14, z0), (x1, 0.14 + high, z1), p["plaster"], 0)
-    box((x0 - 2.3, high + 0.14, z0 - 1.2), (x1 + 0.5, high + 0.42, z1 + 1.2), p["shade"], 0.05, 2)
-    box((x0 - 2.34, high + 0.08, z0 - 1.2), (x0 - 2.28, high + 0.62, z1 + 1.2), p["black"], 0.01, 1)
-    box((x0 - 2.25, high + 0.42, z0 - 1.15), (x1 + 0.45, high + 0.5, z1 + 1.15), p["steel"], 0.01, 1)
-    # Tall sheets of glass with slim fins, and a pair of doors.
-    n = 10
-    for i in range(n):
-        a, b = z0 + (z1 - z0) * i / n, z0 + (z1 - z0) * (i + 1) / n
-        if abs((a + b) / 2 - mid) > 1.5:
-            box((x0, 0.2, a + 0.015), (x0 + 0.03, high + 0.12, b - 0.015), p["clear"], 0)
-        else:
-            box((x0, 2.75, a + 0.015), (x0 + 0.03, high + 0.12, b - 0.015), p["clear"], 0)
-            box((x0 - 0.02, 0.2, a + 0.03), (x0 + 0.02, 2.65, b - 0.03), p["clear"], 0)
-            c = b - 0.16 if (a + b) / 2 < mid else a + 0.16
-            rod((x0 - 0.09, 0.9, c), (x0 - 0.09, 1.9, c), 0.022, p["steel"], 8)
-        if i:
-            box((x0 + 0.03, 0.17, a - 0.012), (x0 + 0.38, high + 0.14, a + 0.012), p["steel"], 0)
-    box((x0 - 0.03, 2.65, mid - 2.5), (x0 + 0.06, 2.75, mid + 2.5), p["steel"], 0.004, 1)
-    for y0, y1 in ((0.14, 0.2), (high + 0.08, high + 0.14)):
-        box((x0 - 0.03, y0, z0), (x0 + 0.06, y1, z1), p["steel"], 0)
-    # A luminous ceiling in long panels.
-    for i in range(5):
-        z = z0 + (z1 - z0) * (i + 0.5) / 5
-        glow("box", ((x0 + x1) / 2, high + 0.08, z), (x1 - x0 - 2.0, 0.05, 2.6), (1.0, 0.95, 0.87), 1.5)
-    for x, z in ((84.0, mid - 6.5), (84.0, mid + 6.5), (92.0, mid - 6.0), (92.0, mid + 6.0)):
-        light((x, 4.6, z), (1.0, 0.86, 0.68), 2000000, 15.0, 0.6)
-    # Lit picture walls, oak tables with screens, and shelves of folded clothes.
-    for i, (rgb, color) in enumerate((((0.05, 0.25, 0.9), 0x2A63E0), ((0.9, 0.16, 0.06), 0xE0502A), ((0.05, 0.5, 0.26), 0x2AA066), ((0.95, 0.5, 0.06), 0xF0A82A))):
-        z = z0 + 3.4 + i * 6.05
-        box((x1 - 0.5, 2.3, z - 2.3), (x1 - 0.38, 5.4, z + 2.3), p["black"], 0.01, 1)
-        glow("box", (x1 - 0.51, 3.85, z), (0.02, 2.9, 4.4), rgb, 0.8, color=color)
-        glow("sphere", (x1 - 0.54, 3.85, z), (0.06, 1.7, 1.7), (1.0, 0.93, 0.82), 1.3)
-    for x in (83.6, 87.4, 91.2):
-        for z in (mid - 8.2, mid - 3.9, mid + 3.9, mid + 8.2):
-            box((x - 0.75, 1.0, z - 1.6), (x + 0.75, 1.09, z + 1.6), p["oak"], 0.012, 1)
-            for a in (-0.62, 0.62):
-                box((x + a - 0.05, 0.17, z - 1.5), (x + a + 0.05, 1.0, z - 1.38), p["oak"], 0)
-                box((x + a - 0.05, 0.17, z + 1.38), (x + a + 0.05, 1.0, z + 1.5), p["oak"], 0)
-            for k in range(4):
-                q = z - 1.2 + k * 0.8
-                if abs(z - mid) > 5:
-                    for h in range(4):
-                        box((x - 0.4, 1.09 + h * 0.055, q - 0.22), (x + 0.1, 1.14 + h * 0.055, q + 0.22), p[f"cloth{(k + h) % 3 + 1}"], 0.015, 1)
-                else:
-                    beam((x - 0.1, 1.1, q), (x + 0.1, 1.42, q), 0.5, 0.02, p["black"], bevel=0.004)
-                    box((x + 0.05, 1.09, q - 0.08), (x + 0.2, 1.11, q + 0.08), p["steel"], 0)
-    for s, z in ((-1, z0 + 0.35), (1, z1 - 0.35)):
-        for k in range(5):
-            y = 0.7 + k * 0.75
-            box((x0 + 2.0, y, min(z, z - s * 0.4)), (x1 - 1.5, y + 0.05, max(z, z - s * 0.4)), p["oak"], 0.004, 1)
-            for i in range(22):
-                x = x0 + 2.4 + i * 0.6
-                box((x - 0.2, y + 0.05, min(z, z - s * 0.32)), (x + 0.2, y + 0.05 + rng.uniform(0.12, 0.34), max(z, z - s * 0.32)), p[f"cloth{rng.randint(1, 3)}"], 0.015, 1)
-    # An indoor avenue of small trees in white tubs.
-    for x in (85.5, 89.3, 93.0):
-        lathe([(0.0, 0.17), (0.42, 0.17), (0.5, 0.75), (0.44, 0.75), (0.42, 0.68), (0.0, 0.68)], (x, 0, mid), (0, 1, 0), p["white"], 24)
-        tube([(x, 0.6, mid), (x + 0.04, 1.5, mid + 0.03), (x - 0.03, 2.6, mid)], 0.05, p["bark"], 8)
-        for i in range(420):
-            t, u, r = rng.uniform(0, math.tau), rng.uniform(-1, 1), rng.uniform(0.5, 1.0)
-            c = Vector((x + math.cos(t) * math.sqrt(1 - u * u) * r * 0.95, 3.2 + u * r * 0.85, mid + math.sin(t) * math.sqrt(1 - u * u) * r * 0.95))
-            a = Vector((rng.uniform(-1, 1), rng.uniform(-0.4, 0.4), rng.uniform(-1, 1))).normalized()
-            b = a.cross(Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1)))).normalized()
-            lift = a.cross(b) * 0.02
-            add("leaf", [c - a * 0.11, c + b * 0.05 + lift, c + a * 0.11, c - b * 0.05 + lift, c - lift], [(0, 1, 2, 3), (0, 4, 1), (1, 4, 2), (2, 4, 3), (3, 4, 0)], p["leaf"], 60)
-    # The name over the doors: a lit sun and letters.
-    front = lambda u, v, d: (x0 - 2.34 - d, high + 0.35 + v, mid + u)
-    glow("sphere", (x0 - 0.25, 5.3, mid), (0.12, 1.5, 1.5), (1.0, 0.95, 0.84), 2.2)
-    ball((x0 - 0.12, 5.3, mid), 0.86, p["steel"], (0.08, 1, 1), 40)
-    kit.lettering("NOON & CO", 0.4, front, p["plaster"], bold=0.006, spacing=1.25, depth=0.02, back=0.0)
-    # A warm wash along the foot of the picture wall and the shelves.
-    glow("box", (x1 - 0.45, 1.9, mid), (0.05, 0.05, z1 - z0 - 1.0), (1.0, 0.72, 0.42), 2.5)
-    for s, z in ((-1, z0), (1, z1)):
-        for k in range(1, 5):
-            glow("box", ((x0 + x1) / 2 + 0.2, 0.68 + k * 0.75, z - s * 0.72), (x1 - x0 - 3.6, 0.02, 0.03), (1.0, 0.74, 0.45), 2.0)
-    for s in (-1, 1):  # street trees' round planters and bollards
-        for k in range(4):
-            lathe([(0.0, 0.05), (0.09, 0.05), (0.09, 0.85), (0.06, 0.92), (0.0, 0.92)], (78.2, 0, mid + s * (4 + k * 2.4)), (0, 1, 0), p["steel"], 14)
-    for name, lo, hi in (("glass", (x0, 0.14, z0), (x0 + 0.05, high, z1)), ("stone", (x0 + 0.6, 0, z0 - 0.5), (x1, high, z0)),
-                         ("stone", (x0 + 0.6, 0, z1), (x1, high, z1 + 0.5)), ("stone", (x1 - 0.4, 0, z0), (x1, high, z1)),
-                         ("stone", (x0 - 2.3, high + 0.14, z0 - 1.2), (x1 + 0.5, high + 0.5, z1 + 1.2))):
-        solid(name, lo, hi, 0x27323A if name == "glass" else STONE, True)
+# --- The hospital ----------------------------------------------------------
+def hospital(p):
+    """Fills the block across the street and closes the view through the tunnel."""
+    embassy_hospital.make(globals(), p)
 
 
 MODELS = {
     "railway": ("embassy-railway", lambda p: (bank(), tunnel(p), line(p), yard(p), square(p))),
     "train": ("embassy-train", train),
     "station": ("embassy-station", lambda p: (station(p), stairs(p), platform(p), plaza(p))),
-    "shop": ("embassy-glass-store", shop),
+    "hospital": ("embassy-hospital", hospital),
 }
 
 

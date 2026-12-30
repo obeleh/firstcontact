@@ -1718,7 +1718,7 @@ mod tests {
                 continue;
             }
             let centre = solid.pose.translation.xz();
-            // Scenery beyond the fence, such as the Embassy's glass shop.
+            // Scenery beyond the fence, such as the Embassy's hospital.
             if centre.cmplt(first.min).any() || centre.cmpgt(corner).any() {
                 continue;
             }
