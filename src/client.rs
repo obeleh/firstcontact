@@ -117,6 +117,8 @@ mod match_hud;
 mod match_lobby;
 #[path = "meadow.rs"]
 mod meadow;
+#[path = "mist.rs"]
+mod mist;
 #[path = "parallax.rs"]
 mod parallax;
 #[cfg(target_os = "macos")]
@@ -1301,6 +1303,7 @@ fn launch(
             variation::plugin,
             lagoon::plugin,
             creek::plugin,
+            mist::install,
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()

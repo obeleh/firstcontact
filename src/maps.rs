@@ -63,6 +63,19 @@ pub const MAX_SCALE: f32 = 100.0;
 /// trip loss on legitimate unit quats.
 pub const QUAT_NORM_TOL: f32 = 1.0e-3;
 
+/// A patch of ground mist. Position is the centre of its base in world metres.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+pub struct MistRegion {
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+    /// Optical extinction per metre at full strength.
+    pub density: f32,
+    pub color: [f32; 3],
+}
+
+pub const MAX_MIST_REGIONS: usize = 32;
+
 #[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct MapFile {
     #[serde(default, skip_serializing_if = "design_data::Design::empty")]
@@ -142,6 +155,8 @@ pub struct MapFile {
     pub murals: Vec<MuralData>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decals: Vec<DecalData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mist: Vec<MistRegion>,
     #[serde(
         default,
         alias = "wall_tiles",
@@ -1429,6 +1444,7 @@ pub struct MapDetails {
     /// Street-art murals (#520).
     pub murals: Vec<MuralData>,
     pub decals: Vec<DecalData>,
+    pub mist: Vec<MistRegion>,
     /// Props that shots set turning, and how they stand (#851).
     pub spinners: Vec<super::spinners::Spinner>,
     /// Counts the spinner events a client cannot foresee (#851).
@@ -1852,6 +1868,25 @@ impl MapFile {
                     "sign {i} needs a finite yaw, a 0.05-8 m size and 1-{MAX_SIGN_TEXT} \
                      upper-case letters, digits, spaces, & or ', \
                      and 0xRRGGBB colours"
+                )));
+            }
+        }
+        if self.mist.len() > MAX_MIST_REGIONS {
+            return Err(invalid(format!(
+                "too many mist regions (max {MAX_MIST_REGIONS})"
+            )));
+        }
+        for (i, region) in self.mist.iter().enumerate() {
+            for coord in region.position {
+                check_coord("mist", i, "position", coord, MAX_COORD)?;
+            }
+            if !(0.5..=100.).contains(&region.radius)
+                || !(0.1..=10.).contains(&region.height)
+                || !(0.0..=1.).contains(&region.density)
+                || !region.color.iter().all(|c| (0.0..=1.).contains(c))
+            {
+                return Err(invalid(format!(
+                    "mist {i} needs radius 0.5–100 m, height 0.1–10 m and density and RGB components in 0–1"
                 )));
             }
         }
@@ -2336,6 +2371,7 @@ impl MapFile {
             murals: self.murals.clone(),
             design: self.design.clone(),
             decals: self.decals.clone(),
+            mist: self.mist.clone(),
             surface_tiles: self.surface_tiles.clone(),
             spinners: Vec::new(),
             spin_epoch: 0,
@@ -3450,6 +3486,49 @@ mod tests {
             assert_eq!(cached(level).unwrap().map, fresh);
             assert_eq!(fresh, fixture(level));
         }
+    }
+
+    #[test]
+    fn mist_is_optional_bounded_and_carried_into_the_scene() {
+        let mut map = fixture(Level::Range);
+        assert!(map.mist.is_empty());
+        let patch = MistRegion {
+            position: [1., 0., -3.],
+            radius: 12.,
+            height: 2.5,
+            density: 0.2,
+            color: [0.8, 0.85, 0.82],
+        };
+        map.mist.push(patch);
+        let decoded: MapFile = serde_json::from_slice(&serde_json::to_vec(&map).unwrap()).unwrap();
+        assert_eq!(decoded.to_range(Level::Range).unwrap().5.mist, [patch]);
+        for invalid in [
+            MistRegion {
+                radius: 0.,
+                ..patch
+            },
+            MistRegion {
+                height: f32::NAN,
+                ..patch
+            },
+            MistRegion {
+                color: [1.01; 3],
+                ..patch
+            },
+            MistRegion {
+                position: [f32::INFINITY; 3],
+                ..patch
+            },
+            MistRegion {
+                density: -0.1,
+                ..patch
+            },
+        ] {
+            map.mist[0] = invalid;
+            assert!(map.validate(Level::Range).is_err());
+        }
+        map.mist = vec![patch; MAX_MIST_REGIONS + 1];
+        assert!(map.validate(Level::Range).is_err());
     }
 
     #[test]
