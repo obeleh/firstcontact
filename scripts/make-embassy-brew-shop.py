@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Fits out Brew & Chew, the sandwich and coffee shop: assets/embassy-brew-shop.glb.
 
-    python3 scripts/make-embassy-brew-shop.py SANS.ttf SLAB.ttf SCRIPT.ttf [--solids FILE]
+    python3 scripts/make-embassy-brew-shop.py [SANS.ttf SLAB.ttf SCRIPT.ttf] [--solids FILE]
 
 Needs numpy and pillow; run it from the repository root. The bundled shop used
-Inter, Alfa Slab One and Lobster (all SIL Open Font License). It shares the
+Inter, Alfa Slab One and Lobster (all SIL Open Font License); without fonts the
+menus and posters are taken from the current model. It shares the
 mesh, glTF and pastry helpers of make-embassy-bakery.py. The shop fills the
 garage block east of the playground: an open front with its shutter rolled up,
 a counter, a banquette and a terrace. Coordinates are the map's; the model
@@ -566,9 +567,10 @@ def fridge():
     z.box("paint", (x1 - 0.02, h / 2, c), (0.04, h, b - a), GREEN)
     for q in (a + 0.025, b - 0.025):
         z.box("paint", ((x0 + x1) / 2, h / 2, q), (x1 - x0, h, 0.05), GREEN)
-    z.box("paint", ((x0 + x1) / 2, 0.10, c), (x1 - x0, 0.20, b - a), BLACK)
-    z.box("paint", ((x0 + x1) / 2, h - 0.11, c), (x1 - x0, 0.22, b - a), GREEN)
-    picture(z, "print", cell_uv(7, part=(0, 0.60, 1, 1)), (x0 - 0.002, h - 0.11, c), (0, 0, 1), Y, 0.55, 0.20)
+    # The kick sits between the sides, a little behind their edges.
+    z.box("paint", ((x0 + x1) / 2 + 0.01, 0.10, c), (x1 - x0 - 0.06, 0.20, b - a - 0.10), BLACK)
+    z.box("paint", ((x0 + x1) / 2 - 0.001, h - 0.109, c), (x1 - x0 + 0.004, 0.22, b - a + 0.004), GREEN)
+    picture(z, "print", cell_uv(7, part=(0, 0.60, 1, 1)), (x0 - 0.005, h - 0.11, c), (0, 0, 1), Y, 0.55, 0.20)
     z.box("glow", (x0 + 0.05, h - 0.225, c), (0.03, 0.012, b - a - 0.14), (1, 1, 1))
     z.box("plain", (x1 - 0.045, 1.0, c), (0.01, 1.6, b - a - 0.1), (0.90, 0.92, 0.92))
     drinks = [(0.80, 0.10, 0.07), (0.95, 0.55, 0.08), (0.20, 0.55, 0.24), (0.86, 0.90, 0.92), (0.95, 0.80, 0.18), (0.30, 0.16, 0.10), (0.16, 0.40, 0.70)]
@@ -724,15 +726,21 @@ def terrace():
     # The chalkboard by the way in.
     x, zz = 21.55, -56.75
     for s in (-1, 1):
-        R = rot(0 if s > 0 else math.pi, 0.17)
-        c = V(x, 0.52, zz + s * 0.115)
+        # Both boards lean in and meet under the hinges at the top.
+        R = rot(0 if s > 0 else math.pi, -0.17)
+        c = V(x, 0.506, zz + s * 0.099)
         z.box("wood", c, (0.60, 1.02, 0.022), (0.52, 0.35, 0.22), R, grain="y")
         picture(z, "print", (0.751, 0.501 + 0.02, 0.999, 0.999 - 0.02), c + R @ V(0, 0, 0.0125), R @ V(1, 0, 0), R @ Y, 0.47, 0.90)
+    for q in (-0.21, 0.21):
+        z.box("steel", (x + q, 1.010, zz), (0.05, 0.006, 0.042), STEEL)
+        z.tube("steel", [(x + q - 0.027, 1.012, zz), (x + q + 0.027, 1.012, zz)], 0.006, STEEL, 8)
+        z.tube("steel", [(x + q * 1.3, 0.36, zz - 0.112), (x + q * 1.3, 0.36, zz + 0.112)], 0.004, STEEL, 6)
     solid((x - 0.30, 0, zz - 0.20), (x + 0.30, 1.02, zz + 0.20))
 
 
 def main():
-    sans, slab, script = sys.argv[1:4]
+    fonts = [a for a in sys.argv[1:4] if a.lower().endswith((".ttf", ".otf"))]
+    sheet = kit.jpeg(prints(*fonts), 92) if len(fonts) == 3 else kit.current("print")
     globals().update(
         SUB=bk.Item(sub), CUP=bk.Item(paper_cup), ROLL=bk.Item(roll), COOKIE=bk.Item(cookies), CROISSANT=bk.Item(bk.croissant), NAPKIN=bk.Item(napkins),
         MUFFINS=[bk.Item(bk.muffin, (0.86, 0.60, 0.30), (0.14, 0.13, 0.36)), bk.Item(bk.muffin, (0.36, 0.20, 0.11), bk.CHOC)],
@@ -741,9 +749,9 @@ def main():
     kit.ORIGIN = bk.ORIGIN = AT
     for part in (front, open_sign, room, counter, back_bar, fridge, seats, terrace):
         part()
-    kit.write({"floor": kit.jpeg(floor_tiles(), 90), "wood": kit.jpeg(kit.oak(1024, 21), 88), "print": kit.jpeg(prints(sans, slab, script), 92)}, "scripts/make-embassy-brew-shop.py")
+    kit.write({"floor": kit.jpeg(floor_tiles(), 90), "wood": kit.jpeg(kit.oak(1024, 21), 88), "print": sheet}, "scripts/make-embassy-brew-shop.py")
     if "--preview" in sys.argv:
-        prints(sans, slab, script).save(sys.argv[sys.argv.index("--preview") + 1])
+        prints(*fonts).save(sys.argv[sys.argv.index("--preview") + 1])
     if "--solids" in sys.argv:
         Path(sys.argv[sys.argv.index("--solids") + 1]).write_text(json.dumps(kit.solids))
 

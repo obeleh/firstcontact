@@ -389,8 +389,8 @@ DADO, DADO_UP = 0.985, 0.57
 for plane, facing in ((-SIDE, 1), (SIDE, -1)):
     side = Wall("x", plane, facing)
     storey(side, LOBBY, FRONT, 0.0, 6.2, DADO)
-    # The partition stands against the wall up to 2.6 m.
-    storey(side, BACK, LOBBY, 0.0, 3.2, DADO, holes=[(*SPLIT, 0.0, 2.6)])
+    # The partition stands against the wall up to the ceiling.
+    storey(side, BACK, LOBBY, 0.0, 3.2, DADO, holes=[(*SPLIT, 0.0, 3.2)])
     storey(side, BACK, LOBBY, 3.4, 6.2, DADO_UP)
 front = Wall("z", FRONT, -1)
 storey(front, -SIDE, SIDE, 0.0, 6.2, DADO)
@@ -400,7 +400,7 @@ storey(back, -SIDE, SIDE, 3.4, 6.2, DADO_UP)
 # Columns frame the pictures on the partition's hall side.
 COLUMNS = sorted((x * s - 0.24, x * s + 0.24) for x in (2.4, 5.76, 9.12, 12.48) for s in (-1, 1))
 for plane, facing, columns in ((SPLIT[1], 1, COLUMNS), (SPLIT[0], -1, ())):
-    storey(Wall("z", plane, facing), -SIDE, SIDE, 0.0, 2.6, DADO, cornice=False, columns=columns)
+    storey(Wall("z", plane, facing), -SIDE, SIDE, 0.0, 3.2, DADO, cornice=False, columns=columns)
 
 png = io.BytesIO()
 damask().quantize(64, dither=Image.Dither.NONE).save(png, "PNG", optimize=True)

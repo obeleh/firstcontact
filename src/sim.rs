@@ -1062,6 +1062,14 @@ impl Range {
             (-0.45..=0.90).contains(&fwd) && lat <= 0.55
         })
     }
+    /// How high a player at `feet` steps up without jumping: [`MAX_STEP_UP`],
+    /// or up to the top of a step zone round them.
+    fn step_reach(&self, feet: Vec3) -> f32 {
+        let zones = self.5.step_zones.iter();
+        zones
+            .filter_map(|z| z.reach(feet))
+            .fold(MAX_STEP_UP, f32::max)
+    }
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
@@ -2561,23 +2569,16 @@ impl Player {
                 continue;
             }
             let next = self.feet + step;
+            let reach = map.step_reach(self.feet);
             if !map.in_bounds(next) {
                 continue;
             }
-            let floor = map.ray(
-                next + Vec3::Y * MAX_STEP_UP,
-                Vec3::NEG_Y,
-                MAX_STEP_UP + 0.21,
-            );
+            let floor = map.ray(next + Vec3::Y * reach, Vec3::NEG_Y, reach + 0.21);
             let mut candidate = next;
             // Only lift on an ascent. On a level or descending step at a
             // crest, slope clearance can push the feet back up (#166).
             let underfoot = map
-                .ray(
-                    self.feet + Vec3::Y * MAX_STEP_UP,
-                    Vec3::NEG_Y,
-                    MAX_STEP_UP + 0.21,
-                )
+                .ray(self.feet + Vec3::Y * reach, Vec3::NEG_Y, reach + 0.21)
                 .map(|h| h.point.y);
             if let Some(h) = floor.filter(|h| {
                 h.normal.y > WALKABLE_NORMAL_Y && underfoot.is_none_or(|y| h.point.y > y + 0.001)
@@ -2601,15 +2602,11 @@ impl Player {
                 ] {
                     let toe = next + offset;
                     if let Some(top) = map
-                        .ray(
-                            toe + Vec3::Y * (MAX_STEP_UP + 0.02),
-                            Vec3::NEG_Y,
-                            MAX_STEP_UP + 0.04,
-                        )
+                        .ray(toe + Vec3::Y * (reach + 0.02), Vec3::NEG_Y, reach + 0.04)
                         .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
                     {
                         let y = top.point.y + slope_lift(top.normal.y);
-                        if y > candidate.y && y <= self.feet.y + MAX_STEP_UP + 0.02 {
+                        if y > candidate.y && y <= self.feet.y + reach + 0.02 {
                             let lifted = Vec3::new(next.x, y, next.z);
                             if map.fits(lifted, self.height) && best_y.is_none_or(|b| y < b) {
                                 best_y = Some(y);
@@ -2633,7 +2630,7 @@ impl Player {
                         if map.fits(lifted, self.height)
                             && map.fits(ahead, self.height)
                             && [lifted, ahead].into_iter().any(|at| {
-                                map.ray(at, Vec3::NEG_Y, lift + MAX_STEP_UP)
+                                map.ray(at, Vec3::NEG_Y, lift + reach)
                                     .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
                             })
                         {
@@ -2849,7 +2846,7 @@ impl Player {
         if was_grounded
             && self.velocity <= 0.
             && self.feet.y > ground
-            && self.feet.y - ground <= MAX_STEP_UP
+            && self.feet.y - ground <= map.step_reach(self.feet.with_y(ground))
         {
             let snapped = Vec3::new(self.feet.x, ground, self.feet.z);
             if !map.overlaps(snapped + clearance, self.height) {
@@ -3011,7 +3008,7 @@ impl Player {
 /// metres from the turn's centre, up to the gallery or down to the hall.
 #[cfg(test)]
 fn embassy_stair_yaw(feet: Vec3, radius: f32, up: bool) -> f32 {
-    let from = feet.xz() - vec2(-5.1, -26.1);
+    let from = feet.xz() - vec2(-7.63, -26.1);
     let out = if from.x > 0. {
         Vec2::Y
     } else if from.y < 0. {
@@ -5443,9 +5440,10 @@ mod tests {
     #[test]
     fn embassy_stairs_safe_gallery_fall_injures() {
         let map = Level::Embassy.build();
-        for (x, injured) in [(-9., false), (5., true)] {
+        // The fall starts past the railing, which holds anyone who walks.
+        for (x, z, injured) in [(-11.53, -27., false), (5., -26., true)] {
             let mut p = Player {
-                feet: vec3(x, 3.4, -27.),
+                feet: vec3(x, 3.4, z),
                 ..default()
             };
             for _ in 0..200 {
@@ -5533,7 +5531,7 @@ mod tests {
     fn walking_down_stairs_needs_no_recovery() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: vec3(-9., 3.4, -27.),
+            feet: vec3(-11.53, 3.4, -27.),
             ..default()
         };
         for _ in 0..200 {
@@ -6001,7 +5999,7 @@ mod level_tests {
         let map = Level::Embassy.build();
         for radius in [3.35, 3.9, 4.45] {
             let mut p = Player {
-                feet: vec3(-3.4, 0., -26.1 + radius),
+                feet: vec3(-5.93, 0., -26.1 + radius),
                 ..default()
             };
             for _ in 0..260 {
@@ -6018,7 +6016,7 @@ mod level_tests {
         for yaw in [135_f32, -45.] {
             let half = std::f32::consts::FRAC_PI_4;
             let mut p = Player {
-                feet: vec3(-5.1 - 3.9 * half.sin(), 1.75, -26.1 + 3.9 * half.cos()),
+                feet: vec3(-7.63 - 3.9 * half.sin(), 1.75, -26.1 + 3.9 * half.cos()),
                 yaw: yaw.to_radians(),
                 ..default()
             };
@@ -6026,6 +6024,89 @@ mod level_tests {
                 p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(p.feet.y > 1., "over the rail at {:?}, yaw {yaw}", p.feet);
+        }
+    }
+
+    /// The distillery's stone gateway leaves its passage free from side to side.
+    #[test]
+    fn embassy_distillery_passage_is_open_under_its_arches() {
+        let map = Level::Embassy.build();
+        for z in [-26.6, -25., -23.4] {
+            let mut p = Player {
+                feet: vec3(-28.6, 0., z),
+                yaw: std::f32::consts::FRAC_PI_2,
+                ..default()
+            };
+            for _ in 0..460 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(p.feet.x < -41., "{:?}", p.feet);
+        }
+    }
+
+    /// The long bench by the school is stepped onto without a jump, walked
+    /// from end to end over its flower box, and stepped off again. Its bins
+    /// stay obstacles, and shots pass through the zone round it.
+    #[test]
+    fn embassy_long_bench_is_walked_onto() {
+        let map = Level::Embassy.build();
+        for jog in [false, true] {
+            for (x, yaw) in [(23.5, -90_f32), (26.6, 90.)] {
+                for z in [-33.2, -35.7, -38.3, -40.9] {
+                    let mut p = Player {
+                        feet: vec3(x, 0., z),
+                        yaw: yaw.to_radians(),
+                        jog,
+                        ..default()
+                    };
+                    let mut top = 0_f32;
+                    for _ in 0..200 {
+                        p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                        top = top.max(p.feet.y);
+                    }
+                    assert!((0.44..0.5).contains(&top), "{x} {z}: {top}");
+                    assert!((p.feet.x - x).abs() > 2. && p.feet.y < 0.2, "{:?}", p.feet);
+                }
+            }
+            let mut p = Player {
+                feet: vec3(25.07, 0.47, -32.4),
+                jog,
+                ..default()
+            };
+            for _ in 0..600 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                assert!(p.feet.y > 0.35, "{:?}", p.feet);
+            }
+            assert!((-42.1..-41.3).contains(&p.feet.z), "{:?}", p.feet);
+        }
+        let shot = map.ray(vec3(24.5, 1., -34.), Vec3::NEG_Y, 2.).unwrap();
+        assert!(shot.point.y < 0.05, "{:?}", shot.point);
+    }
+
+    /// The gallery's railing stops a player at any height who walks at it.
+    #[test]
+    fn embassy_gallery_railing_holds_players() {
+        let map = Level::Embassy.build();
+        for x in [-9.4, -4.8, -0.4, 3.1, 7.5, 12.3] {
+            for (duck, prone) in [(false, false), (true, false), (false, true)] {
+                let mut p = Player {
+                    feet: vec3(x, 3.4, -27.6),
+                    yaw: std::f32::consts::PI,
+                    ..default()
+                };
+                for _ in 0..90 {
+                    p.walk(&map, Vec2::ZERO, duck, crate::net::DT);
+                    p.prone = prone;
+                }
+                for _ in 0..400 {
+                    p.walk(&map, Vec2::NEG_Y, duck, crate::net::DT);
+                }
+                assert!(
+                    p.feet.y > 3.35 && p.feet.z < -26.3 && p.feet.z > -27.4,
+                    "duck {duck}, prone {prone}: {:?}",
+                    p.feet
+                );
+            }
         }
     }
 
@@ -6268,7 +6349,7 @@ mod level_tests {
         let map = Level::Embassy.build();
         for jog in [false, true] {
             let mut p = Player {
-                feet: vec3(-9., 3.4, -27.),
+                feet: vec3(-11.53, 3.4, -27.),
                 yaw: std::f32::consts::PI,
                 jog,
                 ..default()

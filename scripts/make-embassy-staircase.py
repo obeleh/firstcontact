@@ -31,7 +31,7 @@ kit.OUT = HERE.parent / "assets" / "embassy-staircase.glb"
 kit.MATERIALS = {"wood": ("wood", 0, 0.42, None), "paint": ("paint", 0, 0.5, None), "iron": (None, 0.55, 0.46, None)}
 rng = random.Random(1907)
 
-CX, CZ = -5.1, -26.1            # the turn's centre, level with the gallery's edge
+CX, CZ = -7.63, -26.1           # the turn's centre, level with the gallery's edge
 INNER, OUTER, WALK = 3.0, 4.8, 3.9
 TOP, TREADS = 3.4, 18
 RISE = TOP / (TREADS + 1)
@@ -291,7 +291,7 @@ def balustrade(z, s):
         curl.append(heart + (-s * out * math.cos(q) - up * math.sin(q)) * r + Y * (level - 0.004 * f))
     climb = [at(run(a), a, rail_y(a)) for a in np.linspace(CURL, e, 96)][1:]
     # At the top it meets the end post of the gallery's railing.
-    post = V(-10.02 if s > 0 else -7.98, 4.22, -26.29)
+    post = V(-12.55 if s > 0 else -10.51, 4.22, -26.29)
     p = climb[-1]
     end = [p + (post - p) * V(1, 0, 1) * f + V(-s * 0.02 * math.sin(math.pi * f), (4.22 - p[1]) * f, 0) for f in (0.25, 0.5, 0.75, 1.0)]
     sweep(z, "wood", curl[::-1] + climb + end, RAIL, shade(WOOD, 0.82))

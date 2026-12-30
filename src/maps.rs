@@ -101,6 +101,11 @@ pub struct MapFile {
     pub collision_mesh: Option<CollisionMesh>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ladders: Vec<LadderData>,
+    /// Boxes in which feet step up as high as the box's top without a jump,
+    /// such as round a bench. Nothing else touches them: no shot, throw,
+    /// sight line or body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_zones: Vec<StepZone>,
     /// Baked minimap chart (#137). Older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimap: Option<MinimapData>,
@@ -410,6 +415,27 @@ pub enum DoorStyle {
 /// still fits one datagram: 12 leaves 1 byte to spare once poses carry
 /// pitch (#252). More doors need a packed door list.
 pub const MAX_DOORS: usize = 12;
+
+/// Where a player may step up higher than usual, axis-aligned.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct StepZone {
+    /// The centre of the box.
+    pub pos: [f32; 3],
+    pub size: [f32; 3],
+}
+
+impl StepZone {
+    /// How high above `feet` this zone lets them step, if they are in it.
+    pub fn reach(&self, feet: Vec3) -> Option<f32> {
+        let (centre, half) = (
+            Vec3::from_array(self.pos),
+            Vec3::from_array(self.size) * 0.5,
+        );
+        let from = feet - centre;
+        (from.x.abs() <= half.x && from.z.abs() <= half.z && from.y.abs() <= half.y + 0.05)
+            .then_some(half.y - from.y)
+    }
+}
 
 /// Climbable vertical ladder mounted against a wall face (#113, #114).
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -735,7 +761,11 @@ pub enum Model {
     OilDrums,
     /// The red ivy on the walls behind the gardens.
     Ivy,
-    /// Grass creeping into the forecourt's cobbles, at the world origin.
+    /// The Embassy's quoins and mouldings, at the world origin.
+    Stonework,
+    /// The long slatted bench with its flower box beside the school.
+    LongBench,
+    /// The stone threshold round the forecourt's cobbles, at the world origin.
     LawnEdge,
     /// The Embassy's sweeping staircase, at the world origin.
     Staircase,
@@ -808,6 +838,8 @@ impl Model {
             Self::DistilleryHall => "embassy-distillery-hall.glb",
             Self::OilDrums => "embassy-oil-drums.glb",
             Self::Ivy => "embassy-ivy.glb",
+            Self::Stonework => "embassy-stonework.glb",
+            Self::LongBench => "embassy-long-bench.glb",
             Self::LawnEdge => "embassy-lawn-edge.glb",
             Self::Staircase => "embassy-staircase.glb",
             Self::Conifer => "embassy-conifer.glb",
@@ -1157,6 +1189,7 @@ pub struct MapDetails {
     pub collision_trimesh: Option<Collider>,
     pub collision_tri_materials: Vec<&'static str>,
     pub ladders: Vec<Ladder>,
+    pub step_zones: Vec<StepZone>,
     pub minimap: Option<MinimapData>,
     /// The map's doors and where they stand (#270).
     pub doors: Vec<super::doors::Door>,
@@ -1822,6 +1855,18 @@ impl MapFile {
                 return Err(invalid(format!("ladder {i} invalid normal {:?}", l.normal)));
             }
         }
+        if self.step_zones.len() > 64 {
+            return Err(invalid("too many step zones (max 64)"));
+        }
+        for (i, z) in self.step_zones.iter().enumerate() {
+            for c in z.pos {
+                check_coord("step zone", i, "pos", c, MAX_COORD)?;
+            }
+            // Low enough for the body to clear, whatever the map says.
+            if !z.size.iter().all(|s| s.is_finite() && *s > 0.) || z.size[1] > 0.6 {
+                return Err(invalid(format!("step zone {i} invalid size {:?}", z.size)));
+            }
+        }
         if let Some(minimap) = &self.minimap {
             minimap
                 .decode()
@@ -1960,6 +2005,7 @@ impl MapFile {
                     normal: Vec2::from_array(l.normal).normalize_or(Vec2::X),
                 })
                 .collect(),
+            step_zones: self.step_zones.clone(),
             minimap: self.minimap.clone(),
             doors: Vec::new(),
             flags: self.flags.clone(),
@@ -2943,16 +2989,16 @@ mod tests {
             let angle = std::f32::consts::TAU * i as f32 / 48.;
             let dir = Vec3::new(angle.sin(), 0., angle.cos());
             let rim = world
-                .ray(centre + dir * (radius + 0.1) + Vec3::Y, Vec3::NEG_Y, 1.)
+                .ray(centre + dir * (radius + 0.075) + Vec3::Y, Vec3::NEG_Y, 1.)
                 .expect("stone rim above water");
             assert_eq!(rim.name, "stone");
             let floor = world
-                .ray(centre + dir * (radius - 0.12), Vec3::NEG_Y, 0.12)
+                .ray(centre + dir * (radius - 0.09), Vec3::NEG_Y, 0.12)
                 .expect("basin floor below water");
             assert_eq!(floor.name, "stone");
             assert!(
                 world
-                    .ray(centre + dir * (radius + 0.28), Vec3::NEG_Y, 0.5)
+                    .ray(centre + dir * (radius + 0.28), Vec3::NEG_Y, y - 0.05)
                     .is_none()
             );
         }

@@ -96,6 +96,7 @@ const FLAT: &[&str] = &[
     "marble_tiles.jpg",   // Polished.
     "clay_plaster.jpg",   // Smooth render; derived normal map.
     "embassy-lime.jpg",   // Smooth limewash; derived normal map.
+    "embassy-lawn.jpg",   // Mown turf: grass blades stand on it; derived normal map.
     "sand.jpg",           // Dune terrain; dune-normal.png.
     "cedar-post.png",     // Fine bark grain on round temple posts.
     "temple-granite.jpg", // Temple stone: a fine crystal grain, no relief worth a depth map.

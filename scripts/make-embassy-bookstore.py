@@ -2,15 +2,18 @@
 """Fits out Folio, the Embassy's bookstore: assets/embassy-folio.glb.
 
     pip install numpy pillow
-    python3 scripts/make-embassy-bookstore.py SANS.ttf SERIF.ttf SLAB.ttf [--solids FILE]
+    python3 scripts/make-embassy-bookstore.py [SANS.ttf SERIF.ttf SLAB.ttf] [--solids FILE]
 
 Run it from the repository root. The bundled shop used Inter, Playfair Display
-SC Bold and Alfa Slab One (all SIL Open Font License). The model stands at
+SC Bold and Alfa Slab One (all SIL Open Font License); without fonts the
+lettering is taken from the current model. The model stands at
 (21, 0, 17) before Main Street's moves; coordinates here are metres from the
 shop's own corner frame: x east, y up, z south, as the map had them with the
 shop front at z 9. The 24 covers are read from the current model and kept; the
 25th, "Recon", is painted by recon_cover.py.
-`--solids` writes the collision boxes in the same frame.
+`--solids` writes the collision boxes in the same frame. Every book leans back
+against something, and `check()` stops the build when a book, a board or a
+leaf runs into another.
 """
 
 import io
@@ -34,6 +37,9 @@ SLATS, FLOOR = 3.30, 0.016
 DUNE, RECON = 14, 24  # Recon has a picture of its own
 rng = random.Random(451)
 solids = []
+taken = []  # (kind, centre, axes, half size) of everything a book or leaf could hit
+later = []  # plants grow last, into the room that is left
+fixed = []  # `taken` as arrays, once plants start to grow
 Y = np.array([0.0, 1.0, 0.0])
 OAK, INK, WHITE = (0.95, 0.93, 0.90), (0.055, 0.056, 0.06), (1, 1, 1)
 PAGES = (0.93, 0.90, 0.82)
@@ -64,6 +70,46 @@ def rot(yaw=0.0, pitch=0.0, roll=0.0):
 def solid(lo, hi, name="wood", yaw=0.0):
     solids.append({"pos": [round((a + b) / 2, 4) for a, b in zip(lo, hi)], "size": [round(b - a, 4) for a, b in zip(lo, hi)],
                    "rot": [0, round(math.sin(yaw / 2), 6), 0, round(math.cos(yaw / 2), 6)], "name": name})
+
+
+def take(kind, c, size, R=None):
+    taken.append((kind, np.asarray(c, float), np.eye(3) if R is None else R, np.asarray(size, float) / 2))
+
+
+def overlap(a, b):
+    """How deep two turned boxes run into each other; 0 or less when apart."""
+    _, ca, ra, ha = a
+    _, cb, rb, hb = b
+    t = cb - ca
+    if np.linalg.norm(t) > np.linalg.norm(ha) + np.linalg.norm(hb):
+        return -1.0
+    axes = [*ra.T, *rb.T]
+    for u in ra.T:
+        for v in rb.T:
+            w = np.cross(u, v)
+            if np.linalg.norm(w) > 1e-4:
+                axes.append(w / np.linalg.norm(w))
+    return min(np.abs(ra.T @ n) @ ha + np.abs(rb.T @ n) @ hb - abs(t @ n) for n in axes)
+
+
+def check():
+    """No book may stand in a board, a sign or another book."""
+    bad = 0
+    centres = np.array([t[1] for t in taken])
+    reach = np.array([np.abs(t[2]) @ t[3] for t in taken])
+    for i, a in enumerate(taken):
+        near = (np.abs(centres[i + 1:] - centres[i]) < reach[i + 1:] + reach[i] - 0.001).all(1)
+        for j in np.flatnonzero(near) + i + 1:
+            b = taken[j]
+            if "book" not in (a[0], b[0]):
+                continue
+            deep = overlap(a, b)
+            if deep > 0.0015:
+                bad += 1
+                if bad <= 20:
+                    print(f"{a[0]} at {a[1].round(3)} runs {deep * 1000:.1f} mm into {b[0]} at {b[1].round(3)}")
+    print(sum(t[0] == "book" for t in taken), "books and piles,", bad, "clashes")
+    assert not bad, "books run into something"
 
 
 class Zone:
@@ -99,6 +145,7 @@ class Zone:
         """A box whose texture's grain runs along one of its axes."""
         c, h = np.asarray(c, float), np.asarray(size, float) / 2
         R = np.eye(3) if R is None else R
+        take("board", c, size, R)
         g = "xyz".index(grain)
         shift = (rng.random(), rng.random())
         for f in faces:
@@ -249,7 +296,6 @@ COLOURS = ["F4F1EA", "E94F37", "F6C445", "1F6F8B", "20395B", "F2A7A0", "2E8B6F",
 def spines(sans, serif, slab):
     """64 bright paperback and hardback spines, 32 by 2."""
     img = Image.new("RGB", (2048, 1024))
-    tones = []
     r = random.Random(7)
     for k in range(64):
         rgb = tuple(int(COLOURS[k % 16][i:i + 2], 16) for i in (0, 2, 4))
@@ -277,8 +323,7 @@ def spines(sans, serif, slab):
         d.text((84, 32), title, font=ImageFont.truetype(face, size), fill=ink, anchor="lm")
         d.text((424, 32), NAMES[r.randrange(12)], font=ImageFont.truetype(sans, 14), fill=ink, anchor="rm")
         img.paste(cell.rotate(-90, expand=True), (k % 32 * 64, k // 32 * 512))
-        tones.append(tuple(c / 255 for c in rgb))
-    return img, tones
+    return img
 
 
 LABELS = ["FICTION", "CRIME", "FANTASY", "SCI-FI", "HISTORY", "BIOGRAPHY", "TRAVEL", "NATURE", "SCIENCE", "ART", "DESIGN", "COOKING", "CHILDREN", "COMICS",
@@ -323,21 +368,46 @@ BACKS = [(0.80, 0.30, 0.20), (0.28, 0.27, 0.55), (0.92, 0.89, 0.80), (0.05, 0.05
          (0.075, 0.068, 0.055)]
 
 
-def standing(z, at, yaw, i, k=1.0, thick=0.024, lean=0.2, dim=1.0):
-    """A book shown cover out: its foot at `at`, its cover facing -z at yaw 0."""
+def footprint(copies, lean, thick=0.024):
+    """How much of a shelf leaning copies take, front to back."""
+    return copies * thick / math.cos(lean)
+
+
+def standing(z, at, yaw, i, k=1.0, copies=1, lean=0.2, dim=1.0, easel=False, thick=0.024):
+    """Copies shown cover out, facing -z at yaw 0. They lean back: `at` is where
+    the last one's back edge rests, and its top is `h * sin(lean)` behind that.
+    What they lean against is up to the caller, or `easel` puts up a strut."""
     w, h = 0.150 * k, 0.225 * k
-    R = rot(yaw, -lean)
+    R, turn = rot(yaw, lean), rot(yaw)
     at = np.asarray(at, float)
-    p = lambda x, y, d: at + R @ V(x, y, d)
-    f = [p(w / 2, 0, 0), p(-w / 2, 0, 0), p(-w / 2, h, 0), p(w / 2, h, 0)]
-    b = [p(w / 2, 0, thick), p(-w / 2, 0, thick), p(-w / 2, h, thick), p(w / 2, h, thick)]
-    z.quad("recon" if i == RECON else "covers", f, rect(cover_uv(i)), shade(WHITE, dim), R @ V(0, 0, -1))
     c = shade(BACKS[i], dim)
     none = [(0, 0)] * 4
-    z.quad("plain", [f[3], f[2], b[2], b[3]], none, shade(PAGES, dim), R @ V(0, 1, 0))
-    z.quad("plain", [f[0], f[3], b[3], b[0]], none, c, R @ V(1, 0, 0))
-    z.quad("plain", [f[1], f[2], b[2], b[1]], none, shade(PAGES, dim * 0.95), R @ V(-1, 0, 0))
-    z.quad("plain", [b[0], b[1], b[2], b[3]], none, shade(c, 0.8), R @ V(0, 0, 1))
+    for n in range(copies):
+        foot = at + turn @ V(0, 0, -footprint(n, lean, thick))
+        p = lambda x, y, d: foot + R @ V(x, y, d)
+        f = [p(w / 2, 0, -thick), p(-w / 2, 0, -thick), p(-w / 2, h, -thick), p(w / 2, h, -thick)]
+        b = [p(w / 2, 0, 0), p(-w / 2, 0, 0), p(-w / 2, h, 0), p(w / 2, h, 0)]
+        if n == copies - 1:
+            z.quad("recon" if i == RECON else "covers", f, rect(cover_uv(i)), shade(WHITE, dim), R @ V(0, 0, -1))
+        # Boards with the pages set in between them, as in a pile.
+        e = 0.0022
+        rim = lambda q, s: [q[0], q[1], q[1] + R @ V(0, 0, s * e), q[0] + R @ V(0, 0, s * e)]
+        for (a0, a1), (b0, b1), tone, out in (((f[3], f[2]), (b[3], b[2]), PAGES, V(0, 1, 0)), ((f[1], f[2]), (b[1], b[2]), PAGES, V(-1, 0, 0)), ((f[0], f[3]), (b[0], b[3]), None, V(1, 0, 0))):
+            if tone is None:
+                z.quad("plain", [a0, a1, b1, b0], none, shade(c, 0.94), R @ out)
+                continue
+            z.quad("plain", rim((a0, a1), 1), none, c, R @ out)
+            z.quad("plain", rim((b0, b1), -1), none, c, R @ out)
+            s = R @ V(0, 0, e)
+            z.quad("plain", [a0 + s, a1 + s, b1 - s, b0 - s], none, shade(tone, dim * (1 if out[1] else 0.95)), R @ out)
+        z.quad("plain", [f[0], f[1], b[1], b[0]], none, shade(c, 0.5), R @ V(0, -1, 0))
+        if n == 0:
+            z.quad("plain", b, none, shade(c, 0.8), R @ V(0, 0, 1))
+        take("book", p(0, h / 2, -thick / 2), (w, h, thick), R)
+    if easel:
+        top, foot = at + R @ V(0, 0.62 * h, 0.004), at + turn @ V(0, 0.003, 0.62 * h * math.sin(lean) + 0.05)
+        z.tube("steel", [top, foot], 0.003, INK, 5, False)
+        z.tube("steel", [at + R @ V(-0.3 * w, 0.62 * h, 0.004), at + R @ V(0.3 * w, 0.62 * h, 0.004)], 0.003, INK, 5, False)
 
 
 def pile(z, at, yaw, i, count, k=1.0, thick=0.024):
@@ -357,10 +427,15 @@ def pile(z, at, yaw, i, count, k=1.0, thick=0.024):
             for lo in (0, thick - 0.0025):
                 z.quad("plain", [a + Y * lo, b + Y * lo, b + Y * (lo + 0.0025), a + Y * (lo + 0.0025)], none, BACKS[i], out)
         y += thick
+    take("book", V(at[0], (at[1] + y) / 2, at[2]), (w, y - at[1], h), rot(yaw))
     z.quad("recon" if i == RECON else "covers", [ring[3] + Y * thick, ring[2] + Y * thick, ring[1] + Y * thick, ring[0] + Y * thick], rect(cover_uv(i)), WHITE, Y)
 
 
 TONES = []
+
+
+def up_side(up, out):
+    return np.cross(up, out)
 
 
 def row(z, start, along, out, length, room, dim=1.0):
@@ -392,6 +467,8 @@ def row(z, start, along, out, length, room, dim=1.0):
             deep = -out * (d0 - 0.01)
             tone = TONES[series]
             z.quad("plain", [a + up * h, b + up * h, b + up * h + deep, a + up * h + deep], none, shade(PAGES, dim * 0.8), Y)
+            cut = t0 * math.sin(lean)  # its foot is cut level with the shelf
+            take("book", (a + b + up * (h + cut) + deep) / 2, (t0, h - cut, d0 - 0.01), np.stack([up_side(up, out), up, out], 1))
             for p, s in ((a, -1), (b, 1)):
                 z.quad("plain", [p, p + up * h, p + up * h + deep, p + deep], none, shade(tone, dim * 0.62), along * s)
             x += t0 + 0.0008 + h * math.sin(lean)
@@ -441,8 +518,9 @@ def wall_shelves(name, start, along, out, bays, width, labels):
                 if j == 4 or (b + j) % 5 == 2 and j in (3, 5):
                     n = int((width - 0.08) / 0.185)
                     for k in range(n):
-                        c = left + along * (0.04 + (k + 0.5) * (width - 0.08) / n) + Y * y + out * 0.245
-                        standing(z, c, math.atan2(-out[0], -out[2]), rng.randrange(24), rng.uniform(1.0, 1.14), rng.choice((0.024, 0.05, 0.075)), 0.16)
+                        copies = rng.choice((1, 2, 3))
+                        c = left + along * (0.04 + (k + 0.5) * (width - 0.08) / n) + Y * y + out * (0.262 - footprint(copies, 0.16))
+                        standing(z, c, math.atan2(-out[0], -out[2]), rng.randrange(24), rng.uniform(1.0, 1.10), copies, 0.16, easel=True)
                 else:
                     split = rng.uniform(0.55, 0.8) * width if rng.random() < 0.28 else width - 0.05
                     row(z, at, along, out, split, room, dim)
@@ -456,30 +534,60 @@ def wall_shelves(name, start, along, out, bays, width, labels):
         solid([min(a[0], b[0]), 0, min(a[2], b[2])], [max(a[0], b[0]), top, max(a[2], b[2])])
 
 
+def free(pts, gap=0.004):
+    """Whether points stay in the room and out of books, boards and glass."""
+    pts = np.array(pts)
+    if (pts < V(X0 + 0.03, 0, Z0 + 0.05)).any() or (pts > V(X1 - 0.03, SLATS - 0.02, Z1 - 0.03)).any():
+        return False
+    if len(fixed) != 4 or len(fixed[0]) != len(taken):
+        fixed[:] = [np.array([t[i] for t in taken]) for i in (1, 2, 3)]
+        fixed.append(np.linalg.norm(fixed[2], axis=1))
+    mid = pts.mean(0)
+    reach = np.linalg.norm(pts - mid, axis=1).max() + gap
+    c, R, h, size = fixed
+    return not any((np.abs((pts - c[k]) @ R[k]) < h[k] + gap).all(1).any() for k in np.flatnonzero(np.linalg.norm(c - mid, axis=1) < reach + size))
+
+
 def leaf(z, at, d, size, tone):
-    """A folded, pointed leaf, solid from every side."""
+    """A folded, pointed leaf, solid from every side; nothing where it has no room."""
     d = d / np.linalg.norm(d)
     side = np.cross(d, Y)
     side = side / (np.linalg.norm(side) or 1)
     up = np.cross(side, d)
     p = lambda a, b, c: at + d * a * size + side * b * size + up * c * size
     pts = [p(0, 0, 0), p(0.38, 0.23, 0.08), p(0.38, 0, 0), p(0.38, -0.23, 0.08), p(1, 0, -0.16)]
+    if not free(pts + [(pts[a] + pts[b]) / 2 for a, b in ((0, 1), (0, 3), (1, 4), (3, 4), (2, 4))]):
+        return False
     nrm = [up, up + side * 0.5, up, up - side * 0.5, up]
     nrm = [n / np.linalg.norm(n) for n in nrm]
     z.mesh("leaf", pts, nrm, [(0, 0)] * 5, [shade(tone, k) for k in (0.7, 1.0, 1.15, 1.0, 0.95)], [(0, 1, 2), (0, 2, 3), (1, 4, 2), (2, 4, 3)])
+    return True
 
 
 GREENS = [(0.16, 0.36, 0.15), (0.21, 0.43, 0.17), (0.12, 0.30, 0.14), (0.30, 0.50, 0.20)]
 
 
 def small_plant(z, at, height, count, pot=(0.86, 0.84, 0.80)):
+    r = height * 0.30
+    take("pot", V(*at) + Y * height * 0.21, (r * 1.7, height * 0.42, r * 1.7))
+    later.append(lambda: grow(z, at, height, count, pot))
+
+
+def grow(z, at, height, count, pot):
     at = np.asarray(at, float)
     r = height * 0.30
     z.lathe("plain", [(0, 0), (r * 0.75, 0), (r, height * 0.42), (r * 0.9, height * 0.42), (r * 0.86, height * 0.36), (0, height * 0.36)], at, pot, 18)
+    heart = at + Y * height * 0.36
     for _ in range(count):
-        a, e = rng.uniform(0, math.tau), rng.uniform(0.1, 1.35)
-        d = V(math.cos(a) * math.cos(e), math.sin(e), math.sin(a) * math.cos(e))
-        leaf(z, at + Y * height * 0.36 + d * height * rng.uniform(0.05, 0.55), d + V(0, -0.35, 0), height * rng.uniform(0.28, 0.42), rng.choice(GREENS))
+        # A leaf that would touch a neighbour turns up towards the light.
+        for turn in range(40):
+            a, e = rng.uniform(0, math.tau), rng.uniform(0.1 + 0.02 * turn, 1.45)
+            d = V(math.cos(a) * math.cos(e), math.sin(e), math.sin(a) * math.cos(e))
+            foot = heart + d * height * rng.uniform(0.05, 0.55)
+            if leaf(z, foot, d + V(0, -0.35 + 0.01 * turn, 0), height * rng.uniform(0.28, 0.42) * (1 - 0.008 * turn), rng.choice(GREENS)):
+                if turn % 3 == 0:
+                    z.tube("leaf", [heart - Y * 0.01, (heart + foot) / 2 + Y * 0.008, foot], 0.0012, GREENS[0], 3, False)
+                break
 
 
 def tree(z, foot):
@@ -521,13 +629,14 @@ def round_display():
         ceil = (tiers[i + 1][0] if i < 2 else top) - 0.045
         z.lathe("oak", [(back, y), (back, ceil)], c, shade(OAK, 0.72), 72)
         z.lathe("glow", [(back + 0.03, ceil - 0.012), (back + 0.055, ceil - 0.012)], c, WHITE, 72)
-        n = int(math.tau * (r - 0.12) / 0.20)
-        for k in range(n):
-            a = math.tau * (k + 0.5) / n
-            if (k * 8) % n < 8 and i == 0:
-                continue
+        # Books fill the bays between the uprights and lean on the back panel.
+        lean, n = 0.17, (6, 5, 5)[i]
+        rest = back + 0.225 * math.sin(lean) + 0.004
+        side = (0.075 + 0.011 + 0.014) / rest
+        for k in range(8 * n):
+            a = math.tau * (k // n - 0.5) / 8 + side + (k % n) * (math.tau / 8 - 2 * side) / (n - 1)
             d = V(math.sin(a), 0, -math.cos(a))
-            standing(z, c + d * (r - 0.09) + Y * y, -a, rng.randrange(24) if rng.random() < 0.75 else (k // 2) % 24, 1.0, rng.choice((0.05, 0.075, 0.1)), 0.2)
+            standing(z, c + d * rest + Y * y, -a, rng.randrange(24) if rng.random() < 0.75 else (k // 2) % 24, 1.0, rng.choice((3, 4, 5, 6)), lean)
         for k in range(8):
             a = math.tau * (k + 0.5) / 8
             d = V(math.sin(a), 0, -math.cos(a))
@@ -536,13 +645,14 @@ def round_display():
     # The planter and its tree.
     z.lathe("stone", [(0.40, top), (0.46, top + 0.30), (0.42, top + 0.30), (0.40, top + 0.25), (0, top + 0.25)], c, (0.78, 0.76, 0.72), 40)
     z.lathe("plain", [(0.40, top + 0.255), (0, top + 0.27)], c, (0.16, 0.11, 0.08), 24)
-    tree(z, c + Y * (top + 0.25))
+    take("pot", c + Y * (top + 0.15), (0.90, 0.30, 0.90))
+    later.append(lambda: tree(z, c + Y * (top + 0.25)))
     # The book of the month on a raised block straight ahead of the door, with
     # Dune on both sides and a stack of each.
     z.box("oak", (x, top + 0.05, c[2] - 0.98), (0.98, 0.10, 0.36), OAK)
-    standing(z, (x, top + 0.10, c[2] - 1.03), 0, RECON, 2.15, 0.05, 0.16)
+    standing(z, (x, top + 0.10, c[2] - 1.06), 0, RECON, 2.15, 2, 0.16, easel=True)
     for s, book in ((-1, DUNE), (1, RECON)):
-        standing(z, (x + s * 0.315, top + 0.10, c[2] - 1.055), s * -0.14, DUNE, 1.45, 0.05, 0.17)
+        standing(z, (x + s * 0.315, top + 0.10, c[2] - 1.075), s * -0.14, DUNE, 1.45, 2, 0.17, easel=True)
         pile(z, (x + s * 0.62, top, c[2] - 0.98), s * -0.35 + math.pi, book, 7, 1.08)
     plate(z, "MONTH", (x, top + 0.05, c[2] - 1.168), V(1, 0, 0), V(0, 0, -1), 0.62, 0.072)
     # The rest of the top: face-out books, piles and small plants.
@@ -556,7 +666,7 @@ def round_display():
         elif k % 2:
             pile(z, c + d * 1.13 + Y * top, -a + math.pi, rng.randrange(24), rng.randint(3, 8))
         else:
-            standing(z, c + d * 1.12 + Y * top, -a, rng.randrange(24), 1.15, 0.05, 0.2)
+            standing(z, c + d * 1.10 + Y * top, -a, rng.randrange(24), 1.15, 2, 0.2, easel=True)
     for a in (0, math.pi / 6, math.pi / 3):
         h = 0.735 * 1.58
         solid((x - h, 0, c[2] - h), (x + h, 0.76, c[2] + h), yaw=a)
@@ -584,7 +694,7 @@ def long_table(name, x, z0, z1):
         n = int(ridge / 0.185)
         for k in range(n):
             zz = mid - ridge / 2 + (k + 0.5) * ridge / n
-            standing(z, (x + s * 0.165, top, zz), -s * math.pi / 2, rng.randrange(24), 1.1, rng.choice((0.024, 0.05)), 0.32)
+            standing(z, (x + s * 0.106, top, zz), -s * math.pi / 2, rng.randrange(24), 1.1, rng.choice((1, 2)), 0.32)
         n = int((z1 - z0 - 0.1) / 0.20)
         for k in range(n):
             zz = z0 + 0.13 + k * (z1 - z0 - 0.26) / (n - 1)
@@ -612,7 +722,8 @@ def island(x0, x1, zc, label):
                 if y > 0.8:
                     n = int((half - 0.06) / 0.185)
                     for k in range(n):
-                        standing(z, (left + (k + 0.5) * (half - 0.05) / n, y, zc + s * 0.27), 0 if s < 0 else math.pi, rng.randrange(24), 1.1, rng.choice((0.05, 0.075)), 0.17)
+                        copies = rng.choice((2, 3))
+                        standing(z, (left + (k + 0.5) * (half - 0.05) / n, y, zc + s * (0.285 - footprint(copies, 0.17))), 0 if s < 0 else math.pi, rng.randrange(24), 1.1, copies, 0.17, easel=True)
                 else:
                     row(z, (left, y, zc + s * 0.24), V(1, 0, 0), V(0, 0, s), half - 0.05, 0.33, 0.95)
     for k in range(11):
@@ -640,9 +751,9 @@ def back_wall():
         z.box("oak", ((a + b) / 2, y + 0.012, face - 0.143), (b - a - 0.24, 0.024, 0.012), OAK)
         z.box("glow", ((a + b) / 2, y - 0.028, face - 0.02), (b - a - 0.4, 0.006, 0.012), WHITE)
         x = a + 0.28
-        while x < b - 0.25:
+        while x < b - 0.36:
             k = rng.choice((1.0, 1.1, 1.22, 1.35))
-            standing(z, (x + 0.075 * k, y, face - 0.115), 0, rng.randrange(24), k, 0.024, 0.13)
+            standing(z, (x + 0.075 * k, y, face - 0.004 - 0.225 * k * math.sin(0.13)), 0, rng.randrange(24), k, 1, 0.13)
             x += 0.15 * k + rng.uniform(0.03, 0.09)
     plate(z, "BRAND", ((a + b) / 2, 2.72, face - 0.02), V(1, 0, 0), V(0, 0, -1), 3.5, 0.70)
     solid((a, 0, face - 0.46), (b, 0.46, Z1), "stone")
@@ -797,14 +908,12 @@ def window_benches():
         n = 15
         for j in range(n):
             xx = x - 1.36 + j * 2.72 / (n - 1)
-            if j in (3, 11):
-                small_plant(z, (xx, 0.88, 9.55), 0.32, 70)
-            else:
-                standing(z, (xx, 0.88, 9.50), 0, (j * 7 + k * 5 + 3) % 24, 1.12, 0.05, 0.16)
-        # Seen from inside: more covers face the room.
-        for j in range(n):
-            if j not in (3, 11):
-                standing(z, (x - 1.36 + j * 2.72 / (n - 1), 0.88, 9.665), math.pi, (j * 5 + k * 3 + 1) % 24, 1.05, 0.03, 0.10)
+            if j in (0, n - 1):  # a plant at both ends, clear of the books
+                small_plant(z, (xx, 0.88, 9.55), 0.32, 80)
+                continue
+            # Two rows lean back to back: one for the street, one for the room.
+            standing(z, (xx, 0.88, 9.505), 0, (j * 7 + k * 5 + 3) % 24, 1.12, 2, 0.2)
+            standing(z, (xx, 0.88, 9.609), math.pi, (j * 5 + k * 3 + 1) % 24, 1.05, 1, 0.2)
         solid((x - 1.6, 0, 9.21), (x + 1.6, 0.88, 9.71))
 
 
@@ -824,12 +933,91 @@ def sculpture(x, zz):
     solid((x - 0.27, 0, zz - 0.27), (x + 0.27, y, zz + 0.27), "stone")
 
 
+# Where feet go, as (points, width, strength): round the display from the
+# door, past the till, along the shelves and between the tables.
+WALKS = [
+    ([(21.0, 8.8), (21.0, 11.4)], 1.7, 1.0),
+    ([(20.8, 11.2), (19.7, 13.2), (19.1, 15.6), (19.2, 19.0), (18.9, 21.4), (19.4, 23.5)], 1.1, 0.85),
+    ([(21.3, 11.2), (23.0, 12.9), (23.9, 15.2), (23.8, 19.0), (23.9, 21.4), (23.5, 23.5)], 1.1, 0.85),
+    ([(20.4, 11.8), (18.9, 14.0), (17.2, 14.4)], 1.0, 0.9),
+    ([(17.2, 14.6), (14.6, 14.9), (13.5, 15.6)], 0.9, 0.6),
+    ([(13.4, 10.4), (13.4, 15.6), (13.6, 19.5), (13.6, 23.4)], 0.9, 0.75),
+    ([(13.6, 21.4), (16.5, 21.5), (18.9, 21.4)], 0.9, 0.6),
+    ([(19.3, 23.4), (23.6, 23.4)], 0.9, 0.7),
+    ([(23.9, 21.3), (26.5, 21.3), (28.5, 21.6)], 0.9, 0.6),
+    ([(23.7, 14.3), (26.2, 14.7), (28.3, 15.5), (28.5, 19.0), (28.5, 23.4)], 0.9, 0.7),
+    ([(22.6, 12.3), (24.6, 12.9), (27.9, 13.2)], 0.8, 0.55),
+    # Behind the counter: to and fro, and standing at the till and the coffee.
+    ([(19.2, 11.5), (17.4, 11.5), (14.7, 11.5)], 1.15, 1.15),
+    ([(17.1, 11.9), (17.6, 11.9)], 0.95, 1.0),
+    ([(14.5, 11.9), (15.1, 11.9)], 0.95, 1.0),
+    ([(17.1, 14.15), (17.5, 14.15)], 0.8, 0.6),
+]
+WEAR = (X0, 8.8, X1, Z1)                # the floor the picture of the wear covers
+
+
+def worn(ppm=64):
+    """Boards dulled by shoes: faint grey lanes and scuffs, clear elsewhere."""
+    x0, z0, x1, z1 = WEAR
+    w, h = round((x1 - x0) * ppm), round((z1 - z0) * ppm)
+    x, z = np.meshgrid(x0 + (np.arange(w) + 0.5) / ppm, z0 + (np.arange(h) + 0.5) / ppm)
+    # Nobody keeps to a line: the edges wander.
+    x = x + 0.35 * (noise(w, h, 9, 8, 71) - 0.5)
+    z = z + 0.35 * (noise(w, h, 9, 8, 72) - 0.5)
+    trod = np.zeros((h, w))
+    for path, width, strength in WALKS:
+        near = np.full((h, w), 9.0)
+        for (ax, az), (bx, bz) in zip(path, path[1:]):
+            dx, dz = bx - ax, bz - az
+            t = np.clip(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1)
+            near = np.minimum(near, np.hypot(x - ax - t * dx, z - az - t * dz))
+        t = np.clip(1 - near / (width * 0.75), 0, 1)
+        trod = 1 - (1 - trod) * (1 - np.clip(strength * 0.62 * t * t * (3 - 2 * t), 0, 1))
+    # Scuffs run mostly the way people walk past, never in one direction only.
+    marks = Image.new("L", (w, h), 0)
+    d, r = ImageDraw.Draw(marks), random.Random(73)
+    for _ in range(int((x1 - x0) * (z1 - z0) * 34)):
+        a, b, turn, l = r.uniform(0, w), r.uniform(0, h), r.uniform(0, math.pi), r.uniform(3, 15)
+        d.line((a, b, a + math.cos(turn) * l, b + math.sin(turn) * l), fill=r.randrange(60, 230))
+    marks = np.asarray(marks, float) / 255
+    grain = noise(w, h, w // 5, h // 60, 74)
+    patchy = noise(w, h, 40, 36, 75)
+    # Shoes grind grey dirt into the grain and leave a few pale scuffs on top.
+    dirt = np.clip(trod * (0.52 + 0.34 * (grain - 0.5) + 0.44 * (patchy - 0.5)), 0, 1)
+    scuff = 0.55 * marks * trod
+    alpha = dirt + scuff * (1 - dirt)
+    part = (scuff / np.maximum(alpha, 1e-6))[..., None]
+    colour = np.array([0.245, 0.205, 0.175]) * (1 - part) + np.array([0.72, 0.65, 0.56]) * part
+    out = np.concatenate([colour, np.clip(alpha, 0, 0.70)[..., None]], 2)
+    raw = io.BytesIO()
+    Image.fromarray((out * 255).round().astype("u1"), "RGBA").save(raw, "PNG", optimize=True)
+    return raw.getvalue()
+
+
+def threshold(z, x0, x1, front, floor):
+    """A grooved bronze strip a centimetre high where a shop's floor meets the pavement."""
+    top = floor + 0.010
+    ramp = [(0.0, 0.008), (0.018, top - 0.002), (0.022, top)]
+    for k in range(4):  # fine grooves underfoot
+        g = 0.038 + k * 0.016
+        ramp += [(g, top), (g + 0.002, top - 0.0025), (g + 0.005, top - 0.0025), (g + 0.007, top)]
+    ramp += [(0.108, top), (0.112, top - 0.002), (0.132, floor)]
+    for (za, ya), (zb, yb) in zip(ramp, ramp[1:]):
+        tone = 0.55 if max(ya, yb) < top - 0.0005 and 0.03 < za < 0.10 else 1.0
+        a, b = front + za, front + zb
+        z.quad("bronze", [(x0, ya, a), (x1, ya, a), (x1, yb, b), (x0, yb, b)], [(0, 0)] * 4, shade((0.60, 0.49, 0.34), tone), V(0, zb - za, ya - yb))
+
+
 def shell():
     """Floor, plaster, black slatted ceiling and its lights."""
     z = Zone("shell")
     f = 1 / 2.4
     for x0, x1, z0, z1 in ((X0, X1, Z0, Z1), (19.0, 24.0, 8.8, Z0)):
         z.quad("floor", [(x0, FLOOR, z0), (x1, FLOOR, z0), (x1, FLOOR, z1), (x0, FLOOR, z1)], [(x0 * f, z0 * f), (x1 * f, z0 * f), (x1 * f, z1 * f), (x0 * f, z1 * f)], WHITE, Y)
+    x0, z0, x1, z1 = WEAR
+    y = FLOOR + 0.0015
+    z.quad("wear", [(x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)], [(0, 0), (1, 0), (1, 1), (0, 1)], WHITE, Y)
+    threshold(z, 19.0, 24.0, 8.700, FLOOR)
     paint, top = (0.90, 0.885, 0.855), 3.64
     none = [(0, 0)] * 4
     e = 0.012
@@ -864,8 +1052,8 @@ def shell():
 
 
 MATERIALS = {  # base texture, metal, roughness, glow
-    "oak": ("oak", 0, 0.62, None), "floor": ("floor", 0, 0.55, None), "covers": ("covers", 0, 0.50, None), "recon": ("recon", 0, 0.50, None), "spines": ("spines", 0, 0.52, None),
-    "signs": ("signs", 0, 0.6, None), "plain": (None, 0, 0.72, None), "steel": (None, 0.25, 0.55, None), "chrome": (None, 0.8, 0.3, None),
+    "oak": ("oak", 0, 0.62, None), "floor": ("floor", 0, 0.55, None), "wear": ("wear", 0, 0.80, None, True), "covers": ("covers", 0, 0.50, None), "recon": ("recon", 0, 0.50, None), "spines": ("spines", 0, 0.52, None),
+    "signs": ("signs", 0, 0.6, None), "plain": (None, 0, 0.72, None), "steel": (None, 0.25, 0.55, None), "chrome": (None, 0.8, 0.3, None), "bronze": (None, 0.55, 0.42, None),
     "plaster": (None, 0, 0.92, None), "stone": (None, 0, 0.85, None), "leaf": (None, 0, 0.55, None), "bark": (None, 0, 0.85, None),
     "leather": (None, 0, 0.45, None), "lacquer": (None, 0, 0.5, None), "glow": (None, 0, 0.5, (1.0, 0.86, 0.66)), "screen": (None, 0, 0.3, (0.30, 0.38, 0.45)),
 }
@@ -925,12 +1113,12 @@ def write(pictures, script="scripts/make-embassy-bookstore.py"):
     print(OUT.name, OUT.stat().st_size, "bytes,", count, "triangles,", len(nodes), "zones,", len(solids), "solids")
 
 
-def covers():
-    """The cover art, taken byte for byte from the current model."""
+def current(*names):
+    """A picture taken byte for byte from the current model."""
     raw = OUT.read_bytes()
     n = struct.unpack("<I", raw[12:16])[0]
     g = json.loads(raw[20:20 + n])
-    i = next(i for i in g["images"] if i.get("name") in ("covers", "Folio art editions"))
+    i = next(i for i in g["images"] if i.get("name") in names)
     v = g["bufferViews"][i["bufferView"]]
     at = 28 + n + v.get("byteOffset", 0)
     return raw[at:at + v["byteLength"]]
@@ -943,12 +1131,15 @@ def jpeg(img, q=88):
 
 
 def main():
-    sans, serif, slab = sys.argv[1:4]
-    sheet, tones = spines(sans, serif, slab)
-    TONES.extend(tones)
-    art = io.BytesIO()
-    recon_cover.cover(sans).save(art, "JPEG", quality=91, subsampling=0)
-    pictures = {"covers": covers(), "recon": art.getvalue(), "spines": jpeg(sheet), "signs": jpeg(signs(sans)), "oak": jpeg(oak(512, 3)), "floor": jpeg(oak(1024, 11, 12))}
+    fonts = [a for a in sys.argv[1:4] if a.lower().endswith((".ttf", ".otf"))]
+    TONES.extend(tuple(int(COLOURS[k % 16][i:i + 2], 16) / 255 for i in (0, 2, 4)) for k in range(64))
+    if len(fonts) == 3:
+        art = io.BytesIO()
+        recon_cover.cover(fonts[0]).save(art, "JPEG", quality=91, subsampling=0)
+        lettering = {"recon": art.getvalue(), "spines": jpeg(spines(*fonts)), "signs": jpeg(signs(fonts[0]))}
+    else:
+        lettering = {n: current(n) for n in ("recon", "spines", "signs")}
+    pictures = {"covers": current("covers", "Folio art editions"), **lettering, "oak": jpeg(oak(512, 3)), "floor": jpeg(oak(1024, 11, 12)), "wear": worn()}
     shell()
     wall_shelves("west shelves", (X0 + 0.012, 0, 10.0), (0, 0, 1), (1, 0, 0), 12, 1.19, ["FICTION", "CRIME", "FANTASY", "SCI-FI", "HISTORY", "BIOGRAPHY", "TRAVEL", "NATURE", "SCIENCE", "MUSIC", "POETRY", "SPORT"])
     wall_shelves("east shelves", (X1 - 0.012, 0, 14.76), (0, 0, 1), (-1, 0, 0), 8, 1.19, ["ART", "DESIGN", "PHOTOGRAPHY", "COOKING", "CHILDREN", "COMICS", "LANGUAGES", "BUSINESS"])
@@ -963,6 +1154,9 @@ def main():
     reading_corner()
     window_benches()
     sculpture(25.1, 22.55)
+    check()
+    for plant in later:
+        plant()
     write(pictures)
     if "--solids" in sys.argv:
         Path(sys.argv[sys.argv.index("--solids") + 1]).write_text(json.dumps(solids))

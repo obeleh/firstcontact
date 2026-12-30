@@ -103,7 +103,11 @@ def arc(r, a0, a1, n, cu=0.0, cy=0.0):
 def ring(face, p, cu, cy, r0, r1, a0, a1, n, d0, d1, joint=0.012):
     """Radial bricks on a mortar bed."""
     m = max(n, 12)
-    face.prism(arc(r1 - 0.004, a0, a1, m, cu, cy) + arc(r0 + 0.004, a1, a0, m, cu, cy), d0, d1 - 0.012, p["mortar"])
+    # A full circle in one outline would fill its middle, so it is laid in halves.
+    parts = 2 if abs(a1 - a0) > math.pi * 1.5 else 1
+    for k in range(parts):
+        b0, b1 = a0 + (a1 - a0) * k / parts, a0 + (a1 - a0) * (k + 1) / parts
+        face.prism(arc(r1 - 0.004, b0, b1, m, cu, cy) + arc(r0 + 0.004, b1, b0, m, cu, cy), d0, d1 - 0.012, p["mortar"])
     for i in range(n):
         b0, b1 = a0 + (a1 - a0) * i / n, a0 + (a1 - a0) * (i + 1) / n
         g0, g1 = math.copysign(joint / 2 / r0, a1 - a0), math.copysign(joint / 2 / r1, a1 - a0)
@@ -698,6 +702,10 @@ def shell(p):
         skin(face, z0, -HALF, 0, top, [hole(-19.0, *GROUND)])
         window(face, p, -19.0, *GROUND)
         face.solid("stone", z0, -HALF, 0, BASE, 0, 0.06, STONE)
+    Face("z", z0, -1).solid("stone", -x0 - 0.06, x0 + 0.06, 0, BASE, 0, 0.06, STONE)
+    # The main block's plinth returns to the annex on both sides.
+    NORTH.solid("stone", -DEEP, -x0 - 0.06, 0, BASE, 0, 0.06, STONE)
+    NORTH.solid("stone", x0 + 0.06, DEEP, 0, BASE, 0, 0.06, STONE)
     box((-x0 - 0.1, top, z0 - 0.05), (x0 + 0.1, top + 0.14, -HALF), p["sill"], 0.02, 1)
 
 
