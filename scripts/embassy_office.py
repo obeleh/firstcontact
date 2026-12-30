@@ -2,7 +2,7 @@
 
 make-embassy-railway.py builds them with `make(env, p)`, where `env` is that
 script's own namespace. Four blocks of different height and depth stand in one
-row: dark brick with wrap-round corner windows, a pleated glass link, a
+row: dark brick, a pleated glass link, a
 concrete frame with the entrance, and red brick below a flat roof that sails
 out. Dark steel windows and concrete edges tie them together. The north side
 faces the Embassy and carries the detail.
@@ -53,7 +53,6 @@ def make(env, p):
     e = SimpleNamespace(**env)
     import bpy
 
-    rng = random.Random(1907)
     m = e.kit.material
     p.update(
         frame=m("Office steel", 0x1E2225, 0.4, 0.45), night=m("Office glass", 0x3E5A67, 0.25, 0.06),
@@ -69,12 +68,12 @@ def make(env, p):
     )
     lot = Lot(bpy)
     signs(e, p)
-    umber(e, p, lot, rng)
-    pleats(e, p, lot, rng)
-    entrance(e, p, lot, rng)
-    red(e, p, lot, rng)
-    forecourt(e, p, lot, rng)
-    parking(e, p, lot, rng)
+    umber(e, p, lot, random.Random("umber"))
+    pleats(e, p, lot, random.Random("pleats"))
+    entrance(e, p, lot, random.Random("entrance"))
+    red(e, p, lot, random.Random("red"))
+    forecourt(e, p, lot, random.Random("forecourt"))
+    parking(e, p, lot, random.Random("parking"))
     lot.flush()
 
 
@@ -140,34 +139,32 @@ def umber(e, p, lot, rng):
     north, west = Side(lot, (x1, z0), (x0, z0)), Side(lot, (x0, z0), (x0, z1))
     lot.box((x0 + 0.56, 0, z0 + 0.56), (x1 - 0.06, top - 1.0, z1 - 0.06), p["gravel"], ("-y",))
     crown = FIRST + 3 * STOREY + TALL + 0.35
-    for s, piers, nx in ((north, (0.65, 6.6, 12.5, 18.4, 24.3), 5), (west, (5.4, 10.0, 14.6, 18.35), 4)):
-        corner = s is north
-        start, end = (0.0, s.long) if corner else (0.5, s.long)
-        for c in piers:  # broad piers stand proud from the ground to the crown
-            s.brick(e, c - 0.65, c + 0.65, 0.0, crown, -0.5, 0.0, UMBER)
-        s.brick(e, start, end, crown, top, -0.5, 0.0, UMBER)
-        for y in (top - 0.75, top - 1.15):  # fine lines cut in the crown
-            s.box(start, end, y, y + 0.05, -0.02, 0.012, p["sill"])
-        edges = list(piers) + [s.long] if corner else [0.0, *piers]
-        for a, b in zip(edges, edges[1:]):
-            wrap = b == s.long if corner else a == 0.0
-            u0, u1 = a + (0.65 if corner or a else 0.0), b - (0.0 if corner and wrap else 0.65)
-            # Brick between the floors lies back from the piers.
-            q0, q1 = (u0, u1 - 0.22) if corner and wrap else (0.72, u1) if wrap else (u0, u1)
-            g0, g1 = (u0, u1 - 0.42) if corner and wrap else (0.42, u1) if wrap else (u0, u1)
-            s.brick(e, q0, q1, 3.7, FIRST, -0.72, -0.22, UMBER)
-            for k in range(1, 4):
-                s.brick(e, q0, q1, FIRST + (k - 1) * STOREY + TALL, FIRST + k * STOREY, -0.72, -0.22, UMBER)
-            s.brick(e, q0, q1, crown - 0.35, crown, -0.72, -0.22, UMBER)
-            for k in range(4):
-                y = FIRST + k * STOREY
-                lights(s, p, rng, g0, g1, y, y + TALL, nx if b - a > 5 else 4, 3, -0.42)
-                s.box(q0, q1, y - 0.1, y, -0.42, -0.14, p["sill"])
-            lights(s, p, rng, g0, g1, 0.35, 3.7, 3, 1, -0.42, 0.05)
-            s.box(q0, q1, 0.0, 0.35, -0.5, -0.3, p["sill"])
-            s.box(q0 - 0.1, q1 + 0.1, 3.55, 3.75, -0.42, 0.9, p["frame"])  # a steel canopy
-        for c in piers[:4]:  # small lamps on the piers
-            s.box(c - 0.09, c + 0.09, crown + 0.25, crown + 0.42, 0.0, 0.22, p["frame"])
+    s, piers = north, (0.65, 6.6, 12.5, 18.4, 24.3)
+    for c in piers:  # broad piers stand proud from the ground to the crown
+        s.brick(e, c - 0.65, c + 0.65, 0.0, crown, -0.5, 0.0, UMBER)
+    s.brick(e, 0.0, s.long, crown, top, -0.5, 0.0, UMBER)
+    for y in (top - 0.75, top - 1.15):  # fine lines cut in the crown
+        s.box(0.0, s.long, y, y + 0.05, -0.02, 0.012, p["sill"])
+    for a, b in zip(piers, (*piers[1:], s.long + 0.15)):
+        u0, u1 = a + 0.65, b - 0.65
+        # Brick between the floors lies back from the piers.
+        s.brick(e, u0, u1, 3.7, FIRST, -0.72, -0.22, UMBER)
+        for k in range(1, 4):
+            s.brick(e, u0, u1, FIRST + (k - 1) * STOREY + TALL, FIRST + k * STOREY, -0.72, -0.22, UMBER)
+        s.brick(e, u0, u1, crown - 0.35, crown, -0.72, -0.22, UMBER)
+        for k in range(4):
+            y = FIRST + k * STOREY
+            lights(s, p, rng, u0, u1, y, y + TALL, 5, 3, -0.42)
+            s.box(u0, u1, y - 0.1, y, -0.42, -0.14, p["sill"])
+        lights(s, p, rng, u0, u1, 0.35, 3.7, 3, 1, -0.42, 0.05)
+        s.box(u0, u1, 0.0, 0.35, -0.5, -0.3, p["sill"])
+        s.box(u0 - 0.1, min(s.long, u1 + 0.1), 3.55, 3.75, -0.42, 0.9, p["frame"])  # a steel canopy
+    for c in piers[:4]:  # small lamps on the piers
+        s.box(c - 0.09, c + 0.09, crown + 0.25, crown + 0.42, 0.0, 0.22, p["frame"])
+    # Nobody sees the west side from the map, so it stays plain.
+    west.brick(e, 0.0, 0.5, 0.0, crown, -0.5, 0.0, UMBER)
+    west.brick(e, 0.5, west.long, 0.0, top, -0.5, 0.0, UMBER)
+    simple(west, p, rng, 4, 5)
     east, south = Side(lot, (x1, z1), (x1, z0)), Side(lot, (x0, z1), (x1, z1))
     east.brick(e, 0.0, east.long - 0.5, 0.0, top, -0.5, 0.0, UMBER)
     south.brick(e, 0.5, south.long - 0.5, 0.0, top, -0.5, 0.0, UMBER)
@@ -285,8 +282,6 @@ def entrance(e, p, lot, rng):
         s.box(u - 0.02, u + 0.02, 0.9, 2.0, -0.36, -0.28, p["steel"])
     e.glow("box", s.at(10.5, 2.98, 0.7), (5.4, 0.03, 0.14), (1.0, 0.93, 0.8), 2.0)
     lot.box(s.at(8.8, 0.14, -4.4), s.at(12.6, 1.25, -3.5), p["oak"])
-    for _ in range(2):  # keeps the windows that follow as they are
-        rng.random()
     simple(Side(lot, (x0, z1), (x1, z1)), p, rng, 5, 6)
     coping(lot, [(x1, z0), (x0, z0), (x0, z1), (x1, z1), (x1, z0)], top, p["frame"], 0.1, 0.05)
     boxes(lot, p, ((-6.0, 76.0, 8.0, 5.0, 3.0), (4.5, 74.0, 3.0, 4.0, 1.8)), top - 0.9)
@@ -416,8 +411,6 @@ def forecourt(e, p, lot, rng):
         z = 64.2 if x in (-16.5, 14.5) else 60.3
         e.TREES.append({"name": "linden", "pos": [x, 0.05, z], "rot": [0.0, round(math.sin(yaw / 2), 6), 0.0, round(math.cos(yaw / 2), 6)], "scale": [round(rng.uniform(0.85, 1.0), 3)] * 3})
         lot.box((x - 0.7, 0.1, z - 0.7), (x + 0.7, PAVED + 0.02, z + 0.7), p["earth"])
-    for _ in range(28):  # keeps the parked cars where they are
-        rng.random()
 
 
 def parking(e, p, lot, rng):
