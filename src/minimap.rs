@@ -1713,6 +1713,10 @@ mod tests {
             if Shape::solid(solid.name, &solid.pose, solid.size).layer != Layer::Structure {
                 continue;
             }
+            // A parasol's pole is thinner than a texel.
+            if solid.size.xz().max_element() < 0.1 {
+                continue;
+            }
             let centre = solid.pose.translation.xz();
             // Scenery beyond the fence, such as the Embassy's glass shop.
             if centre.cmplt(first.min).any() || centre.cmpgt(corner).any() {
