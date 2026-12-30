@@ -1,4 +1,4 @@
-"""The train at the Embassy's station: a three-car electric unit that has seen some years.
+"""The train at the Embassy's station: a three-car electric unit in clean paint.
 
 make-embassy-railway.py builds it with `make(env)`, where `env` is that
 script's own namespace: its paints, its measures and its lists of lamps and
@@ -6,7 +6,6 @@ collision boxes.
 """
 
 import math
-import random
 from types import SimpleNamespace
 
 LONG, GAP, HALF, SOUTH, TALL = 17.2, 0.7, 1.38, -45.5, 2.94
@@ -25,42 +24,20 @@ def step(a, b, x):
 
 def make(env, p):
     e = SimpleNamespace(**env)
-    from mathutils import Vector, noise
+    from mathutils import Vector
 
     kit, box, rod, tube, lathe, add = e.kit, e.box, e.rod, e.tube, e.lathe, e.add
-    rng = random.Random(1964)
     track, low = e.TRACK, e.RAIL + 0.78
     m = kit.material
     p.update(body=m("Train bodywork", YELLOW, 0.05, 0.42), gasket=m("Window rubber", 0x141516, 0.0, 0.75), chrome=m("Lamp bezel", 0xB9BCBE, 0.9, 0.22),
-             lens=m("Lamp lens", 0xDDE4E8, 0.1, 0.08), ruby=m("Tail lens", 0x7A0D12, 0.0, 0.12), rusty=m("Rust streak", 0x7A4A22, 0.0, 0.9), soot=m("Soot streak", 0x8A6A20, 0.0, 0.85),
-             primer=m("Bare primer", 0x8B8474, 0.0, 0.8), decal=m("Train lettering", 0x16275C, 0.0, 0.45), cream=m("Train lettering light", 0xE9E4D2, 0.0, 0.45), hose=m("Brake hose", 0x18191A, 0.0, 0.8),
+             lens=m("Lamp lens", 0xDDE4E8, 0.1, 0.08), ruby=m("Tail lens", 0x7A0D12, 0.0, 0.12),
+             decal=m("Train lettering", 0x16275C, 0.0, 0.45), cream=m("Train lettering light", 0xE9E4D2, 0.0, 0.45), hose=m("Brake hose", 0x18191A, 0.0, 0.8),
              bellows=m("Gangway bellows", 0x202224, 0.0, 0.9), saloon=m("Saloon dusk", 0x1A2023, 0.0, 0.9), tubes=m("Saloon lamps", 0x8C8A78, 0.0, 0.8), seat=m("Seat plush", 0x24407A, 0.0, 0.95), cloth=m("Headrest cloth", 0x8B8E86, 0.0, 0.95),
-             tinted=m("Dusty glass", 0x0E1416, 0.0, 0.06, 0.42), spring=m("Springs", 0x54483A, 0.3, 0.8), tread=m("Wheel tread", 0x8A8580, 0.85, 0.3), hazard=m("Step yellow", 0xD9A514, 0.0, 0.6))
-    dust, rust, deep, chalk = (Vector(linear(c)) for c in (0x4A3A2B, 0x7A4522, 0x2B2824, 0xD8CDA8))
-
-    def wear(base, seed):
-        base = Vector(linear(base))
-        s = Vector((seed * 5.1, seed * 2.3, seed * 9.7))
-
-        def colour(v):
-            y = v.y - low
-            q = Vector(v) + s
-            broad = noise.fractal(q * 0.55, 0.9, 2.0, 4)
-            fine = noise.fractal(q * 3.6, 0.9, 2.0, 3)
-            run = noise.fractal(Vector((q.x * 0.6, q.y * 0.35, q.z * 3.4)), 0.9, 2.0, 3)
-            c = base * (1.0 + 0.16 * broad + 0.05 * fine)
-            c = c.lerp(chalk, 0.16 * step(-0.1, 0.6, broad) * step(0.4, 2.2, y))  # bleached by the sun
-            c = c.lerp(dust, 0.62 * step(0.85, -0.25, y + 0.35 * broad + 0.16 * fine))  # brake dust from the wheels
-            c = c.lerp(deep, 0.46 * step(0.10, 0.55, run) * step(0.25, 2.3, y))  # dirt washed down from the roof
-            c = c.lerp(rust, 0.75 * step(0.42, 0.68, fine * 0.6 + broad * 0.3 + 0.38 * step(0.25, -0.3, y)))
-            return c
-
-        return colour
-
-    def paint(obj, colour):
+             tinted=m("Tinted glass", 0x0E1416, 0.0, 0.06, 0.42), spring=m("Springs", 0x4A4C4E, 0.3, 0.8), tread=m("Wheel tread", 0x8A8580, 0.85, 0.3), hazard=m("Step yellow", 0xD9A514, 0.0, 0.6))
+    def paint(obj, tone):
         layer = obj.data.attributes.new("paint", "FLOAT_VECTOR", "POINT")
-        for v, d in zip(obj.data.vertices, layer.data):
-            d.vector = colour(v.co)
+        for d in layer.data:
+            d.vector = linear(tone)
         return obj
 
     # Half a cross-section from the skirt to the crown: (x, y above the floor).
@@ -111,7 +88,7 @@ def make(env, p):
                 inside = Vector((track, low + 1.2, (z0 + z1) / 2))
                 if sum((f.center - inside).dot(Vector((f.normal.x, f.normal.y, 0))) * f.area for f in obj.data.polygons) < 0:
                     obj.data.flip_normals()
-                paint(obj, wear(tone, c * 3 + s + 2))
+                paint(obj, tone)
         a, b = z0 + (2.3 if nose < 0 else 0.25), z1 - (2.3 if nose > 0 else 0.25)
         ends = [z for z in (z0, z1) if not nose or z != tip]
         for z in ends:  # flat ends with a bellows between the cars
@@ -130,15 +107,15 @@ def make(env, p):
                     tube([(track + s * 1.0, low - 0.25, z), (track + s * 1.02, low - 0.42, z + w * 0.18), (track + s * 1.0, low - 0.36, z + w * 0.35)], 0.025, p["hose"], 8)
 
         for s in (-1, 1):
-            side(e, p, kit, rng, s, c, z0, z1, a, b, track, low, nose)
+            side(e, p, kit, s, c, z0, z1, a, b, track, low, nose)
         if nose:
-            front(e, p, kit, tip, nose, track, low, rake, wear, paint, curve, crown)
+            front(e, p, kit, tip, nose, track, low, rake, paint, curve, crown)
         roof(e, p, z0, z1, a, b, track, low, c)
         under(e, p, kit, z0, z1, track, low)
         e.solid("metal", (track - HALF, e.RAIL + 0.3, z0), (track + HALF, low + TALL, z1), 0x42484A, True)
 
 
-def side(e, p, kit, rng, s, c, z0, z1, a, b, track, low, nose):
+def side(e, p, kit, s, c, z0, z1, a, b, track, low, nose):
     """Doors, windows, seams, lettering and the marks of use on one side of a car."""
     turn = 1 if s < 0 else -1  # what a passer-by reads left to right
     at = lambda u, v, d: (track + s * (HALF + d), low + v, u)  # noqa: E731
@@ -164,15 +141,6 @@ def side(e, p, kit, rng, s, c, z0, z1, a, b, track, low, nose):
             plate(u0 + 0.01, u1 - 0.01, y - 0.014, y + 0.014, d, d + 0.026, p["shade"])
             plate((u0 + u1) / 2 - 0.05, (u0 + u1) / 2 + 0.05, y + 0.02, y + 0.045, d, d + 0.034, p["steel"])
 
-    def flake(u, v, w, h, d, mat, jag=0.4, n=9):
-        ring = []
-        for k in range(n):
-            t, q = math.tau * k / n, 1 - jag * rng.random()
-            ring.append(at(u + math.cos(t) * q * w / 2, v + math.sin(t) * q * h / 2, d))
-        obj = e.add("flake", ring, [tuple(range(n))], mat, 60)
-        if obj.data.polygons and obj.data.polygons[0].normal.x * s < 0:
-            obj.data.flip_normals()
-
     doors = [z0 + LONG * 0.30, z0 + LONG * 0.70]
     for d in doors:
         plate(d - 0.80, d + 0.80, -0.06, 2.10, -0.02, 0.006, p["gasket"], 0.05)
@@ -190,17 +158,12 @@ def side(e, p, kit, rng, s, c, z0, z1, a, b, track, low, nose):
         plate(d + 1.02, d + 1.12, 1.02, 1.20, 0.0, 0.022, p["gasket"], 0.02)
         e.rod(at(d + 1.07, 1.12, 0.02), at(d + 1.07, 1.12, 0.034), 0.030, p["green"], 14)
         plate(d - 0.84, d + 0.84, 2.13, 2.19, 0.0, 0.05, p["shade"], 0.0, 0.006)  # a rain strip
-        # A folding step with a worn yellow edge.
+        # A folding step with a yellow edge.
         e.box(sorted_box(at(d - 0.78, -0.20, 0.0), at(d + 0.78, -0.14, 0.17))[0], sorted_box(at(d - 0.78, -0.20, 0.0), at(d + 0.78, -0.14, 0.17))[1], p["under"], 0.008, 1)
         lo, hi = sorted_box(at(d - 0.78, -0.145, 0.13), at(d + 0.78, -0.135, 0.172))
         e.box(lo, hi, p["hazard"], 0.0)
         for q in (-0.6, 0.6):
             e.beam(at(d + q, -0.17, 0.02), at(d + q, -0.42, -0.10), 0.03, 0.05, p["under"], bevel=0.004)
-        for _ in range(9):  # paint knocked off round the opening
-            u = d + rng.choice((-1, 1)) * rng.uniform(0.81, 0.90)
-            flake(u, rng.uniform(-0.0, 1.9), rng.uniform(0.012, 0.045), rng.uniform(0.02, 0.10), 0.0085, rng.choice((p["primer"], p["rusty"], p["primer"])))
-        for _ in range(8):
-            flake(d + rng.uniform(-0.7, 0.7), rng.uniform(0.02, 0.45), rng.uniform(0.02, 0.12), rng.uniform(0.008, 0.03), 0.0365, p["primer"], 0.5)
 
     edges = [a] + [q for d in doors for q in (d - 0.95, d + 1.18)] + [b]
     for q0, q1 in zip(edges[::2], edges[1::2]):
@@ -208,10 +171,6 @@ def side(e, p, kit, rng, s, c, z0, z1, a, b, track, low, nose):
         for i in range(count):
             u0, u1 = q0 + (q1 - q0) * i / count + 0.14, q0 + (q1 - q0) * (i + 1) / count - 0.14
             window(u0, u1, 0.78, 1.66)
-            for u in (u0 - 0.02, u1 + 0.02):  # rusty tears from the corners
-                for _ in range(rng.choice((1, 2, 3))):
-                    h = rng.uniform(0.10, 0.42)
-                    flake(u + rng.uniform(-0.05, 0.05), 0.75 - h / 2, rng.uniform(0.010, 0.026), h, 0.0035, rng.choice((p["rusty"], p["soot"], p["soot"])), 0.25)
     # Panel seams, a sill moulding and rows of rivets.
     count = 12
     for i in range(1, count):
@@ -225,14 +184,6 @@ def side(e, p, kit, rng, s, c, z0, z1, a, b, track, low, nose):
     for q0, q1 in zip(marks[::2], marks[1::2]):
         plate(q0, q1, -0.035, -0.005, 0.0, 0.016, p["under"], 0.0, 0.004)
         plate(q0, q1, 0.412, 0.428, 0.0, 0.008, p["cream"])
-    for _ in range(34):  # stone chips and scrapes along the bottom
-        u = rng.uniform(a, b)
-        if min(abs(u - d) for d in doors) > 0.95:
-            flake(u, rng.choice((rng.uniform(0.0, 0.3), rng.uniform(0.0, 0.7))), rng.uniform(0.012, 0.07), rng.uniform(0.010, 0.035), 0.0032, rng.choice((p["primer"], p["rusty"])), 0.45)
-    for _ in range(5):
-        u, v = rng.uniform(a + 1, b - 1), rng.uniform(0.15, 0.62)
-        if min(abs(u - d) for d in doors) > 1.6:
-            flake(u, v, rng.uniform(0.5, 1.3), rng.uniform(0.006, 0.014), 0.0034, p["primer"], 0.6, 13)
     # Numbers, class marks and the line's name.
     place = lambda u0, v0: lambda u, v, d: at(u0 + turn * u, v0 + v, 0.003 + d)  # noqa: E731
     kit.lettering(f"82{c + 1}4", 0.20, place((doors[0] + doors[1]) / 2, 0.20), p["cream"], bold=0.004, depth=0.002)
@@ -256,7 +207,7 @@ def sorted_box(a, b):
     return tuple(min(x, y) for x, y in zip(a, b)), tuple(max(x, y) for x, y in zip(a, b))
 
 
-def front(e, p, kit, tip, nose, track, low, rake, wear, paint, curve, crown):
+def front(e, p, kit, tip, nose, track, low, rake, paint, curve, crown):
     """The driver's end: a rounded face, a wrapped windscreen, lamps and coupler."""
     upper = [(HALF, WAIST)] + list(curve) + list(crown)
 
@@ -291,7 +242,7 @@ def front(e, p, kit, tip, nose, track, low, rake, wear, paint, curve, crown):
         obj = e.add("face", verts, faces, p["body"], 50)
         if sum(f.normal.z * f.area for f in obj.data.polygons) * nose < 0:
             obj.data.flip_normals()
-        paint(obj, wear(SKIRT if tone == 0xDEAD else tone, 11 + nose))
+        paint(obj, SKIRT if tone == 0xDEAD else tone)
 
     def screen(x0, x1, d0, d1, lift, mat):
         n, k = 18, 8
@@ -337,7 +288,7 @@ def front(e, p, kit, tip, nose, track, low, rake, wear, paint, curve, crown):
     e.rod((track, low - 0.20, tip - nose * 0.2), (track, low - 0.20, z(0, 0, 0.32)), 0.075, p["under"], 14)
     lo, hi = sorted_box((track - 0.19, low - 0.38, z(0, 0, 0.26)), (track + 0.19, low - 0.02, z(0, 0, 0.46)))
     e.box(lo, hi, p["steel"], 0.03, 2)
-    e.lathe([(0.0, 0.0), (0.085, 0.0), (0.045, 0.10), (0.0, 0.11)], (track + 0.08, low - 0.20, z(0, 0, 0.45)), (0, 0, nose), p["rust"], 18)
+    e.lathe([(0.0, 0.0), (0.085, 0.0), (0.045, 0.10), (0.0, 0.11)], (track + 0.08, low - 0.20, z(0, 0, 0.45)), (0, 0, nose), p["under"], 18)
     e.lathe([(0.10, 0.012), (0.07, 0.004), (0.0, 0.002)], (track - 0.09, low - 0.20, z(0, 0, 0.46)), (0, 0, nose), p["under"], 18)
     lo, hi = sorted_box((track - 0.16, low - 0.50, z(0, 0, 0.28)), (track + 0.16, low - 0.40, z(0, 0, 0.42)))
     e.box(lo, hi, p["under"], 0.012, 1)
@@ -410,7 +361,7 @@ def roof(e, p, z0, z1, a, b, track, low, c):
         z = z0 + LONG * t
         e.box((track - 0.58, high - 0.02, z - 0.55), (track + 0.58, high + 0.20, z + 0.55), p["under"], 0.02, 1)
         for i in range(12):
-            e.box((track - 0.56, high + 0.20, z - 0.50 + i * 0.088), (track + 0.56, high + 0.215, z - 0.47 + i * 0.088), p["rust"], 0.0)
+            e.box((track - 0.56, high + 0.20, z - 0.50 + i * 0.088), (track + 0.56, high + 0.215, z - 0.47 + i * 0.088), p["under"], 0.0)
 
 
 def under(e, p, kit, z0, z1, track, low):
@@ -426,7 +377,7 @@ def under(e, p, kit, z0, z1, track, low):
             kit.prism(pts, lambda u, v, d, x=x, s=s, q=q: (x + s * d, rail + v, q + u), (-0.07, 0.07), p["under"], 0.012)
             for w in (-1.12, 1.12):
                 e.lathe([(0.0, -0.06), (0.44, -0.06), (0.47, -0.05), (0.47, -0.025), (0.43, -0.02), (0.425, 0.07), (0.36, 0.075), (0.34, 0.045), (0.14, 0.055), (0.12, 0.10), (0.0, 0.10)],
-                        (track + s * 0.76, rail + 0.43, q + w), (s, 0, 0), p["rust"], 36)
+                        (track + s * 0.76, rail + 0.43, q + w), (s, 0, 0), p["under"], 36)
                 e.lathe([(0.4305, -0.018), (0.4305, 0.066)], (track + s * 0.76, rail + 0.43, q + w), (s, 0, 0), p["tread"], 36)
                 e.box((x - 0.10, rail + 0.26, q + w - 0.17), (x + 0.10, rail + 0.60, q + w + 0.17), p["under"], 0.03, 2)
                 e.lathe([(0.12, 0.0), (0.12, 0.05), (0.09, 0.07), (0.0, 0.07)], (x + s * 0.10, rail + 0.43, q + w), (s, 0, 0), p["shade"], 20)
@@ -437,13 +388,13 @@ def under(e, p, kit, z0, z1, track, low):
                     coil = [(x + s * 0.03 + math.cos(k * 0.9) * 0.055, rail + 0.40 + k * 0.0068, q + w + d + math.sin(k * 0.9) * 0.055) for k in range(32)]
                     e.tube(coil, 0.012, p["spring"], 6)
                     e.box((x - 0.05, rail + 0.36, q + w + d - 0.07), (x + 0.11, rail + 0.40, q + w + d + 0.07), p["under"], 0.004, 1)
-                e.box((x - 0.13, rail + 0.30, q + w * 0.56 - 0.05), (x - 0.02, rail + 0.56, q + w * 0.56 + 0.05), p["rust"], 0.01, 1)  # a brake block
+                e.box((x - 0.13, rail + 0.30, q + w * 0.56 - 0.05), (x - 0.02, rail + 0.56, q + w * 0.56 + 0.05), p["under"], 0.01, 1)  # a brake block
             e.lathe([(0.20, 0.0), (0.24, 0.05), (0.24, 0.13), (0.19, 0.19), (0.0, 0.19)], (x - s * 0.10, rail + 0.55, q), (0, 1, 0), p["hose"], 24)
             e.rod((x + s * 0.10, rail + 0.45, q - 0.38), (x + s * 0.10, rail + 0.72, q - 0.24), 0.032, p["shade"], 12)
             e.rod((x + s * 0.10, rail + 0.60, q + 0.95), (x + s * 0.10, rail + 0.62, q + 0.32), 0.028, p["shade"], 12)
             e.tube([(x + s * 0.06, rail + 0.70, q - 1.3), (x + s * 0.07, rail + 0.74, q - 0.6), (x + s * 0.07, rail + 0.62, q), (x + s * 0.07, rail + 0.74, q + 0.7), (x + s * 0.06, rail + 0.70, q + 1.3)], 0.012, p["hose"], 6)
         for w in (-1.12, 1.12):
-            e.rod((track - 0.72, rail + 0.43, q + w), (track + 0.72, rail + 0.43, q + w), 0.075, p["rust"], 14)
+            e.rod((track - 0.72, rail + 0.43, q + w), (track + 0.72, rail + 0.43, q + w), 0.075, p["under"], 14)
         e.box((track - 0.95, rail + 0.42, q - 0.22), (track + 0.95, rail + 0.62, q + 0.22), p["under"], 0.02, 1)
     # Lockers, air tanks and a compressor hang from the floor.
     mid = (z0 + z1) / 2
