@@ -129,12 +129,65 @@ pub struct MapFile {
     /// clients ignore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub murals: Vec<MuralData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decals: Vec<DecalData>,
     #[serde(
         default,
         alias = "wall_tiles",
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub surface_tiles: std::collections::BTreeMap<usize, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalTarget {
+    Solid(usize),
+    Decoration(usize),
+}
+
+/// Visual overlay in metres relative to the centre of a local bounding face.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecalData {
+    pub target: DecalTarget,
+    pub face: DecalFace,
+    pub offset: [f32; 2],
+    pub size: [f32; 2],
+    pub pattern: DecalPattern,
+    pub color: u32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalFace {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DecalFace {
+    /// Local right and up, as seen from outside. Their cross product points out.
+    pub fn axes(self) -> (Vec3, Vec3) {
+        match self {
+            Self::Front => (Vec3::X, Vec3::Y),
+            Self::Back => (-Vec3::X, Vec3::Y),
+            Self::Left => (Vec3::Z, Vec3::Y),
+            Self::Right => (-Vec3::Z, Vec3::Y),
+            Self::Top => (Vec3::X, -Vec3::Z),
+            Self::Bottom => (Vec3::X, Vec3::Z),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalPattern {
+    Grime,
+    Runoff,
 }
 
 /// Most murals a map may have; each paints its own texture at load.
@@ -1170,6 +1223,7 @@ pub struct MapDetails {
     pub fountains: Vec<FountainData>,
     /// Street-art murals (#520).
     pub murals: Vec<MuralData>,
+    pub decals: Vec<DecalData>,
     /// Props that shots set turning, and how they stand (#851).
     pub spinners: Vec<super::spinners::Spinner>,
     /// Counts the spinner events a client cannot foresee (#851).
@@ -1583,6 +1637,54 @@ impl MapFile {
                 )));
             }
         }
+        if self.decals.len() > 512 {
+            return Err(invalid("too many decals (max 512)"));
+        }
+        for (i, decal) in self.decals.iter().enumerate() {
+            let size = match decal.target {
+                DecalTarget::Solid(index) => self
+                    .solids
+                    .get(index)
+                    .filter(|s| s.texturable())
+                    .map(|s| s.size),
+                DecalTarget::Decoration(index) => self
+                    .decorations
+                    .get(index)
+                    .filter(|d| {
+                        d.sway.is_none()
+                            && d.shape != Shape::Culm
+                            && d.material.opacity.unwrap_or(1.) == 1.
+                            && !matches!(
+                                d.material.texture,
+                                Some(
+                                    Texture::Pool
+                                        | Texture::PalmFrond
+                                        | Texture::BambooLeaf
+                                        | Texture::CherrySpray
+                                        | Texture::CherryTrail
+                                        | Texture::Geranium
+                                        | Texture::ReedBed
+                                )
+                            )
+                    })
+                    .map(|d| d.size),
+            }
+            .ok_or_else(|| invalid(format!("decal {i} needs an opaque static surface")))?;
+            let (right, up) = decal.face.axes();
+            let size = Vec3::from_array(size);
+            if !decal.size.iter().all(|&v| bounded(v, 0.01, 32.))
+                || !bounded(decal.opacity, 0., 1.)
+                || decal.color > 0xffffff
+                || ![right, up]
+                    .into_iter()
+                    .zip(decal.offset)
+                    .all(|(axis, v)| v.abs() <= size.dot(axis).abs() * 0.5)
+            {
+                return Err(invalid(format!(
+                    "invalid decal {i} size, material or centre"
+                )));
+            }
+        }
         if self.murals.len() > MAX_MURALS {
             return Err(invalid(format!("too many murals (max {MAX_MURALS})")));
         }
@@ -1967,6 +2069,7 @@ impl MapFile {
             signs: self.signs.clone(),
             fountains: self.fountains.clone(),
             murals: self.murals.clone(),
+            decals: self.decals.clone(),
             surface_tiles: self.surface_tiles.clone(),
             spinners: Vec::new(),
             spin_epoch: 0,
@@ -3027,6 +3130,22 @@ mod tests {
             assert_eq!(cached(level).unwrap().map, fresh);
             assert_eq!(fresh, fixture(level));
         }
+    }
+
+    #[test]
+    fn decals_round_trip_without_adding_collision_and_reject_invalid_faces() {
+        let mut map = fixture(Level::Range);
+        let before = map.to_range(Level::Range).unwrap();
+        map.decals.push(serde_json::from_str(r#"{"target":{"solid":0},"face":"top","offset":[0,0],"size":[2,1],"pattern":"grime","color":0,"opacity":0.6}"#).unwrap());
+        let loaded: MapFile = serde_json::from_slice(&serde_json::to_vec(&map).unwrap()).unwrap();
+        let after = loaded.to_range(Level::Range).unwrap();
+        assert_eq!(after.5.decals, map.decals);
+        assert_eq!(after.0.len(), before.0.len());
+        map.decals[0].offset[0] = 10000.;
+        assert!(map.validate(Level::Range).is_err());
+        map.decals[0].offset[0] = 0.;
+        map.decals[0].target = DecalTarget::Solid(map.solids.len());
+        assert!(map.validate(Level::Range).is_err());
     }
 
     #[test]

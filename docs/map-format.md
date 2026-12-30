@@ -45,6 +45,7 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `spawns` | Exactly four entries. Leave standing clearance and verify where a newly spawned player can be seen. |
 | `solids` | Rendered cuboids that block movement and shots. Use ordinary names such as `stone`, `wood`, `metal`, `glass`, `brick`, or `ground`. Reserve names such as `board`, `moving plate`, and `trunk` for their existing game behaviours. |
 | `scenery` | A bundled `fir`, `shrub`, `grass`, or `rock` with position, rotation and per-axis scale. Add a corresponding solid when the scenery needs physical cover. |
+| `decals` | Up to 512 visual marks on walls, floors or static objects. See [Decals](#decals). |
 | `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
 | `models` | Bundled renderer models. Accepted names are `privet`, `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
 | `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |
@@ -88,3 +89,41 @@ Leaf width must be 0.3–4 m, height 0.5–5 m, thickness 0.01–0.5 m, and `|sw
 4. To check a multiplayer map locally, start `cargo run --locked --offline --bin first-contact -- --server 127.0.0.1:4762 --map embassy` and join it with `--connect 127.0.0.1:4762` from a second process. Restart the server after map edits to publish the next revision.
 
 A map transfer is limited to 8 MiB. The loader allows up to 8,192 solids and scenery entries each, 4,096 entries each in models and decorations, and 32 point lights. Coordinates, sizes and materials also have limits. See [the map loader](../src/maps.rs) for the full list and validation errors. The server sends the exact JSON it loaded, and the client caches it by revision. Future map-only changes work with clients that already support the fields and have the bundled assets.
+
+## Decals
+
+Add an optional top-level `decals` array. This example paints brown runoff
+on the front of the second solid, centred 25 cm above the face centre. It also adds grime to the
+floor (solid 0) and the right side of the fourth decoration.
+
+```json
+"decals": [
+  {"target": {"solid": 1}, "face": "front", "offset": [0, 0.25], "size": [1.4, 2.4],
+   "pattern": "runoff", "color": 3745815, "opacity": 0.7},
+  {"target": {"solid": 0}, "face": "top", "offset": [0, 0], "size": [2, 1],
+   "pattern": "grime", "color": 3745815, "opacity": 0.45},
+  {"target": {"decoration": 3}, "face": "right", "offset": [0, 0], "size": [0.4, 0.4],
+   "pattern": "grime", "color": 3745815, "opacity": 0.6}
+]
+```
+
+- `solid` is a zero-based index into `solids`. Update indices if you reorder
+  boxes. Collision-only boxes, trunks, moving plates and boards are excluded.
+- `decoration` indexes `decorations` from zero. Use static opaque primitives.
+  Water, swaying props, plant cutouts and culms are excluded. For curved objects
+  the renderer projects onto triangles facing the chosen direction. Use the
+  centre of the corresponding bounding box face as the origin.
+- Faces follow the target's local axes. `front` is +Z, `back` −Z, `right` +X,
+  `left` −X, `top` +Y and `bottom` −Y.
+- `offset` is metres right and up when facing the surface from outside.
+  Up points towards −Z on top and +Z on the bottom. Keep the centre on the
+  face. The renderer crops overhang without stretching the pattern.
+- `size` is width and height in metres, each from 0.01 to 32.
+- Choose `grime` for a mottled patch or `runoff` for streaks. Both use a
+  decimal RGB tint and opacity from 0 to 1. Neither affects shots or movement.
+
+Target the visible surface. For example, where a track decoration covers a
+ground solid, place the mark on the track's `top` face. The track will hide
+a mark on the ground underneath.
+
+Older clients ignore decals. Imported scenes and glTF models are outside the supported targets.

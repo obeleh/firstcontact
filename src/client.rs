@@ -14,6 +14,8 @@ mod callout;
 mod console;
 #[path = "debug_geometry.rs"]
 mod debug_geometry;
+#[path = "decals.rs"]
+mod decals;
 #[path = "dev_shot.rs"]
 mod dev_shot;
 #[path = "door_art.rs"]
