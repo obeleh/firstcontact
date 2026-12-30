@@ -2171,6 +2171,46 @@ fn spawn_growth(
                 canopy_mat,
             )
         });
+    // Town lindens (#942): the broadleaf frame with a stout furrowed bole
+    // and a full crown, sharing the birch leaf texture.
+    let linden_assets = map.1.iter().any(|(n, _)| *n == "linden").then(|| {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        let mut image = |pixels| {
+            images.add(Image::new(
+                Extent3d {
+                    width: 128,
+                    height: 128,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                pixels,
+                TextureFormat::Rgba8UnormSrgb,
+                default(),
+            ))
+        };
+        let bark = image(build_linden_bark_pixels(128));
+        let leaves = image(build_birch_leaf_pixels(128));
+        let (trunk_mesh, canopy_mesh) = build_broadleaf_meshes(true);
+        let trunk_mat = materials.add(StandardMaterial {
+            base_color_texture: Some(bark),
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        let canopy_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.86, 0.95, 0.78),
+            base_color_texture: Some(leaves),
+            alpha_mode: AlphaMode::Mask(0.28),
+            perceptual_roughness: 0.88,
+            cull_mode: None,
+            ..default()
+        });
+        (
+            meshes.add(trunk_mesh),
+            trunk_mat,
+            meshes.add(canopy_mesh),
+            canopy_mat,
+        )
+    });
     let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub.glb")));
     let hedge =
         assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_03.glb")));
@@ -2221,8 +2261,13 @@ fn spawn_growth(
             }
             continue;
         }
-        if *name == "birch" {
-            if let Some((trunk_mesh, trunk_mat, canopy_mesh, canopy_mat)) = &birch_assets {
+        if matches!(*name, "birch" | "linden") {
+            let tree_assets = if *name == "linden" {
+                &linden_assets
+            } else {
+                &birch_assets
+            };
+            if let Some((trunk_mesh, trunk_mat, canopy_mesh, canopy_mat)) = tree_assets {
                 let mut tree = commands.spawn((
                     *pose,
                     Visibility::default(),
@@ -5867,6 +5912,50 @@ fn wall_weathering(p: Vec3) -> [f32; 4] {
 
 /// Procedural `128x128` RGBA8 silver-birch bark texture with papery ivory grain,
 /// horizontal charcoal lenticel streaks, and dark fissured root bark at the base.
+/// Furrowed grey-brown linden bark (#942): long interlacing ridges with
+/// dark fissures between them, and green moss low on one side.
+fn build_linden_bark_pixels(size: u32) -> Vec<u8> {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let hash = |x: u32, y: u32, salt: u32| -> f32 {
+        let mut h = x
+            .wrapping_mul(374_761_393)
+            .wrapping_add(y.wrapping_mul(668_265_263))
+            .wrapping_add(salt.wrapping_mul(1_274_126_177));
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xff) as f32 / 255.0
+    };
+    for py in 0..size {
+        let v = py as f32 / size as f32;
+        for px in 0..size {
+            let u = px as f32 / size as f32;
+            let tau = std::f32::consts::TAU;
+            // Ridges wander and merge along the bole, broken into plates by
+            // cross-checks; whole cycles round it keep the tube's seam hidden.
+            let wander = (v * 7.0 + (u * tau * 2.0).sin()).sin() * 0.45
+                + (v * 19.0 + u * tau).sin() * 0.2
+                + 0.25 * hash(px / 8, py / 16, 4);
+            let ridge = ((u * 8.0 + wander) * tau).sin() * 0.5 + 0.5;
+            let check = ((v * 40.0 + 3.0 * hash(px / 10, 0, 6)) * tau)
+                .sin()
+                .max(0.0)
+                .powf(8.0);
+            let fissure = ((1.0 - ridge).powf(2.5) + 0.5 * check * ridge).min(1.0);
+            let grain = hash(px, py, 2) * 0.1 - 0.05 + 0.06 * (hash(px / 3, py / 6, 3) - 0.5);
+            let mut rgb = Vec3::new(0.35, 0.31, 0.27) * (0.8 + 0.35 * ridge) + Vec3::splat(grain);
+            rgb = rgb.lerp(Vec3::new(0.12, 0.10, 0.09), fissure * 0.85);
+            let moss =
+                ((v - 0.7) / 0.3).clamp(0.0, 1.0) * ((u * tau).sin() * 0.5 + 0.5) * (1.0 - fissure);
+            rgb = rgb.lerp(Vec3::new(0.27, 0.34, 0.16), moss * 0.6);
+            let idx = ((py * size + px) * 4) as usize;
+            data[idx] = (rgb.x.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 1] = (rgb.y.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 2] = (rgb.z.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 3] = 255;
+        }
+    }
+    data
+}
+
 fn build_birch_bark_pixels(size: u32) -> Vec<u8> {
     let mut data = vec![0u8; (size * size * 4) as usize];
     let hash = |x: u32, y: u32, salt: u32| -> f32 {
@@ -6007,6 +6096,12 @@ fn build_birch_leaf_pixels(size: u32) -> Vec<u8> {
 /// Build a realistic tapered silver-birch trunk + branching boughs mesh and an
 /// airy alpha-masked deciduous leaf-card canopy mesh (zero sphere primitives).
 fn build_birch_meshes() -> (Mesh, Mesh) {
+    build_broadleaf_meshes(false)
+}
+
+/// A birch, or (#942) a town linden: the same frame with a stout, dark bole,
+/// boughs that fork into twigs, and a full rounded crown of leaf sprays.
+fn build_broadleaf_meshes(linden: bool) -> (Mesh, Mesh) {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
 
@@ -6053,15 +6148,16 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
     };
 
     // Gently curved, tapered 6.6 m silver-birch main trunk.
+    let girth = if linden { 1.8 } else { 1.0 };
     let trunk_pts = [
-        (vec3(0.00, 0.0, 0.00), 0.145),
-        (vec3(0.02, 1.3, -0.01), 0.125),
-        (vec3(0.05, 2.7, 0.02), 0.105),
-        (vec3(0.02, 4.1, 0.05), 0.078),
-        (vec3(-0.02, 5.4, 0.02), 0.050),
-        (vec3(0.00, 6.6, 0.00), 0.022),
+        (vec3(0.00, 0.0, 0.00), 0.145 * girth),
+        (vec3(0.02, 1.3, -0.01), 0.125 * girth),
+        (vec3(0.05, 2.7, 0.02), 0.105 * girth),
+        (vec3(0.02, 4.1, 0.05), 0.078 * girth),
+        (vec3(-0.02, 5.4, 0.02), 0.050 * girth),
+        (vec3(0.00, 6.6, 0.00), 0.022 * girth),
     ];
-    push_tube(&trunk_pts, 8, 1.0);
+    push_tube(&trunk_pts, if linden { 10 } else { 8 }, 1.0);
 
     // 8 ascending primary boughs radiating around the upper trunk.
     let mut leaf_anchors: Vec<(Vec3, Vec3)> = Vec::new();
@@ -6075,8 +6171,27 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
         let p0 = vec3(0.0, y0, 0.0);
         let p1 = p0 + out * (reach * 0.52) + Vec3::Y * (rise * 0.58);
         let p2 = p0 + out * reach + Vec3::Y * rise;
-        let r0 = 0.048 * (1.0 - 0.45 * frac);
+        let r0 = 0.048 * (1.0 - 0.45 * frac) * girth;
         push_tube(&[(p0, r0), (p1, r0 * 0.62), (p2, r0 * 0.25)], 5, 0.65);
+        if linden {
+            // Each linden bough forks: two twigs carry the sprays out and
+            // up to the crown's rounded edge, so no bare stub shows.
+            let side = vec3(-out.z, 0.0, out.x);
+            for (k, turn) in [-1.0f32, 1.0].into_iter().enumerate() {
+                let dir =
+                    (out + side * (0.75 * turn) + Vec3::Y * (0.35 + 0.2 * k as f32)).normalize();
+                let len = reach * (0.55 + 0.1 * k as f32);
+                let q1 = p1 + dir * (len * 0.55);
+                let q2 = p1 + dir * len + Vec3::Y * 0.25;
+                push_tube(&[(p1, r0 * 0.5), (q1, r0 * 0.32), (q2, r0 * 0.12)], 4, 0.5);
+                for t in [0.55f32, 0.8, 1.0] {
+                    let pt = p1
+                        .lerp(q1, (t * 1.8).min(1.0))
+                        .lerp(q2, ((t - 0.55) / 0.45).clamp(0.0, 1.0));
+                    leaf_anchors.push((pt, dir));
+                }
+            }
+        }
 
         // Place leaf-card anchors along mid & outer bough and two side sub-twigs.
         for s in [0.42f32, 0.65, 0.84, 1.0] {
@@ -6104,6 +6219,21 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
         leaf_anchors.push((vec3(out.x * r, y, out.z * r), out));
     }
 
+    if linden {
+        // Fill the crown out to a rounded dome so it reads as one mass of
+        // leaves from below, not separate tufts round a bare leader.
+        for ci in 0..90usize {
+            let t = (ci as f32 + 0.5) / 90.0;
+            let ang = ci as f32 * 2.39996;
+            let up = 1.0 - 1.6 * t; // from the crown top down past the equator
+            let ring = (1.0 - up * up).max(0.0).sqrt();
+            let jitter = 0.85 + 0.15 * ((ci as f32 * 3.7).sin() * 0.5 + 0.5);
+            let out = vec3(ang.cos() * ring, up.max(-0.4), ang.sin() * ring).normalize();
+            let at = vec3(out.x * 2.15, up * 1.9, out.z * 2.15) * jitter + Vec3::Y * 5.0;
+            leaf_anchors.push((at, out));
+        }
+    }
+
     // Build crossed alpha-masked leaf-sprig cards at every anchor.
     let mut c_pos: Vec<[f32; 3]> = Vec::new();
     let mut c_nrm: Vec<[f32; 3]> = Vec::new();
@@ -6112,7 +6242,8 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
 
     for (ai, &(anchor, out)) in leaf_anchors.iter().enumerate() {
         let seed = ai as f32 * 1.61803;
-        let size = 0.62 + 0.26 * ((seed * 3.1).sin() * 0.5 + 0.5);
+        let size =
+            (0.62 + 0.26 * ((seed * 3.1).sin() * 0.5 + 0.5)) * if linden { 1.25 } else { 1.0 };
         let half_w = size * 0.44;
         let yaw_j = (seed * 2.7).sin() * 0.7;
         let rot_y = Quat::from_rotation_y(yaw_j);
@@ -6469,6 +6600,63 @@ mod tests {
         assert_eq!(
             surface_albedo(&map, wall),
             color(wall.color).to_linear().to_vec3()
+        );
+    }
+
+    /// A town linden (#942) has a stout bole and a full, rounded crown: many
+    /// more leaf sprays than a birch, reaching out to a wide dome.
+    #[test]
+    fn lindens_carry_a_full_crown_on_a_stout_bole() {
+        let points = |mesh: &Mesh| -> Vec<Vec3> {
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&p| Vec3::from_array(p))
+                .collect()
+        };
+        let (birch_trunk, birch_crown) = build_broadleaf_meshes(false);
+        let (linden_trunk, linden_crown) = build_broadleaf_meshes(true);
+        let (birch, linden) = (points(&birch_crown), points(&linden_crown));
+        assert!(
+            linden.len() > 2 * birch.len(),
+            "{} vs {}",
+            linden.len(),
+            birch.len()
+        );
+        let spread = |p: &[Vec3]| p.iter().map(|v| v.xz().length()).fold(0f32, f32::max);
+        assert!(
+            spread(&linden) > 2.2,
+            "crown only {} m wide",
+            spread(&linden)
+        );
+        // Leaves high and low on every side: no quarter of the crown is bare.
+        for q in 0..4 {
+            let side = linden
+                .iter()
+                .filter(|v| {
+                    v.y > 4.
+                        && ((v.z.atan2(v.x) / std::f32::consts::FRAC_PI_2).floor() as i32)
+                            .rem_euclid(4)
+                            == q
+                })
+                .count();
+            assert!(
+                side > linden.len() / 8,
+                "quarter {q} has {side} leaf corners"
+            );
+        }
+        let foot = |p: &[Vec3]| {
+            p.iter()
+                .filter(|v| v.y < 0.01)
+                .map(|v| v.xz().length())
+                .fold(0f32, f32::max)
+        };
+        let (birch_foot, linden_foot) = (foot(&points(&birch_trunk)), foot(&points(&linden_trunk)));
+        assert!(
+            linden_foot > 1.5 * birch_foot,
+            "bole {linden_foot} vs {birch_foot}"
         );
     }
 

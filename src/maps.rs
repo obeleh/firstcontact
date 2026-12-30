@@ -1590,6 +1590,7 @@ fn intern_scenery(name: &str) -> Option<&'static str> {
         "birch_leaves" => "birch_leaves",
         "pine" => "pine",
         "birch" => "birch",
+        "linden" => "linden",
         "shrub" => "shrub",
         "bush" => "bush",
         "hedge" => "hedge",
@@ -2440,7 +2441,7 @@ impl MapFile {
             // Ensure every placed tree species (`fir`, `pine`, `birch`) has a solid
             // trunk collider while keeping soft foliage (`shrub`, `hedge`, `grass`,
             // `tall_grass`, `fern`, `ground_cover`) passable (Issues #84, #26).
-            if matches!(name, "fir" | "pine" | "birch") {
+            if matches!(name, "fir" | "pine" | "birch" | "linden") {
                 let has_trunk = range.0.iter().any(|s| {
                     let d = s.pose.translation - t.translation;
                     s.name == "trunk" && (d.x * d.x + d.z * d.z) < 0.64
@@ -2450,6 +2451,7 @@ impl MapFile {
                     let h = (4.2 * t.scale.y.clamp(0.4, 3.0)).clamp(2.4, 10.0);
                     let trunk_ratio = match name {
                         "birch" => 0.24,
+                        "linden" => 0.34,
                         "pine" => 0.40,
                         _ => 0.34,
                     };

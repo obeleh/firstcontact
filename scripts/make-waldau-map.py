@@ -1756,61 +1756,21 @@ BARK = 0x5E564A  # linden bark, furrowed grey-brown
 
 def tree(u, v, y, kind="birch", scale=1.0, seed=0, linden=False):
     x, z = W(u, v)
-    scenery.append({"name": kind, "pos": [r4(x), r4(y), r4(z)], "rot": yaw_q(seed * 0.7),
+    # A town linden is its own tree (#942): the client draws its stout,
+    # furrowed bole, forked boughs and full crown. Only its flared,
+    # root-buttressed foot is dressed here, where it meets the setts.
+    scenery.append({"name": "linden" if linden else kind, "pos": [r4(x), r4(y), r4(z)], "rot": yaw_q(seed * 0.7),
                     "scale": [r4(scale)] * 3})
     if linden:
-        # A town linden: furrowed grey-brown bark sleeved over the whole
-        # birch frame, bole and boughs alike, so no pale birch skin shows
-        # above a seam; a flared, root-buttressed foot and a mossy north side.
         rot = yaw_q(seed * 0.7)
         d0 = 0.3 * scale
-        # The birch bole's centre line and radius (scene.rs build_birch_meshes).
-        bole = ((0.0, 0.0, 0.0, 0.145), (0.02, 1.3, -0.01, 0.125), (0.05, 2.7, 0.02, 0.105),
-                (0.02, 4.1, 0.05, 0.078), (-0.02, 5.4, 0.02, 0.05), (0.0, 6.6, 0.0, 0.022))
-
-        def sleeve(p0, p1, r, col):
-            a = q_rot(rot, tuple(c * scale for c in p0))
-            b = q_rot(rot, tuple(c * scale for c in p1))
-            d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-            n = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2)
-            deco("cylinder", (x + (a[0] + b[0]) / 2, y + (a[1] + b[1]) / 2, z + (a[2] + b[2]) / 2),
-                 (2 * r, n + 0.06 * scale, 2 * r), col, 0.95, rot=q_from_to((0.0, 1.0, 0.0), d), texture="concrete",
-                 period=0.7)
-
-        for i in range(1, 5):
-            p0, p1 = bole[i][:3], bole[i + 1][:3]
-            if i == 4:
-                p1 = (0.0, 6.75, 0.0)
-            sleeve(p0, p1, (bole[i][3] * 1.12 + 0.035) * scale, BARK)
-        for bi in range(6):
-            frac = bi / 5.0
-            y0 = 2.65 + frac * 2.85
-            ang = bi * 2.39996 + 0.35  # golden-angle spiral round the bole
-            out = (math.cos(ang), 0.0, math.sin(ang))
-            reach = (1.85 - 0.85 * frac) * (0.88 + 0.24 * (math.sin(bi * 1.9) * 0.5 + 0.5))
-            rise = 1.10 + 0.45 * frac
-            r0 = 0.048 * (1.0 - 0.45 * frac)
-            p0 = (0.0, y0, 0.0)
-            p1 = (out[0] * reach * 0.52, y0 + rise * 0.58, out[2] * reach * 0.52)
-            p2 = (out[0] * reach, y0 + rise, out[2] * reach)
-            sleeve(p0, p1, r0 * 1.3 + 0.022, BARK)
-            if scale >= 1.65:  # the biggest market lindens are seen from under their crowns
-                sleeve(p1, p2, r0 * 0.85 + 0.018, shade(BARK, 1.04))
-        # The butt swells into the ground: a bole wider than the trunk above
-        # it, overlapping the first sleeve so no birch skin shows at the seam,
-        # a flared foot and three root buttresses running out into the setts.
-        deco("cylinder", (x, y + 0.78 * scale, z), (d0 * 1.3, 1.56 * scale, d0 * 1.3), BARK, 0.95, rot=rot,
-             texture="concrete", period=0.7)
-        deco("cone", (x, y + 0.45 * scale, z), (d0 * 2.1, 0.9 * scale, d0 * 2.1), shade(BARK, 0.92), 0.97,
+        deco("cone", (x, y + 0.45 * scale, z), (d0 * 2.2, 0.9 * scale, d0 * 2.2), shade(BARK, 0.92), 0.97,
              rot=rot, texture="concrete", period=0.6)
         for j in range(2):
             ang = seed * 1.3 + j * 2.7 + 0.3 * hash1(seed, j)
-            ox, oz = math.cos(ang) * d0 * 0.55, math.sin(ang) * d0 * 0.55
+            ox, oz = math.cos(ang) * d0 * 0.6, math.sin(ang) * d0 * 0.6
             deco("cone", (x + ox, y + 0.2 * scale, z + oz), (d0 * 1.5, 0.75 * scale, d0 * 0.5), shade(BARK, 0.9),
                  0.97, rot=yaw_q(-ang), texture="concrete", period=0.6)
-        mx, mz = W(u, v + 0.02 * scale)
-        deco("cylinder", (mx, y + 0.7 * scale, mz), (d0 * 1.06, 1.4 * scale, d0 * 1.06), 0x3E4A2A, 0.98,
-             texture="concrete", period=1.4, opacity=0.45)
 
 
 def crate_stack(u, v, y, seed):

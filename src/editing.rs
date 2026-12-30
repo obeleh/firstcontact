@@ -498,7 +498,7 @@ impl EditorSession {
                     .file
                     .scenery
                     .iter()
-                    .filter(|s| matches!(s.name.as_str(), "fir" | "pine" | "birch"))
+                    .filter(|s| matches!(s.name.as_str(), "fir" | "pine" | "birch" | "linden"))
                     .filter(|s| (Vec3::from_array(s.pos) - base).xz().length() < 0.8)
                     .min_by(|a, b| {
                         Vec3::from_array(a.pos)
@@ -529,7 +529,7 @@ impl EditorSession {
                     Vec3::ONE
                 };
                 plants.push(SceneryData {
-                    name: if tree.name == "birch" {
+                    name: if matches!(tree.name.as_str(), "birch" | "linden") {
                         "birch_leaves"
                     } else {
                         "fir_boughs"

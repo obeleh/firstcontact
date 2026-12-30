@@ -563,6 +563,7 @@ impl Foliage {
                 "fir" => (6.2, 17.9, 2.45, 1.15),
                 "pine" => (7.75, 22.4, 2.8, 1.15),
                 "birch" | "birch_leaves" => (2.5, 7.5, 2., 1.1),
+                "linden" => (2.6, 7.2, 2.3, 1.3),
                 "bush" => (0., 0.82, 0.7, 1.3),
                 "hedge" => (0., 0.46, 0.48, 1.25),
                 "shrub" => (0., 0.39, 0.34, 1.1),
@@ -638,7 +639,7 @@ impl Foliage {
 /// prone (0.68 m), crouched (1.25 m), and standing (1.75 m) stances (Issue #26).
 pub fn foliage_concealment_height(name: &str) -> f32 {
     match name {
-        "fir" | "pine" | "birch" => 4.5,
+        "fir" | "pine" | "birch" | "linden" => 4.5,
         "bush" => 1.85,
         "hedge" => 1.45,
         "shrub" => 1.25,
