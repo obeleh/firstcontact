@@ -31,6 +31,12 @@ CROSS, PITCH_X = 62.0, 124.0  # the first cross street and the next ones
 HALF_STREET, DEPTH = 7.0, 12.0
 NEAR, MID, HOUSES, EDGE = 62.0, 150.0, 260.0, 600.0
 DOWNTOWN = (-500.0, 0.0)
+# The railway (make-embassy-railway.py) runs down the first street to the east:
+# its bank from BANK, the street beside it up to KERB, and the glass shop across.
+BANK, KERB = 50.0, 78.0
+TUNNEL = (55.0, 69.5, -5.2, 6.2)  # the road dips here, so the ground is open
+SHOP = (102.0, -17.0, 18.0)  # houses start behind it
+STATION = (34.0, -84.0)  # no trees from here to the bank
 TILE = 200.0
 
 
@@ -437,7 +443,9 @@ def row(x0, x1, z0, z1, side):
 def ground():
     p = part(1, 1)
     far = EDGE
-    for x0, x1, z0, z1 in ((-far, far, -far, Z0), (-far, far, Z1, far), (-far, X0, Z0, Z1), (X1, far, Z0, Z1)):
+    a, b, c, e = TUNNEL
+    for x0, x1, z0, z1 in ((-far, far, -far, Z0), (-far, far, Z1, far), (-far, X0, Z0, Z1),
+                           (X1, b, Z0, c), (X1, b, e, Z1), (b, far, Z0, Z1)):
         # Split long quads, so tiles stay cullable and fog shades evenly.
         nx, nz = max(1, round((x1 - x0) / TILE)), max(1, round((z1 - z0) / TILE))
         for i in range(nx):
@@ -454,6 +462,10 @@ def city():
         # Blocks run between cross streets at x = -62, 62, 186, ...
         bx0 = -CROSS + PITCH_X * i + HALF_STREET
         bx1 = bx0 + PITCH_X - 2 * HALF_STREET
+        if i == 0:
+            bx1 = BANK
+        if i == 1:
+            bx0 = KERB
         for k in range(-12, 12):
             bz0 = AVENUE + PITCH_Z * k + HALF_STREET
             bz1 = bz0 + PITCH_Z - 2 * HALF_STREET
@@ -477,15 +489,17 @@ def city():
                 continue
             flat(p, bx0 + 2.5, bx1 - 2.5, bz0 + 4, bz1 - 4, 0.12, YARD)
             for z0, z1, side in rows:
-                row(bx0 + 2.5, bx1 - 2.5, z0, z1, side)
+                shop = i == 1 and z0 < SHOP[2] and z1 > SHOP[1]
+                start = SHOP[0] if shop else bx0 + 2.5
+                row(start, bx1 - 2.5, z0, z1, side)
                 # Trees and parked cars along the street, out to where they show.
                 z = (z1 + 1.6) if side > 0 else (z0 - 1.6)
-                x = bx0 + rng.uniform(3, 8)
+                x = start + rng.uniform(1, 6)
                 while x < bx1 - 3:
                     if away(x, z) < HOUSES + 60 and rng.random() < 0.72:
                         tree(x, z, 0.85)
                     x += rng.uniform(8, 13) * (1 if away(x, z) < MID else 1.7)
-                x = bx0 + 4
+                x = start + 1.5
                 while x < bx1 - 4:
                     if away(x, z) < NEAR + 40 and rng.random() < 0.7:
                         car(x, z + side * 2.2, True)
@@ -497,7 +511,9 @@ def city():
             count = 11 if d < MID else 6 if d < HOUSES + 60 else 0
             for _ in range(count):
                 if yard1 > yard0:
-                    tree(rng.uniform(bx0 + 6, bx1 - 6), rng.uniform(yard0, yard1), rng.uniform(0.8, 1.15))
+                    x, z = rng.uniform(bx0 + 6, bx1 - 6), rng.uniform(yard0, yard1)
+                    if not (middle and x > STATION[0] and STATION[1] < z < 0):
+                        tree(x, z, rng.uniform(0.8, 1.15))
     # Apartment blocks stand above the terraces here and there.
     for x, z, w, deep, h, glassy in (
         (-150, -128, 26, 14, 34, False), (-262, 78, 30, 15, 42, False), (-248, -178, 22, 15, 30, False),

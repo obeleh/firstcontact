@@ -25,6 +25,12 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if z < -57.5 && (18.5..=27.5).contains(&x) {
         return "Brew & Chew";
     }
+    if x >= 36. && z < -49. {
+        return "Station";
+    }
+    if x > 49.6 && (-5. ..=6.).contains(&z) {
+        return "Rail Tunnel";
+    }
     if z < -49. {
         return "Gardens";
     }

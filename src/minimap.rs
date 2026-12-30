@@ -1714,6 +1714,10 @@ mod tests {
                 continue;
             }
             let centre = solid.pose.translation.xz();
+            // Scenery beyond the fence, such as the Embassy's glass shop.
+            if centre.cmplt(first.min).any() || centre.cmpgt(corner).any() {
+                continue;
+            }
             let (a, b) = (colour(&charts[0], centre), colour(&charts[1], centre));
             if a != OUTLINE && b != OUTLINE {
                 assert_eq!((a, b), (STRUCTURE, STRUCTURE), "{} at {centre}", solid.name);

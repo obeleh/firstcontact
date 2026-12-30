@@ -184,6 +184,15 @@ geometry with procedural colours from `scripts/make-embassy-city.py`. An aerial
 photograph of row houses below a downtown skyline was a visual reference only; no
 part of it is in the game.
 
+The railway bank and tunnel, `embassy-railway.glb`, the waiting train,
+`embassy-train.glb`, the station, `embassy-station.glb`, and the shop beyond the
+tunnel, `embassy-glass-store.glb`, are original First Contact geometry with
+procedural colours from `scripts/make-embassy-railway.py`. Their lettering uses
+Blender's built-in font. Photographs of the station at Weert, of a railway
+embankment and of a road tunnel were visual references only; no part of them is
+in the game, and the train, shop and signs carry no real operator's or maker's
+names or badges.
+
 The oil drums behind the garage, `embassy-oil-drums.glb`, the red ivy behind the
 gardens, `embassy-ivy.glb`, and the fermenting hall in the distillery,
 `embassy-distillery-hall.glb`, are original First Contact geometry with

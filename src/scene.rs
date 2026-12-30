@@ -2467,7 +2467,9 @@ fn spawn_solids(
                         });
                     }
                     let (mut tex_path, _period, roughness) = fallback_surface(s.name);
-                    if striped {
+                    // The railway bank wears the same turf, left to grow.
+                    let verge = map.3 == Level::Embassy && s.name == "bank";
+                    if striped || verge {
                         tex_path = "embassy-lawn.jpg";
                     }
                     let texture = load_repeating_texture(assets, tex_path);
@@ -2477,6 +2479,10 @@ fn spawn_solids(
                         // The turf is painted in its own green.
                         base_color: if striped {
                             Color::WHITE
+                        } else if verge {
+                            Color::srgb(0.86, 0.88, 0.74)
+                        } else if s.color == STATION_BRICK {
+                            Color::srgb(0.66, 0.55, 0.53)
                         } else {
                             soft_surface_tint(s.color)
                         },
@@ -4489,6 +4495,8 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         // The terrace fronts tint large_red_bricks.jpg too; at its generic
         // period the courses come out twice the height of the brick beside.
         _ if name == "facade" => 1.,
+        // Turf on the railway bank.
+        _ if name == "bank" => super::embassy_light::TURF,
         _ => fallback_surface(name).1,
     }
 }
@@ -5410,6 +5418,8 @@ fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
 /// plain projection restarted the photo at each one and showed its bright
 /// and dark courses again every metre.
 const SCHOOL_BRICK: u32 = 0xb8452c;
+/// The darker brick of the station across the plaza, built up the same way.
+const STATION_BRICK: u32 = 0x7b5248;
 
 /// Lay the existing Flemish bond in short runs, cutting through mortar
 /// instead of through the faces of the bricks. Keep the grid in world
@@ -5515,6 +5525,7 @@ fn trim_shared_faces(
             | 0xcbb591
             | 0xb06a4e
             | SCHOOL_BRICK
+            | STATION_BRICK
             | crate::map_art::PALE_STONE
     );
     let ground = matches!(s.color, 0x999890 | 0x74734b | 0xbfa987);
@@ -5523,7 +5534,7 @@ fn trim_shared_faces(
     }
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
-    let brick = matches!(s.color, 0xb06a4e | SCHOOL_BRICK);
+    let brick = matches!(s.color, 0xb06a4e | SCHOOL_BRICK | STATION_BRICK);
     let mut brick_uvs = Vec::new();
     for (face, cuts) in planes.into_iter().enumerate() {
         let axis = face / 2;

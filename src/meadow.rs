@@ -204,7 +204,8 @@ fn native_grass(s: &crate::sim::Solid) -> bool {
     !s.collision_only
         && (s.name == "grass"
             || s.name == "lawn"
-            || (matches!(s.name, "ground" | "bank") && matches!(s.color, 0x74734b | 0x666739)))
+            || (matches!(s.name, "ground" | "bank")
+                && matches!(s.color, 0x74734b | 0x666739 | 0x5e7a3a)))
 }
 
 struct Seed(u32);
@@ -453,6 +454,9 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
         if mown.is_some() {
             // Fed and watered evenly.
             lush = 0.62 + 0.12 * lush;
+        } else if ground.striped && !lawn {
+            // The railway bank is green and uncut.
+            lush = 0.42 + 0.58 * lush;
         }
         let mut height = (0.045 + 0.29 * lush) * (0.68 + 0.55 * rng.next());
         // A kept lawn is mown short and even (#466).
