@@ -1918,14 +1918,17 @@ mod tests {
         assert_eq!(index, 9718);
         assert!(aimed_detail(&file, eye, dir, 7.).is_none());
         let anchor = eye + dir * t;
-        let nearby = inspection::nearby(&file, eye, Some(anchor), counts(&file));
-        assert!(
-            nearby["decorations"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["index"] == index && d["leaf_scale"] == 1.0)
-        );
+        #[cfg(feature = "client")]
+        {
+            let nearby = inspection::nearby(&file, eye, Some(anchor), counts(&file));
+            assert!(
+                nearby["decorations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["index"] == index && d["leaf_scale"] == 1.0)
+            );
+        }
         let original = file.decorations.clone();
         let mut session = EditorSession::from_map_file(level, PathBuf::new(), file).unwrap();
         let mut live = Live::default();
