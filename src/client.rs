@@ -121,6 +121,8 @@ mod match_hud;
 mod match_lobby;
 #[path = "meadow.rs"]
 mod meadow;
+#[path = "mesh_edit.rs"]
+mod mesh_edit;
 #[path = "mist.rs"]
 mod mist;
 #[path = "parallax.rs"]
@@ -1306,6 +1308,7 @@ fn launch(
             foliage::wind_plugin,
             foliage::glow_plugin,
             instances::plugin,
+            mesh_edit::plugin,
             variation::plugin,
             lagoon::plugin,
             creek::plugin,

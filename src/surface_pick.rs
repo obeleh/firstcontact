@@ -19,7 +19,7 @@ pub(super) struct Receiver {
     pub source: Handle<Mesh>,
     pub two_sided: bool,
     pub object: Option<String>,
-    bounds: Option<Aabb>,
+    pub(super) bounds: Option<Aabb>,
 }
 
 // Preserve the source before the terrain renderer partitions large meshes.
@@ -27,7 +27,7 @@ pub(super) struct Receiver {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bind(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
-    roots: Query<&Imported>,
+    roots: Query<(&Imported, Option<&super::mesh_edit::ImportedEdits>)>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     names: Query<&Name>,
@@ -37,7 +37,7 @@ pub(super) fn bind(
     map: Res<super::Range>,
     mut commands: Commands,
 ) {
-    let Ok(root) = roots.get(ready.entity) else {
+    let Ok((root, edits)) = roots.get(ready.entity) else {
         return;
     };
     commands.entity(ready.entity).insert(Loaded);
@@ -49,6 +49,21 @@ pub(super) fn bind(
         let Ok((handle, material)) = parts.get(entity) else {
             continue;
         };
+        let address = super::mesh_edit::MeshAddress::imported(root.0, primitive);
+        if let Some(edit) = edits.and_then(|e| e.0.iter().find(|e| e.target == address.0)) {
+            commands
+                .entity(entity)
+                .insert(super::mesh_edit::Pending(edit.clone()));
+        }
+        commands.entity(entity).insert(address);
+        if root.0.is_some_and(|i| {
+            map.5
+                .models
+                .get(i)
+                .is_some_and(|m| !m.name.decal_receiver())
+        }) {
+            continue;
+        }
         let Some(mat) = materials
             .get(&material.0)
             .filter(|m| m.alpha_mode == AlphaMode::Opaque)
