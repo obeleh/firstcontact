@@ -36,7 +36,9 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// Format 12: [`Score`] carries the selected rifle finish (#152).
 /// Format 13: [`Pose`] carries aiming down the sights, and each frame its
 /// grenade sounds and blasts (#496).
-pub const FORMAT: u16 = 13;
+/// Format 14: [`Pose`] carries its speed in fixed bytes and its id as a
+/// zigzag varint, so snapshot deltas stay small (#160).
+pub const FORMAT: u16 = 14;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// The name a recording gives its map: the slug with a capital, as in
