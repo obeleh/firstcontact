@@ -1,5 +1,7 @@
 //! F7 pins the rendered camera ray. Remote pins need a server-granted editing session.
 //! The optional stdio MCP companion owns the private mailbox and launches the game.
+#[path = "area_design.rs"]
+mod area_design;
 use super::super::surface_pick;
 use super::super::{Controls, browser, main_menu, settings};
 use super::{EditorSession, LevelEditor, Player, Range};
@@ -1872,6 +1874,24 @@ pub(in super::super) fn update(
         let prior = studio.brief.clone();
         let change = match r.op.as_str() {
             "pin" | "inspect" | "nearby" | "catalog" => Ok(()),
+            "survey" => {
+                let response = match (
+                    studio.hit,
+                    r.message.as_deref().and_then(|v| v.parse::<f32>().ok()),
+                ) {
+                    _ if r.selection != Some(studio.ticket) || studio.revision != map.4 => {
+                        json!({"error":"Stale selection"})
+                    }
+                    (Some(hit), Some(radius)) if (1.0..=12.0).contains(&radius) => {
+                        area_design::survey(&s.file, &map, hit, radius)
+                    }
+                    _ => json!({"error":"Pin a surface and supply a radius of 1–12 metres"}),
+                };
+                if let Err(e) = studio.reply(r.id, response) {
+                    studio.status = e.to_string();
+                }
+                return;
+            }
             "edit" | "stage" | "confirm" | "clarify" if r.selection != Some(studio.ticket) => {
                 Err("Stale selection. Inspect again.".into())
             }

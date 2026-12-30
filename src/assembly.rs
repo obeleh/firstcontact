@@ -44,6 +44,11 @@ pub enum Operation {
         scale: f32,
         duplicate_as: Option<String>,
     },
+    Dress {
+        id: String,
+        decorations: Vec<Decoration>,
+        decals: Vec<DecalData>,
+    },
     Decal {
         index: Option<usize>,
         value: Option<DecalData>,
@@ -283,6 +288,20 @@ impl Operation {
                     }
                 }
             }
+            Self::Dress {
+                id,
+                decorations,
+                decals,
+            } => {
+                if !(1..=64).contains(&(decorations.len() + decals.len())) {
+                    return Err("Supply 1 to 64 details and marks".into());
+                }
+                if !decorations.is_empty() {
+                    let group = append(f, vec![], decorations)?;
+                    register(f, id, group)?;
+                }
+                f.decals.extend(decals);
+            }
             Self::Decal { index, value } => match (index, value) {
                 (None, Some(d)) => f.decals.push(d),
                 (Some(i), Some(d)) => *f.decals.get_mut(i).ok_or("Unknown decal")? = d,
@@ -445,6 +464,35 @@ pub fn restore(now: &MapFile, old: &MapFile) -> Result<Operation, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn area_design_undo_restores_marks_and_prop_group_together() {
+        let before = crate::sim::maps::fixture(Level::Range);
+        let mut file = crate::sim::maps::fixture(Level::Range);
+        let i = file.solids.iter().position(movable).unwrap();
+        let op: Operation = serde_json::from_value(json!({
+            "kind":"dress","id":"letters",
+            "decorations":[{"shape":"box","pos":[1,1,1],"size":[0.15,0.004,0.2],
+                "rot":[0,0,0,1],"material":{"color":123,"roughness":0.8,"metallic":0}}],
+            "decals":[{"target":{"solid":i},"face":"front","pattern":"grime",
+                "offset":[0,0],"size":[1,1],"color":123,"opacity":0.5}]
+        }))
+        .unwrap();
+        op.edit(&mut file).unwrap();
+        file.validate(Level::Range).unwrap();
+        assert_eq!(file.solids, before.solids);
+        assert_eq!(file.decals.len(), before.decals.len() + 1);
+        assert!(
+            file.design.objects["letters"]
+                .decorations
+                .contains(&before.decorations.len())
+        );
+        Delta::between(&file, &before).apply(&mut file).unwrap();
+        assert_eq!(
+            serde_json::to_value(file).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+    }
 
     #[test]
     fn copied_marks_follow_their_assembly_and_checkpoint_restore_reverses_the_copy() {
