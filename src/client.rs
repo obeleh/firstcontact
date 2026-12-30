@@ -1290,6 +1290,7 @@ fn launch(
             view_finish::plugin,
             garment::plugin,
             foliage::wind_plugin,
+            foliage::glow_plugin,
             instances::plugin,
             variation::plugin,
             lagoon::plugin,
