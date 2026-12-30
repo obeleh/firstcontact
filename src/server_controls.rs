@@ -207,19 +207,7 @@ pub(super) fn use_tool(
                 on(!p.calibration)
             )
         }
-        AdminAction::Noclip => {
-            c.noclip = !c.noclip;
-            format!(
-                "Noclip {}.{}",
-                on(c.noclip),
-                if c.noclip {
-                    " Fly with WASD where you look, Space up, Z down, Shift fast. \
-                     Nobody sees you, and you cannot fire."
-                } else {
-                    ""
-                }
-            )
-        }
+        AdminAction::Noclip => set_noclip(c, !c.noclip),
         AdminAction::ResetRange => {
             map.2 = default();
             *p = map.3.spawn(0);
@@ -231,6 +219,36 @@ pub(super) fn use_tool(
         }
         _ => return None,
     })
+}
+
+fn set_noclip(c: &mut Controls, enabled: bool) -> String {
+    c.noclip = enabled;
+    if enabled {
+        "Noclip on. Fly with WASD where you look, Space up, Z down, Shift fast. \
+         Nobody sees you, and you cannot fire."
+            .into()
+    } else {
+        "Noclip off.".into()
+    }
+}
+
+/// Like F5, flight is requested on each movement input. The server still
+/// checks admin status on every input, including after a privilege change.
+pub(super) fn noclip_command(c: &mut Controls, admin: bool, line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("/noclip") {
+        return None;
+    }
+    if !tools(false, admin).contains(&AdminAction::Noclip) {
+        return Some("Only server admins can use noclip.".into());
+    }
+    let enabled = match (words.next(), words.next()) {
+        (None, None) => !c.noclip,
+        (Some("on"), None) => true,
+        (Some("off"), None) => false,
+        _ => return Some("Usage: /noclip [on|off]".into()),
+    };
+    Some(set_noclip(c, enabled))
 }
 
 /// Turn off what this session may no longer use, as when an admin signs out.
@@ -3014,6 +3032,21 @@ mod tests {
             roster_name(&"é".repeat(40), 1).chars().count(),
             NAME_CHARS + 8
         );
+    }
+
+    #[test]
+    fn noclip_commands_share_the_menu_state_and_require_admin_rights() {
+        let mut c = Controls::default();
+        assert_eq!(noclip_command(&mut c, true, "hello"), None);
+        assert!(noclip_command(&mut c, false, "/noclip").is_some());
+        assert!(!c.noclip);
+        noclip_command(&mut c, true, "/noclip");
+        assert!(c.noclip);
+        noclip_command(&mut c, true, "/noclip on");
+        noclip_command(&mut c, true, "/noclip off extra");
+        assert!(c.noclip);
+        noclip_command(&mut c, true, "/noclip off");
+        assert!(!c.noclip);
     }
 
     #[test]

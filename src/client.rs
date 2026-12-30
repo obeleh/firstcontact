@@ -327,6 +327,15 @@ struct Controls {
     predictions: impact_prediction::Predictions,
 }
 impl Controls {
+    fn submit(&mut self, session: &mut net::Client, line: String) {
+        if let Some(message) = server_controls::noclip_command(self, session.admin(), &line) {
+            session.echo(&message);
+            session.chat_log().notice(message);
+        } else {
+            session.say(line);
+        }
+    }
+
     /// Removes the marks of a predicted impact the server did not confirm.
     fn retract(&mut self, key: impact_prediction::Key) {
         self.marks.retain(|m| m.provisional != Some(key));
@@ -1867,7 +1876,7 @@ fn input(
                     session.echo(&format!("] {shown}"));
                     if c.throttle.accept(&order, std::time::Instant::now()) {
                         history.record(&order);
-                        session.say(order);
+                        c.submit(session, order);
                         line.clear();
                     } else {
                         session.echo("Wait a second and retry.");
@@ -1922,7 +1931,7 @@ fn input(
                     return;
                 }
                 if c.throttle.accept(&draft, std::time::Instant::now()) {
-                    session.say(draft);
+                    c.submit(session, draft);
                     return;
                 }
                 c.waiting = true;
