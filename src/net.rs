@@ -11438,8 +11438,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC77"),
-            "expected FC77 tag, got {:?}",
+            encoded.starts_with(b"FC78"),
+            "expected FC78 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11462,7 +11462,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76",
+            b"FC74", b"FC75", b"FC76", b"FC77",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

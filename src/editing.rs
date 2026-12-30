@@ -498,7 +498,7 @@ impl EditorSession {
                     .file
                     .scenery
                     .iter()
-                    .filter(|s| matches!(s.name.as_str(), "fir" | "pine" | "birch"))
+                    .filter(|s| matches!(s.name.as_str(), "fir" | "pine" | "birch" | "linden"))
                     .filter(|s| (Vec3::from_array(s.pos) - base).xz().length() < 0.8)
                     .min_by(|a, b| {
                         Vec3::from_array(a.pos)
@@ -529,7 +529,7 @@ impl EditorSession {
                     Vec3::ONE
                 };
                 plants.push(SceneryData {
-                    name: if tree.name == "birch" {
+                    name: if matches!(tree.name.as_str(), "birch" | "linden") {
                         "birch_leaves"
                     } else {
                         "fir_boughs"
@@ -959,7 +959,11 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
         } else {
             Some(VisualChange::Parts { solids, dirty })
         };
-    after.5.live_edit = change.map(|change| (before.4, change));
+    // A variation rule can affect terrain, solid and prop materials together.
+    // Ask the renderer to rebuild the whole map instead of refreshing one layer.
+    after.5.live_edit = change
+        .filter(|_| before.5.texture_variations == after.5.texture_variations)
+        .map(|change| (before.4, change));
     after.set_door_states(&before.door_states());
     after.set_pane_states(&before.pane_states());
     after.set_spin_states(&before.spin_states().states);
@@ -1606,6 +1610,64 @@ mod tests {
 
     fn prop(pos: Vec3, size: [f32; 3], rot: Quat) -> Decoration {
         detail(Shape::Box, pos, size, 0x808080, None, rot)
+    }
+
+    #[test]
+    fn texture_edits_refresh_all_layers_and_round_trip_through_live_history() {
+        use serde_json::json;
+        let level = Level::Range;
+        let mut peer = crate::sim::maps::fixture(level);
+        let mut world = peer.to_range(level).unwrap();
+        stamp(&mut world, &peer);
+        let mut revision = world.4.unwrap();
+        let initial = revision;
+        let mut bytes = serde_json::to_vec(&peer).unwrap().into();
+        let mut live = Live::default();
+        live.toggle(true, 7, "/edit on").unwrap();
+        let mut apply = |patch: serde_json::Value| {
+            live.last.clear();
+            let req = Request {
+                base: revision,
+                eye: Vec3::Y,
+                forward: Vec3::NEG_Z,
+                surface: usize::MAX,
+                patch: Some(patch.to_string()),
+            };
+            let (delta, _) = live.apply(
+                7,
+                req,
+                &mut world,
+                &mut revision,
+                &mut bytes,
+                &Player::default(),
+                std::iter::empty(),
+            )?;
+            let observed = serde_json::from_slice::<Change>(&delta)
+                .unwrap()
+                .install(&mut peer, level)
+                .unwrap();
+            assert_eq!(observed.4, Some(revision));
+            assert_eq!(observed.5.texture_variations, world.5.texture_variations);
+            assert!(
+                world.5.live_edit.is_none(),
+                "must rebuild terrain and palettes"
+            );
+            Ok::<_, String>(revision)
+        };
+        let set = |rule| json!({"operation":{"kind":"texture_variation","rule":rule}});
+        let first = apply(set(json!({"texture":"soil","stochastic":true}))).unwrap();
+        assert_ne!(first, initial);
+        assert!(apply(set(json!({"texture":"soil","wang":true,"stochastic":true}))).is_err());
+        let second = apply(set(json!({"texture":"soil","wang":true}))).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(apply(json!({"step":-1})).unwrap(), first);
+        assert_eq!(apply(json!({"step":1})).unwrap(), second);
+        assert_eq!(
+            apply(json!({"operation":{"kind":"remove_texture_variation","texture":"soil"}}))
+                .unwrap(),
+            initial
+        );
+        assert_eq!(apply(json!({"step":-1})).unwrap(), second);
     }
 
     #[test]

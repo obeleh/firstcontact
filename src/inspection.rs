@@ -234,7 +234,7 @@ pub fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<H
 }
 
 pub fn catalog(f: &MapFile, ticket: u64, start: usize) -> Value {
-    json!({"selection":ticket,"offset":start,
+    json!({"selection":ticket,"offset":start,"texture_variations":f.texture_variations,
                         "assemblies":f.design.objects.iter().skip(start).take(16).map(|(id,g)|json!({"id":id,"solids":g.solids.iter().take(128).collect::<Vec<_>>(),"decorations":g.decorations.iter().take(128).collect::<Vec<_>>(),"count":g.solids.len()+g.decorations.len()})).collect::<Vec<_>>(),
                         "decals":f.decals.iter().enumerate().skip(start).take(16).map(|(i,d)|json!({"index":i,"value":d})).collect::<Vec<_>>(),
                         "finishes":f.design.finishes.iter().map(|(id,m)|json!({"id":id,"texture":m.texture,"custom":m.jpeg.is_some(),"roughness":m.roughness,"metallic":m.metallic})).collect::<Vec<_>>()})

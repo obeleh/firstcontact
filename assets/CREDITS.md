@@ -52,7 +52,7 @@ WhiteFire43's [Clothing Ruffle 03-1](https://freesound.org/people/WhiteFire43/so
 
 The head is independently posed in the second scene of `kit/torso.glb` with vertex shading for the jaw and brow. The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions. The helmeted soldier uses a separate OpenAI ImageGen adaptation of the credited face color texture with stubble and a cheek scar, remapped to the scan. The veteran uses a separate OpenAI ImageGen adaptation of the credited color texture, based on the earlier veteran skin and a character reference generated from in-game views. Its UVs and vertex shading were adjusted for the open eyes, brow, nose and silver moustache. The tapered crew cut follows the scan and uses the original ImageGen hair texture. The fitted earpieces, radio lead and stitched collar webbing are original geometry.
 
-The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures.
+The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures. Their JPEGs are saved again at quality 90, and the unused second trunk texture set is left out.
 
 `kit/fir-octa.png` is an orthographic bake of that CC0 second scene, omitting the loose dead-branch cards as in the live model. Each 128 × 256 tile covers 10 × 20 model units around (0, 9.5, 0). The 16 × 16 full-sphere octahedral grid uses X across and Z down, with Y up, as decoded by `fir_view` in `src/scene.rs`. The bake uses the original base colours at 2× resolution, then box filtering and a 128-colour RGBA palette.
 
@@ -60,13 +60,15 @@ The close fir uses the original CC0 Poly Haven Fir Tree 01 branch geometry. Trim
 
 ### Embassy architectural finishes
 
+The embedded limestone finish and wall tiles combine an OpenAI ImageGen ashlar pattern with grain from the CC0 Old Sandstone 02 texture credited below. The courtyard tile uses the corrected Large Red Bricks texture.
+
 Poly Haven CC0, 1K diffuse maps
 
 - [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel
 - [Clay Plaster](https://polyhaven.com/a/clay_plaster) by Amal Kumar
 - [Marble Tiles](https://polyhaven.com/a/marble_tiles) by Charlotte Baglioni
 - [Old Sandstone 02](https://polyhaven.com/a/old_sandstone_02) by Dimitrios Savva
-- [Large Red Bricks](https://polyhaven.com/a/large_red_bricks) by Rob Tuytel (2K)
+- [Large Red Bricks](https://polyhaven.com/a/large_red_bricks) by Rob Tuytel (2K, color corrected to reduce horizontal bands while retaining the original depth alignment)
 - [Red Brick 03](https://polyhaven.com/a/red_brick_03) by Rob Tuytel (2K)
 - [Wood Plank Wall](https://polyhaven.com/a/wood_plank_wall) by Dimitrios Savva (2K)
 - [Cracked Concrete Wall](https://polyhaven.com/a/cracked_concrete_wall) by Dimitrios Savva, Rico Cilliers (2K)
@@ -282,7 +284,7 @@ Original procedural artwork created for First Contact. Run the scripts from the 
 - `scripts/make-garden-textures.py` draws `cherry-spray.png`, `cherry-trail.png`, `geranium.png` and `reed-bed.png`.
 - `scripts/make-window-textures.py` paints `limewash.png` and `shopfront.png`.
 - `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
-- `scripts/make-log-textures.py` generates the firewood stack face `log-ends.png`, the coursed rubble walling `rubble.png`, the two closed casements in `casement.png` and their normal maps `log-ends-normal.png` and `rubble-normal.png` with NumPy and Pillow.
+- `scripts/make-log-textures.py` generates the firewood stack face `log-ends.png`, the coursed rubble walling `rubble.png`, the two closed casements in `casement.png`, their normal maps `log-ends-normal.png` and `rubble-normal.png` and the stack face's parallax depth map `log-ends-depth.png` with NumPy and Pillow.
 - `scripts/make-map-surfaces.py` generates `cedar-post.png`, `pantile.png` and `pantile-normal.png` with NumPy and Pillow.
 - `scripts/make-gravel-texture.py` draws the Embassy warehouse's roof ballast, `gravel.png`, and its parallax depth map `gravel-depth.png` in pure Python.
 - `scripts/make-stucco-texture.py` draws the Embassy terrace render, `embassy-stucco.png`, and its parallax depth map `embassy-stucco-depth.png` with NumPy and Pillow.

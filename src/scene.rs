@@ -366,6 +366,9 @@ pub struct TreeLod {
     levels: [Option<Entity>; 3],
     shown: usize,
     frame: Option<usize>,
+    /// Beyond the standard impostor range a large tree keeps its 3D model
+    /// but, like the impostor it replaces, casts no shadow (#968).
+    pub(super) shadowless: bool,
 }
 
 fn spawn_tree_lods<'a>(
@@ -399,6 +402,7 @@ fn spawn_tree_lods<'a>(
         levels,
         shown: usize::from(near.is_none()),
         frame: None,
+        shadowless: false,
     });
     tree
 }
@@ -471,8 +475,11 @@ impl FirAtlas {
     }
 }
 
-fn tree_level(distance: f32, shown: usize) -> usize {
-    let bounds = [NEAR_TREE, SHADOWED_TREE];
+/// `size` is the tree's scale: a larger tree holds its 3D model longer
+/// before the flat impostor, as far as it looks nearer (#968). The near
+/// model keeps its fixed range, which bounds the cost of full detail.
+fn tree_level(distance: f32, shown: usize, size: f32) -> usize {
+    let bounds = [NEAR_TREE, SHADOWED_TREE * size.max(1.)];
     let mut level = shown;
     while level > 0 && distance < bounds[level - 1] - TREE_HYSTERESIS {
         level -= 1;
@@ -498,8 +505,13 @@ pub(super) fn tree_lods(
     // A scope or binoculars choose the tier for the apparent distance (#972).
     let scale = distance_scale(camera.1);
     for (pose, mut tree) in &mut trees {
-        let level = tree_level(eye.distance(pose.translation) * scale, tree.shown)
+        let distance = eye.distance(pose.translation) * scale;
+        let level = tree_level(distance, tree.shown, pose.scale.max_element())
             .max(usize::from(tree.levels[0].is_none()));
+        let shadowless = level == 1 && distance > SHADOWED_TREE;
+        if tree.shadowless != shadowless {
+            tree.shadowless = shadowless;
+        }
         if level == 2 {
             let center = Vec3::Y * 9.5;
             let local_eye = (pose.rotation.inverse() * (eye - pose.translation)) / pose.scale;
@@ -2159,6 +2171,46 @@ fn spawn_growth(
                 canopy_mat,
             )
         });
+    // Town lindens (#942): the broadleaf frame with a stout furrowed bole
+    // and a full crown, sharing the birch leaf texture.
+    let linden_assets = map.1.iter().any(|(n, _)| *n == "linden").then(|| {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        let mut image = |pixels| {
+            images.add(Image::new(
+                Extent3d {
+                    width: 128,
+                    height: 128,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                pixels,
+                TextureFormat::Rgba8UnormSrgb,
+                default(),
+            ))
+        };
+        let bark = image(build_linden_bark_pixels(128));
+        let leaves = image(build_birch_leaf_pixels(128));
+        let (trunk_mesh, canopy_mesh) = build_broadleaf_meshes(true);
+        let trunk_mat = materials.add(StandardMaterial {
+            base_color_texture: Some(bark),
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        let canopy_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.86, 0.95, 0.78),
+            base_color_texture: Some(leaves),
+            alpha_mode: AlphaMode::Mask(0.28),
+            perceptual_roughness: 0.88,
+            cull_mode: None,
+            ..default()
+        });
+        (
+            meshes.add(trunk_mesh),
+            trunk_mat,
+            meshes.add(canopy_mesh),
+            canopy_mat,
+        )
+    });
     let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub.glb")));
     let hedge =
         assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_03.glb")));
@@ -2209,8 +2261,13 @@ fn spawn_growth(
             }
             continue;
         }
-        if *name == "birch" {
-            if let Some((trunk_mesh, trunk_mat, canopy_mesh, canopy_mat)) = &birch_assets {
+        if matches!(*name, "birch" | "linden") {
+            let tree_assets = if *name == "linden" {
+                &linden_assets
+            } else {
+                &birch_assets
+            };
+            if let Some((trunk_mesh, trunk_mat, canopy_mesh, canopy_mat)) = tree_assets {
                 let mut tree = commands.spawn((
                     *pose,
                     Visibility::default(),
@@ -3815,6 +3872,12 @@ fn spawn_map_visuals(
             spawn_details(layer, meshes, materials, images, assets, map, cells, None);
         });
     super::rustle::spawn_petals(commands, &cube, materials, &visuals.petals);
+    if let Some(terrain) = &visuals.terrain {
+        super::rustle::spawn_fallen_petals(commands, meshes, materials, &visuals.petals, |x, z| {
+            let (y, normal) = terrain.sample(x, z)?;
+            Some((y, normal, terrain_wear(terrain, x, z)))
+        });
+    }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
     }
@@ -4498,6 +4561,17 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         // Turf on the railway bank.
         _ if name == "bank" => super::embassy_light::TURF,
         _ => fallback_surface(name).1,
+    }
+}
+
+/// Linear diffuse reflectance for indirect rays and local reflection probes.
+pub(super) fn surface_albedo(map: &Range, s: &Solid) -> Vec3 {
+    if striped_lawn(map, s) {
+        // The rendered turf replaces the map tint. Average embassy-lawn.jpg
+        // after decoding sRGB so the bright green map marker cannot light walls.
+        vec3(0.1013, 0.1746, 0.0334)
+    } else {
+        color(s.color).to_linear().to_vec3()
     }
 }
 
@@ -5849,6 +5923,50 @@ fn wall_weathering(p: Vec3) -> [f32; 4] {
 
 /// Procedural `128x128` RGBA8 silver-birch bark texture with papery ivory grain,
 /// horizontal charcoal lenticel streaks, and dark fissured root bark at the base.
+/// Furrowed grey-brown linden bark (#942): long interlacing ridges with
+/// dark fissures between them, and green moss low on one side.
+fn build_linden_bark_pixels(size: u32) -> Vec<u8> {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let hash = |x: u32, y: u32, salt: u32| -> f32 {
+        let mut h = x
+            .wrapping_mul(374_761_393)
+            .wrapping_add(y.wrapping_mul(668_265_263))
+            .wrapping_add(salt.wrapping_mul(1_274_126_177));
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xff) as f32 / 255.0
+    };
+    for py in 0..size {
+        let v = py as f32 / size as f32;
+        for px in 0..size {
+            let u = px as f32 / size as f32;
+            let tau = std::f32::consts::TAU;
+            // Ridges wander and merge along the bole, broken into plates by
+            // cross-checks; whole cycles round it keep the tube's seam hidden.
+            let wander = (v * 7.0 + (u * tau * 2.0).sin()).sin() * 0.45
+                + (v * 19.0 + u * tau).sin() * 0.2
+                + 0.25 * hash(px / 8, py / 16, 4);
+            let ridge = ((u * 8.0 + wander) * tau).sin() * 0.5 + 0.5;
+            let check = ((v * 40.0 + 3.0 * hash(px / 10, 0, 6)) * tau)
+                .sin()
+                .max(0.0)
+                .powf(8.0);
+            let fissure = ((1.0 - ridge).powf(2.5) + 0.5 * check * ridge).min(1.0);
+            let grain = hash(px, py, 2) * 0.1 - 0.05 + 0.06 * (hash(px / 3, py / 6, 3) - 0.5);
+            let mut rgb = Vec3::new(0.35, 0.31, 0.27) * (0.8 + 0.35 * ridge) + Vec3::splat(grain);
+            rgb = rgb.lerp(Vec3::new(0.12, 0.10, 0.09), fissure * 0.85);
+            let moss =
+                ((v - 0.7) / 0.3).clamp(0.0, 1.0) * ((u * tau).sin() * 0.5 + 0.5) * (1.0 - fissure);
+            rgb = rgb.lerp(Vec3::new(0.27, 0.34, 0.16), moss * 0.6);
+            let idx = ((py * size + px) * 4) as usize;
+            data[idx] = (rgb.x.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 1] = (rgb.y.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 2] = (rgb.z.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 3] = 255;
+        }
+    }
+    data
+}
+
 fn build_birch_bark_pixels(size: u32) -> Vec<u8> {
     let mut data = vec![0u8; (size * size * 4) as usize];
     let hash = |x: u32, y: u32, salt: u32| -> f32 {
@@ -5989,6 +6107,12 @@ fn build_birch_leaf_pixels(size: u32) -> Vec<u8> {
 /// Build a realistic tapered silver-birch trunk + branching boughs mesh and an
 /// airy alpha-masked deciduous leaf-card canopy mesh (zero sphere primitives).
 fn build_birch_meshes() -> (Mesh, Mesh) {
+    build_broadleaf_meshes(false)
+}
+
+/// A birch, or (#942) a town linden: the same frame with a stout, dark bole,
+/// boughs that fork into twigs, and a full rounded crown of leaf sprays.
+fn build_broadleaf_meshes(linden: bool) -> (Mesh, Mesh) {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
 
@@ -6035,15 +6159,16 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
     };
 
     // Gently curved, tapered 6.6 m silver-birch main trunk.
+    let girth = if linden { 1.8 } else { 1.0 };
     let trunk_pts = [
-        (vec3(0.00, 0.0, 0.00), 0.145),
-        (vec3(0.02, 1.3, -0.01), 0.125),
-        (vec3(0.05, 2.7, 0.02), 0.105),
-        (vec3(0.02, 4.1, 0.05), 0.078),
-        (vec3(-0.02, 5.4, 0.02), 0.050),
-        (vec3(0.00, 6.6, 0.00), 0.022),
+        (vec3(0.00, 0.0, 0.00), 0.145 * girth),
+        (vec3(0.02, 1.3, -0.01), 0.125 * girth),
+        (vec3(0.05, 2.7, 0.02), 0.105 * girth),
+        (vec3(0.02, 4.1, 0.05), 0.078 * girth),
+        (vec3(-0.02, 5.4, 0.02), 0.050 * girth),
+        (vec3(0.00, 6.6, 0.00), 0.022 * girth),
     ];
-    push_tube(&trunk_pts, 8, 1.0);
+    push_tube(&trunk_pts, if linden { 10 } else { 8 }, 1.0);
 
     // 8 ascending primary boughs radiating around the upper trunk.
     let mut leaf_anchors: Vec<(Vec3, Vec3)> = Vec::new();
@@ -6057,8 +6182,27 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
         let p0 = vec3(0.0, y0, 0.0);
         let p1 = p0 + out * (reach * 0.52) + Vec3::Y * (rise * 0.58);
         let p2 = p0 + out * reach + Vec3::Y * rise;
-        let r0 = 0.048 * (1.0 - 0.45 * frac);
+        let r0 = 0.048 * (1.0 - 0.45 * frac) * girth;
         push_tube(&[(p0, r0), (p1, r0 * 0.62), (p2, r0 * 0.25)], 5, 0.65);
+        if linden {
+            // Each linden bough forks: two twigs carry the sprays out and
+            // up to the crown's rounded edge, so no bare stub shows.
+            let side = vec3(-out.z, 0.0, out.x);
+            for (k, turn) in [-1.0f32, 1.0].into_iter().enumerate() {
+                let dir =
+                    (out + side * (0.75 * turn) + Vec3::Y * (0.35 + 0.2 * k as f32)).normalize();
+                let len = reach * (0.55 + 0.1 * k as f32);
+                let q1 = p1 + dir * (len * 0.55);
+                let q2 = p1 + dir * len + Vec3::Y * 0.25;
+                push_tube(&[(p1, r0 * 0.5), (q1, r0 * 0.32), (q2, r0 * 0.12)], 4, 0.5);
+                for t in [0.55f32, 0.8, 1.0] {
+                    let pt = p1
+                        .lerp(q1, (t * 1.8).min(1.0))
+                        .lerp(q2, ((t - 0.55) / 0.45).clamp(0.0, 1.0));
+                    leaf_anchors.push((pt, dir));
+                }
+            }
+        }
 
         // Place leaf-card anchors along mid & outer bough and two side sub-twigs.
         for s in [0.42f32, 0.65, 0.84, 1.0] {
@@ -6086,6 +6230,21 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
         leaf_anchors.push((vec3(out.x * r, y, out.z * r), out));
     }
 
+    if linden {
+        // Fill the crown out to a rounded dome so it reads as one mass of
+        // leaves from below, not separate tufts round a bare leader.
+        for ci in 0..90usize {
+            let t = (ci as f32 + 0.5) / 90.0;
+            let ang = ci as f32 * 2.39996;
+            let up = 1.0 - 1.6 * t; // from the crown top down past the equator
+            let ring = (1.0 - up * up).max(0.0).sqrt();
+            let jitter = 0.85 + 0.15 * ((ci as f32 * 3.7).sin() * 0.5 + 0.5);
+            let out = vec3(ang.cos() * ring, up.max(-0.4), ang.sin() * ring).normalize();
+            let at = vec3(out.x * 2.15, up * 1.9, out.z * 2.15) * jitter + Vec3::Y * 5.0;
+            leaf_anchors.push((at, out));
+        }
+    }
+
     // Build crossed alpha-masked leaf-sprig cards at every anchor.
     let mut c_pos: Vec<[f32; 3]> = Vec::new();
     let mut c_nrm: Vec<[f32; 3]> = Vec::new();
@@ -6094,7 +6253,8 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
 
     for (ai, &(anchor, out)) in leaf_anchors.iter().enumerate() {
         let seed = ai as f32 * 1.61803;
-        let size = 0.62 + 0.26 * ((seed * 3.1).sin() * 0.5 + 0.5);
+        let size =
+            (0.62 + 0.26 * ((seed * 3.1).sin() * 0.5 + 0.5)) * if linden { 1.25 } else { 1.0 };
         let half_w = size * 0.44;
         let yaw_j = (seed * 2.7).sin() * 0.7;
         let rot_y = Quat::from_rotation_y(yaw_j);
@@ -6289,6 +6449,51 @@ fn trees_switch_impostor_views_without_changing_distance_tier() {
 }
 
 #[test]
+fn a_large_tree_stays_three_dimensional_as_far_as_it_looks_near() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, tree_lods);
+    let world = app.world_mut();
+    // 58 m away, as on Castle: a standard fir would be an impostor here.
+    world.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 1.05,
+            ..default()
+        }),
+        Transform::from_xyz(0., 2., 58.),
+    ));
+    let (mut big, mut small) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+    world.commands().spawn_empty().with_children(|children| {
+        big = spawn_tree_lods(
+            children,
+            Transform::from_scale(Vec3::splat(2.56)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+        small = spawn_tree_lods(
+            children,
+            Transform::from_scale(Vec3::splat(0.4)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+    });
+    world.flush();
+    app.update();
+    // The 2.56× tree looks about 23 m away. It keeps a 3D model instead of a
+    // flat card, but not the costly near model beyond that model's range.
+    assert_eq!(app.world().get::<TreeLod>(big).unwrap().shown, 1);
+    // Like the impostor it replaces there, it casts no shadow.
+    assert!(app.world().get::<TreeLod>(big).unwrap().shadowless);
+    // A smaller tree keeps the standard switch distances, not earlier ones.
+    assert_eq!(app.world().get::<TreeLod>(small).unwrap().shown, 2);
+}
+
+#[test]
 fn optics_restore_the_tree_tier_for_the_apparent_distance() {
     let mut app = App::new();
     app.init_resource::<Assets<Mesh>>()
@@ -6326,13 +6531,13 @@ fn optics_restore_the_tree_tier_for_the_apparent_distance() {
 
 #[test]
 fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
-    assert_eq!(tree_level(5., 0), 0);
-    assert_eq!(tree_level(40., 0), 1);
-    assert_eq!(tree_level(90., 0), 2, "a far spawn skips straight out");
-    assert_eq!(tree_level(NEAR_TREE + 1., 0), 0, "inside the margin");
-    assert_eq!(tree_level(NEAR_TREE - 1., 1), 1, "inside the margin");
-    assert_eq!(tree_level(SHADOWED_TREE - 1., 2), 2);
-    assert_eq!(tree_level(10., 2), 0);
+    assert_eq!(tree_level(5., 0, 1.), 0);
+    assert_eq!(tree_level(40., 0, 1.), 1);
+    assert_eq!(tree_level(90., 0, 1.), 2, "a far spawn skips straight out");
+    assert_eq!(tree_level(NEAR_TREE + 1., 0, 1.), 0, "inside the margin");
+    assert_eq!(tree_level(NEAR_TREE - 1., 1, 1.), 1, "inside the margin");
+    assert_eq!(tree_level(SHADOWED_TREE - 1., 2, 1.), 2);
+    assert_eq!(tree_level(10., 2, 1.), 0);
 }
 
 #[test]
@@ -6395,6 +6600,76 @@ pub(crate) fn gltf_standard_material(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embassy_lawn_bounces_the_texture_instead_of_the_green_map_marker() {
+        let map = Level::Embassy.build();
+        let lawn = map.0.iter().find(|s| striped_lawn(&map, s)).unwrap();
+        let reflected = surface_albedo(&map, lawn);
+        assert!(reflected.y > reflected.x && reflected.y < 2. * reflected.x);
+        let wall = map.0.iter().find(|s| s.name == "stone").unwrap();
+        assert_eq!(
+            surface_albedo(&map, wall),
+            color(wall.color).to_linear().to_vec3()
+        );
+    }
+
+    /// A town linden (#942) has a stout bole and a full, rounded crown: many
+    /// more leaf sprays than a birch, reaching out to a wide dome.
+    #[test]
+    fn lindens_carry_a_full_crown_on_a_stout_bole() {
+        let points = |mesh: &Mesh| -> Vec<Vec3> {
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&p| Vec3::from_array(p))
+                .collect()
+        };
+        let (birch_trunk, birch_crown) = build_broadleaf_meshes(false);
+        let (linden_trunk, linden_crown) = build_broadleaf_meshes(true);
+        let (birch, linden) = (points(&birch_crown), points(&linden_crown));
+        assert!(
+            linden.len() > 2 * birch.len(),
+            "{} vs {}",
+            linden.len(),
+            birch.len()
+        );
+        let spread = |p: &[Vec3]| p.iter().map(|v| v.xz().length()).fold(0f32, f32::max);
+        assert!(
+            spread(&linden) > 2.2,
+            "crown only {} m wide",
+            spread(&linden)
+        );
+        // Leaves high and low on every side: no quarter of the crown is bare.
+        for q in 0..4 {
+            let side = linden
+                .iter()
+                .filter(|v| {
+                    v.y > 4.
+                        && ((v.z.atan2(v.x) / std::f32::consts::FRAC_PI_2).floor() as i32)
+                            .rem_euclid(4)
+                            == q
+                })
+                .count();
+            assert!(
+                side > linden.len() / 8,
+                "quarter {q} has {side} leaf corners"
+            );
+        }
+        let foot = |p: &[Vec3]| {
+            p.iter()
+                .filter(|v| v.y < 0.01)
+                .map(|v| v.xz().length())
+                .fold(0f32, f32::max)
+        };
+        let (birch_foot, linden_foot) = (foot(&points(&birch_trunk)), foot(&points(&linden_trunk)));
+        assert!(
+            linden_foot > 1.5 * birch_foot,
+            "bole {linden_foot} vs {birch_foot}"
+        );
+    }
 
     /// Bamboo culms repeat their internode along the stalk (#767), near and
     /// far, so the nodes neither stretch nor vanish with distance.
@@ -7177,6 +7452,46 @@ mod tests {
     }
 
     #[test]
+    fn texture_variation_preview_binds_the_embassy_brick_shader_without_changing_live_materials() {
+        use super::super::variation::Varied;
+        use crate::net::editing::{EditorSession, preview};
+        let level = Level::Embassy;
+        let file = crate::sim::maps::fixture(level);
+        let map = file.to_range(level).unwrap();
+        let session = EditorSession::from_map_file(level, Default::default(), file).unwrap();
+        let patch = serde_json::from_value(serde_json::json!({
+            "operation":{"kind":"texture_variation","rule":{"texture":"red_brick","stochastic":true}}
+        })).unwrap();
+        let draft = preview(
+            &session,
+            &map,
+            &Player::default(),
+            Vec3::Y,
+            Vec3::NEG_Z,
+            usize::MAX,
+            &patch,
+        )
+        .unwrap();
+        assert_eq!(map.5.texture_variations, session.file.texture_variations);
+        let world = spawned(&draft);
+        let materials = world.resource::<Assets<Varied>>();
+        let brick = materials
+            .iter()
+            .map(|(_, m)| &m.base)
+            .find(|m| {
+                m.base_color_texture
+                    .as_ref()
+                    .and_then(|image| image.path())
+                    .is_some_and(|path| path.path().ends_with("red_brick_03.jpg"))
+            })
+            .expect("variation bound to the Embassy red brick palette");
+        assert_eq!(
+            brick.stochastic_tiling,
+            std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
+        );
+    }
+
+    #[test]
     fn texture_variations_keep_repeats_and_share_a_finish() {
         use super::super::variation::Varied;
         use crate::sim::maps::{Decoration, DecorationMaterial, Shape, Texture, TextureVariation};
@@ -7382,7 +7697,6 @@ mod tests {
             "limewash.png",
             "casement.png",
             "shopfront.png",
-            "log-ends.png",
             "rubble.png",
             "pantile.png",
         ];

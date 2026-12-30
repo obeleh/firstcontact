@@ -1756,61 +1756,21 @@ BARK = 0x5E564A  # linden bark, furrowed grey-brown
 
 def tree(u, v, y, kind="birch", scale=1.0, seed=0, linden=False):
     x, z = W(u, v)
-    scenery.append({"name": kind, "pos": [r4(x), r4(y), r4(z)], "rot": yaw_q(seed * 0.7),
+    # A town linden is its own tree (#942): the client draws its stout,
+    # furrowed bole, forked boughs and full crown. Only its flared,
+    # root-buttressed foot is dressed here, where it meets the setts.
+    scenery.append({"name": "linden" if linden else kind, "pos": [r4(x), r4(y), r4(z)], "rot": yaw_q(seed * 0.7),
                     "scale": [r4(scale)] * 3})
     if linden:
-        # A town linden: furrowed grey-brown bark sleeved over the whole
-        # birch frame, bole and boughs alike, so no pale birch skin shows
-        # above a seam; a flared, root-buttressed foot and a mossy north side.
         rot = yaw_q(seed * 0.7)
         d0 = 0.3 * scale
-        # The birch bole's centre line and radius (scene.rs build_birch_meshes).
-        bole = ((0.0, 0.0, 0.0, 0.145), (0.02, 1.3, -0.01, 0.125), (0.05, 2.7, 0.02, 0.105),
-                (0.02, 4.1, 0.05, 0.078), (-0.02, 5.4, 0.02, 0.05), (0.0, 6.6, 0.0, 0.022))
-
-        def sleeve(p0, p1, r, col):
-            a = q_rot(rot, tuple(c * scale for c in p0))
-            b = q_rot(rot, tuple(c * scale for c in p1))
-            d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-            n = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2)
-            deco("cylinder", (x + (a[0] + b[0]) / 2, y + (a[1] + b[1]) / 2, z + (a[2] + b[2]) / 2),
-                 (2 * r, n + 0.06 * scale, 2 * r), col, 0.95, rot=q_from_to((0.0, 1.0, 0.0), d), texture="concrete",
-                 period=0.7)
-
-        for i in range(1, 5):
-            p0, p1 = bole[i][:3], bole[i + 1][:3]
-            if i == 4:
-                p1 = (0.0, 6.75, 0.0)
-            sleeve(p0, p1, (bole[i][3] * 1.12 + 0.035) * scale, BARK)
-        for bi in range(6):
-            frac = bi / 5.0
-            y0 = 2.65 + frac * 2.85
-            ang = bi * 2.39996 + 0.35  # golden-angle spiral round the bole
-            out = (math.cos(ang), 0.0, math.sin(ang))
-            reach = (1.85 - 0.85 * frac) * (0.88 + 0.24 * (math.sin(bi * 1.9) * 0.5 + 0.5))
-            rise = 1.10 + 0.45 * frac
-            r0 = 0.048 * (1.0 - 0.45 * frac)
-            p0 = (0.0, y0, 0.0)
-            p1 = (out[0] * reach * 0.52, y0 + rise * 0.58, out[2] * reach * 0.52)
-            p2 = (out[0] * reach, y0 + rise, out[2] * reach)
-            sleeve(p0, p1, r0 * 1.3 + 0.022, BARK)
-            if scale >= 1.65:  # the biggest market lindens are seen from under their crowns
-                sleeve(p1, p2, r0 * 0.85 + 0.018, shade(BARK, 1.04))
-        # The butt swells into the ground: a bole wider than the trunk above
-        # it, overlapping the first sleeve so no birch skin shows at the seam,
-        # a flared foot and three root buttresses running out into the setts.
-        deco("cylinder", (x, y + 0.78 * scale, z), (d0 * 1.3, 1.56 * scale, d0 * 1.3), BARK, 0.95, rot=rot,
-             texture="concrete", period=0.7)
-        deco("cone", (x, y + 0.45 * scale, z), (d0 * 2.1, 0.9 * scale, d0 * 2.1), shade(BARK, 0.92), 0.97,
+        deco("cone", (x, y + 0.45 * scale, z), (d0 * 2.2, 0.9 * scale, d0 * 2.2), shade(BARK, 0.92), 0.97,
              rot=rot, texture="concrete", period=0.6)
         for j in range(2):
             ang = seed * 1.3 + j * 2.7 + 0.3 * hash1(seed, j)
-            ox, oz = math.cos(ang) * d0 * 0.55, math.sin(ang) * d0 * 0.55
+            ox, oz = math.cos(ang) * d0 * 0.6, math.sin(ang) * d0 * 0.6
             deco("cone", (x + ox, y + 0.2 * scale, z + oz), (d0 * 1.5, 0.75 * scale, d0 * 0.5), shade(BARK, 0.9),
                  0.97, rot=yaw_q(-ang), texture="concrete", period=0.6)
-        mx, mz = W(u, v + 0.02 * scale)
-        deco("cylinder", (mx, y + 0.7 * scale, mz), (d0 * 1.06, 1.4 * scale, d0 * 1.06), 0x3E4A2A, 0.98,
-             texture="concrete", period=1.4, opacity=0.45)
 
 
 def crate_stack(u, v, y, seed):
@@ -3543,17 +3503,19 @@ def woodpile(u, v, y, phi, L, h=2.2):
     f = Frame(u, v, phi, y)
     fsolid(f, "wood", 0, h / 2, 0, L, h, 1.3)
     # The stack face is painted billet by billet (log_ends texture, with
-    # its own normals): a settled lower block and, above it, two runs of
-    # different heights, each a little out of line, so the top is ragged.
+    # its own normals and parallax depth): one settled block almost to the
+    # roof, and on one side a last run a little higher and out of line, so
+    # the top is ragged. The only course line sits in the roof's shadow.
     s = [hash1(u, v, k, 5.0) for k in range(12)]
-    h0 = h * (0.5 + 0.06 * s[0])
-    fdeco(f, "box", 0.02 * s[1], h0 / 2, 0.015 * s[2], L - 0.03, h0, 1.26, 0xF4EEE6, 0.95,
+    tall = s[5] > 0
+    low = h - 0.06 - (0.05 + 0.08 * abs(s[5 + tall]))
+    fdeco(f, "box", 0.02 * s[1], low / 2, 0.015 * s[2], L - 0.03, low, 1.26, 0xF4EEE6, 0.95,
           texture="log_ends", period=1.2, local=ROT_Y(0.006 * s[3]))
     split = L * (0.45 + 0.12 * s[4])
-    for k, (a0, a1) in enumerate(((-L / 2 + 0.04, -L / 2 + split), (-L / 2 + split + 0.03, L / 2 - 0.05))):
-        top = h - 0.06 - (0.05 + 0.08 * abs(s[5 + k])) * (k == (s[5] > 0))
-        fdeco(f, "box", (a0 + a1) / 2, (h0 + top) / 2, 0.03 * s[7 + k], a1 - a0, top - h0, 1.22, 0xF0E8DE, 0.95,
-              texture="log_ends", period=1.2, local=q_mul(ROT_Y(0.012 * s[8 - k]), ROT_Z(0.012 * s[9])))
+    a0, a1 = (-L / 2 + split + 0.03, L / 2 - 0.05) if tall else (-L / 2 + 0.04, -L / 2 + split)
+    fdeco(f, "box", (a0 + a1) / 2, (low + h - 0.06) / 2 - 0.02, 0.03 * s[7 + tall], a1 - a0, h - 0.06 - low + 0.04,
+          1.24, 0xF0E8DE, 0.95, texture="log_ends", period=1.2,
+          local=q_mul(ROT_Y(0.012 * s[8 - tall]), ROT_Z(0.012 * s[9])))
     # A few billets stand proud of the face, and one has rolled off.
     for k, (fa, fy, side) in enumerate(((0.3, 0.35, 1), (-0.25, 0.7, -1))):
         dia = 0.17 + 0.05 * abs(s[10 - k])
@@ -3566,6 +3528,29 @@ def woodpile(u, v, y, phi, L, h=2.2):
     for k, a in enumerate((-L / 2 - 0.05, L / 2 + 0.05)):
         fdeco(f, "box", a, h / 2 + 0.1, 0, 0.12, h + 0.2, 1.3, TIMBER, 0.85, texture="wood",
               local=ROT_Z(0.025 * s[k + 4]))
+    # Nobody sweeps a woodshed roof: moss has crept over the tiles and grass
+    # has seeded in it, thickest towards the damp back edge.
+    def on_roof(a, b):
+        return h + 0.165 + (b + 0.1) * math.tan(0.18)
+    tilt = ROT_X(-0.18)
+    ma = 0.25 * L * s[6]
+    spots = []
+    for k in range(7):
+        r = [hash1(u, v, 50 + 3 * k + j, 5.0) for j in range(3)]
+        a = min(max(ma + L * (0.15 * r[0] + 0.45 * ((k + 0.5) / 7 - 0.5)), 0.2 - L / 2), L / 2 - 0.2)
+        b = 0.2 + 0.25 * r[1]
+        w = 0.16 + 0.1 * abs(r[2])
+        spots.append((a, b, r[2]))
+        fdeco(f, "sphere", a, on_roof(a, b), b, w * 1.6, 0.06, w, (0x587A2C, 0x6A8834, 0x4C6A28)[k % 3], 1.0,
+              local=q_mul(tilt, ROT_Y(1.7 * r[2])), texture="soil", period=0.4)
+    # Grass has seeded in the moss, a tuft or two in most clumps.
+    for k, (a, b, r) in enumerate(spots + spots[::2]):
+        a, b = a + 0.06 * math.sin(7 * k + r), b + 0.04 * math.cos(5 * k + r)
+        x, y, z = f.vec(a, on_roof(a, b), b)
+        kind = ("tall_grass", "grass")[k % 2]
+        scenery.append({"name": kind, "pos": [r4(x), r4(y + 0.01), r4(z)],
+                        "rot": q_mul(f.rot(tilt), yaw_q(2.3 * k + 3.1 * r)),
+                        "scale": [r4((0.8 if kind == "tall_grass" else 1.3) * (1 + 0.2 * r))] * 3})
 
 
 def barrel_rack(u, v, y, phi, n=3):

@@ -37,6 +37,7 @@ pub const MAX_PETAL_FALLS: usize = 64;
 // will accept for positions, sizes, rotations and scales. The two
 // shipped maps (`range` and `embassy`) both fit comfortably within these
 // limits; the shipped-map test checks that they load.
+pub const MAX_DECALS: usize = 2_048;
 pub const MAX_DECORATIONS: usize = 14_336;
 pub const MAX_SOLIDS: usize = 8_192;
 pub const MAX_SCENERY: usize = 8_192;
@@ -1632,6 +1633,7 @@ fn intern_scenery(name: &str) -> Option<&'static str> {
         "birch_leaves" => "birch_leaves",
         "pine" => "pine",
         "birch" => "birch",
+        "linden" => "linden",
         "shrub" => "shrub",
         "bush" => "bush",
         "hedge" => "hedge",
@@ -1937,8 +1939,8 @@ impl MapFile {
                 )));
             }
         }
-        if self.decals.len() > 512 {
-            return Err(invalid("too many decals (max 512)"));
+        if self.decals.len() > MAX_DECALS {
+            return Err(invalid(format!("too many decals (max {MAX_DECALS})")));
         }
         for (i, decal) in self.decals.iter().enumerate() {
             let size = match decal.target {
@@ -2497,7 +2499,7 @@ impl MapFile {
             // Ensure every placed tree species (`fir`, `pine`, `birch`) has a solid
             // trunk collider while keeping soft foliage (`shrub`, `hedge`, `grass`,
             // `tall_grass`, `fern`, `ground_cover`) passable (Issues #84, #26).
-            if matches!(name, "fir" | "pine" | "birch") {
+            if matches!(name, "fir" | "pine" | "birch" | "linden") {
                 let has_trunk = range.0.iter().any(|s| {
                     let d = s.pose.translation - t.translation;
                     s.name == "trunk" && (d.x * d.x + d.z * d.z) < 0.64
@@ -2507,6 +2509,7 @@ impl MapFile {
                     let h = (4.2 * t.scale.y.clamp(0.4, 3.0)).clamp(2.4, 10.0);
                     let trunk_ratio = match name {
                         "birch" => 0.24,
+                        "linden" => 0.34,
                         "pine" => 0.40,
                         _ => 0.34,
                     };
@@ -3686,6 +3689,11 @@ mod tests {
         let after = loaded.to_range(Level::Range).unwrap();
         assert_eq!(after.5.decals, map.decals);
         assert_eq!(after.0.len(), before.0.len());
+        map.decals.resize(MAX_DECALS, map.decals[0].clone());
+        map.validate(Level::Range).unwrap();
+        map.decals.push(map.decals[0].clone());
+        assert!(map.validate(Level::Range).is_err());
+        map.decals.truncate(1);
         map.decals[0].offset[0] = 10000.;
         assert!(map.validate(Level::Range).is_err());
         map.decals[0].offset[0] = 0.;

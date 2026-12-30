@@ -86,8 +86,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "fir.glb",
-        10721096,
-        "b1a55eba1921341dcd82b5c73c2c5b5b3dd26b544d039d3d2d9e2652c430b3b4",
+        4374352,
+        "7c0450041d3eef3214e7784b48825a3029361531fde4e0189b1830c62019c2fa",
     ),
     (
         "grass.glb",
@@ -101,8 +101,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "large_red_bricks.jpg",
-        2341344,
-        "e3f36de915e73c4dac7dacea0d6b5559367f3c4c202eb19d466c49d3eac24f81",
+        2701866,
+        "22f46135856d6c44cbba59e0990afa90808198a79448e0d859ac024f894d9701",
     ),
     (
         "marble_tiles.jpg",
@@ -452,6 +452,31 @@ fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
             "fir.glb mesh {mi} must contain needle-card vertices in green sprig UV region (u > 0.15), got {needle_verts}"
         );
     }
+}
+
+/// Three bark textures once shipped in the file without any use (2.3 MB).
+#[test]
+fn fir_glb_only_carries_textures_its_materials_use() {
+    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
+    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
+    let used: std::collections::HashSet<_> = gltf["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| {
+            let pbr = &m["pbrMetallicRoughness"];
+            [
+                &m["normalTexture"],
+                &pbr["baseColorTexture"],
+                &pbr["metallicRoughnessTexture"],
+            ]
+        })
+        .filter_map(|t| t["index"].as_u64())
+        .map(|t| gltf["textures"][t as usize]["source"].as_u64().unwrap())
+        .collect();
+    assert_eq!(used.len(), gltf["images"].as_array().unwrap().len());
 }
 
 #[test]

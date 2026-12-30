@@ -3,6 +3,7 @@
 //! through every decoration, and nothing here reaches the simulation.
 use super::*;
 use crate::sim::maps::{Decoration, PetalFall, Sway};
+use std::f32::consts::TAU;
 
 /// How near a round must pass a stalk, spray or flower to move it.
 const REACH: f32 = 1.2;
@@ -328,6 +329,134 @@ pub(super) fn spawn_petals(
     }
 }
 
+/// Fallen petals lying on the moss under each canopy (#988).
+const FALLEN_PER_FALL: usize = 3200;
+/// Fallen petals fade out beyond this distance, where the ground tint
+/// under the canopy carries them.
+const FALLEN_VIEW: f32 = 55.;
+
+fn unit_hash(n: f32) -> f32 {
+    ((n * 12.989_8).sin() * 43_758.547).fract().abs()
+}
+
+/// Where fallen petals lie under one canopy: as many as fit on the terrain
+/// near its foot, gathered into drifts on the lee side like the ground tint,
+/// and kept off trodden paths. Positions are relative to the canopy foot.
+pub(super) fn fallen_petals(
+    fall: &PetalFall,
+    seed: usize,
+    ground: impl Fn(f32, f32) -> Option<(f32, Vec3, f32)>,
+) -> Vec<(Vec3, Vec3, f32, f32)> {
+    let reach = fall.radius * 1.6;
+    let foot = Vec3::from_array(fall.pos);
+    let centre = foot.xz() - vec2(0., 0.6);
+    let mut n = seed as f32 * 7919.;
+    let mut next = || {
+        n += 1.;
+        unit_hash(n)
+    };
+    // Drifts where the wind left them; the rest are strewn thinly.
+    let drifts: Vec<Vec2> = (0..9)
+        .map(|_| {
+            let (a, r) = (next() * TAU, reach * 0.75 * next().sqrt());
+            centre + r * Vec2::from_angle(a)
+        })
+        .collect();
+    let mut petals = Vec::with_capacity(FALLEN_PER_FALL);
+    for _ in 0..FALLEN_PER_FALL * 3 {
+        if petals.len() == FALLEN_PER_FALL {
+            break;
+        }
+        let at = if next() < 0.7 {
+            let d = drifts[(next() * drifts.len() as f32) as usize % drifts.len()];
+            // Box-Muller: a soft-edged drift about half a metre across.
+            let (u, v) = (next().max(1e-4), next());
+            d + 0.45 * (-2. * u.ln()).sqrt() * Vec2::from_angle(v * TAU)
+        } else {
+            centre + reach * next().sqrt() * Vec2::from_angle(next() * TAU)
+        };
+        let d = at.distance(centre) / reach;
+        if d >= 1. || next() > 1. - d * d {
+            continue;
+        }
+        let Some((y, normal, worn)) = ground(at.x, at.y) else {
+            continue;
+        };
+        if (y - foot.y).abs() > 0.8 || next() < worn * 1.5 {
+            continue;
+        }
+        let local = vec3(at.x, y + 0.006 + 0.004 * next(), at.y) - foot;
+        petals.push((local, normal, next() * TAU, next()));
+    }
+    petals
+}
+
+/// Lays the fallen petals of a map's canopies on the ground, one mesh per canopy.
+pub(super) fn spawn_fallen_petals(
+    commands: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    falls: &[PetalFall],
+    ground: impl Fn(f32, f32) -> Option<(f32, Vec3, f32)>,
+) {
+    if falls.is_empty() {
+        return;
+    }
+    let material = materials.add(StandardMaterial {
+        perceptual_roughness: 0.8,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
+    let tints = [0xF4B6C8, 0xEEA0B6, 0xF8CCD8, 0xE6A4B2].map(|rgb| scene::color(rgb).to_linear());
+    for (i, fall) in falls.iter().enumerate() {
+        let petals = fallen_petals(fall, i, &ground);
+        if petals.is_empty() {
+            continue;
+        }
+        let (mut positions, mut normals, mut colors, mut indices) =
+            (vec![], vec![], vec![], vec![]);
+        for (k, &(at, normal, turn, size)) in petals.iter().enumerate() {
+            // A petal is a little curled lozenge: longer than wide, its
+            // tip lifted off the moss, and the oldest browning at the edge.
+            let along = Quat::from_rotation_arc(Vec3::Y, normal) * Quat::from_rotation_y(turn);
+            let (l, w) = (0.06 + 0.035 * size, 0.04 + 0.02 * size);
+            let base = positions.len() as u32;
+            for p in [
+                vec3(l / 2., 0.006, 0.),
+                vec3(0., 0., w / 2.),
+                vec3(-l / 2., 0.002, 0.),
+                vec3(0., 0., -w / 2.),
+            ] {
+                positions.push((at + along * p).to_array());
+                normals.push(normal.to_array());
+                let c = tints[k % tints.len()] * (0.9 + 0.15 * size);
+                colors.push([c.red, c.green, c.blue, 1.]);
+            }
+            indices.extend([0, 2, 1, 0, 3, 2].map(|j| base + j));
+        }
+        let mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices));
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(Vec3::from_array(fall.pos)),
+            bevy::camera::visibility::VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: FALLEN_VIEW - 10.0..FALLEN_VIEW,
+                use_aabb: false,
+            },
+            bevy::light::NotShadowCaster,
+        ));
+    }
+}
+
 /// Lets the petals near the player fall; hides the rest.
 pub(super) fn drift(
     time: Res<Time>,
@@ -545,6 +674,54 @@ mod tests {
         let eye = vec3(0., 1.6, 0.);
         assert!(in_view(eye, vec3(-300., 2., 50.), vec3(300., 2., 50.)));
         assert!(!in_view(eye, vec3(-300., 2., 200.), vec3(300., 2., 200.)));
+    }
+
+    #[test]
+    fn fallen_petals_carpet_the_ground_under_the_canopy_but_not_the_path() {
+        let fall = PetalFall {
+            pos: [10., 2., -4.],
+            radius: 2.5,
+            height: 3.,
+        };
+        // A gentle slope, with a trodden path along x = 12 and a drop at z > 0.
+        let ground = |x: f32, z: f32| {
+            (z < 0.).then(|| {
+                (
+                    2. + 0.05 * x - 0.5,
+                    Vec3::Y,
+                    f32::from((x - 12.).abs() < 0.5),
+                )
+            })
+        };
+        let petals = fallen_petals(&fall, 3, ground);
+        assert!(
+            petals.len() > FALLEN_PER_FALL / 2,
+            "only {} petals",
+            petals.len()
+        );
+        assert_eq!(petals.len(), fallen_petals(&fall, 3, ground).len());
+        let mut near = 0;
+        for &(at, normal, ..) in &petals {
+            let world = at + Vec3::from_array(fall.pos);
+            let (y, ..) = ground(world.x, world.z).expect("petal off the ground");
+            assert!(
+                (world.y - y - 0.008).abs() < 0.003,
+                "petal at {world} floats"
+            );
+            assert!(
+                (world.x - 12.).abs() >= 0.5,
+                "petal at {world} lies on the path"
+            );
+            assert!(world.xz().distance(vec2(10., -4.6)) < 2.5 * 1.6);
+            assert_eq!(normal, Vec3::Y);
+            near += usize::from(world.xz().distance(vec2(10., -4.6)) < 2.5);
+        }
+        // Thickest under the canopy, thinning beyond its edge.
+        assert!(
+            near * 3 > petals.len() * 2,
+            "{near} of {} under the canopy",
+            petals.len()
+        );
     }
 
     #[test]
