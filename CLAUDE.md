@@ -2,6 +2,10 @@
 
 Read AGENTS.md and plan.md before changing the project. During an issue loop, follow the [claim limit and finished PR rules](docs/issue-loop.md#keep-working-during-builds-tests-ci-and-review).
 
+## New features
+
+When the user requests a new feature, implement it on a branch, run the relevant checks and open a pull request by default. Include the PR link, check results and any remaining verification gaps in the handoff. If push permission is still needed under AGENTS.md, ask for it before pushing. Respect explicit requests to keep work local or stop at a proposal. Opening a PR does not authorize a merge or deployment.
+
 ## Visual quality
 
 First Contact aims for high-quality, grounded realism. For new maps and models and changes to existing ones, follow the [visual quality requirements](AGENTS.md#visual-quality) and the [art review guide](.agents/skills/first-contact-art/SKILL.md). Review actual gameplay footage and iterate until every required view scores at least 8/10.
