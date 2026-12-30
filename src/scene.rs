@@ -4488,6 +4488,17 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
     }
 }
 
+/// Linear diffuse reflectance for indirect rays and local reflection probes.
+pub(super) fn surface_albedo(map: &Range, s: &Solid) -> Vec3 {
+    if striped_lawn(map, s) {
+        // The rendered turf replaces the map tint. Average embassy-lawn.jpg
+        // after decoding sRGB so the bright green map marker cannot light walls.
+        vec3(0.1013, 0.1746, 0.0334)
+    } else {
+        color(s.color).to_linear().to_vec3()
+    }
+}
+
 /// The Embassy's mown lawns; its playground keeps the plain grass.
 fn striped_lawn(map: &Range, s: &Solid) -> bool {
     map.3 == Level::Embassy
@@ -6379,6 +6390,19 @@ pub(crate) fn gltf_standard_material(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embassy_lawn_bounces_the_texture_instead_of_the_green_map_marker() {
+        let map = Level::Embassy.build();
+        let lawn = map.0.iter().find(|s| striped_lawn(&map, s)).unwrap();
+        let reflected = surface_albedo(&map, lawn);
+        assert!(reflected.y > reflected.x && reflected.y < 2. * reflected.x);
+        let wall = map.0.iter().find(|s| s.name == "stone").unwrap();
+        assert_eq!(
+            surface_albedo(&map, wall),
+            color(wall.color).to_linear().to_vec3()
+        );
+    }
 
     /// Bamboo culms repeat their internode along the stalk (#767), near and
     /// far, so the nodes neither stretch nor vanish with distance.

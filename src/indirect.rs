@@ -899,10 +899,9 @@ impl Scene {
             };
             let albedo = match self.map.0.get(hit.surface) {
                 // Textured surfaces carry a white tint, hidden ones no colour.
-                Some(s) if !s.collision_only && s.color != 0xffffff => scene::color(s.color)
-                    .to_linear()
-                    .to_vec3()
-                    .clamp(Vec3::splat(0.03), Vec3::splat(0.6)),
+                Some(s) if !s.collision_only && s.color != 0xffffff => {
+                    scene::surface_albedo(&self.map, s).clamp(Vec3::splat(0.03), Vec3::splat(0.6))
+                }
                 _ => vec3(0.30, 0.28, 0.24),
             };
             let normal = hit.normal.normalize_or(-dir);

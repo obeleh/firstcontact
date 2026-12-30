@@ -213,7 +213,7 @@ pub(super) fn probe(
             let radiance = map
                 .ray_solids_indexed(eye, dir, 25.)
                 .map_or(Vec3::ZERO, |hit| {
-                    let c = super::scene::color(map.0[hit.surface].color).to_linear();
+                    let c = super::scene::surface_albedo(map, &map.0[hit.surface]);
                     let mut flux = Vec3::ZERO;
                     for light in map.5.lights.iter().take(48) {
                         let delta = Vec3::from_array(light.pos) - hit.point;
@@ -233,7 +233,7 @@ pub(super) fn probe(
                                 * (cos * light.intensity / 1e5 / (1. + r * r));
                         }
                     }
-                    (vec3(c.red, c.green, c.blue) * flux).min(Vec3::ONE)
+                    (c * flux).min(Vec3::ONE)
                 });
             (dir, radiance, 1. / d.length().powi(3))
         })
