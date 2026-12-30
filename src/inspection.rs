@@ -188,8 +188,14 @@ pub fn nearby(
         "plants": scenery.saturating_sub(baseline[2]),
         "first_ids": {"solid": baseline[0], "detail": baseline[1], "plant": baseline[2]},
     });
+    let mut wall_bays = Vec::new();
     let mut objects = Vec::new();
     for (i, s) in file.solids.iter().enumerate() {
+        if s.distance_to(eye) <= super::wall_edit::REACH
+            && let Some(b) = super::wall_edit::bay(file, i)
+        {
+            wall_bays.push(json!({"index":i,"pos":s.pos,"size":s.size,"rot":s.rot,"top_m":b.top,"can_level":b.plaster,"parts":b.parts}));
+        }
         let d = eye.distance(Vec3::from_array(s.pos));
         if s.distance_to(eye) <= 18.
             && !s.collision_only
@@ -223,7 +229,7 @@ pub fn nearby(
             .map(|(_, v)| v)
             .collect::<Vec<_>>()
     };
-    json!({"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
+    json!({"wall_bays":wall_bays,"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
 }
 
 pub fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<Hit>) -> Value {

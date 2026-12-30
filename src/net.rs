@@ -9860,6 +9860,7 @@ mod tests {
         panic!("no restart notice");
     }
 
+    #[cfg(feature = "client")]
     #[test]
     fn seamless_map_switch_transitions_connected_client_preserving_name_and_admin() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

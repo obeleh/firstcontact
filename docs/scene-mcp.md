@@ -245,6 +245,38 @@ reports access. With permission, an already signed-in admin can request
    page and the list of finishes. Assembly summaries show the first 128
    indices of each kind. Read the new selection after every operation.
 
+### Remove a Temple wall or level its roof
+
+Call `inspect_selection(include_nearby=true)`. In `vicinity.wall_bays`,
+match the solid `index` to `pose.hit_index` and check adjacent positions.
+The list covers intact generated stone and plaster bays within 24 m of
+the camera. A single wall can span several bays. Use their solid indices,
+not the decoration indices in `parts`. Reinspect after a reload or edit.
+
+Pass one operation to `preview_object(selection, operation)`. For example,
+these indices correspond to the original bundled Temple layout.
+
+```json
+{"kind":"remove_wall","indices":[238,239,240,241,242,243,260,261,262,263]}
+```
+
+This removes both legs of a stone corner, including their collision,
+masonry and soil bands. Separate loose rock models stay in the scene.
+
+```json
+{"kind":"level_wall","indices":[294,295],"top_m":3.08}
+```
+
+For plaster bays with `can_level: true`, use an adjoining bay's `top_m`
+as the target world Y. The ridge, eaves, plaster, end posts and collision
+change together. The footing stays fixed. Each ridge can move up or down
+by at most one metre per edit.
+
+Select 1–16 distinct bays per operation. Inspect the preview, then commit
+or discard it. A committed operation is one shared undo step. Persist it
+with a separate authorized server save. No map upload or restart is needed
+for either edit once the updated editor and server are running.
+
 ### Reduce texture repetition
 
 Use `design_catalog()` to read the current selection and all committed

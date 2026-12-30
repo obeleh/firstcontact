@@ -10,6 +10,13 @@ use std::collections::BTreeMap;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    RemoveWall {
+        indices: Vec<usize>,
+    },
+    LevelWall {
+        indices: Vec<usize>,
+        top_m: f32,
+    },
     Restore {
         delta: Box<Delta>,
     },
@@ -140,6 +147,8 @@ fn append(
 impl Operation {
     pub fn edit(self, f: &mut MapFile) -> Result<(), String> {
         match self {
+            Self::RemoveWall { indices } => wall_edit::edit(f, indices, None)?,
+            Self::LevelWall { indices, top_m } => wall_edit::edit(f, indices, Some(top_m))?,
             Self::Restore { delta } => {
                 if delta
                     .solids
@@ -158,15 +167,15 @@ impl Operation {
                 {
                     return Err("Checkpoint would change protected geometry".into());
                 }
-                delta.apply(f).map_err(|e| e.to_string())?;
-                if f.design
-                    .removed
-                    .solids
-                    .iter()
-                    .any(|&i| !f.solids.get(i).is_some_and(movable))
-                {
-                    return Err("Checkpoint hides protected geometry".into());
+                // Leave already removed wall proxies alone during unrelated restores.
+                if delta.removed.as_ref().is_some_and(|next| {
+                    next.solids
+                        .symmetric_difference(&f.design.removed.solids)
+                        .any(|&i| f.solids.get(i).is_some_and(|s| !movable(s)))
+                }) {
+                    return Err("Checkpoint changes protected geometry".into());
                 }
+                delta.apply(f).map_err(|e| e.to_string())?;
             }
             Self::Group { id, members } => register(f, id, members)?,
             Self::Ungroup { id } => {

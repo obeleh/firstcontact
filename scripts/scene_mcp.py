@@ -47,6 +47,9 @@ Use pose.surface and preview_object for assemblies, replacement, per-face finish
 and grime or runoff decals. Check design_catalog first. design_view can select
 away from the player. A staged change is private until confirmed.
 Choose an operation by what should change:
+- For Temple masonry use preview_object with remove_wall or level_wall and
+  indices from vicinity.wall_bays. These include the collision and facing.
+  Match a plaster roof to its neighbours using their absolute top_m.
 - For walkable or blocking geometry use create with solid boxes in
   world coordinates. Make openings from separate jambs and a lintel. For a
   rooftop shelter on a horizontal roof at height H, put four 0.12 m square
@@ -371,7 +374,7 @@ def select_target() -> dict:
 
 @app.tool()
 def inspect_selection(include_nearby: bool = False) -> dict:
-    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
+    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby to see Temple wall_bays within 24 m of the camera for remove_wall and level_wall, up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
     return rpc("nearby" if include_nearby else "inspect")
 
 
@@ -595,6 +598,17 @@ class Group(Edit):
     kind: Literal["group"]
     id: str
     members: Members
+
+
+class RemoveWall(Edit):
+    kind: Literal["remove_wall"]
+    indices: list[int] = Field(min_length=1, max_length=16)
+
+
+class LevelWall(Edit):
+    kind: Literal["level_wall"]
+    indices: list[int] = Field(min_length=1, max_length=16)
+    top_m: float = Field(description="Absolute world Y of the ridge in metres")
 
 
 class ObjectAction(Edit):
@@ -851,9 +865,9 @@ class Finish(Edit):
 @app.tool()
 def preview_object(
     selection: int,
-    operation: Group | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
+    operation: Group | RemoveWall | LevelWall | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    """Stage a single undoable world edit. For Temple walls use 1 to 16 distinct vicinity.wall_bays indices. remove_wall deletes those bays including collision. level_wall changes plaster bays with can_level=true to an absolute ridge top_m, moving at most 1 m per bay and preserving the footing. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
     data = operation.model_dump(exclude_none=True)
     return rpc("stage", selection=selection, patch={"operation": data})
 

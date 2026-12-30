@@ -16,6 +16,8 @@ pub mod assembly;
 pub mod inspection;
 #[path = "vicinity.rs"]
 mod vicinity;
+#[path = "wall_edit.rs"]
+pub mod wall_edit;
 pub use vicinity::{Action, Plan, movable};
 #[derive(Clone, Debug)]
 pub enum UndoEntry {
@@ -1099,6 +1101,17 @@ impl Timeline {
         }
         let patch = patch.unwrap();
         let built = if let Some(operation) = patch.operation {
+            if let assembly::Operation::RemoveWall { indices }
+            | assembly::Operation::LevelWall { indices, .. } = &operation
+                && indices.iter().any(|&i| {
+                    s.file
+                        .solids
+                        .get(i)
+                        .is_none_or(|solid| solid.distance_to(req.eye) > wall_edit::REACH)
+                })
+            {
+                return Err("Inspect wall bays within 24 m of the camera".into());
+            }
             if let assembly::Operation::Replace { id, .. } = &operation
                 && s.file.scene_objects.get(id).is_some_and(|o| !o.removed)
             {
