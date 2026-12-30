@@ -90,6 +90,8 @@ pub struct MapFile {
     pub petals: Vec<PetalFall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texture_variations: Vec<TextureVariation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baked_light: Option<BakedLight>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,6 +647,40 @@ pub enum Texture {
     LogEnds,
     /// Coursed sandstone rubble in lime mortar, with a matching normal map.
     Rubble,
+}
+
+/// Optional lighting cache. A map edit makes old lighting ineligible.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BakedLight {
+    pub source: [u8; 32],
+    pub rgb: String,
+}
+
+impl MapFile {
+    pub fn lighting_key(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"fc-light-v1");
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                &self.id,
+                &self.solids,
+                &self.scenery,
+                &self.lights,
+                &self.environment,
+                &self.terrain,
+                &self.collision_mesh,
+                &self.scene_objects,
+                &self.doors,
+                &self.windows,
+                &self.spinners,
+                &self.surface_tiles,
+                &self.decorations,
+            ),
+        )
+        .expect("serializable lighting inputs");
+        hash.finalize().into()
+    }
 }
 
 /// One entry per texture. Zero disables a layer. Macro and triplanar
@@ -1299,6 +1335,7 @@ pub struct MapDetails {
     /// End of map-owned slots before derived vehicle, tree, door and pane colliders.
     pub authored_solids: usize,
     pub design: design_data::Design,
+    pub baked_light: Option<Arc<str>>,
     pub foliage: super::Foliage,
     /// Only a live delta against this exact scene can reuse its other layers.
     pub live_edit: Option<(Option<[u8; 32]>, VisualChange)>,
@@ -2171,6 +2208,11 @@ impl MapFile {
         };
         range.5 = MapDetails {
             authored_solids: self.solids.len(),
+            baked_light: self
+                .baked_light
+                .as_ref()
+                .filter(|b| b.source == self.lighting_key())
+                .map(|b| Arc::from(b.rgb.as_str())),
             foliage: Default::default(),
             live_edit: None,
             name: self.id.clone(),

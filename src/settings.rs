@@ -621,7 +621,7 @@ struct SavedConfig {
     /// GPU occlusion culling on the world camera (#169); set only in settings.cfg.
     #[serde(skip)]
     occlusion_culling: bool,
-    /// HDR colour, bloom and baked indirect light; set only in settings.cfg.
+    /// HDR colour, bloom and per-pixel indirect light; set only in settings.cfg.
     #[serde(skip)]
     enhanced_lighting: bool,
     /// Screen-space ambient occlusion on the world camera (#172).
@@ -906,7 +906,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.occlusion_culling
     );
     out += &format!(
-        "# classic (default) or enhanced: HDR, bloom and light bounced off the map (experimental)\nlighting = {}\n",
+        "# classic (default) or enhanced: HDR, bloom and per-pixel indirect light (experimental)\nlighting = {}\n",
         if cfg.enhanced_lighting {
             "enhanced"
         } else {

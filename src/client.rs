@@ -104,6 +104,7 @@ mod embassy_light;
 mod facade_batches;
 #[path = "indirect.rs"]
 mod indirect;
+pub use indirect::bake_map;
 #[path = "instances.rs"]
 mod instances;
 #[path = "lagoon.rs"]

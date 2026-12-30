@@ -63,6 +63,10 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     #[cfg(feature = "client")]
+    if args.first().map(String::as_str) == Some("--bake-light") {
+        return client::bake_map(&args[1..]);
+    }
+    #[cfg(feature = "client")]
     if args.first().map(String::as_str) == Some("--load-test") {
         return fc_server::load_test::main(&args[1..]);
     }

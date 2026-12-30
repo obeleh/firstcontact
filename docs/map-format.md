@@ -45,6 +45,7 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `spawns` | Exactly four entries. Leave standing clearance and verify where a newly spawned player can be seen. |
 | `solids` | Rendered cuboids that block movement and shots. Use ordinary names such as `stone`, `wood`, `metal`, `glass`, `brick`, or `ground`. Reserve names such as `board`, `moving plate`, and `trunk` for their existing game behaviours. |
 | `scenery` | A bundled `fir`, `shrub`, `grass`, or `rock` with position, rotation and per-axis scale. Add a corresponding solid when the scenery needs physical cover. |
+| `baked_light` | Optional [precomputed lighting](#precomputed-lighting) generated for this layout. |
 | `texture_variations` | Optional [texture variation](#texture-variation) rules for shared materials. |
 | `decals` | Up to 512 visual marks on walls, floors or static objects. See [Decals](#decals). |
 | `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
@@ -90,6 +91,33 @@ Leaf width must be 0.3–4 m, height 0.5–5 m, thickness 0.01–0.5 m, and `|sw
 4. To check a multiplayer map locally, start `cargo run --locked --offline --bin first-contact -- --server 127.0.0.1:4762 --map embassy` and join it with `--connect 127.0.0.1:4762` from a second process. Restart the server after map edits to publish the next revision.
 
 A map transfer is limited to 8 MiB. The loader allows up to 8,192 solids and scenery entries each, 4,096 entries each in models and decorations, and 32 point lights. Coordinates, sizes and materials also have limits. See [the map loader](../src/maps.rs) for the full list and validation errors. The server sends the exact JSON it loaded, and the client caches it by revision. Future map-only changes work with clients that already support the fields and have the bundled assets.
+
+## Precomputed lighting
+
+Before publishing a map, use the full game binary on a build machine or server.
+This command runs on the CPU without opening a window. The server-only build
+can serve the output but does not include the baker.
+
+```sh
+first-contact --bake-light assets/maps/embassy.map.json /tmp/embassy.map.json
+```
+
+The output must be a new file. Stage it as the layout in the usual package,
+keeping the original slug and scene. The command checks the 8 MiB transfer
+limit and reloads the result before writing. Keep the unbaked source for edits.
+
+The optional cache contains a grid of directional light samples and a lightmap
+atlas. Short rays add contact shadows to the atlas. Each heightfield uses a
+384 × 256 chart. Range and Embassy also map the six faces of up to 256 large
+static walls at 8 × 8 texels per face. Batched solids, decorations and imported
+models receive indirect fill without individual lightmaps.
+
+Changes to bake inputs invalidate the cache. With an absent or stale cache,
+or different weather lighting, the game computes the grid in the background
+and leaves static charts off. Bake again to update those charts.
+Static charts retain their baked brightness during eye adaptation and lightning.
+Night vision temporarily disables them. Older clients
+ignore the field. The cache is visual only.
 
 ## Texture variation
 

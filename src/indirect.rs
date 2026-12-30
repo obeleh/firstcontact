@@ -1,12 +1,13 @@
-//! Enhanced lighting (`lighting = enhanced` in settings.cfg): HDR colour with
-//! restrained bloom, reflections of the sky, and indirect light baked from the
-//! map in place of one flat ambient level.
+//! Classic and Enhanced share the indirect light grid. Only Enhanced
+//! switches the camera to HDR, bloom and GPU-generated sky reflections.
 //!
 //! The bake traces the map's own collision geometry on background threads. A
 //! grid of ambient cubes stores the sky, sunlight and lamplight that reach each
 //! point directly or off other surfaces. Until it is ready, and outside its
 //! bounds, the sky lights the scene. Values are relative to the ambient level,
 //! so lightning, night vision and eye adaptation still scale the result.
+#[path = "baked_light.rs"]
+mod package;
 use super::*;
 use crate::sim::{Range, solid_index::SolidIndex};
 use bevy::camera::Hdr;
@@ -19,6 +20,8 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+pub use package::bake_map;
+pub(super) use package::{Layout, Receiver};
 use std::sync::Arc;
 
 /// Finest spacing of the light grid in metres.
@@ -59,11 +62,22 @@ pub(super) struct Enhanced(pub bool);
 pub(super) struct SkyLight(pub bool);
 
 pub(super) fn plugin(app: &mut App) {
+    app.init_resource::<LocalLight>()
+        .init_resource::<package::Atlas>()
+        .add_systems(Update, package::apply.after(relight));
+    let bounce = std::env::var("FC_BOUNCE").as_deref() != Ok("0");
     app.add_systems(
         Update,
-        (prepare_camera, relight, follow_ambient)
+        (prepare_camera, follow_ambient)
             .chain()
             .run_if(|on: Res<Enhanced>| on.0),
+    )
+    .add_systems(
+        Update,
+        relight
+            .before(follow_sky)
+            .before(follow_ambient)
+            .run_if(move |on: Res<Enhanced>, sky: Res<SkyLight>| on.0 || (bounce && sky.0)),
     )
     .add_systems(
         Update,
@@ -124,6 +138,7 @@ fn sky_light(
                 ..default()
             },
             AmbientLight {
+                affects_lightmapped_meshes: false,
                 brightness: 0.,
                 ..default()
             },
@@ -143,21 +158,83 @@ fn sky_share(nvg: &night_vision::NightVision) -> f32 {
     }
 }
 
+// On High, use one trilinear lookup at the eye for the existing ambient
+// term. Lightmapped surfaces still use their own texels. Native and Enhanced
+// sample the full directional volume per fragment.
+#[derive(Resource, Default)]
+struct LocalLight(Option<Baked>);
+
+impl Baked {
+    fn probe(&self, point: Vec3) -> Cube {
+        let q = ((point - self.grid.min) / self.grid.cell - 0.5)
+            .clamp(Vec3::ZERO, self.grid.count.as_vec3() - 1.);
+        let mut cube = Cube::default();
+        for k in 0..8 {
+            let d = uvec3(k & 1, k >> 1 & 1, k >> 2);
+            let w = Vec3::ONE - (q.fract() - d.as_vec3()).abs();
+            let i = self.grid.index((q.as_uvec3() + d).min(self.grid.count - 1));
+            for (out, side) in cube.iter_mut().zip(self.cubes[i]) {
+                *out += side * w.element_product();
+            }
+        }
+        cube
+    }
+
+    fn fill(&self, point: Vec3) -> Option<Vec3> {
+        self.grid.containing(point)?;
+        let cube = self.probe(point);
+        // Keep the open-sky energy calibration while giving side light
+        // from adjoining walls and lamps some influence on the colour.
+        let sides = (cube[0] + cube[1] + cube[4] + cube[5]) * 0.25;
+        Some(((cube[2] * 0.6 + sides * 0.4) / AMBIENT_SHARE).clamp(Vec3::ZERO, Vec3::splat(1.6)))
+    }
+}
+
 fn follow_sky(
     ambient: Res<GlobalAmbientLight>,
     nvg: Res<night_vision::NightVision>,
-    mut camera: Query<(&mut EnvironmentMapLight, &mut AmbientLight)>,
+    mut volumes: Query<&mut IrradianceVolume>,
+    local: Res<LocalLight>,
+    mut camera: Query<(
+        &mut EnvironmentMapLight,
+        &mut AmbientLight,
+        Option<&GlobalTransform>,
+    )>,
 ) {
-    let share = sky_share(&nvg);
-    let shown = ambient.brightness * share;
-    let flat = ambient.brightness * (1. - share);
-    for (mut env, mut fill) in &mut camera {
+    // Bevy suppresses diffuse sky even outside a volume. Reserve a
+    // fraction of the existing fill for objects beyond the grid.
+    let reserve = ambient.brightness * 0.15;
+    let level = if nvg.enabled {
+        0.
+    } else {
+        ambient.brightness - reserve
+    };
+    let baked = !volumes.is_empty();
+    for mut volume in &mut volumes {
+        if volume.intensity != level {
+            volume.intensity = level;
+        }
+    }
+    for (mut env, mut fill, pose) in &mut camera {
+        let probe = if nvg.enabled {
+            None
+        } else {
+            local.0.as_ref().and_then(|b| b.fill(pose?.translation()))
+        };
+        let share = sky_share(&nvg) * if probe.is_some() { 0.7 } else { 1. };
+        let shown = ambient.brightness * share;
+        let tint = probe.map_or(ambient.color, |c| Color::linear_rgb(c.x, c.y, c.z));
+        let flat = if baked && !nvg.enabled {
+            reserve
+        } else {
+            ambient.brightness * (1. - share)
+        };
         if env.intensity != shown {
             env.intensity = shown;
         }
-        if fill.brightness != flat || fill.color != ambient.color {
+        if fill.brightness != flat || fill.color != tint {
             fill.brightness = flat;
-            fill.color = ambient.color;
+            fill.color = tint;
         }
     }
 }
@@ -172,6 +249,7 @@ fn prepare_camera(mut commands: Commands, camera: Query<Entity, Added<Camera3d>>
                 ..Bloom::NATURAL
             },
             AmbientLight {
+                affects_lightmapped_meshes: false,
                 brightness: 0.,
                 ..default()
             },
@@ -189,7 +267,7 @@ struct Sun {
     ambient_tint: Vec3,
 }
 
-type Key = (crate::sim::Level, Option<[u8; 32]>, Sun);
+type Key = (crate::sim::Level, Option<[u8; 32]>, Sun, bool);
 
 #[derive(Default)]
 struct Baking {
@@ -207,33 +285,66 @@ fn relight(
     volumes: Query<Entity, With<IrradianceVolume>>,
     mut images: ResMut<Assets<Image>>,
     mut baking: Local<Baking>,
+    mut atlas: ResMut<package::Atlas>,
+    mut local: ResMut<LocalLight>,
+    enhanced: Res<Enhanced>,
+    detail: Res<scene::Detail>,
 ) {
-    let sun = sun_now(&sky.now);
-    let key = (map.3, map.4, sun);
-    if baking.key != Some(key) {
-        let new_map = baking.key.is_none_or(|k| k.0 != map.3);
-        baking.key = Some(key);
-        if new_map {
-            // Another map's light would be wrong. After an edit or a change
-            // of weather keep the old light until the new one arrives.
+    if !enhanced.0 && *detail == scene::Detail::Performance {
+        if baking.key.take().is_some() {
+            baking.task = None;
+            atlas.0 = None;
+            local.0 = None;
             for volume in &volumes {
                 commands.entity(volume).despawn();
             }
         }
-        commands
-            .entity(*camera)
-            .insert(GeneratedEnvironmentMapLight {
-                environment_map: images.add(sky_cube(&sun)),
-                intensity: ambient.brightness,
-                ..default()
-            });
-        let scene = Scene::new(&map, sun);
+        return;
+    }
+    let sun = sun_now(&sky.now);
+    let per_pixel = enhanced.0 || *detail == scene::Detail::Native;
+    let key = (map.3, map.4, sun, per_pixel);
+    if baking.key != Some(key) {
+        atlas.0 = None;
+        let new_map = baking
+            .key
+            .is_none_or(|k| k.0 != map.3 || k.1 != map.4 || k.3 != per_pixel);
+        baking.key = Some(key);
+        if new_map {
+            local.0 = None;
+            // A different map revision or sampling mode invalidates the probe.
+            // Weather alone can keep the old volume until the new one arrives.
+            for volume in &volumes {
+                commands.entity(volume).despawn();
+            }
+        }
+        if enhanced.0 {
+            commands
+                .entity(*camera)
+                .insert(GeneratedEnvironmentMapLight {
+                    environment_map: images.add(sky_cube(&sun)),
+                    intensity: ambient.brightness,
+                    ..default()
+                });
+        }
         // Dropping an unfinished task cancels it.
-        baking.task = (!map.0.is_empty())
-            .then(|| AsyncComputeTaskPool::get().spawn(async move { scene.bake().await }));
+        baking.task =
+            if !map.0.is_empty() || map.5.terrain.is_some() || map.5.collision_trimesh.is_some() {
+                let decode = package::decoder(&map, sun);
+                let scene = Scene::new(&map, sun);
+                Some(AsyncComputeTaskPool::get().spawn(async move {
+                    if let Some(baked) = decode.and_then(|decode| decode()) {
+                        info!("using packaged indirect light");
+                        return baked;
+                    }
+                    scene.bake().await
+                }))
+            } else {
+                None
+            };
     }
     if let Some(task) = &mut baking.task
-        && let Some(baked) = block_on(poll_once(task))
+        && let Some(mut baked) = block_on(poll_once(task))
     {
         baking.task = None;
         for volume in &volumes {
@@ -244,12 +355,19 @@ fn relight(
             baked.grid.len(),
             baked.seconds
         );
+        atlas.0 = baked.atlas.take().map(|image| images.add(image));
+        if !per_pixel {
+            local.0 = Some(baked);
+            return;
+        }
         let size = baked.grid.cell * baked.grid.count.as_vec3();
+        let voxels = images.add(volume_image(&baked));
+
         commands.spawn((
             LightProbe::new(),
             Transform::from_translation(baked.grid.min + size * 0.5).with_scale(size),
             IrradianceVolume {
-                voxels: images.add(volume_image(&baked)),
+                voxels,
                 intensity: ambient.brightness,
                 ..default()
             },
@@ -632,10 +750,11 @@ struct Scene {
     map: Range,
     sun: Sun,
     grid: Grid,
-    scale: f32,
+    sky: Vec<Vec3>,
 }
 
 struct Baked {
+    atlas: Option<Image>,
     grid: Grid,
     cubes: Vec<Cube>,
     seconds: f32,
@@ -663,7 +782,14 @@ impl Scene {
             ),
             sun,
             grid: Grid::around(map),
-            scale: sky_scale(&sun),
+            // All probes use the same ray directions. Evaluate procedural
+            // clouds once per direction rather than millions of times.
+            sky: {
+                let scale = sky_scale(&sun);
+                directions(RAYS)
+                    .map(|d| sky_colour(d, &sun) * scale)
+                    .collect()
+            },
         }
     }
 
@@ -721,6 +847,7 @@ impl Scene {
             *side += FLOOR * AMBIENT_SHARE * tint * missing.max(0.);
         }
         Baked {
+            atlas: None,
             grid,
             cubes,
             seconds: start.elapsed().as_secs_f32(),
@@ -765,7 +892,7 @@ impl Scene {
         for ray in 0..RAYS as u16 {
             let dir = scene_dir(ray);
             let Some(hit) = self.map.ray(from, dir, REACH) else {
-                let sky = sky_colour(dir, &self.sun) * self.scale;
+                let sky = self.sky[ray as usize];
                 let light = if dir.y > 0. { sky } else { sky * 0.25 };
                 gather(&mut cube, dir, light);
                 continue;
@@ -928,6 +1055,7 @@ mod tests {
             ..default()
         })
         .insert_resource(night_vision::NightVision::default())
+        .init_resource::<LocalLight>()
         .add_systems(Update, follow_sky);
         let camera = app
             .world_mut()

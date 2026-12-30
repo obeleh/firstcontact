@@ -2660,6 +2660,11 @@ fn spawn_solids(
     }
     // Bound generated geometry even for densely overlapping downloaded walls.
     let mut mesh_budget = 1_200_000;
+    let layout = map
+        .5
+        .baked_light
+        .as_ref()
+        .map(|_| super::indirect::Layout::new(map));
     for (index, s) in map.0.iter().enumerate() {
         if map.5.surface_tiles.contains_key(&index) || s.name == "trunk" || s.collision_only {
             continue;
@@ -2721,7 +2726,14 @@ fn spawn_solids(
             });
             (mesh, mat, pose, rule)
         };
+        let receiver = layout.as_ref().and_then(|l| l.wall(index));
+        if receiver.is_some() {
+            super::indirect::Layout::unwrap_wall(&mut meshes.get_mut(&mesh.0).unwrap());
+        }
         let mut entity = commands.spawn((mesh, pose));
+        if let Some(receiver) = receiver {
+            entity.insert(receiver);
+        }
         if let Some(rule) = rule {
             varied.add(entity.id(), mat.0, rule);
         } else {
@@ -3423,6 +3435,9 @@ fn spawn_map_visuals(
     if let Some(terrain) = &visuals.terrain {
         let tex_path = texture_asset_path(&terrain.texture);
         let mut mesh = build_terrain_mesh(terrain);
+        if visuals.baked_light.is_some() {
+            super::indirect::Layout::new(map).ground(&mut mesh, terrain);
+        }
         if visuals.name == "waldau" && terrain.texture == Texture::Soil {
             // Warp the six-metre grass repeat at two incommensurate scales.
             // Broad dry patches keep rows of identical tufts from reading at range.
@@ -3612,6 +3627,12 @@ fn spawn_map_visuals(
                 Transform::default(),
             ))
             .id();
+        if visuals.baked_light.is_some() {
+            commands
+                .commands_mut()
+                .entity(ground)
+                .insert(super::indirect::Receiver(Rect::new(0., 0., 1., 1.)));
+        }
         if let Some(rule) = visuals
             .texture_variations
             .iter()
