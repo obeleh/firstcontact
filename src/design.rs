@@ -1,7 +1,7 @@
 //! F7 pins the rendered camera ray. Remote pins need a server-granted editing session.
 //! The optional stdio MCP companion owns the private mailbox and launches the game.
-use super::super::{Controls, browser, main_menu, settings};
 use super::super::surface_pick;
+use super::super::{Controls, browser, main_menu, settings};
 use super::{EditorSession, LevelEditor, Player, Range};
 use crate::client::hud_style::Button;
 use crate::net::{
@@ -167,12 +167,12 @@ struct CaptureJob {
 #[derive(Resource, Default)]
 pub(in super::super) struct Capture {
     job: Option<CaptureJob>,
-    preview:Option<Range>,
+    preview: Option<Range>,
     stash: Option<Stash>,
 }
 
 impl Capture {
-    pub(in super::super) fn rendered(&self)->Option<&Range>{
+    pub(in super::super) fn rendered(&self) -> Option<&Range> {
         self.job.as_ref().and(self.preview.as_ref())
     }
 }
@@ -367,6 +367,7 @@ fn captured(
         return;
     }
     let job = capture.job.take().unwrap();
+    capture.preview = None;
     let image = event.image.clone().try_into_dynamic();
     // Encode off the main thread so the game keeps its frame rate.
     std::thread::spawn(move || {
@@ -448,7 +449,7 @@ pub(in super::super) struct Studio {
     pending: Option<(Instant, Option<u64>)>,
     online: bool,
     saving: Option<Instant>,
-    save_request:Option<u64>,
+    save_request: Option<u64>,
     detached: bool,
     offline: Live,
     preview: Option<(Patch, Option<Plan>)>,
@@ -493,7 +494,7 @@ impl Default for Studio {
             pending: None,
             online: false,
             saving: None,
-            save_request:None,
+            save_request: None,
             detached: false,
             offline: default(),
             preview: None,
@@ -657,8 +658,9 @@ impl Studio {
         let surface = self.hit.map_or(usize::MAX, |h| h.surface);
         let mut label = format!("Wall #{}", surface);
         if let Some(patch) = edit.as_mut() {
-            if patch.operation.is_some(){label="Object edit".into();}
-            else if let Some(action) = &patch.action {
+            if patch.operation.is_some() {
+                label = "Object edit".into();
+            } else if let Some(action) = &patch.action {
                 label = match action {
                     Action::Building => "Add guardhouse",
                     Action::Chair => "Add chair",
@@ -706,10 +708,12 @@ impl Studio {
             if self.pending.is_some() {
                 return Err("Waiting for the server".into());
             }
-            let assembly=edit.as_ref().is_some_and(|p|p.operation.is_some());
+            if let Some(patch) = edit.as_mut() {
+                patch.independent = self.pose["independent"] == true;
+            }
             client.propose(
                 self.revision.ok_or("Missing server revision")?,
-                if assembly {player.feet} else {eye},
+                eye,
                 dir,
                 surface,
                 edit,
@@ -769,7 +773,7 @@ impl Studio {
     fn finish(&mut self, map: &Range, s: &EditorSession) {
         self.revision = map.4;
         self.pose["revision"] = json!(map.4);
-        self.pose["surface"]=Value::Null;
+        self.pose["surface"] = Value::Null;
         self.pose["scene_object"] = json!(
             pinned_object(&s.file.scene_objects, self.hit)
                 .map(|(id, object)| json!({"id":id,"label":object.label}))
@@ -901,7 +905,9 @@ fn nearby(
     let mut props = Vec::new();
     let mut others = Vec::new();
     for (i, p) in file.decorations.iter().enumerate() {
-        if file.design.removed.decorations.contains(&i){continue;}
+        if file.design.removed.decorations.contains(&i) {
+            continue;
+        }
         let pos = Vec3::from_array(p.pos);
         let from_anchor = anchor.map_or(f32::INFINITY, |a| a.distance(pos));
         let added = i >= baseline[1];
@@ -935,7 +941,10 @@ fn nearby(
     let mut objects = Vec::new();
     for (i, s) in file.solids.iter().enumerate() {
         let d = eye.distance(Vec3::from_array(s.pos));
-        if s.distance_to(eye) <= 18. && !s.collision_only && !file.design.removed.solids.contains(&i) {
+        if s.distance_to(eye) <= 18.
+            && !s.collision_only
+            && !file.design.removed.solids.contains(&i)
+        {
             objects.push((s.distance_to(eye),json!({"id":surface_pick::id(file,crate::sim::maps::DecalTarget::Solid(i)),"index":i,"indices":object_ids(file,i),"name":s.name,"pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),"texturable":s.texturable(),"wall":editable(s),"added":i>=baseline[0]})));
         }
     }
@@ -1237,7 +1246,7 @@ pub(in super::super) fn update(
         ResMut<Capture>,
         Query<&Projection, With<Camera3d>>,
         Option<Res<Assets<Mesh>>>,
-        Query<(&surface_pick::DetailIndex,&Mesh3d)>,
+        Query<(&surface_pick::DetailIndex, &Mesh3d)>,
     ),
 ) {
     use KeyCode::*;
@@ -1322,12 +1331,13 @@ pub(in super::super) fn update(
         && editor.session.is_some()
         && map.4 != studio.revision
     {
-        // Another admin's edit. Keep this pin. Only a change that removed
-        // solids, details or plants can make the agent's IDs mean something else.
-        if !studio.refresh(&mut editor, link.as_deref(), &map) {
-            studio.ticket += 1;
+        // Decal indices and checkpoint contents can change even if all
+        // primitive counts stay constant. Never silently rebase a draft.
+        let stable = studio.refresh(&mut editor, link.as_deref(), &map);
+        studio.ticket += 1;
+        if !stable || studio.preview.is_some() {
             studio.preview = None;
-            studio.status = "Another admin removed geometry. Inspect again.".into();
+            studio.status = "Another admin changed the map. Inspect again.".into();
         }
     }
     if studio.pending.is_none() && request.is_none() {
@@ -1343,6 +1353,29 @@ pub(in super::super) fn update(
         || controls.feedback
         || controls.draft.is_some()
         || controls.console.is_some();
+    if op == "editing" {
+        let r = request.take().unwrap();
+        let reply = match link.as_deref_mut() {
+            Some(client) if client.admin() => {
+                let enabled = client.editing();
+                let requested = match r.message.as_deref() {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    _ => None,
+                };
+                if let Some(want) = requested
+                    && want != enabled
+                {
+                    client.say(if want { "/edit on" } else { "/edit off" }.into());
+                }
+                json!({"online":true,"admin":true,"editing":enabled,"requested":requested})
+            }
+            Some(_) => json!({"online":true,"admin":false,"editing":false}),
+            None => json!({"online":false,"editing":true}),
+        };
+        let _ = studio.reply(r.id, reply);
+        return;
+    }
     if op == "capture" {
         let r = request.take().unwrap();
         let started = (|| {
@@ -1350,7 +1383,7 @@ pub(in super::super) fn update(
                 return Err("A screenshot is already in progress".to_owned());
             }
             let cam = camera.single().map_err(|e| e.to_string())?;
-            let view = r.view.unwrap_or_default();
+            let mut view = r.view.unwrap_or_default();
             let fov = match lens.single() {
                 Ok(Projection::Perspective(p)) => p.fov,
                 _ => 1.05,
@@ -1359,17 +1392,41 @@ pub(in super::super) fn update(
                 .ray(cam.translation, *cam.forward(), 250.)
                 .map(|h| h.point);
             let pin = studio.anchor.filter(|_| editor.session.is_some());
-            let mut independent=*cam;
-            if allowed && studio.pose["independent"]==true {
-                independent.translation=serde_json::from_value(studio.pose["eye"].clone()).map_err(|e|e.to_string())?;
+            let mut independent = *cam;
+            if allowed && studio.pose["independent"] == true {
+                independent.translation = serde_json::from_value(studio.pose["eye"].clone())
+                    .map_err(|e| e.to_string())?;
+                let forward: Vec3 = serde_json::from_value(studio.pose["forward"].clone())
+                    .map_err(|e| e.to_string())?;
+                independent.look_to(forward, Vec3::Y);
+                if view.eye.is_none()
+                    && view.orbit_yaw_deg.is_none()
+                    && view.orbit_pitch_deg.is_none()
+                    && view.distance_m.is_none()
+                {
+                    view.eye = Some(independent.translation);
+                    view.look_at
+                        .get_or_insert(independent.translation + forward);
+                }
             }
             let pose = capture_pose(&view, &independent, fov, pin, aim)?;
-            capture.preview=None;
-            if allowed && studio.revision==map.4 && let Some((patch,_))=&studio.preview && let Some(session)=editor.session.as_ref(){
-                capture.preview=Some(crate::net::editing::preview(session,&map,&player,
-                    serde_json::from_value(studio.pose["eye"].clone()).map_err(|e|e.to_string())?,
-                    serde_json::from_value(studio.pose["forward"].clone()).map_err(|e|e.to_string())?,
-                    studio.hit.map_or(usize::MAX,|h|h.surface),patch)?);
+            capture.preview = None;
+            if allowed
+                && studio.revision == map.4
+                && let Some((patch, _)) = &studio.preview
+                && let Some(session) = editor.session.as_ref()
+            {
+                capture.preview = Some(crate::net::editing::preview(
+                    session,
+                    &map,
+                    &player,
+                    serde_json::from_value(studio.pose["eye"].clone())
+                        .map_err(|e| e.to_string())?,
+                    serde_json::from_value(studio.pose["forward"].clone())
+                        .map_err(|e| e.to_string())?,
+                    studio.hit.map_or(usize::MAX, |h| h.surface),
+                    patch,
+                )?);
             }
             if pose.is_some() && !allowed {
                 return Err("Moving the screenshot camera online needs /edit on".to_owned());
@@ -1411,12 +1468,29 @@ pub(in super::super) fn update(
         );
         return;
     }
-    let independent=if op=="pin" && let Some(view)=request.as_ref().and_then(|r|r.view.as_ref()){
-        let Some((eye,dir))=view.eye.zip(view.look_at).and_then(|(p,q)|(q-p).try_normalize().map(|d|(p,d))).filter(|(p,d)|p.is_finite() && p.abs().max_element()<=crate::sim::maps::MAX_COORD && d.is_finite()) else{
-            let _=studio.reply(request.as_ref().unwrap().id,json!({"error":"Choose a valid eye and distinct look_at"}));return;
+    let independent = if op == "pin"
+        && let Some(view) = request.as_ref().and_then(|r| r.view.as_ref())
+    {
+        let Some((eye, dir)) = view
+            .eye
+            .zip(view.look_at)
+            .and_then(|(p, q)| (q - p).try_normalize().map(|d| (p, d)))
+            .filter(|(p, d)| {
+                p.is_finite()
+                    && p.abs().max_element() <= crate::sim::maps::MAX_COORD
+                    && d.is_finite()
+            })
+        else {
+            let _ = studio.reply(
+                request.as_ref().unwrap().id,
+                json!({"error":"Choose a valid eye and distinct look_at"}),
+            );
+            return;
         };
-        Some((eye,dir))
-    }else{None};
+        Some((eye, dir))
+    } else {
+        None
+    };
     let recall = !editor.designing
         && keys.just_pressed(F7)
         && (studio.detached || keys.pressed(ShiftLeft) || keys.pressed(ShiftRight));
@@ -1473,7 +1547,7 @@ pub(in super::super) fn update(
             }
         }
         if let Some(s) = editor.session.as_ref() {
-            let (origin,dir)=independent.unwrap_or((cam.translation,*cam.forward()));
+            let (origin, dir) = independent.unwrap_or((cam.translation, *cam.forward()));
             let hit = map.ray(origin, dir, 250.);
             studio.preview = None;
             if studio.revision != map.4 || studio.pose["map"].as_str() != Some(&map.5.name) {
@@ -1484,9 +1558,10 @@ pub(in super::super) fn update(
             studio.detached = independent.is_some();
             studio.conversation.clear();
             studio.pose = view(&map, &player, origin, dir, hit);
-            studio.pose["independent"]=json!(independent.is_some());
-            if let Some(meshes)=meshes.as_deref(){
-                studio.pose["surface"]=json!(surface_pick::pick(&s.file,origin,dir,meshes,&rendered));
+            studio.pose["independent"] = json!(independent.is_some());
+            if let Some(meshes) = meshes.as_deref() {
+                studio.pose["surface"] =
+                    json!(surface_pick::pick(&s.file, origin, dir, meshes, &rendered));
             }
             let aimed = crate::net::editing::aimed_detail(
                 &s.file,
@@ -1498,6 +1573,11 @@ pub(in super::super) fn update(
             studio.anchor = aimed
                 .map(|(_, t)| origin + dir * t)
                 .or(hit.map(|h| h.point));
+            if let Ok(point) =
+                serde_json::from_value::<Vec3>(studio.pose["surface"]["point"].clone())
+            {
+                studio.anchor = Some(point);
+            }
             studio.baseline.get_or_insert(counts(&s.file));
             if let Some((i, t)) = aimed {
                 let d = &s.file.decorations[i];
@@ -1522,7 +1602,7 @@ pub(in super::super) fn update(
                 "Try add a building nearby or add a chair"
             }
             .into();
-            studio.detached=independent.is_some();
+            studio.detached = independent.is_some();
             editor.open = !studio.detached;
             editor.designing = !studio.detached;
         }
@@ -1609,8 +1689,17 @@ pub(in super::super) fn update(
             studio.saving = None;
         }
     }
-    if studio.saving.is_none() && let Some(id)=studio.save_request.take(){
-        let _=studio.reply(id,if studio.status.starts_with("Server saved "){json!({"saved":studio.status})}else{json!({"error":studio.status})});
+    if studio.saving.is_none()
+        && let Some(id) = studio.save_request.take()
+    {
+        let _ = studio.reply(
+            id,
+            if studio.status.starts_with("Server saved ") {
+                json!({"saved":studio.status})
+            } else {
+                json!({"error":studio.status})
+            },
+        );
     }
     let can_save = studio.pending.is_none()
         && studio.preview.is_none()
@@ -1768,10 +1857,16 @@ pub(in super::super) fn update(
         }
     }
     if let Some(r) = request {
-        if r.op=="save" && r.selection==Some(studio.ticket) && can_save && allowed && studio.revision==map.4 && let Some(client)=link.as_deref_mut(){
+        if r.op == "save"
+            && r.selection == Some(studio.ticket)
+            && can_save
+            && allowed
+            && studio.revision == map.4
+            && let Some(client) = link.as_deref_mut()
+        {
             client.save_live_map();
-            studio.save_request=Some(r.id);
-            studio.saving=Some(Instant::now());
+            studio.save_request = Some(r.id);
+            studio.saving = Some(Instant::now());
             return;
         }
         let prior = studio.brief.clone();
@@ -1780,33 +1875,64 @@ pub(in super::super) fn update(
             "edit" | "stage" | "confirm" | "clarify" if r.selection != Some(studio.ticket) => {
                 Err("Stale selection. Inspect again.".into())
             }
-            "save"|"checkpoint"|"restore"|"cancel" if r.selection!=Some(studio.ticket) || studio.revision!=map.4=>Err("Stale selection".into()),
-            "cancel"=>{studio.preview=None;studio.ticket+=1;Ok(())}
-            "save" if can_save && allowed && link.is_none()=>s.save_to(&s.path).map(|_|{studio.status="Saved offline".into();}).map_err(|e|e.to_string()),
-            "save"|"checkpoint"|"restore" if !can_save || !allowed=>Err("Finish or discard pending work before saving".into()),
-            "checkpoint"|"restore"=>(||{
-                let name=r.message.as_deref().ok_or("Missing checkpoint name")?;
-                if !crate::sim::maps::design_data::valid_id(name) || !crate::sim::maps::valid_slug(&s.file.id){return Err("Invalid checkpoint name".into());}
-                let dir=PathBuf::from("map-saves").join("checkpoints").join(&s.file.id);
-                let path=dir.join(format!("{name}.json"));
-                if r.op=="checkpoint" {
-                    fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-                    if path.exists(){return Err("Checkpoint already exists".into());}
-                    s.save_to(&path).map_err(|e|e.to_string())?;
-                    studio.status=format!("Saved checkpoint {name}");
+            "save" | "checkpoint" | "restore" | "cancel"
+                if r.selection != Some(studio.ticket) || studio.revision != map.4 =>
+            {
+                Err("Stale selection".into())
+            }
+            "cancel" => {
+                studio.preview = None;
+                studio.status = "Preview discarded".into();
+                studio.ticket += 1;
+                Ok(())
+            }
+            "save" if can_save && allowed && link.is_none() => s
+                .save_to(&s.path)
+                .map(|_| {
+                    studio.status = "Saved offline".into();
+                })
+                .map_err(|e| e.to_string()),
+            "save" | "checkpoint" | "restore" if !can_save || !allowed => {
+                Err("Finish or discard pending work before saving".into())
+            }
+            "checkpoint" | "restore" => (|| {
+                let name = r.message.as_deref().ok_or("Missing checkpoint name")?;
+                if !crate::sim::maps::design_data::valid_id(name)
+                    || !crate::sim::maps::valid_slug(&s.file.id)
+                {
+                    return Err("Invalid checkpoint name".into());
+                }
+                let dir = PathBuf::from("map-saves")
+                    .join("checkpoints")
+                    .join(&s.file.id);
+                let path = dir.join(format!("{name}.json"));
+                if r.op == "checkpoint" {
+                    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    if path.exists() {
+                        return Err("Checkpoint already exists".into());
+                    }
+                    s.save_to(&path).map_err(|e| e.to_string())?;
+                    studio.status = format!("Saved checkpoint {name}");
                 } else {
-                    let old=EditorSession::open(s.level,path).map_err(|e|e.to_string())?;
-                    let op=crate::net::editing::assembly::restore(&s.file,&old.file)?;
-                    studio.preview=Some((Patch{operation:Some(op),..default()},None));
-                    studio.ticket+=1;
-                    studio.status=format!("Restore checkpoint {name} / Enter apply");
+                    let old = EditorSession::open(s.level, path).map_err(|e| e.to_string())?;
+                    let op = crate::net::editing::assembly::restore(&s.file, &old.file)?;
+                    studio.preview = Some((
+                        Patch {
+                            operation: Some(op),
+                            ..default()
+                        },
+                        None,
+                    ));
+                    studio.ticket += 1;
+                    studio.status = format!("Restore checkpoint {name} / Enter apply");
                 }
                 Ok(())
             })(),
             "clarify" if !studio.brief.is_empty() => {
                 studio.ticket += 1;
                 studio.status = r
-                    .message.as_deref()
+                    .message
+                    .as_deref()
                     .unwrap_or_default()
                     .chars()
                     .filter(|c| !c.is_control())
@@ -1815,13 +1941,23 @@ pub(in super::super) fn update(
                 studio.brief.clear();
                 Ok(())
             }
-            "stage" if r.patch.as_ref().is_some_and(|p|p.operation.is_some())=>(||{
-                let patch=r.patch.unwrap();
-                crate::net::editing::preview(s,&map,&player,player.feet,Vec3::NEG_Z,usize::MAX,&patch)?;
-                studio.preview=Some((patch,None));
-                studio.ticket+=1;
+            "stage" if r.patch.as_ref().is_some_and(|p| p.operation.is_some()) => (|| {
+                let patch = r.patch.unwrap();
+                crate::net::editing::preview(
+                    s,
+                    &map,
+                    &player,
+                    serde_json::from_value(studio.pose["eye"].clone())
+                        .map_err(|e| e.to_string())?,
+                    serde_json::from_value(studio.pose["forward"].clone())
+                        .map_err(|e| e.to_string())?,
+                    studio.hit.map_or(usize::MAX, |h| h.surface),
+                    &patch,
+                )?;
+                studio.preview = Some((patch, None));
+                studio.ticket += 1;
                 studio.brief.clear();
-                studio.status="Object edit / Capture to inspect / Enter apply".into();
+                studio.status = "Object edit / Capture to inspect / Enter apply".into();
                 Ok(())
             })(),
             "stage" | "edit" if r.patch.as_ref().is_some_and(|p| p.remove_object.is_some()) => {
@@ -1939,10 +2075,14 @@ pub(in super::super) fn update(
                    "index":studio.target, "solid":studio.target.and_then(|i|s.file.solids.get(i)), "brief":studio.brief,
                    "aimed_detail":studio.aimed
                 });
-                if r.op=="catalog"{
-                    let start=r.message.as_deref().and_then(|s|s.parse::<usize>().ok()).unwrap_or_default();
-                    let f=&s.file;
-                    result=json!({"selection":studio.ticket,"offset":start,
+                if r.op == "catalog" {
+                    let start = r
+                        .message
+                        .as_deref()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or_default();
+                    let f = &s.file;
+                    result = json!({"selection":studio.ticket,"offset":start,
                         "assemblies":f.design.objects.iter().skip(start).take(16).map(|(id,g)|json!({"id":id,"solids":g.solids.iter().take(128).collect::<Vec<_>>(),"decorations":g.decorations.iter().take(128).collect::<Vec<_>>(),"count":g.solids.len()+g.decorations.len()})).collect::<Vec<_>>(),
                         "decals":f.decals.iter().enumerate().skip(start).take(16).map(|(i,d)|json!({"index":i,"value":d})).collect::<Vec<_>>(),
                         "finishes":f.design.finishes.iter().map(|(id,m)|json!({"id":id,"texture":m.texture,"custom":m.jpeg.is_some(),"roughness":m.roughness,"metallic":m.metallic})).collect::<Vec<_>>()});

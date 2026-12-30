@@ -6,6 +6,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
+#[derive(Component)]
+pub(super) struct SurfaceMark;
+
 fn mask(pattern: DecalPattern) -> Image {
     const N: u32 = 256;
     let mut pixels = Vec::with_capacity((N * N * 4) as usize);
@@ -58,63 +61,107 @@ fn panel(half: Vec2, offset: Vec2, size: Vec2) -> (Mesh, Vec2) {
     (mesh, (lo + hi) * 0.5)
 }
 
-/// Project onto the actual outward-facing triangles of a prop. The mask
-/// has transparent borders and clamps outside the projected rectangle.
+#[derive(Clone, Copy)]
+struct Vertex {
+    pos: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+}
+
+// Clip in projected UV space before tiling. A repeating sampler would
+// otherwise extend a small patch to both edges of a large triangle.
+fn clip(vertices: &mut Vec<Vertex>, tmp: &mut Vec<Vertex>) {
+    for axis in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+        let distance = |v: Vertex| v.uv.dot(axis) - axis.min_element();
+        let Some(mut a) = vertices.last().copied() else {
+            return;
+        };
+        tmp.clear();
+        for &b in vertices.iter() {
+            let (x, y) = (distance(a), distance(b));
+            if (x < 0.) != (y < 0.) {
+                let t = x / (x - y);
+                tmp.push(Vertex {
+                    pos: a.pos.lerp(b.pos, t),
+                    normal: a.normal.lerp(b.normal, t),
+                    uv: a.uv.lerp(b.uv, t),
+                });
+            }
+            if y >= 0. {
+                tmp.push(b);
+            }
+            a = b;
+        }
+        std::mem::swap(tmp, vertices);
+    }
+}
+
 fn projected(source: &Mesh, size: Vec3, decal: &DecalData) -> Option<Mesh> {
     use bevy::mesh::{Indices, PrimitiveTopology};
     let positions = source.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
     let normals = source.attribute(Mesh::ATTRIBUTE_NORMAL)?.as_float3()?;
     let (right, up) = decal.face.axes();
     let normal = right.cross(up);
-    let uv: Vec<_> = positions
-        .iter()
-        .map(|&v| {
-            let p = Vec3::from(v) * size;
-            let xy = (Vec2::new(right.dot(p), up.dot(p)) - Vec2::from(decal.offset))
-                / Vec2::from(decal.size);
-            [0.5 + xy.x, 0.5 - xy.y]
-        })
-        .collect();
     let indices: Vec<_> = source
         .indices()
         .map_or_else(|| (0..positions.len()).collect(), |i| i.iter().collect());
-    let mut kept = Vec::new();
-    for &[a, b, c] in indices.as_chunks::<3>().0 {
-        let [p, q, r] = [a, b, c].map(|i| Vec3::from(positions[i]));
-        if (q - p).cross(r - p).dot(normal) <= 0. {
+    let (mut points, mut shading, mut uv, mut kept) = (vec![], vec![], vec![], vec![]);
+    let (mut polygon, mut scratch) = (Vec::with_capacity(8), Vec::with_capacity(8));
+    for triangle in indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|i| Vec3::from(positions[i]));
+        if (b - a).cross(c - a).dot(normal) <= 0. {
             continue;
         }
-        if (0..2).any(|axis| {
-            [a, b, c].iter().all(|&i| uv[i][axis] <= 0.)
-                || [a, b, c].iter().all(|&i| uv[i][axis] >= 1.)
-        }) {
+        polygon.clear();
+        for &i in triangle {
+            let pos = Vec3::from(positions[i]);
+            let p = pos * size;
+            let xy = (Vec2::new(right.dot(p), up.dot(p)) - Vec2::from(decal.offset))
+                / Vec2::from(decal.size);
+            polygon.push(Vertex {
+                pos,
+                normal: normals[i].into(),
+                uv: Vec2::new(0.5 + xy.x, 0.5 - xy.y),
+            });
+        }
+        clip(&mut polygon, &mut scratch);
+        if polygon.len() < 3 {
             continue;
         }
-        kept.extend([a as u32, b as u32, c as u32]);
+        let first = points.len() as u32;
+        for i in 2..polygon.len() as u32 {
+            kept.extend([first, first + i - 1, first + i]);
+        }
+        for v in &polygon {
+            points.push(v.pos.to_array());
+            shading.push(v.normal.normalize_or_zero().to_array());
+            uv.push(v.uv.to_array());
+        }
     }
     if kept.is_empty() {
         return None;
     }
     Some(
         Mesh::new(PrimitiveTopology::TriangleList, default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions.to_vec())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals.to_vec())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, shading)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
             .with_inserted_indices(Indices::U32(kept)),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     map: &Range,
-    assets:&AssetServer,
+    assets: &AssetServer,
     receivers: &HashMap<usize, Option<Handle<Mesh>>>,
 ) {
     let mut masks = HashMap::new();
-    let mut finishes=HashMap::<&str,Handle<Image>>::new();
+    let mut finishes = HashMap::<&str, Handle<Image>>::new();
     for decal in &map.5.decals {
         let (mut mesh, pose) = match decal.target {
             DecalTarget::Solid(index) => {
@@ -158,32 +205,62 @@ pub(super) fn spawn(
                 )
             }
         };
-        let mut roughness=0.94;
-        let mut metallic=0.;
-        let texture=if let Some(id)=decal.finish.as_deref(){
-            let finish=&map.5.design.finishes[id];
-            roughness=finish.roughness;
-            metallic=finish.metallic;
-            if let Some(bevy::mesh::VertexAttributeValues::Float32x2(points))=mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0){
-                let rotation=Mat2::from_angle(decal.rotation_deg.to_radians());
+        let mut roughness = 0.94;
+        let mut metallic = 0.;
+        let texture = if let Some(id) = decal.finish.as_deref() {
+            let finish = &map.5.design.finishes[id];
+            roughness = finish.roughness;
+            metallic = finish.metallic;
+            if let Some(bevy::mesh::VertexAttributeValues::Float32x2(points)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+            {
+                let rotation = Mat2::from_angle(decal.rotation_deg.to_radians());
                 for p in points {
-                    *p=(rotation*((Vec2::from(*p)-Vec2::splat(0.5))*Vec2::from(decal.repeat))+Vec2::splat(0.5)+Vec2::from(decal.uv_offset)).into();
+                    *p = (rotation
+                        * ((Vec2::from(*p) - Vec2::splat(0.5)) * Vec2::from(decal.repeat))
+                        + Vec2::splat(0.5)
+                        + Vec2::from(decal.uv_offset))
+                    .into();
                 }
             }
-            finishes.entry(id).or_insert_with(||{
-                if let Some(texture)=&finish.texture{
-                    return super::scene::load_repeating_texture(assets,super::scene::texture_asset_path(texture));
+            finishes.entry(id).or_insert_with(|| {
+                if let Some(texture) = &finish.texture {
+                    return super::scene::load_repeating_texture(
+                        assets,
+                        super::scene::texture_asset_path(texture),
+                    );
                 }
-                use bevy::image::{ImageSampler,ImageAddressMode,ImageSamplerDescriptor};
-                let Ok(tile)=crate::sim::maps::surface_tile(finish.jpeg.as_deref().unwrap_or_default()) else{return Handle::default()};
-                let mut image=Image::new(Extent3d{width:tile.width(),height:tile.height(),depth_or_array_layers:1},TextureDimension::D2,tile.into_raw(),TextureFormat::Rgba8UnormSrgb,default());
-                image.sampler=ImageSampler::Descriptor(ImageSamplerDescriptor{address_mode_u:ImageAddressMode::Repeat,address_mode_v:ImageAddressMode::Repeat,..ImageSamplerDescriptor::linear()});
+                use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+                let Ok(tile) =
+                    crate::sim::maps::surface_tile(finish.jpeg.as_deref().unwrap_or_default())
+                else {
+                    return Handle::default();
+                };
+                let mut image = Image::new(
+                    Extent3d {
+                        width: tile.width(),
+                        height: tile.height(),
+                        depth_or_array_layers: 1,
+                    },
+                    TextureDimension::D2,
+                    tile.into_raw(),
+                    TextureFormat::Rgba8UnormSrgb,
+                    default(),
+                );
+                image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    address_mode_u: ImageAddressMode::Repeat,
+                    address_mode_v: ImageAddressMode::Repeat,
+                    ..ImageSamplerDescriptor::linear()
+                });
                 images.add(image)
             })
-        }else{
-            masks.entry(decal.pattern).or_insert_with(||images.add(mask(decal.pattern)))
+        } else {
+            masks
+                .entry(decal.pattern)
+                .or_insert_with(|| images.add(mask(decal.pattern)))
         };
         commands.spawn((
+            SurfaceMark,
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color(decal.color).with_alpha(decal.opacity),
@@ -207,7 +284,10 @@ mod tests {
     fn cylindrical_decal_only_covers_the_facing_half() {
         use crate::sim::maps::DecalFace;
         let decal = DecalData {
-            finish:None, repeat:[1.;2], uv_offset:[0.;2], rotation_deg:0.,
+            finish: None,
+            repeat: [1.; 2],
+            uv_offset: [0.; 2],
+            rotation_deg: 0.,
             target: DecalTarget::Decoration(0),
             face: DecalFace::Front,
             size: [1., 1.],

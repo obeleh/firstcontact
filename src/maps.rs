@@ -65,7 +65,7 @@ pub const QUAT_NORM_TOL: f32 = 1.0e-3;
 
 #[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct MapFile {
-    #[serde(default, skip_serializing_if="design_data::Design::empty")]
+    #[serde(default, skip_serializing_if = "design_data::Design::empty")]
     pub design: design_data::Design,
     pub schema: u32,
     pub id: String,
@@ -153,14 +153,17 @@ pub enum DecalTarget {
 /// Visual overlay in metres relative to the centre of a local bounding face.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecalData {
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<String>,
-    #[serde(default="design_data::once",skip_serializing_if="design_data::is_once")]
-    pub repeat:[f32;2],
-    #[serde(default,skip_serializing_if="design_data::origin")]
-    pub uv_offset:[f32;2],
-    #[serde(default,skip_serializing_if="design_data::zero")]
-    pub rotation_deg:f32,
+    #[serde(
+        default = "design_data::once",
+        skip_serializing_if = "design_data::is_once"
+    )]
+    pub repeat: [f32; 2],
+    #[serde(default, skip_serializing_if = "design_data::origin")]
+    pub uv_offset: [f32; 2],
+    #[serde(default, skip_serializing_if = "design_data::zero")]
+    pub rotation_deg: f32,
     pub target: DecalTarget,
     pub face: DecalFace,
     pub offset: [f32; 2],
@@ -1283,6 +1286,7 @@ pub struct MinimapData {
 }
 
 pub enum VisualChange {
+    Parts { solids: bool, dirty: Vec<usize> },
     Assembly,
     Details,
     Growth(Vec<usize>),
@@ -1292,6 +1296,8 @@ pub enum VisualChange {
 
 #[derive(Default)]
 pub struct MapDetails {
+    /// End of map-owned slots before derived vehicle, tree, door and pane colliders.
+    pub authored_solids: usize,
     pub design: design_data::Design,
     pub foliage: super::Foliage,
     /// Only a live delta against this exact scene can reuse its other layers.
@@ -1792,8 +1798,17 @@ impl MapFile {
             .ok_or_else(|| invalid(format!("decal {i} needs an opaque static surface")))?;
             let (right, up) = decal.face.axes();
             let size = Vec3::from_array(size);
-            if !decal.size.iter().all(|&v| bounded(v, 0.01, if decal.finish.is_some(){MAX_SIZE}else{32.}))
-                || !bounded(decal.opacity, 0., 1.)
+            if !decal.size.iter().all(|&v| {
+                bounded(
+                    v,
+                    0.01,
+                    if decal.finish.is_some() {
+                        MAX_SIZE
+                    } else {
+                        32.
+                    },
+                )
+            }) || !bounded(decal.opacity, 0., 1.)
                 || decal.color > 0xffffff
                 || ![right, up]
                     .into_iter()
@@ -2155,6 +2170,7 @@ impl MapFile {
             _ => (None, Vec::new()),
         };
         range.5 = MapDetails {
+            authored_solids: self.solids.len(),
             foliage: Default::default(),
             live_edit: None,
             name: self.id.clone(),
@@ -5884,5 +5900,5 @@ mod package_tests {
     }
 }
 
-#[path="design_data.rs"]
+#[path = "design_data.rs"]
 pub mod design_data;

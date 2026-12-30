@@ -9,14 +9,14 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-#[path="assembly.rs"]
+#[path = "assembly.rs"]
 pub mod assembly;
 #[path = "vicinity.rs"]
 mod vicinity;
 pub use vicinity::{Action, Plan, movable};
 #[derive(Clone, Debug)]
 pub enum UndoEntry {
-    Assembly(Box<(assembly::Delta,assembly::Delta)>),
+    Assembly(Box<(assembly::Delta, assembly::Delta)>),
     Patch(usize, SolidData, Option<String>),
     Tile(usize, Option<String>),
     SceneObject(String, bool),
@@ -156,7 +156,7 @@ impl EditorSession {
             return Ok(None);
         };
         match entry {
-            UndoEntry::Assembly(pair)=>pair.0.apply(&mut self.file)?,
+            UndoEntry::Assembly(pair) => pair.0.apply(&mut self.file)?,
             UndoEntry::Detail(_, plants, details, replaced) => {
                 self.file.scenery.truncate(plants);
                 self.file.decorations.truncate(details);
@@ -238,8 +238,10 @@ pub fn stamp(map: &mut Range, file: &MapFile) {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
-    #[serde(skip_serializing_if="Option::is_none")]
-    pub operation:Option<assembly::Operation>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub independent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<assembly::Operation>,
     pub action: Option<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remove_object: Option<String>,
@@ -336,6 +338,7 @@ pub fn revised_details(
         let i = edit.index;
         let old = file.decorations.get(i).ok_or("Unknown decoration")?;
         if Vec3::from_array(old.pos).distance(point) > 6.
+            || file.design.removed.decorations.contains(&i)
             || !static_detail(old)
             || changes.iter().any(|(j, _)| *j == i)
         {
@@ -768,7 +771,7 @@ pub fn texture_target(
     let solid = file
         .solids
         .get(id)
-        .filter(|s| s.texturable())
+        .filter(|s| s.texturable() && !file.design.removed.solids.contains(&id))
         .ok_or("Select a visible static solid")?;
     if index.is_some() && solid.distance_to(eye) > 18. {
         return Err("Select a surface within 18 m".into());
@@ -786,8 +789,8 @@ fn set_tile(file: &mut MapFile, i: usize, value: Option<String>) {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Change {
-    #[serde(default,skip_serializing_if="Option::is_none")]
-    assembly:Option<assembly::Delta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assembly: Option<assembly::Delta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decorations: Vec<(usize, Decoration)>,
     updates: Vec<(usize, SolidData)>,
@@ -806,7 +809,7 @@ struct Change {
 impl Change {
     fn capture(file: &MapFile, entry: &UndoEntry, reverse: bool) -> Result<Self, String> {
         let mut out = Self {
-            assembly:None,
+            assembly: None,
             decorations: vec![],
             updates: vec![],
             group: None,
@@ -820,7 +823,13 @@ impl Change {
             add: vec![],
         };
         match entry {
-            UndoEntry::Assembly(pair)=>out.assembly=Some(if reverse{pair.0.clone()}else{pair.1.clone()}),
+            UndoEntry::Assembly(pair) => {
+                out.assembly = Some(if reverse {
+                    pair.0.clone()
+                } else {
+                    pair.1.clone()
+                })
+            }
             UndoEntry::Appearance(old) => {
                 out.decorations = old
                     .iter()
@@ -860,38 +869,94 @@ impl Change {
     }
 }
 
+// Animated solids may have moved or rounded a coordinate by a few ULPs.
+// Compare the authored rest transforms, independent of simulation time.
+fn rest(map: &Range, i: usize) -> Transform {
+    map.5
+        .spinners
+        .iter()
+        .flat_map(|s| &s.solids)
+        .find_map(|&(j, t)| (j == i).then_some(t))
+        .unwrap_or(map.0[i].pose)
+}
+
 pub(super) fn preserve(before: &Range, after: &mut Range) {
     use crate::sim::maps::VisualChange;
-    // A live request changes one category. Growth appends, truncates or
-    // renames entries without shifting any of the other scenery indices.
-    if (before.1 != after.1 || before.5.scene_objects!=after.5.scene_objects) &&
-        (before.0.len()!=after.0.len() || before.5.design!=after.5.design || before.5.decals!=after.5.decals ||
-         before.5.decorations!=after.5.decorations || before.5.surface_tiles!=after.5.surface_tiles ||
-         before.0.iter().zip(&after.0).any(|(a,b)|a.pose!=b.pose || a.size!=b.size || a.color!=b.color) ||
-         (before.1!=after.1 && before.5.scene_objects!=after.5.scene_objects)){
-        after.set_door_states(&before.door_states());
-        after.set_pane_states(&before.pane_states());
-        after.set_spin_states(&before.spin_states().states);
-        after.2=before.2;
-        return;
+    let props = &before.5.decorations;
+    let next = &after.5.decorations;
+    let mut dirty: Vec<_> = (0..props.len().max(next.len()))
+        .filter(|&i| props.get(i) != next.get(i))
+        .collect();
+    let removed = &before.5.design.removed;
+    let hidden = &after.5.design.removed;
+    dirty.extend(
+        removed
+            .decorations
+            .symmetric_difference(&hidden.decorations)
+            .copied(),
+    );
+    let marks =
+        before.5.decals != after.5.decals || before.5.design.finishes != after.5.design.finishes;
+    if marks {
+        // A newly marked prop needs a stable near mesh and must leave any facade batch.
+        for mark in before.5.decals.iter().chain(&after.5.decals) {
+            if let crate::sim::maps::DecalTarget::Decoration(i) = mark.target {
+                dirty.push(i);
+            }
+        }
     }
-    let change = if before.1 != after.1 {
-        let changed = (0..before.1.len().max(after.1.len()))
-            .filter(|&i| before.1.get(i) != after.1.get(i))
-            .collect();
-        VisualChange::Growth(changed)
-    } else if before.5.design != after.5.design || before.5.decals != after.5.decals ||
-        (!after.5.decals.is_empty() || before.5.decorations != after.5.decorations) &&
-        (before.0.len()!=after.0.len() || before.0.iter().zip(&after.0).any(|(a,b)|a.pose!=b.pose || a.size!=b.size || a.disabled!=b.disabled)) {
-        VisualChange::Assembly
-    } else if before.5.decorations != after.5.decorations {
-        VisualChange::Details
-    } else if before.5.scene_objects != after.5.scene_objects {
-        VisualChange::SceneObjects
-    } else {
-        VisualChange::Solids
-    };
-    after.5.live_edit = Some((before.4, change));
+    dirty.sort_unstable();
+    dirty.dedup();
+    let solids = before.5.surface_tiles != after.5.surface_tiles
+        || before.5.authored_solids != after.5.authored_solids
+        || before
+            .0
+            .iter()
+            .zip(&after.0)
+            .take(before.5.authored_solids)
+            .enumerate()
+            .any(|(i, (a, b))| {
+                (a.pose != b.pose && rest(before, i) != rest(after, i))
+                    || a.size != b.size
+                    || a.name != b.name
+                    || a.color != b.color
+            })
+        || removed.solids != hidden.solids;
+    let growth = before.1 != after.1;
+    let objects = before.5.scene_objects != after.5.scene_objects;
+    let change =
+        if (growth || objects) && (marks || solids || !dirty.is_empty() || growth && objects) {
+            // A checkpoint can also restore plants and imported visibility.
+            None
+        } else if growth {
+            Some(VisualChange::Growth(
+                (0..before.1.len().max(after.1.len()))
+                    .filter(|&i| before.1.get(i) != after.1.get(i))
+                    .collect(),
+            ))
+        } else if objects {
+            Some(VisualChange::SceneObjects)
+        } else if solids && !marks && dirty.is_empty() && after.5.decals.is_empty() {
+            Some(VisualChange::Solids)
+        } else if before.3 == Level::Embassy
+            || dirty.iter().any(|&i| {
+                props
+                    .get(i)
+                    .into_iter()
+                    .chain(next.get(i))
+                    .any(|d| !static_detail(d) || d.material.texture == Some(Texture::Pool))
+            })
+        {
+            // Facade batches, room visibility and plant clusters are built as a unit.
+            Some(if solids {
+                VisualChange::Assembly
+            } else {
+                VisualChange::Details
+            })
+        } else {
+            Some(VisualChange::Parts { solids, dirty })
+        };
+    after.5.live_edit = change.map(|change| (before.4, change));
     after.set_door_states(&before.door_states());
     after.set_pane_states(&before.pane_states());
     after.set_spin_states(&before.spin_states().states);
@@ -922,7 +987,9 @@ impl Change {
     }
 
     fn apply_to(self, file: &mut MapFile) -> io::Result<()> {
-        if let Some(delta)=self.assembly{return delta.apply(file);}
+        if let Some(delta) = self.assembly {
+            return delta.apply(file);
+        }
         let change = self;
         let bad = || io::Error::other("Map edit out of sync. Rejoin to refresh.");
         if let Some((i, t)) = change.tile {
@@ -1024,14 +1091,24 @@ impl Timeline {
             return Ok((built, prev, transition));
         }
         let patch = patch.unwrap();
-        let built = if let Some(operation)=patch.operation {
-            let before:MapFile=serde_json::from_slice(&serde_json::to_vec(&s.file).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        let built = if let Some(operation) = patch.operation {
+            if let assembly::Operation::Replace { id, .. } = &operation
+                && s.file.scene_objects.get(id).is_some_and(|o| !o.removed)
+            {
+                removal_target(&s.file, world, id, req.eye, req.forward, req.surface)?;
+            }
+            let before: MapFile =
+                serde_json::from_slice(&serde_json::to_vec(&s.file).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
             operation.edit(&mut s.file)?;
-            let built=s.file.to_range(s.level).map_err(|e|e.to_string())?;
-            let back=assembly::Delta::between(&s.file,&before);
-            let forward=assembly::Delta::between(&before,&s.file);
-            if serde_json::to_vec(&back).map_err(|e|e.to_string())?.len()>29500{return Err("Undo exceeds transfer limit. Split this edit.".into());}
-            s.history.push(UndoEntry::Assembly(Box::new((back,forward))));
+            let built = s.file.to_range(s.level).map_err(|e| e.to_string())?;
+            let back = assembly::Delta::between(&s.file, &before);
+            let forward = assembly::Delta::between(&before, &s.file);
+            if serde_json::to_vec(&back).map_err(|e| e.to_string())?.len() > 29500 {
+                return Err("Undo exceeds transfer limit. Split this edit.".into());
+            }
+            s.history
+                .push(UndoEntry::Assembly(Box::new((back, forward))));
             built
         } else if let Some(id) = patch.remove_object {
             removal_target(&s.file, world, &id, req.eye, req.forward, req.surface)?;
@@ -1124,7 +1201,7 @@ impl Timeline {
             }
             Ok(())
         };
-        if removed.after.assembly.is_some() || future.iter().any(|s|s.after.assembly.is_some()) {
+        if removed.after.assembly.is_some() || future.iter().any(|s| s.after.assembly.is_some()) {
             return Err("Undo dependent object edits before deleting history".into());
         }
         for step in future.iter_mut().rev() {
@@ -1295,13 +1372,19 @@ impl Live {
         player: &Player,
         occupants: impl Iterator<Item = Vec3>,
     ) -> Result<(Vec<u8>, i8), String> {
-        let stepping = req
+        let parsed = req
             .patch
             .as_deref()
-            .is_none_or(|p| serde_json::from_str::<Patch>(p).is_ok_and(|p| p.step.is_some()));
+            .map(serde_json::from_str::<Patch>)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let stepping = parsed.as_ref().is_none_or(|p| p.step.is_some());
+        // The network dispatcher requires an active admin grant. Only an
+        // explicit designer camera may supply an eye away from that player.
+        let independent = self.editing(editor) && parsed.as_ref().is_some_and(|p| p.independent);
         if req.base != *revision {
             // Undo and redo act on the newest shared step, so they must see it.
-            if stepping || req.patch.as_deref().is_some_and(|p|serde_json::from_str::<Patch>(p).is_ok_and(|p|p.operation.is_some())) {
+            if stepping || independent || parsed.as_ref().is_some_and(|p| p.operation.is_some()) {
                 return Err("Another admin changed the map. Check the history and retry.".into());
             }
             if !self.stable.contains(&req.base) {
@@ -1318,7 +1401,8 @@ impl Live {
         self.last.insert(editor, std::time::Instant::now());
         if !req.eye.is_finite()
             || !req.forward.is_normalized()
-            || (self.active() && req.eye.distance(player.feet) > 4.)
+            || req.eye.abs().max_element() > crate::sim::maps::MAX_COORD
+            || (self.active() && !independent && req.eye.distance(player.feet) > 4.)
         {
             return Err("Stand near the pin's original viewpoint.".into());
         }
@@ -1350,12 +1434,36 @@ impl Live {
             .scene_object
             .as_ref()
             .and_then(|(id, removed)| (!removed).then(|| s.file.scene_objects[id].solid));
-        let compound=change.assembly.as_ref();
-        if (compound.is_some() || !affected.is_empty() || !change.updates.is_empty() || restored.is_some())
+        let compound = change.assembly.as_ref();
+        // Check every moved/re-enabled collider. A floor that is already
+        // under a player must neither mask an overlap nor veto a distant edit.
+        let changed: Vec<_> = if compound.is_some() {
+            built
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    (!s.disabled
+                        && world.0.get(i).is_none_or(|old| {
+                            old.disabled
+                                || (old.pose != s.pose && rest(world, i) != rest(&built, i))
+                                || old.size != s.size
+                        }))
+                    .then_some(i)
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        if (compound.is_some()
+            || !affected.is_empty()
+            || !change.updates.is_empty()
+            || restored.is_some())
             && occupants.chain(std::iter::once(player.feet)).any(|p| {
-                restored.is_some_and(|i| built.solid_overlaps(i, p, 1.75))
+                changed.iter().any(|&i| built.solid_overlaps(i, p, 1.75))
+                    || restored.is_some_and(|i| built.solid_overlaps(i, p, 1.75))
                     || matches!(built.blocker(p, 1.75), Some(crate::sim::Blocker::Solid(j, _))
-                        if compound.is_some_and(|d|d.affects(j)) || affected.contains(&j) || change.updates.iter().any(|(i, _)| *i == j))
+                        if affected.contains(&j) || change.updates.iter().any(|(i, _)| *i == j))
             })
         {
             return Err("That would block a player.".into());
@@ -1403,14 +1511,33 @@ pub fn keeps_ids(before: [usize; 3], after: [usize; 3]) -> bool {
 }
 
 /// Build only the local render world. No timeline, player, disk or link changes.
-#[cfg(feature="client")]
-pub fn preview(session:&EditorSession,world:&Range,player:&Player,eye:Vec3,dir:Vec3,surface:usize,patch:&Patch)->Result<Range,String>{
-    let bytes=serde_json::to_vec(&session.file).map_err(|e|e.to_string())?;
-    let mut copy=EditorSession::from_map_file(session.level,PathBuf::new(),serde_json::from_slice(&bytes).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    let req=Request{base:world.4.unwrap_or_default(),eye,forward:dir,surface,patch:Some(serde_json::to_string(patch).map_err(|e|e.to_string())?)};
-    let (mut preview,_,_)=Timeline::default().stage(&mut copy,world,player,&req)?;
-    stamp(&mut preview,&copy.file);
-    preserve(world,&mut preview);
+#[cfg(feature = "client")]
+pub fn preview(
+    session: &EditorSession,
+    world: &Range,
+    player: &Player,
+    eye: Vec3,
+    dir: Vec3,
+    surface: usize,
+    patch: &Patch,
+) -> Result<Range, String> {
+    let bytes = serde_json::to_vec(&session.file).map_err(|e| e.to_string())?;
+    let mut copy = EditorSession::from_map_file(
+        session.level,
+        PathBuf::new(),
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let req = Request {
+        base: world.4.unwrap_or_default(),
+        eye,
+        forward: dir,
+        surface,
+        patch: Some(serde_json::to_string(patch).map_err(|e| e.to_string())?),
+    };
+    let (mut preview, _, _) = Timeline::default().stage(&mut copy, world, player, &req)?;
+    stamp(&mut preview, &copy.file);
+    preserve(world, &mut preview);
     Ok(preview)
 }
 
