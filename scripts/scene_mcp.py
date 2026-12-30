@@ -213,6 +213,8 @@ class Bridge(socketserver.StreamRequestHandler):
             if op not in (
                 "pin",
                 "inspect",
+                "mesh",
+                "focus",
                 "editing",
                 "look",
                 "edit",
@@ -365,13 +367,13 @@ def capture_view(
 
 @app.tool()
 def select_target() -> dict:
-    """Open F7 and capture the current aim as a new selection. Replaces any draft. Skip if F7 already supplied the selection."""
+    """Open F7 and capture the current aim. Choose nonblocking geometry with select_visual from pose.visual_hits. Replaces any draft. Skip if F7 already supplied the selection."""
     return rpc("pin")
 
 
 @app.tool()
 def inspect_selection(include_nearby: bool = False) -> dict:
-    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
+    """Use pose.visual_hits for overlapping and nonblocking meshes, then select_visual or inspect_mesh. Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
     return rpc("nearby" if include_nearby else "inspect")
 
 
@@ -399,6 +401,23 @@ def set_new_texture(
     """Set finish_id instead of index to register a shared per-face tile. Stage a PNG or JPEG from ~/FirstContactTextures on the pinned solid or a nearby texturable index from inspect_selection. Apply using commit_preview with the returned selection."""
     if index is not None and not 0 <= index < 2**32:
         return {"error": "Use a solid index from inspect_selection"}
+    encoded = _encode_tile(filename)
+    if "error" in encoded:
+        return encoded
+    if finish_id:
+        if index is not None:
+            return {"error": "Choose a finish ID or solid index"}
+        finish = {"jpeg": encoded["tile"], "roughness": 0.8, "metallic": 0.0}
+        return rpc("stage", selection=selection, patch={"operation": {
+            "kind": "finish", "id": finish_id, "value": finish,
+        }})
+    result = rpc("stage", selection=selection,
+                 patch={"tile": encoded["tile"], "texture_index": index})
+    result["tile_px"] = encoded["tile_px"]
+    return result
+
+
+def _encode_tile(filename: str) -> dict:
     from PIL import Image, ImageOps
 
     if not filename or Path(filename).name != filename:
@@ -419,35 +438,7 @@ def set_new_texture(
                     buffer = io.BytesIO()
                     tile.save(buffer, format="JPEG", quality=quality, optimize=True)
                     if buffer.tell() <= 21000:
-                        if finish_id:
-                            if index is not None:
-                                return {"error": "Choose a finish ID or solid index"}
-                            finish = {
-                                "jpeg": base64.b64encode(buffer.getvalue()).decode(),
-                                "roughness": 0.8,
-                                "metallic": 0.0,
-                            }
-                            return rpc(
-                                "stage",
-                                selection=selection,
-                                patch={
-                                    "operation": {
-                                        "kind": "finish",
-                                        "id": finish_id,
-                                        "value": finish,
-                                    }
-                                },
-                            )
-                        result = rpc(
-                            "stage",
-                            selection=selection,
-                            patch={
-                                "tile": base64.b64encode(buffer.getvalue()).decode(),
-                                "texture_index": index,
-                            },
-                        )
-                        result["tile_px"] = size
-                        return result
+                        return {"tile": base64.b64encode(buffer.getvalue()).decode(), "tile_px": size}
     except (OSError, ValueError, Image.DecompressionBombError):
         return {"error": "Cannot read that PNG or JPEG"}
     return {"error": "Use a less complex tile"}
@@ -522,6 +513,61 @@ class Part(BaseModel):
 
 class Edit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class MeshAddress(Edit):
+    kind: Literal["detail", "model", "scene"]
+    index: int = Field(ge=0)
+    primitive: int = Field(default=0, ge=0, lt=65536)
+
+
+@app.tool()
+def select_visual(selection: int, target: MeshAddress) -> dict:
+    """Choose one of pose.visual_hits, even through overlapping artwork. Clears the collision selection. Use the returned ticket. Requires a graphical client."""
+    return rpc("focus", selection=selection, message=target.model_dump_json())
+
+
+@app.tool()
+def inspect_mesh(selection: int, target: MeshAddress, offset: int = 0, count: int = 32) -> dict:
+    """Read a placement's local vertices, UV0 and triangle indices. Pages start at offset in both arrays, count 1–128. Returns sibling primitive numbers and current override. Use a graphical client."""
+    return rpc("mesh", selection=selection, message=json.dumps({
+        "target": target.model_dump(), "offset": offset, "count": count,
+    }))
+
+
+@app.tool()
+def preview_mesh_edit(
+    selection: int,
+    target: MeshAddress,
+    positions: dict[str, list[float]] | None = None,
+    uvs: dict[str, list[float]] | None = None,
+    color: int | None = None,
+    texture: DetailTexture | None = None,
+    filename: str | None = None,
+    reset: bool = False,
+) -> dict:
+    """Replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
+    edit = {"target": target.model_dump()}
+    for key, values, width in (("positions", positions, 3), ("uvs", uvs, 2)):
+        if values:
+            if any(not k.isascii() or not k.isdecimal() or len(k) > 6
+                   or str(int(k)) != k or len(v) != width for k, v in values.items()):
+                return {"error": f"Use decimal vertex indices and {width} coordinates for {key}"}
+            edit[key] = values
+    if color is not None:
+        edit["color"] = color
+    if texture is not None:
+        edit["texture"] = texture
+    if filename is not None:
+        if texture is not None:
+            return {"error": "Choose a filename or a bundled texture"}
+        encoded = _encode_tile(filename)
+        if "error" in encoded:
+            return encoded
+        edit["jpeg"] = encoded["tile"]
+    if reset != (len(edit) == 1):
+        return {"error": "Provide changes or use reset alone to clear the override"}
+    return rpc("stage", selection=selection, patch={"operation": {"kind": "mesh", "edit": edit}})
 
 
 Material = Literal["wood", "brick", "concrete", "metal", "stone"]

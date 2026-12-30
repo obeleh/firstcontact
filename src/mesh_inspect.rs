@@ -1,0 +1,109 @@
+use super::*;
+use crate::sim::maps::design_data::{MeshEdit, MeshTarget};
+use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
+
+#[derive(Deserialize)]
+struct Page {
+    target: MeshTarget,
+    offset: usize,
+    count: usize,
+}
+
+fn lookup<'a>(
+    target: &MeshTarget,
+    meshes: Option<&'a Assets<Mesh>>,
+    parts: &Addressed,
+) -> Result<(&'a Mesh, Mat4), String> {
+    let (_, mesh, receiver, lod, transform) = parts
+        .iter()
+        .find(|(a, ..)| &a.0 == target)
+        .ok_or("Primitive unavailable. Pin once the artwork has loaded.")?;
+    let mesh = meshes
+        .and_then(|m| m.get(source(mesh, receiver, lod)))
+        .ok_or("Mesh is loading")?;
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList
+        || mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .is_none()
+    {
+        return Err("Expected triangle geometry with XYZ positions".into());
+    }
+    Ok((mesh, transform.to_matrix()))
+}
+
+pub(super) fn check(
+    edit: &MeshEdit,
+    meshes: Option<&Assets<Mesh>>,
+    parts: &Addressed,
+) -> Result<(), String> {
+    if edit.empty() {
+        return Ok(());
+    }
+    let (mesh, _) = lookup(&edit.target, meshes, parts)?;
+    let n = mesh.count_vertices();
+    if edit
+        .positions
+        .keys()
+        .chain(edit.uvs.keys())
+        .any(|&i| i >= n)
+    {
+        return Err("Vertex outside this primitive".into());
+    }
+    if (edit.texture.is_some() || edit.jpeg.is_some())
+        && !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0)
+        && edit.uvs.is_empty()
+    {
+        return Err("Provide UV coordinates for this unwrapped texture".into());
+    }
+    Ok(())
+}
+
+pub(super) fn inspect(
+    message: &str,
+    file: &MapFile,
+    meshes: Option<&Assets<Mesh>>,
+    parts: &Addressed,
+    selection: u64,
+) -> Result<Value, String> {
+    let Page {
+        target,
+        offset,
+        count,
+    } = serde_json::from_str(message).map_err(|e| e.to_string())?;
+    if !(1..=128).contains(&count) || offset > 10_000_000 {
+        return Err("Invalid mesh page".into());
+    }
+    let (mesh, world) = lookup(&target, meshes, parts)?;
+    let xyz = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|a| a.as_float3())
+        .unwrap();
+    let uv = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(VertexAttributeValues::Float32x2(v)) => Some(v),
+        _ => None,
+    };
+    let vertices: Vec<_> = xyz
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(count)
+        .map(|(i, p)| json!({"index":i,"position":p,"uv":uv.and_then(|v|v.get(i))}))
+        .collect();
+    let n = mesh.indices().map_or(xyz.len(), |i| i.len());
+    let indices: Vec<_> = if let Some(idx) = mesh.indices() {
+        idx.iter().skip(3 * offset).take(3 * count).collect()
+    } else {
+        (3 * offset..n).take(3 * count).collect()
+    };
+    let triangles: Vec<_> = indices.chunks_exact(3).collect();
+    let active=file.design.mesh_edits.iter().find(|e|e.target==target).map(|e|json!({"positions":e.positions,"uvs":e.uvs,"color":e.color,"texture":e.texture,"custom_texture":e.jpeg.is_some()}));
+    let primitives: std::collections::BTreeSet<_> = parts
+        .iter()
+        .filter(|(a, ..)| a.0.kind == target.kind && a.0.index == target.index)
+        .map(|(a, ..)| a.0.primitive)
+        .collect();
+    Ok(
+        json!({"target":target,"selection":selection,"primitives":primitives,"vertex_count":xyz.len(),"triangle_count":n/3,"offset":offset,"vertices":vertices,"triangles":triangles,"entity_matrix_columns":world.to_cols_array_2d(),"override":active}),
+    )
+}

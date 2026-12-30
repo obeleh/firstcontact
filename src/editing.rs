@@ -1208,11 +1208,15 @@ impl Timeline {
             s.file.to_range(s.level).map_err(|e| e.to_string())?
         } else {
             let hit = world.ray(req.eye, req.forward, 250.);
-            if hit.map_or(usize::MAX, |h| h.surface) != req.surface {
+            let visual = visual_anchor(&s.file, req.eye, req.forward, &patch.decorations);
+            // A visual-only selection intentionally drops the backing collider.
+            if hit.map_or(usize::MAX, |h| h.surface) != req.surface
+                && !(req.surface == usize::MAX && visual.is_some())
+            {
                 return Err("Surface changed. Pin again.".into());
             }
             if !patch.decorations.is_empty() {
-                let anchor = visual_anchor(&s.file, req.eye, req.forward, &patch.decorations)
+                let anchor = visual
                     .or_else(|| hit.map(|h| detail_anchor(&s.file, req.eye, req.forward, h.point)))
                     .ok_or("Pin a detail within 18 m or a surface first")?;
                 let changes = revised_details(&s.file, anchor, &patch.decorations)?;

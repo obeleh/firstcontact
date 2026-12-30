@@ -226,6 +226,17 @@ impl Designer {
                     &self.art.pick(f, eye, dir, hit)["target"],
                 ));
             }
+            "mesh" | "focus" => {
+                return Err("Visual mesh selection requires a graphical client".into());
+            }
+            "stage"
+                if matches!(
+                    r.patch.as_ref().and_then(|p| p.operation.as_ref()),
+                    Some(editing::assembly::Operation::Mesh { .. })
+                ) =>
+            {
+                return Err("Mesh editing requires a graphical client".into());
+            }
             "cancel" => self.invalidate(),
             "checkpoint" | "restore" | "stage" => {
                 let mut patch = if r.op == "stage" {
