@@ -1360,8 +1360,11 @@ pub(in super::super) fn update(
             studio.anchor = aimed
                 .map(|(_, t)| origin + dir * t)
                 .or(hit.map(|h| h.point));
-            if let Ok(point) =
-                serde_json::from_value::<Vec3>(studio.pose["surface"]["point"].clone())
+            if !studio
+                .aimed
+                .is_some_and(|i| s.file.decorations[i].shape == crate::sim::maps::Shape::Culm)
+                && let Ok(point) =
+                    serde_json::from_value::<Vec3>(studio.pose["surface"]["point"].clone())
             {
                 studio.anchor = Some(point);
             }
@@ -1383,7 +1386,7 @@ pub(in super::super) fn update(
             studio.ticket += 1;
             studio.line.clear();
             studio.brief.clear();
-            studio.status = if studio.hit.is_some() {
+            studio.status = if studio.hit.is_some() || studio.aimed.is_some() {
                 "Enter to preview   /   Esc to close"
             } else {
                 "Try add a building nearby or add a chair"
@@ -1816,8 +1819,7 @@ pub(in super::super) fn update(
             }
             "stage" if r.patch.as_ref().is_some_and(|p| !p.decorations.is_empty()) => (|| {
                 let patch = r.patch.unwrap();
-                studio.hit.ok_or("Pin a surface first")?;
-                let point = studio.anchor.ok_or("Pin a surface first")?;
+                let point = studio.anchor.ok_or("Pin a surface or detail first")?;
                 let changes =
                     crate::net::editing::revised_details(&s.file, point, &patch.decorations)?;
                 studio.status = format!(

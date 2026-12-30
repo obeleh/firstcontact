@@ -186,7 +186,7 @@ package. See [Rebuilding from source](../server-maps/README.md#rebuilding-from-s
 
 ## Modify existing visible parts
 
-A pin may hit an invisible collision box. Inspect the nearest 128 static
+A pin may hit an invisible collision box. Inspect the nearest 128 editable
 decorations within 6 m of the aimed decoration, or of the hit if no
 decoration is in front of it, using `inspect_selection(include_nearby=true)`.
 Use `vicinity.decorations` indices only. They are separate from solid indices.
@@ -201,6 +201,17 @@ Replace the example IDs with current IDs. Color is 24-bit RGB. Size is local
 XYZ in metres. Position, rotation and collision stay fixed. F7 shows a pending
 edit count. Enter applies the group, Esc cancels and undo restores the group.
 This edits map primitives. It cannot change vertices inside imported GLBs.
+
+For bamboo, use an attached Temple session or `start_design(map_name="temple")`.
+Aim at the stem, even against sky. Find the `aimed_detail` index
+in `vicinity.decorations`. A `culm` accepts only `color` (stalk tint),
+`leaf_color` (RGB multiplier, white by default) and `leaf_scale` (spray
+size multiplier from 0.25 to 2, default 1). The changes apply to the
+selected stalk, preserving sway, placement and collision.
+
+```json
+{"selection":123,"edit":{"kind":"modify","decorations":[{"index":9718,"leaf_scale":1.25,"leaf_color":14876628}]}}
+```
 
 To cap a curved primitive through its centre, set `flat_face` on a modify
 entry to `positive_x`, `negative_x`, `positive_y`, `negative_y`, `positive_z`

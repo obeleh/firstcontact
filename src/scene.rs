@@ -4438,7 +4438,12 @@ fn spawn_details(
             });
             entity.with_children(|children| {
                 let mut spray = children.spawn((Mesh3d(leaves), plant.leaf_bounds(), NoAutoAabb));
-                instances.add(&mut spray, leaf, plant.placement().with_z(0.), None);
+                instances.add_leaves(
+                    &mut spray,
+                    leaf,
+                    plant.placement().with_z(0.),
+                    prop.leaf_color.unwrap_or(0xffffff),
+                );
             });
         }
         if let Some(cells) = &mut cells {
@@ -7515,6 +7520,8 @@ mod tests {
                 pos: [x, 1., 0.],
                 rot: Quat::IDENTITY.to_array(),
                 size: [4., 2., 0.2],
+                leaf_scale: None,
+                leaf_color: None,
                 texture_repeats: Some([3., 2., 1.]),
                 sway: None,
             });
@@ -7563,6 +7570,8 @@ mod tests {
                 pos: [x, 1., 0.],
                 rot: Quat::IDENTITY.to_array(),
                 size: [0.2, 0.2, length],
+                leaf_scale: None,
+                leaf_color: None,
                 texture_repeats: Some([0.1, 0.1, repeats]),
                 sway: None,
             });

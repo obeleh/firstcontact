@@ -23,6 +23,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
+#[path = "culm.rs"]
+pub mod culm;
+
 pub const SCHEMA: u32 = 2;
 pub const SPAWN_SLOTS: usize = 4;
 /// Most reserve respawn pockets a map may name (#750).
@@ -874,6 +877,11 @@ pub struct Decoration {
     pub rot: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_repeats: Option<[f32; 3]>,
+    /// Optional per-culm spray length multiplier and RGB tint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_scale: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_color: Option<u32>,
     /// Soft growth that a passing round sets swaying (#758). Visual only:
     /// decorations never stop rounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -881,6 +889,12 @@ pub struct Decoration {
 }
 
 impl Decoration {
+    pub fn valid_leaves(&self) -> bool {
+        (self.shape == Shape::Culm || (self.leaf_scale.is_none() && self.leaf_color.is_none()))
+            && self.leaf_scale.is_none_or(|v| (0.25..=2.0).contains(&v))
+            && self.leaf_color.is_none_or(|v| v <= 0xffffff)
+    }
+
     /// The scale of the decoration's unit mesh. Culms are modelled to
     /// their size already.
     pub fn mesh_scale(&self) -> [f32; 3] {
@@ -2094,6 +2108,7 @@ impl MapFile {
                 || !bounded(prop.material.roughness, 0., 1.)
                 || !bounded(prop.material.metallic, 0., 1.)
                 || prop.material.color > 0xffffff
+                || !prop.valid_leaves()
                 || prop
                     .material
                     .emissive

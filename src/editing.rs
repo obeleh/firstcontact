@@ -271,21 +271,74 @@ pub struct Appearance {
     pub opacity: Option<f32>,
     pub flat_face: Option<crate::sim::maps::FaceAxis>,
     pub size: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_scale: Option<f32>,
 }
 
-/// A static detail that `modify` may change. Swaying growth and culms are
-/// rebuilt from their plants instead.
+/// Static detail eligible for full primitive operations and assemblies.
 pub fn static_detail(d: &Decoration) -> bool {
     d.sway.is_none() && d.shape != Shape::Culm
 }
 
-/// The nearest static detail the view ray passes through within `limit`
+/// Only culms support a constrained foliage edit. Keep them out of ordinary
+/// assemblies, decals and primitive changes.
+pub fn editable_detail(d: &Decoration) -> bool {
+    d.shape == Shape::Culm || static_detail(d)
+}
+
+/// Measure from the stalk at the pin height so aiming at a tall crown
+/// still exposes that culm, even if its centre is more than 6 m away.
+pub fn detail_distance(d: &Decoration, point: Vec3) -> f32 {
+    let offset = point - Vec3::from_array(d.pos);
+    if d.shape != Shape::Culm {
+        return offset.length();
+    }
+    let local = Quat::from_array(d.rot).normalize().inverse() * offset;
+    let h = d.size[1].max(0.5);
+    let t = (local.y / h + 0.5).clamp(0., 1.);
+    use crate::sim::maps::culm;
+    local.distance(culm::spine(culm::variant(d.pos), h, t))
+}
+
+/// Approximate the curved stalk by short tapered sections in its local frame.
+/// Allow a centimetre for sway and the difference between the two mesh LODs.
+fn aim_culm(d: &Decoration, origin: Vec3, dir: Vec3, limit: f32) -> Option<f32> {
+    use crate::sim::maps::culm;
+    let h = d.size[1].max(0.5);
+    let diameter = d.size[0].max(0.01);
+    let end = dir * limit;
+    if (origin + dir * (-origin.dot(dir)).clamp(0., limit)).length()
+        > h * 0.55 + diameter * 0.5 + 0.01
+    {
+        return None;
+    }
+    let variant = culm::variant(d.pos);
+    let mut previous = culm::spine(variant, h, 0.);
+    let mut best = None;
+    for step in 1..=16 {
+        let next = culm::spine(variant, h, step as f32 / 16.);
+        let (p, q) = crate::shot_trace::closest(origin, origin + end, previous, next);
+        let distance = (p - origin).dot(dir);
+        if p.distance(q) <= culm::radius(diameter, q.y / h + 0.5) + 0.01
+            && distance >= 0.
+            && distance < best.unwrap_or(limit)
+        {
+            best = Some(distance);
+        }
+        previous = next;
+    }
+    best
+}
+
+/// The nearest editable detail the view ray passes through within `limit`
 /// metres, and its distance. Details never stop the collision ray, so
 /// without this a pin on a new prop lands on whatever stands behind it.
 pub fn aimed_detail(file: &MapFile, eye: Vec3, forward: Vec3, limit: f32) -> Option<(usize, f32)> {
     let mut best: Option<(usize, f32)> = None;
     for (i, d) in file.decorations.iter().enumerate() {
-        if file.design.removed.decorations.contains(&i) || !static_detail(d) {
+        if file.design.removed.decorations.contains(&i) || !editable_detail(d) {
             continue;
         }
         let rot = Quat::from_array(d.rot);
@@ -295,6 +348,12 @@ pub fn aimed_detail(file: &MapFile, eye: Vec3, forward: Vec3, limit: f32) -> Opt
         let inv = rot.normalize().inverse();
         let origin = inv * (eye - Vec3::from_array(d.pos));
         let dir = inv * forward;
+        if d.shape == Shape::Culm {
+            if let Some(t) = aim_culm(d, origin, dir, best.map_or(limit, |b| b.1)) {
+                best = Some((i, t));
+            }
+            continue;
+        }
         let half = Vec3::from_array(d.size) * 0.5;
         let (mut near, mut far) = (0f32, best.map_or(limit, |b| b.1));
         let mut hit = true;
@@ -340,12 +399,12 @@ pub fn revised_details(
     for edit in edits {
         let i = edit.index;
         let old = file.decorations.get(i).ok_or("Unknown decoration")?;
-        if Vec3::from_array(old.pos).distance(point) > 6.
+        if detail_distance(old, point) > 6.
             || file.design.removed.decorations.contains(&i)
-            || !static_detail(old)
+            || !editable_detail(old)
             || changes.iter().any(|(j, _)| *j == i)
         {
-            return Err("Select distinct static details within 6 m of the pin".into());
+            return Err("Select distinct editable details within 6 m of the pin".into());
         }
         let mut next = old.clone();
         if let Some(color) = edit.color {
@@ -353,6 +412,22 @@ pub fn revised_details(
                 return Err("Use a 24-bit RGB color".into());
             }
             next.material.color = color;
+        }
+        if old.shape == Shape::Culm
+            && (edit.shape.is_some()
+                || edit.flat_face.is_some()
+                || edit.texture.is_some()
+                || edit.opacity.is_some()
+                || edit.size.is_some())
+        {
+            return Err("Bamboo accepts only color, leaf_scale and leaf_color".into());
+        }
+        next.leaf_scale = edit.leaf_scale.or(old.leaf_scale);
+        next.leaf_color = edit.leaf_color.or(old.leaf_color);
+        if !next.valid_leaves() {
+            return Err(
+                "Only bamboo accepts leaf_scale (0.25 to 2) and leaf_color (24-bit RGB)".into(),
+            );
         }
         if let Some(shape) = &edit.shape {
             if *shape == Shape::Culm {
@@ -463,6 +538,8 @@ fn detail(
         pos: center.to_array(),
         size,
         rot: rotation.to_array(),
+        leaf_scale: None,
+        leaf_color: None,
         texture_repeats: None,
         sway: None,
         material: DecorationMaterial {
@@ -1152,12 +1229,18 @@ impl Timeline {
             s.history.push(UndoEntry::Tile(id, old));
             s.file.to_range(s.level).map_err(|e| e.to_string())?
         } else {
-            let hit = world
-                .ray(req.eye, req.forward, 250.)
-                .filter(|h| h.surface == req.surface)
-                .ok_or("Surface changed. Pin again.")?;
+            let hit = world.ray(req.eye, req.forward, 250.);
+            if hit.map_or(usize::MAX, |h| h.surface) != req.surface {
+                return Err("Surface changed. Pin again.".into());
+            }
             if !patch.decorations.is_empty() {
-                let anchor = detail_anchor(&s.file, req.eye, req.forward, hit.point);
+                let anchor = if let Some(h) = hit {
+                    detail_anchor(&s.file, req.eye, req.forward, h.point)
+                } else {
+                    let (_, t) = aimed_detail(&s.file, req.eye, req.forward, 250.)
+                        .ok_or("Pin a detail first")?;
+                    req.eye + req.forward * t
+                };
                 let changes = revised_details(&s.file, anchor, &patch.decorations)?;
                 let old = changes
                     .into_iter()
@@ -1165,10 +1248,13 @@ impl Timeline {
                     .collect();
                 s.history.push(UndoEntry::Appearance(old));
                 s.file.to_range(s.level).map_err(|e| e.to_string())?
-            } else if patch.plant.is_some() || !patch.parts.is_empty() {
-                s.paint(hit, patch, world)?
             } else {
-                s.patch(hit.surface, patch, player, world)?
+                let hit = hit.ok_or("Pin a surface first")?;
+                if patch.plant.is_some() || !patch.parts.is_empty() {
+                    s.paint(hit, patch, world)?
+                } else {
+                    s.patch(hit.surface, patch, player, world)?
+                }
             }
         };
         let entry = s.history.pop().ok_or("No change")?;
@@ -1817,10 +1903,71 @@ mod tests {
         assert_eq!(aimed_detail(&file, eye, Vec3::X, 40.), None);
     }
 
+    #[test]
+    fn temple_bamboo_against_the_sky_can_be_pinned_tinted_and_undone() {
+        use serde_json::json;
+        let level = Level::Castle;
+        let file: MapFile =
+            serde_json::from_slice(include_bytes!("../assets/maps/temple.map.json")).unwrap();
+        let mut map = file.to_range(level).unwrap();
+        // Captured at the Temple grove, looking up between three neighbouring stems.
+        let eye = vec3(-72.83456, 2.082356, -5.4815);
+        let dir = vec3(0.8192995, 0.573075, 0.01825313);
+        assert!(map.ray(eye, dir, 250.).is_none());
+        let (index, t) = aimed_detail(&file, eye, dir, 250.).unwrap();
+        assert_eq!(index, 9718);
+        assert!(aimed_detail(&file, eye, dir, 7.).is_none());
+        let anchor = eye + dir * t;
+        let nearby = inspection::nearby(&file, eye, Some(anchor), counts(&file));
+        assert!(
+            nearby["decorations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["index"] == index && d["leaf_scale"] == 1.0)
+        );
+        let original = file.decorations.clone();
+        let mut session = EditorSession::from_map_file(level, PathBuf::new(), file).unwrap();
+        let mut live = Live::default();
+        for patch in [
+            json!({"decorations":[{"index":index,"leaf_color":0xe2ffd4,"leaf_scale":1.45}]}),
+            json!({"step":-1}),
+        ] {
+            let undo = patch.get("step").is_some();
+            live.offline(
+                &mut session,
+                &mut map,
+                &Player::default(),
+                eye,
+                dir,
+                usize::MAX,
+                Some(serde_json::from_value(patch).unwrap()),
+            )
+            .unwrap();
+            let edited = &session.file.decorations;
+            if undo {
+                assert_eq!(edited, &original);
+            } else {
+                let mut expected = original[index].clone();
+                expected.leaf_color = Some(0xe2ffd4);
+                expected.leaf_scale = Some(1.45);
+                assert_eq!(edited[index], expected);
+                assert_eq!(edited[index - 1], original[index - 1]);
+                assert_eq!(edited[index + 1], original[index + 1]);
+                assert!(map.ray(eye, dir, 250.).is_none());
+            }
+        }
+        let mut edit = appearance(index);
+        edit.shape = Some(Shape::Box);
+        assert!(revised_details(&session.file, anchor, &[edit]).is_err());
+    }
+
     fn appearance(index: usize) -> Appearance {
         Appearance {
             index,
             color: Some(0xff0000),
+            leaf_color: None,
+            leaf_scale: None,
             shape: None,
             texture: None,
             opacity: None,

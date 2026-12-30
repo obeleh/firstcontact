@@ -148,11 +148,12 @@ impl Designer {
         pose["independent"] = json!(true);
         pose["surface"] = self.art.pick(f, eye, dir, hit);
         let index = hit.map(|h| h.surface).filter(|i| *i < f.solids.len());
-        let mut reply = json!({"headless":true,"selection":self.ticket,"scene_object":pose["scene_object"],"pose":pose,
+        let aimed = editing::aimed_detail(f, eye, dir, hit.map_or(250., |h| eye.distance(h.point)));
+        let mut reply = json!({"headless":true,"aimed_detail":aimed.map(|(i,_)|i),"selection":self.ticket,"scene_object":pose["scene_object"],"pose":pose,
             "timeline":{"steps":self.steps,"cursor":self.cursor},"index":index,"solid":index.map(|i|&f.solids[i]),
             "preview":self.draft.as_ref().map(|(_,m)|json!({"solids":m.solids.len(),"decorations":m.decorations.len(),"decals":m.decals.len()}))});
         if local {
-            let anchor = hit.map(|h| editing::detail_anchor(f, eye, dir, h.point));
+            let anchor = aimed.map(|(_, t)| eye + dir * t).or(hit.map(|h| h.point));
             reply["vicinity"] = nearby(f, eye, anchor, self.base);
         }
         reply
