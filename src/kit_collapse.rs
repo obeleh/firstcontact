@@ -3,7 +3,7 @@
 //! inherited momentum, knee buckle and roll decay to rest. The rig interpolates
 //! into a prone lying pose so the body settles on the ground without clipping.
 
-use crate::injury::{Health, Region, Rig};
+use crate::injury::{Figure, Health, Limb, RIFLE, Region, Rig, shoulder};
 use crate::sim::{KNEEL_HEIGHT, PRONE_HEIGHT, STAND_HEIGHT};
 use bevy::prelude::*;
 
@@ -33,7 +33,10 @@ pub struct Collapse {
     pub flinch_left: f32,
     /// Initial directional snap pitch (positive = snap back, negative = pitch forward).
     pub impact_pitch: f32,
-    #[cfg(test)]
+    elapsed: f32,
+    run: f32,
+    stride: f32,
+    gait: Vec3,
     pub region: Option<Region>,
 }
 
@@ -109,13 +112,15 @@ impl Collapse {
 
         // Inherited movement + slight shot knockback slides a short distance on impact.
         let local_motion = inv_yaw * prior_speed;
-        let hit_push = Vec3::new(local_hit.x, 0., local_hit.z) * 0.45;
+        let hit_push = shot_dir_world.map_or(Vec3::ZERO, |_| {
+            Vec3::new(local_hit.x, 0., local_hit.z) * 0.3
+        });
         let slide_vel = Vec3::new(
-            local_motion.x * 0.35 + hit_push.x,
+            local_motion.x * 0.88 + hit_push.x,
             0.,
-            local_motion.z * 0.35 + hit_push.z,
+            local_motion.z * 0.88 + hit_push.z,
         )
-        .clamp_length_max(2.5);
+        .clamp_length_max(3.8);
         Self {
             start_height: STAND_HEIGHT,
             fall: 0.,
@@ -130,7 +135,10 @@ impl Collapse {
             rest_lean,
             flinch_left,
             impact_pitch,
-            #[cfg(test)]
+            elapsed: 0.,
+            stride: 0.,
+            gait: local_motion.with_y(0.),
+            run: (-local_motion.z / 3.4).clamp(0., 1.),
             region,
         }
     }
@@ -139,10 +147,26 @@ impl Collapse {
     pub fn with_stance(mut self, height: f32) -> Self {
         self.start_height = height.clamp(PRONE_HEIGHT, STAND_HEIGHT);
         let upright = self.upright();
+        self.run *= upright;
         self.impact_pitch *= upright;
         self.rest_yaw_twist *= 0.25 + 0.75 * upright;
         self.slide_vel *= 0.3 + 0.7 * upright;
         self
+    }
+
+    pub(crate) fn with_stride(mut self, stride: f32) -> Self {
+        self.stride = stride;
+        self
+    }
+
+    /// Blend out the last live pose only during the flinch. Once in free fall,
+    /// the arms and their attached weapon must sample the same instant.
+    pub(super) fn blend(&self, dt: f32) -> f32 {
+        if self.settled() {
+            1.
+        } else {
+            1. - (-dt * 30.).exp() * (1. - ease(self.elapsed / 0.24))
+        }
     }
 
     fn upright(&self) -> f32 {
@@ -152,6 +176,12 @@ impl Collapse {
     pub fn step(&mut self, dt: f32) {
         // Consume the whole frame, including the fraction left after the flinch.
         let mut dt = dt.clamp(0., 0.25);
+        self.elapsed += dt;
+        // A flinch delays the buckle but does not stop the runner's forward travel.
+        let friction = 4.8 - self.run * 2.45;
+        let drag = (-dt * friction).exp();
+        self.slide += self.slide_vel * ((1. - drag) / friction);
+        self.slide_vel *= drag;
         let flinch = dt.min(self.flinch_left);
         if flinch > 0. {
             self.flinch_left -= flinch;
@@ -164,7 +194,6 @@ impl Collapse {
         let steps = (dt * 120.).ceil() as usize;
         let sub = dt / steps as f32;
         let peak_pitch = 0.35 * self.upright() + self.impact_pitch;
-        let drag = (-sub * 4.8).exp();
         for _ in 0..steps {
             // Pendulum from the feet. Gravity accelerates the fall as the body tips.
             let theta = self.fall.clamp(0., 1.) * std::f32::consts::FRAC_PI_2;
@@ -188,9 +217,6 @@ impl Collapse {
             self.roll += self.roll_vel * sub;
             self.roll *= (-sub * 1.2).exp();
             self.roll_vel *= (-sub * 3.4).exp();
-            // Horizontal slide with ground friction.
-            self.slide += self.slide_vel * ((1. - drag) / 4.8);
-            self.slide_vel *= drag;
             // Directional impact pitch snap peaks early and relaxes as the body lands.
             let hint_target = peak_pitch * (4. * self.fall * (1. - self.fall)).max(0.);
             self.pitch_hint += (hint_target - self.pitch_hint) * (1. - (-sub * 6.).exp());
@@ -214,8 +240,18 @@ impl Collapse {
             && self.roll_vel == 0.
     }
 
+    fn buckles(&self) -> bool {
+        self.start_height >= KNEEL_HEIGHT
+            && matches!(self.region, Some(Region::Shin | Region::Thigh))
+    }
+
     pub fn progress(&self) -> f32 {
         let u = self.fall.clamp(0., 1.);
+        if self.buckles() {
+            // The struck knee goes first. Weight transfers to the hip before the shoulder lands.
+            return 0.45 * ease(self.elapsed / 0.28) + 0.55 * ease((self.elapsed - 0.22) / 0.68);
+        }
+        let u = u.lerp((self.elapsed / 0.74).min(1.), self.run);
         u * u * (3. - 2. * u)
     }
 }
@@ -240,22 +276,220 @@ pub fn collapsed_rig(h: Health, c: &Collapse) -> Rig {
     Rig::new(height, lean, drop)
 }
 
-/// Root transform for a collapsing/dead soldier: tumbles onto side/back with
-/// yaw twist and ground-clearing lift so no joint clips underground (#133).
-pub fn root_adjust(c: &Collapse, base: Transform) -> Transform {
-    let mut root = base;
-    let p = c.progress();
+/// Keep the floor horizontal. Roll around the spine, never around the boots.
+pub fn root_adjust(c: &Collapse, mut base: Transform) -> Transform {
+    base.translation += base.rotation * c.slide;
+    base.rotation *= Quat::from_rotation_y(c.rest_yaw_twist * c.progress());
+    base
+}
 
-    let yaw_q = Quat::from_rotation_y(c.rest_yaw_twist * p);
-    let pitch_q = Quat::from_rotation_x(c.pitch_hint);
-    let roll_angle = c.rest_roll * p + (c.roll * 0.12).clamp(-0.18, 0.18);
-    let roll_q = Quat::from_rotation_z(roll_angle);
-    // Lift scales with roll so a soldier lying on their side/back stays above y = 0.
-    let roll_lift = 0.24 * roll_angle.sin().abs() + 0.14 * (1. - roll_angle.cos()).max(0.) * 0.5;
-    let lift = Vec3::Y * (0.055 + roll_lift) * p;
-    root.translation += root.rotation * (c.slide * 0.35) + lift;
-    root.rotation *= yaw_q * pitch_q * roll_q;
-    root
+// Keep each 40 cm leg segment on its reachable circle at the requested
+// height. Preserve clearance even when the struck knee folds under the hip.
+fn leg_end(start: Vec3, target: Vec3) -> Vec3 {
+    let dy = (target.y.max(0.065) - start.y).clamp(-0.4, 0.4);
+    let direction = (target - start).with_y(0.).normalize_or(Vec3::Z);
+    start + direction * (0.16 - dy * dy).max(0.).sqrt() + Vec3::Y * dy
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl Collapse {
+    fn reaction(&self) -> f32 {
+        ease(self.elapsed / 0.16) * (1. - ease((self.elapsed - 0.16) / 0.32))
+    }
+
+    pub(super) fn pose(&self, joint: &super::Joint, figure: &Figure) -> Transform {
+        let mut pose = joint.pose(figure);
+        if matches!(joint, super::Joint::Head) {
+            let neck = vec3(0., 0.55, -0.02);
+            let pivot = pose.transform_point(neck);
+            let snap = if self.region == Some(Region::Head) {
+                0.86
+            } else {
+                0.18
+            };
+            let turn = self.rest_roll.signum()
+                * (snap * self.reaction() + 0.68 * ease(self.elapsed / 0.56)
+                    - 0.17 * ease((self.elapsed - 0.64) / 0.49));
+            pose.rotation *= Quat::from_rotation_y(turn)
+                * Quat::from_rotation_x(-0.74 * ease(self.elapsed / 0.48));
+            pose.translation = pivot - pose.rotation * neck;
+        }
+        pose
+    }
+
+    fn weapon_timing(&self) -> (f32, f32) {
+        let delay = if self.buckles() { 0.25 } else { 0.07 };
+        let duration = 0.22 + 0.23 * self.upright();
+        let flight = ((self.elapsed - delay) / duration).clamp(0., 1.);
+        let skid = ease((self.elapsed - delay - duration) / 0.22);
+        (flight, skid)
+    }
+
+    pub(super) fn weapon_rotation(&self, figure: &Figure) -> Quat {
+        let flat =
+            Quat::from_rotation_x(0.42 * (std::f32::consts::PI * self.weapon_timing().0).sin())
+                * Quat::from_rotation_y(
+                    0.42 * self.rest_roll.signum() - self.rest_yaw_twist * self.progress(),
+                )
+                * Quat::from_rotation_z(-self.rest_roll.signum() * 1.5);
+        Quat::IDENTITY.slerp(
+            figure.arms.rotation.inverse() * flat,
+            self.weapon_timing().0,
+        )
+    }
+
+    /// Build the limbs in the floor frame. The pelvis takes the impact first,
+    /// followed by the shoulders, the trailing ankle and the released hands.
+    pub(crate) fn figure(&self, rig: &Rig) -> Figure {
+        let phase = self.stride
+            + self.slide.length() * crate::injury::gait_rate(self.gait, self.start_height);
+        let last_step = self.gait * (1. - ease(self.elapsed / 0.36));
+        let mut f = Figure::new(rig, phase, last_step, 0.);
+        let p = self.progress();
+        let side = self.rest_roll.signum();
+        let low = 1. - ease((self.start_height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT));
+        let buckle = self.buckles();
+        let contact = ease((p - 0.35) / 0.65);
+        let jolt = self.reaction() * low;
+        let tip = if buckle {
+            ease(self.elapsed / 0.38)
+        } else {
+            self.run * ease(self.elapsed / 0.43)
+        };
+        let relax = ease((self.elapsed - 0.62) / 0.66);
+        let sink = low * ease(self.elapsed / 0.31);
+        let roll = self.rest_roll
+            * (if buckle { 1.24 } else { 0.49 - 0.33 * self.run })
+            * (1. - 0.89 * low)
+            * (contact - 0.16 * relax)
+            + self.roll * 0.14
+            + side * (0.86 * jolt + 0.35 * tip * (1. - contact));
+        let hip = &mut f.chest.translation;
+        hip.x *= 1. - contact;
+        hip.x += side * (0.11 * jolt + 0.09 * sink);
+        if buckle {
+            hip.x += side * 0.31 * tip;
+            hip.y -= 0.08 * tip * (1. - contact);
+        }
+        hip.z -= self.run * 0.34 * tip;
+        hip.y += self.run * 0.10 * tip * (1. - contact);
+        hip.y += if buckle { 0.036 * contact } else { 0. };
+        hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
+        let pelvis = *hip;
+        let pitch = (self.pitch_hint + 0.72 * self.run * self.reaction()
+            - (if buckle { 0.25 } else { 1.03 }) * tip
+            - 0.19 * (1. - self.run) * self.upright() * self.reaction())
+            * (1. - contact);
+        f.chest.rotation =
+            Quat::from_rotation_y(side * (0.78 * jolt + 0.32 * sink - 0.24 * low * relax))
+                * Quat::from_rotation_x(pitch)
+                * f.chest
+                    .rotation
+                    .slerp(Quat::from_rotation_x(-1.55), contact.max(sink))
+                * Quat::from_rotation_y(roll);
+        let release =
+            ease((self.elapsed - 0.08) / (0.42 - low * 0.18 + if buckle { 0.16 } else { 0. }));
+        let pivot = vec3(0., 0.446, -0.015);
+        let shoulders = f.chest.transform_point(pivot);
+        f.arms.rotation = f.arms.rotation.slerp(f.chest.rotation, release);
+        f.arms.translation = shoulders - f.arms.rotation * pivot;
+        let local = |v| f.arms.rotation.inverse() * (v - f.arms.translation);
+        // A released rifle keeps travelling even as the shoulders roll.
+        // Work in the original facing frame to avoid orbiting the hips on landing.
+        let (flight, skid) = self.weapon_timing();
+        let unturn = Quat::from_rotation_y(-self.rest_yaw_twist * p);
+        let landed = unturn
+            * vec3(
+                -side * (0.34 + 0.18 * skid) * (1. - self.run) + side * self.run * 0.64,
+                0.055 + 0.10 * skid * (1. - skid),
+                -0.58 - 0.22 * skid - self.run * 0.58,
+            );
+        let mut rifle = f.arms.transform_point(RIFLE).lerp(landed, flight);
+        rifle.y = f
+            .arms
+            .transform_point(RIFLE)
+            .y
+            .lerp(landed.y, flight * flight);
+        f.raise = local(rifle) - RIFLE;
+        for (i, sign) in [-1., 1.].into_iter().enumerate() {
+            let near = sign == side;
+            let fold = if buckle && near {
+                1.92
+            } else if buckle {
+                0.89
+            } else if near {
+                0.42
+            } else {
+                0.12
+            };
+            let bend = fold * (1. - 0.19 * relax)
+                + (jolt + sink * (1. - relax) * 0.6) * if near { 0.52 } else { 0.12 };
+            let leg = contact.max(sink).max(0.68 * tip * self.run);
+            let start = pelvis + vec3(sign * 0.103, 0., 0.);
+            let knee = start
+                + vec3(
+                    sign * 0.39 * bend.sin(),
+                    0.085 - pelvis.y,
+                    0.39 * bend.cos(),
+                );
+            let ankle = knee
+                + vec3(
+                    -sign * 0.39 * (bend * 0.62).sin(),
+                    0.015,
+                    0.39 * (bend * 0.62).cos(),
+                );
+            let stumble = tip * (1. - leg);
+            let mut moving_knee = f.thighs[i].end();
+            if buckle && near {
+                moving_knee.y = moving_knee.y.lerp(0.085, tip);
+                moving_knee.x += side * 0.26 * tip;
+            }
+            moving_knee.z += sign * 0.23 * self.run * stumble;
+            let knee = moving_knee.lerp(knee, leg);
+            let mut moving_ankle = f.shins[i].end();
+
+            moving_ankle.z += self.run * stumble * (0.22 + 0.27 * sign);
+            moving_ankle.y += self.run * stumble * (0.12 + 0.12 * sign);
+            let mut ankle = moving_ankle.lerp(ankle, leg);
+            ankle.y += if near {
+                0.14 * jolt
+                    + self.run
+                        * 0.21
+                        * ease(self.elapsed / 0.44)
+                        * (1. - ease((self.elapsed - 0.48) / 0.36))
+            } else {
+                0.
+            };
+            let knee = leg_end(start, knee);
+            let ankle = leg_end(knee, ankle);
+            f.thighs[i] = Limb::between(start, knee);
+            f.shins[i] = Limb::between(knee, ankle);
+            let socket = f.arms.transform_point(shoulder(sign));
+            // Let the upper arm swing alongside the torso and the forearm
+            // fold inward after contact instead of finishing in a push-up.
+            let reach = if near { 0.27 } else { 0.03 };
+            let lag = ease((self.elapsed - if near { 0.41 } else { 0.56 }) / 0.58);
+            let elbow = vec3(
+                sign * (0.42 - 0.06 * lag),
+                0.085,
+                socket.z + 0.18 - reach + 0.17 * lag,
+            );
+            let elbow = socket + (elbow - socket).clamp_length_max(0.32);
+            let hand = vec3(
+                elbow.x + sign * (0.17 - 0.29 * lag),
+                0.055,
+                elbow.z - 0.23 + if near { 0.04 * lag } else { 0.42 * lag },
+            );
+            let hand = elbow + (hand - elbow).clamp_length_max(0.32);
+            f.elbows[i] = f.elbows[i].lerp(local(elbow), release);
+            f.hands[i] = f.hands[i].lerp(local(hand), release);
+        }
+        f
+    }
 }
 
 #[cfg(test)]
@@ -336,12 +570,110 @@ mod tests {
         assert!(c.settled());
         let base = Transform::IDENTITY;
         let root = root_adjust(&c, base);
-        let rig = collapsed_rig(h, &c);
-        for side in [-1., 1.] {
-            let [hip, knee, foot] = rig.leg(side, 0., Vec3::ZERO).0;
-            for local in [hip, knee, foot, rig.chest.translation] {
+        let figure = c.figure(&collapsed_rig(h, &c));
+        for i in 0..2 {
+            let joints = [
+                figure.thighs[i].at.translation,
+                figure.shins[i].at.translation,
+                figure.shins[i].end(),
+                figure.chest.translation,
+                figure.arms.transform_point(figure.hands[i]),
+            ];
+            for local in joints {
                 let world = root.transform_point(local);
                 assert!(world.y >= -0.005, "joint underground: {world:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn prone_head_hit_sinks_and_releases_the_weapon() {
+        let mut c = Collapse::new(Some(Region::Head), Vec3::ZERO, 0.).with_stance(PRONE_HEIGHT);
+        let start = Rig::new(PRONE_HEIGHT, 0., 0.).chest.translation.y;
+        for _ in 0..90 {
+            c.step(1. / 60.);
+            let f = c.figure(&collapsed_rig(Health::default(), &c));
+            assert!(f.chest.translation.y <= start + 0.001);
+        }
+        let f = c.figure(&collapsed_rig(Health::default(), &c));
+        assert!(f.chest.translation.y < start - 0.03);
+        assert!(f.arms.transform_point(RIFLE + f.raise).y < 0.12);
+        for shin in f.shins {
+            assert!(shin.end().y < 0.13);
+        }
+    }
+
+    #[test]
+    fn runner_starts_from_the_last_live_stride() {
+        let speed = Vec3::NEG_Z * 3.4;
+        let rig = Rig::new(STAND_HEIGHT, 0., 0.);
+        for stride in [0.2, 1.8, 3.6, 5.] {
+            let live = Figure::new(&rig, stride, speed, 0.);
+            let c = Collapse::new(Some(Region::Chest), speed, 0.).with_stride(stride);
+            let first = c.figure(&collapsed_rig(Health::default(), &c));
+            for i in 0..2 {
+                let error = live.shins[i].end().distance(first.shins[i].end());
+                assert!(error < 0.02, "boot jumped by {error} m at stride {stride}");
+            }
+        }
+    }
+
+    #[test]
+    fn leg_hit_transfers_weight_earlier_than_a_running_fall() {
+        let mut knee = Collapse::new(Some(Region::Thigh), Vec3::ZERO, 0.).with_stance(KNEEL_HEIGHT);
+        let mut run = Collapse::new(Some(Region::Chest), Vec3::NEG_Z * 3.4, 0.);
+        for _ in 0..15 {
+            knee.step(1. / 60.);
+            run.step(1. / 60.);
+        }
+        assert!(knee.progress() > run.progress() + 0.1);
+        assert!(run.slide.z < -0.5);
+        assert!(run.weapon_timing().0 > knee.weapon_timing().0);
+        for _ in 0..30 {
+            knee.step(1. / 60.);
+            run.step(1. / 60.);
+        }
+        assert!(run.progress() > 0.99 && knee.progress() < 0.96);
+    }
+
+    #[test]
+    fn every_hit_region_settles_with_boots_and_weapon_on_the_floor() {
+        for region in [
+            Region::Head,
+            Region::Chest,
+            Region::Abdomen,
+            Region::Pelvis,
+            Region::UpperArm,
+            Region::Forearm,
+            Region::Thigh,
+            Region::Shin,
+        ] {
+            for height in [PRONE_HEIGHT, KNEEL_HEIGHT, STAND_HEIGHT] {
+                let mut c = Collapse::new(Some(region), Vec3::ZERO, 0.).with_stance(height);
+                for _ in 0..120 {
+                    c.step(1. / 60.);
+                    let f = c.figure(&collapsed_rig(Health::default(), &c));
+                    for limb in f.thighs.into_iter().chain(f.shins) {
+                        assert!((limb.length - 0.4).abs() < 0.001);
+                        assert!(
+                            limb.end().y >= 0.064,
+                            "{region:?}, {height}, {:?} at {}",
+                            limb.end(),
+                            c.elapsed
+                        );
+                    }
+                }
+                let f = c.figure(&collapsed_rig(Health::default(), &c));
+                for joint in [
+                    f.shins[0].end(),
+                    f.shins[1].end(),
+                    f.arms.transform_point(RIFLE + f.raise),
+                ] {
+                    assert!(
+                        (0.04..0.13).contains(&joint.y),
+                        "{region:?}, height {height}, {joint:?}"
+                    );
+                }
             }
         }
     }
@@ -354,10 +686,10 @@ mod tests {
         }
         assert!(c.settled());
         let root = root_adjust(&c, Transform::IDENTITY);
-        let prone_root = Transform::IDENTITY;
+        let chest = c.figure(&collapsed_rig(Health::default(), &c)).chest;
         // Dead body rolls onto side/back and twists off axis; prone stays flat & straight.
         assert!(
-            root.rotation.angle_between(prone_root.rotation) > 0.9,
+            (root.rotation * chest.rotation).angle_between(Quat::from_rotation_x(-1.44)) > 0.9,
             "death root orientation must differ clearly from prone"
         );
         let death_rig = collapsed_rig(Health::default(), &c);
@@ -383,10 +715,14 @@ mod tests {
             front_head.step(1. / 64.);
             side_leg.step(1. / 64.);
         }
-        let r_head = root_adjust(&front_head, Transform::IDENTITY);
-        let r_leg = root_adjust(&side_leg, Transform::IDENTITY);
+        let torso = |c: &Collapse| {
+            root_adjust(c, Transform::IDENTITY).rotation
+                * c.figure(&collapsed_rig(Health::default(), c))
+                    .chest
+                    .rotation
+        };
         assert!(
-            r_head.rotation.angle_between(r_leg.rotation) > 0.6,
+            torso(&front_head).angle_between(torso(&side_leg)) > 0.6,
             "front headshot and side leg hit must settle in distinct attitudes"
         );
     }

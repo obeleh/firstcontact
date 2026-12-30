@@ -2831,7 +2831,9 @@ struct DeathView {
 impl DeathView {
     fn new(p: &Player, start: Transform) -> Self {
         Self {
-            fall: kit::collapse::Collapse::new(None, p.speed, p.yaw).with_stance(p.height),
+            fall: kit::collapse::Collapse::new(p.health.last, p.speed, p.yaw)
+                .with_stance(p.height)
+                .with_stride(p.stride),
             start,
             base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
         }
@@ -2847,7 +2849,8 @@ impl DeathView {
             base.translation.y = base.translation.y.lerp(floor.point.y, t);
         }
         let root = kit::collapse::root_adjust(&self.fall, base);
-        let head = root.transform_point(rig.chest.transform_point(vec3(0., 0.68, -0.09)));
+        let chest = self.fall.figure(&rig).chest;
+        let head = root.transform_point(chest.transform_point(vec3(0., 0.68, -0.09)));
         let mut eye = self.start.translation.lerp(head, t);
         // Keep the near plane on the player's side of nearby walls and steps.
         let anchor = base.translation + Vec3::Y * 0.22;

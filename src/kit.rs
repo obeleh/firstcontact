@@ -491,7 +491,7 @@ pub fn local_shadow(
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(arm_children, &mut arm_joints, &figure);
+                    update_arm_joints(arm_children, &mut arm_joints, &figure, None);
                 }
             }
         }
@@ -499,8 +499,11 @@ pub fn local_shadow(
         if actor.alive || actor.collapse.is_none() {
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
-            actor.collapse =
-                Some(Collapse::new(p.health.last, p.speed, p.yaw).with_stance(p.height));
+            actor.collapse = Some(
+                Collapse::new(p.health.last, p.speed, p.yaw)
+                    .with_stance(p.height)
+                    .with_stride(p.stride),
+            );
             actor.alive = false;
         }
         let base = Transform::from_translation(actor.rest_feet)
@@ -509,21 +512,17 @@ pub fn local_shadow(
         collapse.step(dt);
         **root = collapse::root_adjust(collapse, base);
         let rig = collapse::collapsed_rig(p.health, collapse);
-        let blend = if collapse.settled() {
-            1.
-        } else {
-            1. - (-dt * 18.).exp()
-        };
-        let figure = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+        let blend = collapse.blend(dt);
+        let figure = collapse.figure(&rig);
         for child in children.iter() {
             if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                let goal = joint.pose(&figure);
+                let goal = collapse.pose(joint, &figure);
                 pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                 pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(arm_children, &mut arm_joints, &figure);
+                    update_arm_joints(arm_children, &mut arm_joints, &figure, Some(collapse));
                 }
             }
         }
@@ -534,6 +533,8 @@ pub fn local_shadow(
 pub struct Remote {
     id: u64,
     height: f32,
+    stride: f32,
+    speed: Vec3,
     alive: bool,
     collapse: Option<Collapse>,
     rest_feet: Vec3,
@@ -883,6 +884,8 @@ pub fn remotes(
             root.translation = pose.feet;
             root.rotation = Quat::from_rotation_y(pose.yaw);
             actor.height = pose.height;
+            actor.speed = pose.speed;
+            actor.stride = pose.stride;
             actor.rest_feet = pose.feet;
             actor.rest_yaw = pose.yaw;
             // The sights come up and go down over the time the server
@@ -913,7 +916,7 @@ pub fn remotes(
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(arm_children, &mut arm_joints, &figure);
+                        update_arm_joints(arm_children, &mut arm_joints, &figure, None);
                     }
                 }
             }
@@ -928,11 +931,12 @@ pub fn remotes(
                     Collapse::with_impact(
                         fatal.map(|(r, _)| r),
                         fatal.map(|(_, d)| d),
-                        pose.speed,
+                        actor.speed,
                         pose.yaw,
                         seed,
                     )
-                    .with_stance(actor.height),
+                    .with_stance(actor.height)
+                    .with_stride(actor.stride),
                 );
                 actor.alive = false;
                 flashes.clear_remote(actor.id);
@@ -943,28 +947,17 @@ pub fn remotes(
             collapse.step(dt);
             *root = collapse::root_adjust(collapse, base);
             let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
-            let blend = if collapse.settled() {
-                1.
-            } else {
-                1. - (-dt * 18.).exp()
-            };
-            let figure = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+            let blend = collapse.blend(dt);
+            let figure = collapse.figure(&rig);
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                    let mut goal = joint.pose(&figure);
-                    if matches!(joint, Joint::Arms) {
-                        // Drop/splay the rifle loose out of controlled prone aim (#133).
-                        let p = collapse.progress();
-                        let s = collapse.rest_roll.signum();
-                        goal.rotation *=
-                            Quat::from_euler(EulerRot::XYZ, 0.42 * p, 0.36 * s * p, 0.68 * s * p);
-                    }
+                    let goal = collapse.pose(joint, &figure);
                     pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                     pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(arm_children, &mut arm_joints, &figure);
+                        update_arm_joints(arm_children, &mut arm_joints, &figure, Some(collapse));
                     }
                 }
             }
@@ -987,6 +980,8 @@ pub fn remotes(
                 Remote {
                     id: pose.id,
                     height: pose.height,
+                    stride: pose.stride,
+                    speed: pose.speed,
                     alive: true,
                     collapse: None,
                     rest_feet: pose.feet,
@@ -1013,10 +1008,19 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     children: &Children,
     arm_joints: &mut Query<(&ArmJoint, &mut Transform), F>,
     figure: &Figure,
+    fall: Option<&Collapse>,
 ) {
     for child in children.iter() {
         if let Ok((part, mut transform)) = arm_joints.get_mut(child) {
             *transform = part.pose(figure);
+            if let Some(fall) = fall
+                && matches!(part, ArmJoint::Rifle | ArmJoint::Magazine)
+            {
+                let pivot = muzzle_flash::THIRD_PERSON_RIFLE + figure.raise;
+                let spin = fall.weapon_rotation(figure);
+                transform.translation = pivot + spin * (transform.translation - pivot);
+                transform.rotation = spin * transform.rotation;
+            }
         }
     }
 }
@@ -1116,7 +1120,11 @@ pub fn react(
     map: Res<Range>,
     time: Res<Time>,
     mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
-    mut joints: Query<(&Joint, &mut Transform), Without<Dummy>>,
+    mut joints: Query<
+        (&Joint, &mut Transform, Option<&Children>),
+        (Without<Dummy>, Without<ArmJoint>),
+    >,
+    mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Dummy>, Without<Joint>)>,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
 ) {
     let dt = time.delta_secs();
@@ -1160,15 +1168,31 @@ pub fn react(
             (r, Rig::dummy(health))
         };
         *root = root_target;
-        let settled = dummy
+        let blend = dummy.collapse.as_ref().map_or_else(
+            || {
+                if health.hits == 0 {
+                    1.
+                } else {
+                    1. - (-dt * 17.).exp()
+                }
+            },
+            |c| c.blend(dt),
+        );
+        let figure = dummy
             .collapse
             .as_ref()
-            .map_or(health.hits == 0, |c| c.settled());
-        let blend = if settled { 1. } else { 1. - (-dt * 17.).exp() };
-        let figure = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+            .map_or_else(|| Figure::new(&rig, 0., Vec3::ZERO, 0.), |c| c.figure(&rig));
         for child in children.iter() {
-            if let Ok((joint, mut pose)) = joints.get_mut(child) {
-                let goal = joint.pose(&figure);
+            if let Ok((joint, mut pose, children)) = joints.get_mut(child) {
+                if matches!(joint, Joint::Arms)
+                    && let Some(children) = children
+                {
+                    update_arm_joints(children, &mut arm_joints, &figure, dummy.collapse.as_ref());
+                }
+                let goal = dummy
+                    .collapse
+                    .as_ref()
+                    .map_or_else(|| joint.pose(&figure), |c| c.pose(joint, &figure));
                 pose.translation = pose.translation.lerp(goal.translation, blend);
                 pose.rotation = pose.rotation.slerp(goal.rotation, blend);
             }
