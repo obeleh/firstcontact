@@ -66,7 +66,7 @@ Poly Haven CC0, 1K diffuse maps
 - [Clay Plaster](https://polyhaven.com/a/clay_plaster) by Amal Kumar
 - [Marble Tiles](https://polyhaven.com/a/marble_tiles) by Charlotte Baglioni
 - [Old Sandstone 02](https://polyhaven.com/a/old_sandstone_02) by Dimitrios Savva
-- [Large Red Bricks](https://polyhaven.com/a/large_red_bricks) by Rob Tuytel (2K)
+- [Large Red Bricks](https://polyhaven.com/a/large_red_bricks) by Rob Tuytel (2K, color corrected to reduce horizontal bands while retaining the original depth alignment)
 - [Red Brick 03](https://polyhaven.com/a/red_brick_03) by Rob Tuytel (2K)
 - [Wood Plank Wall](https://polyhaven.com/a/wood_plank_wall) by Dimitrios Savva (2K)
 - [Cracked Concrete Wall](https://polyhaven.com/a/cracked_concrete_wall) by Dimitrios Savva, Rico Cilliers (2K)
