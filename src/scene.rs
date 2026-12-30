@@ -3785,7 +3785,12 @@ fn spawn_map_visuals(
         }
         if matches!(
             model.name,
-            Model::DistantFir | Model::Fir | Model::Fern02 | Model::Grass | Model::Shrub04
+            Model::DistantFir
+                | Model::Fir
+                | Model::Fern02
+                | Model::Grass
+                | Model::Shrub04
+                | Model::City
         ) {
             entity.insert(CastsNoShadow);
         }
@@ -6565,6 +6570,25 @@ mod tests {
             }
         }
         assert!(files.contains(Model::BreadDisplay.file()));
+    }
+
+    /// The city has no collision, so none of it may stand where players walk.
+    #[test]
+    fn embassy_city_stands_clear_of_the_playable_map() {
+        use crate::sim::maps::{Model, fixture};
+        let map = fixture(Level::Embassy);
+        let city = map.models.iter().find(|m| m.name == Model::City).unwrap();
+        assert_eq!((city.pos, city.scale), ([0.; 3], [1.; 3]));
+        let glb = gltf::Gltf::open(format!("assets/{}", Model::City.file())).unwrap();
+        for part in glb.meshes().flat_map(|mesh| mesh.primitives()) {
+            let reader = part.reader(|_| glb.blob.as_deref());
+            for [x, _, z] in reader.read_positions().unwrap() {
+                assert!(
+                    x.abs() > 54.9 || !(-69.9..46.9).contains(&z),
+                    "the city reaches into the map at ({x}, {z})"
+                );
+            }
+        }
     }
 
     /// Each turned noughts-and-crosses block is drawn where its collision box
