@@ -200,6 +200,24 @@ impl Culm {
         })
     }
 
+    /// Reference and placed twig roots for CPU picking of the shared mesh.
+    pub fn spray_roots(&self) -> Vec<(Vec3, Vec3)> {
+        let reference = Self {
+            height: REFERENCE_HEIGHT,
+            diameter: REFERENCE_DIAMETER,
+            ..*self
+        };
+        reference
+            .cards()
+            .map(|spray| {
+                let root = |plant: &Self| {
+                    plant.spine(spray.t) + spray.radial * (plant.radius(spray.t) + 0.03)
+                };
+                (root(&reference), root(self))
+            })
+            .collect()
+    }
+
     /// The leaf sprays: two crossed cut-out cards each, their twig ends at
     /// the culm. The normals lean up, as on the other foliage cards, so a
     /// sunlit canopy seen from beneath reads as leaves rather than as

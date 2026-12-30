@@ -320,44 +320,58 @@ pub fn aimed_detail(file: &MapFile, eye: Vec3, forward: Vec3, limit: f32) -> Opt
         {
             continue;
         }
-        let rot = Quat::from_array(d.rot);
-        if !rot.is_finite() || rot.length_squared() < 1e-6 {
-            continue;
-        }
-        let inv = rot.normalize().inverse();
-        let origin = inv * (eye - Vec3::from_array(d.pos));
-        let dir = inv * forward;
-        if d.shape == Shape::Culm {
-            if let Some(t) = aim_culm(d, origin, dir, best.map_or(limit, |b| b.1)) {
-                best = Some((i, t));
-            }
-            continue;
-        }
-        let half = Vec3::from_array(d.size) * 0.5;
-        let (mut near, mut far) = (0f32, best.map_or(limit, |b| b.1));
-        let mut hit = true;
-        for axis in 0..3 {
-            let (o, v, h) = (origin[axis], dir[axis], half[axis]);
-            if v.abs() < 1e-8 {
-                if o.abs() > h {
-                    hit = false;
-                    break;
-                }
-                continue;
-            }
-            let (a, b) = ((-h - o) / v, (h - o) / v);
-            near = near.max(a.min(b));
-            far = far.min(a.max(b));
-            if near > far {
-                hit = false;
-                break;
-            }
-        }
-        if hit {
-            best = Some((i, near));
+        if let Some(t) = detail_hit(d, eye, forward, best.map_or(limit, |b| b.1)) {
+            best = Some((i, t));
         }
     }
     best
+}
+
+fn detail_hit(d: &Decoration, eye: Vec3, forward: Vec3, limit: f32) -> Option<f32> {
+    let rot = Quat::from_array(d.rot);
+    if !rot.is_finite() || rot.length_squared() < 1e-6 {
+        return None;
+    }
+    let inv = rot.normalize().inverse();
+    let origin = inv * (eye - Vec3::from_array(d.pos));
+    let dir = inv * forward;
+    if d.shape == Shape::Culm {
+        return aim_culm(d, origin, dir, limit);
+    }
+    let half = Vec3::from_array(d.size) * 0.5;
+    let (mut near, mut far) = (0f32, limit);
+    for axis in 0..3 {
+        let (o, v, h) = (origin[axis], dir[axis], half[axis]);
+        if v.abs() < 1e-8 {
+            if o.abs() > h {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((-h - o) / v, (h - o) / v);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+        if near > far {
+            return None;
+        }
+    }
+    Some(near)
+}
+
+/// A visual hit need not stop the physics ray. Recheck the requested
+/// instance against its authored bounds even when another detail is closer.
+fn visual_anchor(file: &MapFile, eye: Vec3, dir: Vec3, edits: &[Appearance]) -> Option<Vec3> {
+    edits
+        .iter()
+        .filter_map(|e| {
+            let d = file.decorations.get(e.index)?;
+            if !static_detail(d) || file.design.removed.decorations.contains(&e.index) {
+                return None;
+            }
+            detail_hit(d, eye, dir, 18.)
+        })
+        .min_by(f32::total_cmp)
+        .map(|t| eye + dir * t)
 }
 
 /// Where detail edits are measured from: the aimed detail in front of the
@@ -1193,12 +1207,14 @@ impl Timeline {
             s.history.push(UndoEntry::Tile(id, old));
             s.file.to_range(s.level).map_err(|e| e.to_string())?
         } else {
-            let hit = world
-                .ray(req.eye, req.forward, 250.)
-                .filter(|h| h.surface == req.surface)
-                .ok_or("Surface changed. Pin again.")?;
+            let hit = world.ray(req.eye, req.forward, 250.);
+            if hit.map_or(usize::MAX, |h| h.surface) != req.surface {
+                return Err("Surface changed. Pin again.".into());
+            }
             if !patch.decorations.is_empty() {
-                let anchor = detail_anchor(&s.file, req.eye, req.forward, hit.point);
+                let anchor = visual_anchor(&s.file, req.eye, req.forward, &patch.decorations)
+                    .or_else(|| hit.map(|h| detail_anchor(&s.file, req.eye, req.forward, h.point)))
+                    .ok_or("Pin a detail within 18 m or a surface first")?;
                 let changes = revised_details(&s.file, anchor, &patch.decorations)?;
                 let old = changes
                     .into_iter()
@@ -1206,10 +1222,13 @@ impl Timeline {
                     .collect();
                 s.history.push(UndoEntry::Appearance(old));
                 s.file.to_range(s.level).map_err(|e| e.to_string())?
-            } else if patch.plant.is_some() || !patch.parts.is_empty() {
-                s.paint(hit, patch, world)?
             } else {
-                s.patch(hit.surface, patch, player, world)?
+                let hit = hit.ok_or("Pin a surface first")?;
+                if patch.plant.is_some() || !patch.parts.is_empty() {
+                    s.paint(hit, patch, world)?
+                } else {
+                    s.patch(hit.surface, patch, player, world)?
+                }
             }
         };
         let entry = s.history.pop().ok_or("No change")?;
@@ -1856,6 +1875,11 @@ mod tests {
             vec3(0., 1., -1.)
         );
         assert_eq!(aimed_detail(&file, eye, Vec3::X, 40.), None);
+        let selected = [appearance(0)];
+        let behind = visual_anchor(&file, eye, Vec3::NEG_Z, &selected).unwrap();
+        assert!((behind.z + 5.).abs() < 0.1);
+        assert!(visual_anchor(&file, eye, Vec3::X, &selected).is_none());
+        assert!(visual_anchor(&file, eye + Vec3::Z * 14., Vec3::NEG_Z, &selected).is_none());
     }
 
     #[test]
