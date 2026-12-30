@@ -562,9 +562,10 @@ def street(e):
     """The street under the bank, painted like Main Street."""
     x0, x1, z0, z1, y = 67.3, LOT[0] - 0.16, -58.5, 59.5, -0.045
     cut = e.CUT + 0.35
-    e.solid("asphalt", (x0 + 2.5, -0.5, z0), (x1, y, z1), 0x2B2D2A)
-    for a, b in ((z0, e.AXIS - cut), (e.AXIS + cut, z1)):
-        e.solid("asphalt", (x0, -0.5, a), (x0 + 2.5, y, b), 0x2B2D2A)
+    # Not a map solid: the minimap would stretch to take in ground out here.
+    for lo, hi, a, b in ((x0 + 2.5, x1, z0, z1), (x0, x0 + 2.5, z0, e.AXIS - cut), (x0, x0 + 2.5, e.AXIS + cut, z1)):
+        e.GLOW.append({"material": {"color": 0xFFFFFF, "roughness": 0.8, "metallic": 0, "texture": "asphalt"}, "texture_repeats": [round((hi - lo) / 6, 4), 0.1, round((b - a) / 6, 4)],
+                       "pos": [round((lo + hi) / 2, 4), y - 0.2, round((a + b) / 2, 4)], "rot": [0.0, 0.0, 0.0, 1.0], "shape": "box", "size": [round(hi - lo, 4), 0.4, round(b - a, 4)]})
 
     def paint(x, z, wide, long):
         e.GLOW.append({"material": {"color": 0xC0B298, "roughness": 0.72, "metallic": 0}, "pos": [round(x, 4), y + 0.004, round(z, 4)],
