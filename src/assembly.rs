@@ -2,7 +2,7 @@
 //! over the wire, and the same slot format is used for the inverse.
 use super::*;
 use crate::sim::maps::{
-    DecalData, DecalTarget,
+    DecalData, DecalTarget, Texture, TextureVariation,
     design_data::{Assembly, Finish, valid_id},
 };
 use std::collections::BTreeMap;
@@ -52,6 +52,12 @@ pub enum Operation {
     Decal {
         index: Option<usize>,
         value: Option<DecalData>,
+    },
+    TextureVariation {
+        rule: TextureVariation,
+    },
+    RemoveTextureVariation {
+        texture: Texture,
     },
     Finish {
         id: String,
@@ -311,6 +317,22 @@ impl Operation {
                 }
                 _ => return Err("Unknown decal".into()),
             },
+            Self::TextureVariation { rule } => {
+                let rules = &mut f.texture_variations;
+                if let Some(old) = rules.iter_mut().find(|r| r.texture == rule.texture) {
+                    *old = rule;
+                } else {
+                    rules.push(rule);
+                }
+            }
+            Self::RemoveTextureVariation { texture } => {
+                let i = f
+                    .texture_variations
+                    .iter()
+                    .position(|r| r.texture == texture)
+                    .ok_or("No authored variation for this texture")?;
+                f.texture_variations.remove(i);
+            }
             Self::Finish { id, value } => {
                 if let Some(finish) = value {
                     f.design.finishes.insert(id, finish);
@@ -391,6 +413,8 @@ pub struct Delta {
     solids: Slots<SolidData>,
     details: Slots<Decoration>,
     marks: Slots<DecalData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    variations: Option<Slots<TextureVariation>>,
     objects: BTreeMap<String, Option<Assembly>>,
     removed: Option<Assembly>,
     finishes: BTreeMap<String, Option<Finish>>,
@@ -415,6 +439,8 @@ impl Delta {
             solids: Slots::between(&a.solids, &b.solids),
             details: Slots::between(&a.decorations, &b.decorations),
             marks: Slots::between(&a.decals, &b.decals),
+            variations: (a.texture_variations != b.texture_variations)
+                .then(|| Slots::between(&a.texture_variations, &b.texture_variations)),
             objects: diff(&a.design.objects, &b.design.objects),
             removed: (a.design.removed != b.design.removed).then(|| b.design.removed.clone()),
             finishes: diff(&a.design.finishes, &b.design.finishes),
@@ -432,6 +458,9 @@ impl Delta {
         self.solids.apply(&mut f.solids)?;
         self.details.apply(&mut f.decorations)?;
         self.marks.apply(&mut f.decals)?;
+        if let Some(variations) = self.variations {
+            variations.apply(&mut f.texture_variations)?;
+        }
         update(&mut f.design.objects, self.objects);
         if let Some(removed) = self.removed {
             f.design.removed = removed;
