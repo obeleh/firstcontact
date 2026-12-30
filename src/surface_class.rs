@@ -226,7 +226,7 @@ pub fn is_combined_tree_material(name: &str) -> bool {
 }
 
 /// A single, continuous patch on a mixed texture. The U and V ranges
-/// are inclusive. See docs/impact-audit-221.md for the inspected packages.
+/// are inclusive.
 type Patch = (
     std::ops::RangeInclusive<f32>,
     std::ops::RangeInclusive<f32>,
