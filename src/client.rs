@@ -14,6 +14,8 @@ mod callout;
 mod console;
 #[path = "debug_geometry.rs"]
 mod debug_geometry;
+#[path = "decals.rs"]
+mod decals;
 #[path = "dev_shot.rs"]
 mod dev_shot;
 #[path = "door_art.rs"]
@@ -125,6 +127,8 @@ mod scene;
 mod scenery_tiles;
 #[path = "scoreboard.rs"]
 mod scoreboard;
+#[path = "screenshot.rs"]
+mod screenshot;
 #[path = "server_controls.rs"]
 mod server_controls;
 #[path = "settings.rs"]
@@ -137,6 +141,8 @@ mod sky;
 mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
+#[path = "variation.rs"]
+mod variation;
 #[path = "wall_visibility.rs"]
 mod wall_visibility;
 use bevy::{
@@ -1105,6 +1111,7 @@ fn launch(
     ambience::install(&mut app);
     atmosphere::install(&mut app);
     shafts::install(&mut app);
+    screenshot::install(&mut app);
     app.add_systems(
         PreUpdate,
         |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {
@@ -1280,6 +1287,7 @@ fn launch(
             garment::plugin,
             foliage::wind_plugin,
             instances::plugin,
+            variation::plugin,
             lagoon::plugin,
             creek::plugin,
         ))
@@ -1462,7 +1470,7 @@ fn launch(
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
-                scene::plant_shadow_meshes,
+                scene::mark_scenery_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
                 (
@@ -3428,7 +3436,10 @@ fn display(
             prefs.label(KeyR)
         )
     } else {
-        format!("Click to enter {}   Esc Menu   F8 Feedback", map.title())
+        format!(
+            "Click to enter {}   Esc Menu   F8 Feedback   F12 Screenshot",
+            map.title()
+        )
     };
     let rifle_specs = p.rifle.specs();
     let role_tag = match p.role {

@@ -45,6 +45,8 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `spawns` | Exactly four entries. Leave standing clearance and verify where a newly spawned player can be seen. |
 | `solids` | Rendered cuboids that block movement and shots. Use ordinary names such as `stone`, `wood`, `metal`, `glass`, `brick`, or `ground`. Reserve names such as `board`, `moving plate`, and `trunk` for their existing game behaviours. |
 | `scenery` | A bundled `fir`, `shrub`, `grass`, or `rock` with position, rotation and per-axis scale. Add a corresponding solid when the scenery needs physical cover. |
+| `texture_variations` | Optional [texture variation](#texture-variation) rules for shared materials. |
+| `decals` | Up to 512 visual marks on walls, floors or static objects. See [Decals](#decals). |
 | `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
 | `models` | Bundled renderer models. Accepted names are `privet`, `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
 | `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |
@@ -88,3 +90,93 @@ Leaf width must be 0.3–4 m, height 0.5–5 m, thickness 0.01–0.5 m, and `|sw
 4. To check a multiplayer map locally, start `cargo run --locked --offline --bin first-contact -- --server 127.0.0.1:4762 --map embassy` and join it with `--connect 127.0.0.1:4762` from a second process. Restart the server after map edits to publish the next revision.
 
 A map transfer is limited to 8 MiB. The loader allows up to 8,192 solids and scenery entries each, 4,096 entries each in models and decorations, and 32 point lights. Coordinates, sizes and materials also have limits. See [the map loader](../src/maps.rs) for the full list and validation errors. The server sends the exact JSON it loaded, and the client caches it by revision. Future map-only changes work with clients that already support the fields and have the bundled assets.
+
+## Texture variation
+
+Use at most one rule per bundled texture name. A rule applies across the map to
+heightfield terrain, opaque textured decorations and solid surfaces that use the
+matching palette or fallback texture. Imported glTF materials, custom surface
+tiles, water effects, alpha cards, bamboo culms and the Embassy hall's special
+floor keep their own shaders. Omitting the array preserves existing rendering.
+Older clients ignore it. No assets, collision or spawn data change.
+
+```json
+"texture_variations": [
+  {
+    "texture": "soil", "seed": 17, "stochastic": true,
+    "macro_scale": 12, "macro_strength": 0.16,
+    "detail_scale": 5, "detail_strength": 0.35
+  },
+  { "texture": "granite", "triplanar_scale": 2.5, "wang": true },
+  {
+    "texture": "brick", "bricks": [4, 8],
+    "brick_color": 0.18, "brick_roughness": 0.09, "brick_offset": 0.25
+  }
+]
+```
+
+Choose at most one of these tiling modes per rule.
+
+- **Stochastic** blends randomly shifted samples for organic surfaces. Existing
+  automatic stochastic tiling stays on for eligible textures unless another mode
+  takes over. `FC_ANTI_TILING=0` disables stochastic sampling.
+- **Wang** generates 16 variants from the same repeating image. Adjacent tiles
+  share their edge offsets and meet at unshifted corners. Use seamless,
+  unstructured textures such as stone. This mode can interrupt straight lines.
+- **Bricks** uses mesh UVs. Enter the actual columns and rows in **one texture
+  repeat**, before `texture_repeats`. The example assumes four columns and eight
+  rows, with mortar at the UV origin and alternate rows shifted half a brick.
+  Match the image or the variation will miss the joints. Use 1–256 columns and
+  an even 2–256 rows. Color, roughness and offset fade out near the joints.
+  Use [decals](#decals) for isolated cracks, stains or repairs.
+
+Combine modes with these layers. Strengths and brick controls range from 0 to 1.
+Scales are zero (off) or 0.001–10000. Set both scale and strength for macro and
+detail. The optional integer `seed` ranges from 0 to 16777215 and defaults to 0.
+
+- `macro_scale` in metres controls broad changes in brightness and warmth.
+- `detail_scale` multiplies UV frequency. Values above 1 bring out fine grain
+  from the same texture at close range.
+- `triplanar_scale` in metres per repeat blends three world projections on
+  steep surfaces. It costs three surface samples per layer and excludes bricks.
+  Both triplanar and Wang disable mesh normal and parallax maps because their
+  original UVs no longer match. Varied props can also require more draw calls
+  than the default instanced path.
+
+## Decals
+
+Add an optional top-level `decals` array. This example paints brown runoff
+on the front of the second solid, centred 25 cm above the face centre. It also adds grime to the
+floor (solid 0) and the right side of the fourth decoration.
+
+```json
+"decals": [
+  {"target": {"solid": 1}, "face": "front", "offset": [0, 0.25], "size": [1.4, 2.4],
+   "pattern": "runoff", "color": 3745815, "opacity": 0.7},
+  {"target": {"solid": 0}, "face": "top", "offset": [0, 0], "size": [2, 1],
+   "pattern": "grime", "color": 3745815, "opacity": 0.45},
+  {"target": {"decoration": 3}, "face": "right", "offset": [0, 0], "size": [0.4, 0.4],
+   "pattern": "grime", "color": 3745815, "opacity": 0.6}
+]
+```
+
+- `solid` is a zero-based index into `solids`. Update indices if you reorder
+  boxes. Collision-only boxes, trunks, moving plates and boards are excluded.
+- `decoration` indexes `decorations` from zero. Use static opaque primitives.
+  Water, swaying props, plant cutouts and culms are excluded. For curved objects
+  the renderer projects onto triangles facing the chosen direction. Use the
+  centre of the corresponding bounding box face as the origin.
+- Faces follow the target's local axes. `front` is +Z, `back` −Z, `right` +X,
+  `left` −X, `top` +Y and `bottom` −Y.
+- `offset` is metres right and up when facing the surface from outside.
+  Up points towards −Z on top and +Z on the bottom. Keep the centre on the
+  face. The renderer crops overhang without stretching the pattern.
+- `size` is width and height in metres, each from 0.01 to 32.
+- Choose `grime` for a mottled patch or `runoff` for streaks. Both use a
+  decimal RGB tint and opacity from 0 to 1. Neither affects shots or movement.
+
+Target the visible surface. For example, where a track decoration covers a
+ground solid, place the mark on the track's `top` face. The track will hide
+a mark on the ground underneath.
+
+Older clients ignore decals. Imported scenes and glTF models are outside the supported targets.

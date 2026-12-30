@@ -87,6 +87,8 @@ pub struct MapFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub petals: Vec<PetalFall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texture_variations: Vec<TextureVariation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainMesh>,
@@ -134,12 +136,65 @@ pub struct MapFile {
     /// clients ignore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub murals: Vec<MuralData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decals: Vec<DecalData>,
     #[serde(
         default,
         alias = "wall_tiles",
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub surface_tiles: std::collections::BTreeMap<usize, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalTarget {
+    Solid(usize),
+    Decoration(usize),
+}
+
+/// Visual overlay in metres relative to the centre of a local bounding face.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecalData {
+    pub target: DecalTarget,
+    pub face: DecalFace,
+    pub offset: [f32; 2],
+    pub size: [f32; 2],
+    pub pattern: DecalPattern,
+    pub color: u32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalFace {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DecalFace {
+    /// Local right and up, as seen from outside. Their cross product points out.
+    pub fn axes(self) -> (Vec3, Vec3) {
+        match self {
+            Self::Front => (Vec3::X, Vec3::Y),
+            Self::Back => (-Vec3::X, Vec3::Y),
+            Self::Left => (Vec3::Z, Vec3::Y),
+            Self::Right => (-Vec3::Z, Vec3::Y),
+            Self::Top => (Vec3::X, -Vec3::Z),
+            Self::Bottom => (Vec3::X, Vec3::Z),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalPattern {
+    Grime,
+    Runoff,
 }
 
 /// Most murals a map may have; each paints its own texture at load.
@@ -602,6 +657,97 @@ pub enum Texture {
     LogEnds,
     /// Coursed sandstone rubble in lime mortar, with a matching normal map.
     Rubble,
+}
+
+/// One entry per texture. Zero disables a layer. Macro and triplanar
+/// scales are metres per repeat, detail scale multiplies the UVs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureVariation {
+    pub texture: Texture,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub stochastic: bool,
+    #[serde(default)]
+    pub macro_scale: f32,
+    #[serde(default)]
+    pub macro_strength: f32,
+    #[serde(default)]
+    pub triplanar_scale: f32,
+    #[serde(default)]
+    pub detail_scale: f32,
+    #[serde(default)]
+    pub detail_strength: f32,
+    #[serde(default)]
+    pub bricks: [u32; 2],
+    #[serde(default)]
+    pub brick_color: f32,
+    #[serde(default)]
+    pub brick_roughness: f32,
+    #[serde(default)]
+    pub brick_offset: f32,
+    #[serde(default)]
+    pub wang: bool,
+}
+
+impl TextureVariation {
+    pub fn new(texture: Texture) -> Self {
+        Self {
+            texture,
+            seed: 0,
+            stochastic: false,
+            macro_scale: 0.0,
+            macro_strength: 0.0,
+            triplanar_scale: 0.0,
+            detail_scale: 0.0,
+            detail_strength: 0.0,
+            bricks: [0, 0],
+            brick_color: 0.0,
+            brick_roughness: 0.0,
+            brick_offset: 0.0,
+            wang: false,
+        }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        let [cols, rows] = self.bricks;
+        let staggered = self.bricks != [0, 0];
+        if staggered
+            && (!(1..=256).contains(&cols) || !(2..=256).contains(&rows) || !rows.is_multiple_of(2))
+        {
+            return Err(invalid("bricks require 1–256 columns and 2–256 even rows"));
+        }
+        // The shader receives the seed as a single-precision float.
+        if self.seed > 16_777_215 {
+            return Err(invalid("texture variation seed must fit in 24 bits"));
+        }
+        if staggered && self.triplanar_scale != 0. {
+            return Err(invalid(
+                "bricks require mesh UVs, disable triplanar projection",
+            ));
+        }
+        if self.stochastic as u8 + self.wang as u8 + staggered as u8 > 1 {
+            return Err(invalid("choose only one of stochastic, wang or bricks"));
+        }
+        for scale in [self.macro_scale, self.triplanar_scale, self.detail_scale] {
+            if scale != 0. && !(0.001..=10000.).contains(&scale) {
+                return Err(invalid("invalid texture variation scale"));
+            }
+        }
+        for strength in [
+            self.macro_strength,
+            self.detail_strength,
+            self.brick_color,
+            self.brick_roughness,
+            self.brick_offset,
+        ] {
+            if !(0.0..=1.0).contains(&strength) {
+                return Err(invalid("texture variation strengths must be in [0, 1]"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1180,6 +1326,7 @@ pub struct MapDetails {
     pub fallback_spawns: Vec<[f32; 2]>,
     /// Canopies that drop drifting petals (#758).
     pub petals: Vec<PetalFall>,
+    pub texture_variations: Vec<TextureVariation>,
     pub hideouts: Vec<[f32; 2]>,
     pub stations: Vec<[f32; 2]>,
     pub terrain: Option<TerrainMesh>,
@@ -1203,6 +1350,7 @@ pub struct MapDetails {
     pub fountains: Vec<FountainData>,
     /// Street-art murals (#520).
     pub murals: Vec<MuralData>,
+    pub decals: Vec<DecalData>,
     /// Props that shots set turning, and how they stand (#851).
     pub spinners: Vec<super::spinners::Spinner>,
     /// Counts the spinner events a client cannot foresee (#851).
@@ -1535,6 +1683,18 @@ impl MapFile {
                 "map exceeds decoration, model, or light count limit",
             ));
         }
+        for (i, variation) in self.texture_variations.iter().enumerate() {
+            if self.texture_variations[..i]
+                .iter()
+                .any(|other| other.texture == variation.texture)
+            {
+                return Err(invalid(format!(
+                    "duplicate texture variation for {:?}",
+                    variation.texture
+                )));
+            }
+            variation.validate()?;
+        }
         if self.hideouts.len() > 64 {
             return Err(invalid("map exceeds hideout count limit"));
         }
@@ -1613,6 +1773,54 @@ impl MapFile {
                     "sign {i} needs a finite yaw, a 0.05-8 m size and 1-{MAX_SIGN_TEXT} \
                      upper-case letters, digits, spaces, & or ', \
                      and 0xRRGGBB colours"
+                )));
+            }
+        }
+        if self.decals.len() > 512 {
+            return Err(invalid("too many decals (max 512)"));
+        }
+        for (i, decal) in self.decals.iter().enumerate() {
+            let size = match decal.target {
+                DecalTarget::Solid(index) => self
+                    .solids
+                    .get(index)
+                    .filter(|s| s.texturable())
+                    .map(|s| s.size),
+                DecalTarget::Decoration(index) => self
+                    .decorations
+                    .get(index)
+                    .filter(|d| {
+                        d.sway.is_none()
+                            && d.shape != Shape::Culm
+                            && d.material.opacity.unwrap_or(1.) == 1.
+                            && !matches!(
+                                d.material.texture,
+                                Some(
+                                    Texture::Pool
+                                        | Texture::PalmFrond
+                                        | Texture::BambooLeaf
+                                        | Texture::CherrySpray
+                                        | Texture::CherryTrail
+                                        | Texture::Geranium
+                                        | Texture::ReedBed
+                                )
+                            )
+                    })
+                    .map(|d| d.size),
+            }
+            .ok_or_else(|| invalid(format!("decal {i} needs an opaque static surface")))?;
+            let (right, up) = decal.face.axes();
+            let size = Vec3::from_array(size);
+            if !decal.size.iter().all(|&v| bounded(v, 0.01, 32.))
+                || !bounded(decal.opacity, 0., 1.)
+                || decal.color > 0xffffff
+                || ![right, up]
+                    .into_iter()
+                    .zip(decal.offset)
+                    .all(|(axis, v)| v.abs() <= size.dot(axis).abs() * 0.5)
+            {
+                return Err(invalid(format!(
+                    "invalid decal {i} size, material or centre"
                 )));
             }
         }
@@ -1987,6 +2195,7 @@ impl MapFile {
             spawns: self.spawns.iter().map(|s| s.pos).collect(),
             fallback_spawns: self.fallback_spawns.clone(),
             petals: self.petals.clone(),
+            texture_variations: self.texture_variations.clone(),
             hideouts: self.hideouts.clone(),
             stations: self.stations.clone(),
             terrain: self.terrain.clone(),
@@ -2013,6 +2222,7 @@ impl MapFile {
             signs: self.signs.clone(),
             fountains: self.fountains.clone(),
             murals: self.murals.clone(),
+            decals: self.decals.clone(),
             surface_tiles: self.surface_tiles.clone(),
             spinners: Vec::new(),
             spin_epoch: 0,
@@ -3045,6 +3255,56 @@ mod tests {
     }
 
     #[test]
+    fn texture_variations_reach_the_scene_only_when_authored() {
+        let mut file = fixture(Level::Range);
+        assert!(
+            serde_json::to_value(&file)
+                .unwrap()
+                .get("texture_variations")
+                .is_none()
+        );
+        let v: TextureVariation =
+            serde_json::from_str(r#"{"texture":"brick","bricks":[3,4],"brick_offset":0.2}"#)
+                .unwrap();
+        assert_eq!(v.seed, 0);
+        file.texture_variations.push(v.clone());
+        let loaded: MapFile = serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(
+            loaded.to_range(Level::Range).unwrap().5.texture_variations,
+            [v.clone()]
+        );
+        file.texture_variations.push(v);
+        assert!(file.validate(Level::Range).is_err());
+    }
+
+    #[test]
+    fn texture_variations_reject_conflicts_and_invalid_shader_inputs() {
+        let mut v = TextureVariation::new(Texture::Brick);
+        v.bricks = [2, 3];
+        assert!(v.validate().is_err());
+        v.bricks = [2, 4];
+        v.triplanar_scale = 1.;
+        assert!(v.validate().is_err());
+        v.triplanar_scale = 0.;
+        v.seed = 1 << 24;
+        assert!(v.validate().is_err());
+        v.seed -= 1;
+        assert!(v.validate().is_ok());
+        v.stochastic = true;
+        assert!(v.validate().is_err());
+        v.stochastic = false;
+        v.wang = true;
+        assert!(v.validate().is_err());
+        v.bricks = [0, 0];
+        assert!(v.validate().is_ok());
+        v.stochastic = true;
+        assert!(v.validate().is_err());
+        v.wang = false;
+        v.macro_scale = f32::NAN;
+        assert!(v.validate().is_err());
+    }
+
+    #[test]
     fn shipped_files_load_with_their_visuals() {
         for level in [Level::Range, Level::Embassy] {
             let file = fixture(level);
@@ -3073,6 +3333,22 @@ mod tests {
             assert_eq!(cached(level).unwrap().map, fresh);
             assert_eq!(fresh, fixture(level));
         }
+    }
+
+    #[test]
+    fn decals_round_trip_without_adding_collision_and_reject_invalid_faces() {
+        let mut map = fixture(Level::Range);
+        let before = map.to_range(Level::Range).unwrap();
+        map.decals.push(serde_json::from_str(r#"{"target":{"solid":0},"face":"top","offset":[0,0],"size":[2,1],"pattern":"grime","color":0,"opacity":0.6}"#).unwrap());
+        let loaded: MapFile = serde_json::from_slice(&serde_json::to_vec(&map).unwrap()).unwrap();
+        let after = loaded.to_range(Level::Range).unwrap();
+        assert_eq!(after.5.decals, map.decals);
+        assert_eq!(after.0.len(), before.0.len());
+        map.decals[0].offset[0] = 10000.;
+        assert!(map.validate(Level::Range).is_err());
+        map.decals[0].offset[0] = 0.;
+        map.decals[0].target = DecalTarget::Solid(map.solids.len());
+        assert!(map.validate(Level::Range).is_err());
     }
 
     #[test]

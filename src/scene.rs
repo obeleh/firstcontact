@@ -269,15 +269,21 @@ pub(super) struct TerrainPlant;
 #[derive(Component)]
 pub(super) struct TreeCaster(pub Entity);
 
-pub(super) fn plant_shadow_meshes(
+pub(super) fn mark_scenery_meshes(
     mut commands: Commands,
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     shadowless: Query<(), With<CastsNoShadow>>,
     trees: Query<(), With<TreeLod>>,
+    models: Query<(), With<wall_visibility::ModelVisibility>>,
 ) {
     for entity in &added {
         for ancestor in parents.iter_ancestors(entity) {
+            if models.contains(ancestor) {
+                commands
+                    .entity(entity)
+                    .insert(wall_visibility::ModelVisibility::default());
+            }
             if shadowless.contains(ancestor) {
                 commands
                     .entity(entity)
@@ -2194,6 +2200,9 @@ fn spawn_growth(
             commands.spawn((WorldAssetRoot(asset.clone()), adjusted))
         };
         plant.insert(Growth(i));
+        if map.3 == Level::Embassy {
+            plant.insert(wall_visibility::ModelVisibility::default());
+        }
         if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover") {
             plant.insert(CastsNoShadow);
         }
@@ -2238,6 +2247,13 @@ fn spawn_solids(
     let mut palette = std::collections::HashMap::new();
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+    };
+    let mut varied = super::variation::Palette::default();
+    let rule_for = |file: &str| {
+        map.5
+            .texture_variations
+            .iter()
+            .find(|r| texture_asset_path(&r.texture) == file)
     };
     for &(rgb, file) in crate::map_art::PALETTE {
         if !map.0.iter().any(|solid| solid.color == rgb)
@@ -2572,9 +2588,16 @@ fn spawn_solids(
                 ..default()
             });
             super::parallax::register(commands.commands_mut(), mat.id(), tex_path, period);
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default()));
+            let entity = commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mat.clone()),
+                Transform::default(),
+            ));
+            if let Some(rule) = rule_for(tex_path) {
+                varied.add(entity.id(), mat, rule);
+            }
         }
-
+        varied.finish(commands.commands_mut(), materials);
         return;
     }
     // Bound generated geometry even for densely overlapping downloaded walls.
@@ -2621,16 +2644,35 @@ fn spawn_solids(
         } else {
             &cube
         };
-        let key = (s.name, s.color, striped_lawn(map, s));
-        let mut entity = if let Some(mat) = fallback_palette.get(&key) {
-            commands.spawn((
+        let striped = striped_lawn(map, s);
+        let key = (s.name, s.color, striped);
+        let (mesh, mat, pose, rule) = if let Some(mat) = fallback_palette.get(&key) {
+            let rule = if s.name == "glass" {
+                None
+            } else if striped {
+                rule_for("embassy-lawn.jpg")
+            } else {
+                rule_for(fallback_surface(s.name).0)
+            };
+            (
                 Mesh3d(shape.clone()),
                 MeshMaterial3d(mat.clone()),
                 s.pose.with_scale(s.size),
-            ))
+                rule,
+            )
         } else {
-            commands.spawn(part(shape, s.pose.with_scale(s.size), s.color))
+            let (mesh, mat, pose) = part(shape, s.pose.with_scale(s.size), s.color);
+            let rule = map.5.texture_variations.iter().find(|r| {
+                crate::map_art::PALETTE.contains(&(s.color, texture_asset_path(&r.texture)))
+            });
+            (mesh, mat, pose, rule)
         };
+        let mut entity = commands.spawn((mesh, pose));
+        if let Some(rule) = rule {
+            varied.add(entity.id(), mat.0, rule);
+        } else {
+            entity.insert(mat);
+        }
         if s.name == "moving plate" {
             entity.insert(Moving);
         }
@@ -2648,6 +2690,7 @@ fn spawn_solids(
         }
     }
     if map.3 != Level::Range {
+        varied.finish(commands.commands_mut(), materials);
         return;
     }
     let mut labels = Vec::new();
@@ -2722,6 +2765,7 @@ fn spawn_solids(
             sign.insert((Concealment::Markers, Visibility::Hidden));
         }
     }
+    varied.finish(commands.commands_mut(), materials);
 }
 
 /// Spheres at least this wide (m) get the fine mesh: a hand-span lamp globe
@@ -3506,12 +3550,23 @@ fn spawn_map_visuals(
                 terrain.uv_scale,
             );
         }
-        commands.spawn((
-            super::scenery_tiles::Ground,
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(mat),
-            Transform::default(),
-        ));
+        let ground = commands
+            .spawn((
+                super::scenery_tiles::Ground,
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(mat.clone()),
+                Transform::default(),
+            ))
+            .id();
+        if let Some(rule) = visuals
+            .texture_variations
+            .iter()
+            .find(|v| v.texture == terrain.texture)
+        {
+            let mut varied = super::variation::Palette::default();
+            varied.add(ground, mat, rule);
+            varied.finish(commands.commands_mut(), materials);
+        }
     }
     let mut steel = std::collections::HashMap::new();
     for ladder in &visuals.ladders {
@@ -3541,6 +3596,9 @@ fn spawn_map_visuals(
             .with_rotation(Quat::from_array(model.rot))
             .with_scale(Vec3::from_array(model.scale));
         let mut entity = commands.spawn(pose);
+        if cells.is_some() {
+            entity.insert(wall_visibility::ModelVisibility::default());
+        }
         // Large assemblies span several cells. Let Bevy cull their
         // individual meshes rather than hiding them by their pivot.
         if matches!(
@@ -3711,9 +3769,28 @@ fn spawn_details(
     use crate::sim::maps::Texture;
     let mut hall_done = false;
     let mut groups = super::facade_batches::Batches::default();
-    for prop in &visuals.decorations {
+    let mut varied = super::variation::Palette::default();
+    let mut receivers = std::collections::HashMap::new();
+    for decal in &visuals.decals {
+        if let crate::sim::maps::DecalTarget::Decoration(index) = decal.target {
+            receivers.insert(index, None);
+        }
+    }
+    for (index, prop) in visuals.decorations.iter().enumerate() {
+        let receiver = receivers.get_mut(&index);
+        let rule = prop.material.texture.as_ref().and_then(|texture| {
+            visuals
+                .texture_variations
+                .iter()
+                .find(|r| r.texture == *texture)
+        });
         // Swaying growth needs an entity of its own (#758).
-        if cells.is_some() && prop.sway.is_none() && groups.collect(prop) {
+        if rule.is_none()
+            && receiver.is_none()
+            && cells.is_some()
+            && prop.sway.is_none()
+            && groups.collect(prop)
+        {
             continue;
         }
         let m = &prop.material;
@@ -3843,12 +3920,28 @@ fn spawn_details(
                 },
             );
         }
-        if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
+        if rule.is_none()
+            && receiver.is_none()
+            && cells.is_some()
+            && prop.sway.is_none()
+            && groups.surface(prop, &material)
+        {
             continue;
         }
         // Transparent and cut-out surfaces may sample UVs in depth-only passes.
         // Leave those and bespoke geometry on their original material path.
-        let opaque = m.texture.is_some()
+        let rule = rule.filter(|_| {
+            !hall
+                && prop.shape != Shape::Culm
+                && m.texture != Some(Texture::Pool)
+                && matches!(
+                    materials.get(&material).unwrap().alpha_mode,
+                    AlphaMode::Opaque
+                )
+        });
+        // Bake UV repeats into shared meshes for the custom fragment pipeline.
+        let opaque = rule.is_none()
+            && m.texture.is_some()
             && m.texture != Some(Texture::Pool)
             && matches!(
                 materials.get(&material).unwrap().alpha_mode,
@@ -4071,6 +4164,11 @@ fn spawn_details(
                 near
             }
         };
+        if let Some(slot) = receiver {
+            *slot = Some(mesh.clone());
+            // The projected triangles must match the receiver at every distance.
+            distant = None;
+        }
         // Shared shapes gain tangents once, the first time a relief
         // texture lands on them.
         if relief_texture.is_some()
@@ -4092,7 +4190,9 @@ fn spawn_details(
                 .with_rotation(Quat::from_array(prop.rot))
                 .with_scale(Vec3::from_array(prop.mesh_scale())),
         ));
-        if let Some(value) = placement {
+        if let Some(rule) = rule {
+            varied.add(entity.id(), material, rule);
+        } else if let Some(value) = placement {
             instances.add(&mut entity, material, value, Some(m));
         } else {
             entity.insert(MeshMaterial3d(material));
@@ -4128,6 +4228,8 @@ fn spawn_details(
             entity.insert(super::rustle::Rustle::new(prop, sway));
         }
     }
+    super::decals::spawn(commands, meshes, materials, images, map, &receivers);
+    varied.finish(commands.commands_mut(), materials);
     instances.finish(commands.commands_mut(), materials);
     if let Some(cells) = &mut cells {
         groups.spawn(
@@ -6811,6 +6913,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_asset::<super::super::instances::Instanced>()
+            .init_asset::<super::super::variation::Varied>()
             .init_asset::<bevy::render::storage::ShaderBuffer>()
             .init_asset::<super::super::foliage::Hedge>()
             .init_asset::<super::super::foliage::FarHedge>()
@@ -6842,6 +6945,55 @@ mod tests {
         });
         world.flush();
         std::mem::take(world)
+    }
+
+    #[test]
+    fn texture_variations_keep_repeats_and_share_a_finish() {
+        use super::super::variation::Varied;
+        use crate::sim::maps::{Decoration, DecorationMaterial, Shape, Texture, TextureVariation};
+        let mut map = Range::default();
+        map.5.texture_variations.push(TextureVariation {
+            bricks: [4, 8],
+            brick_color: 0.2,
+            ..TextureVariation::new(Texture::Brick)
+        });
+        for x in [0., 4.] {
+            map.5.decorations.push(Decoration {
+                shape: Shape::Box,
+                material: DecorationMaterial {
+                    texture: Some(Texture::Brick),
+                    color: 0xffffff,
+                    roughness: 0.7,
+                    metallic: 0.,
+                    opacity: None,
+                    emissive: None,
+                },
+                pos: [x, 1., 0.],
+                rot: Quat::IDENTITY.to_array(),
+                size: [4., 2., 0.2],
+                texture_repeats: Some([3., 2., 1.]),
+                sway: None,
+            });
+        }
+        let mut world = spawned(&map);
+        let walls: Vec<_> = world
+            .query::<(
+                &Mesh3d,
+                &MeshMaterial3d<Varied>,
+                &super::super::instances::Source,
+            )>()
+            .iter(&world)
+            .map(|(mesh, mat, _)| (mesh.id(), mat.id()))
+            .collect();
+        assert_eq!(walls.len(), 2);
+        assert_eq!(walls[0], walls[1]);
+        let mesh = world.resource::<Assets<Mesh>>().get(walls[0].0).unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("missing projected UVs")
+        };
+        assert!(uv.iter().flatten().any(|u| *u == 3.));
     }
 
     #[test]

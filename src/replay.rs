@@ -152,13 +152,44 @@ impl From<io::Error> for ReplayError {
 /// The file name a recording gets:
 /// `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.replay`, in UTC.
 pub fn file_name(header: &Header) -> String {
-    let (y, mo, d, h, mi, s) = utc(header.started);
+    let stem = file_stem(
+        header.started,
+        &header.game_version,
+        &format!("{:?}", header.mode),
+        &header.map,
+    );
+    format!("{stem}.{EXTENSION}")
+}
+
+/// `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>`, in UTC. The names
+/// of recordings and screenshots share it.
+pub fn file_stem(seconds: u64, version: &str, mode: &str, map: &str) -> String {
+    let (y, mo, d, h, mi, s) = utc(seconds);
     format!(
-        "{y:04}{mo:02}{d:02}_{h:02}-{mi:02}-{s:02}_{}_{}_{}.{EXTENSION}",
-        clean(&header.game_version),
-        clean(&format!("{:?}", header.mode)),
-        clean(&header.map)
+        "{y:04}{mo:02}{d:02}_{h:02}-{mi:02}-{s:02}_{}_{}_{}",
+        clean(version),
+        clean(mode),
+        clean(map)
     )
+}
+
+/// Creates a new file in `dir`, and the folder if needed. A second file of
+/// the same name gets a numbered one.
+pub fn create_numbered(dir: &Path, stem: &str, extension: &str) -> io::Result<(File, PathBuf)> {
+    fs::create_dir_all(dir)?;
+    let mut n = 1;
+    loop {
+        let path = if n == 1 {
+            dir.join(format!("{stem}.{extension}"))
+        } else {
+            dir.join(format!("{stem}-{n}.{extension}"))
+        };
+        match File::options().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Keeps letters, digits, dots and dashes, so a name is safe in a path.
@@ -213,22 +244,9 @@ impl Recorder {
     /// Starts a new file in `dir`, creating the folder if needed. A second
     /// recording started in the same second gets a numbered name.
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
-        fs::create_dir_all(dir)?;
         let name = file_name(&header);
-        let stem = name.trim_end_matches(&format!(".{EXTENSION}")).to_string();
-        let mut n = 1;
-        let (file, path) = loop {
-            let path = if n == 1 {
-                dir.join(&name)
-            } else {
-                dir.join(format!("{stem}-{n}.{EXTENSION}"))
-            };
-            match File::options().write(true).create_new(true).open(&path) {
-                Ok(file) => break (file, path),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
-                Err(e) => return Err(e),
-            }
-        };
+        let stem = name.trim_end_matches(&format!(".{EXTENSION}"));
+        let (file, path) = create_numbered(dir, stem, EXTENSION)?;
         let mut out = BufWriter::new(file);
         out.write_all(MAGIC)?;
         out.write_all(&FORMAT.to_le_bytes())?;

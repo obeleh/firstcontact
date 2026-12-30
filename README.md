@@ -47,6 +47,10 @@ In built-up areas, `occlusion_culling = true` in `settings.cfg` makes the graphi
 
 For softer, more natural light, set `lighting = enhanced` in `settings.cfg` and restart. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. It is off by default because it lowers the frame rate, by about a quarter on an M5 Pro at 1440p.
 
+## Screenshots
+
+Press **F12** at any time to save a picture of the screen as you see it, HUD and menus included. Pictures go to the `screenshots/` folder beside the game as `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.bmp`, like [recordings](docs/replays.md). The time is in UTC. Without a server the game mode is `Offline`.
+
 ## Hosting a Server
 
 Run the multi-arch (`amd64` / `arm64`) Linux container on TCP + UDP port `4762`:

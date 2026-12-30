@@ -501,7 +501,7 @@ fn noise(p: Vec2) -> f32 {
 }
 
 /// `octaves` of value noise, each twice as fine and half as strong.
-fn fbm(p: Vec2, octaves: u32) -> f32 {
+pub(super) fn fbm(p: Vec2, octaves: u32) -> f32 {
     let (mut sum, mut amp, mut norm, mut q) = (0., 0.5, 0., p);
     for _ in 0..octaves {
         sum += amp * noise(q);
