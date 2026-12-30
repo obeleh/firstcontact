@@ -251,7 +251,8 @@ impl Collapse {
             // The struck knee goes first. Weight transfers to the hip before the shoulder lands.
             return 0.45 * ease(self.elapsed / 0.28) + 0.55 * ease((self.elapsed - 0.22) / 0.68);
         }
-        let u = u.lerp((self.elapsed / 0.74).min(1.), self.run);
+        let dive = self.elapsed / 0.74 + 0.22 * ease((self.elapsed - 0.22) / 0.24);
+        let u = u.lerp(dive.min(1.), self.run);
         u * u * (3. - 2. * u)
     }
 }
@@ -307,7 +308,7 @@ impl Collapse {
             let neck = vec3(0., 0.55, -0.02);
             let pivot = pose.transform_point(neck);
             let snap = if self.region == Some(Region::Head) {
-                0.56
+                -0.18
             } else {
                 0.18
             };
@@ -319,10 +320,10 @@ impl Collapse {
             // A lateral impulse leads with the helmet. Pivot at the base of
             // the neck before the heavier shoulders follow it down.
             if self.region == Some(Region::Head) {
-                let snap = ease(self.elapsed / 0.035) * (1. - ease((self.elapsed - 0.10) / 0.22));
+                let snap = ease(self.elapsed / 0.032) * (1. - ease((self.elapsed - 0.075) / 0.42));
                 let lateral = self.rest_roll.signum() * snap;
-                pose.rotation = Quat::from_rotation_y(0.62 * lateral) * pose.rotation;
-                pose.translation = pivot + Vec3::X * (0.073 * lateral) - pose.rotation * neck;
+                pose.rotation = Quat::from_rotation_y(-1.06 * lateral) * pose.rotation;
+                pose.translation = pivot + Vec3::X * (0.068 * lateral) - pose.rotation * neck;
             } else {
                 pose.translation = pivot - pose.rotation * neck;
             }
@@ -368,7 +369,8 @@ impl Collapse {
         let low = 1. - ease((self.start_height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT));
         let buckle = self.buckles();
         let contact = ease((p - 0.35) / 0.65);
-        let jolt = self.reaction() * low;
+        let jolt =
+            ease((self.elapsed - 0.12) / 0.15) * (1. - ease((self.elapsed - 0.27) / 0.42)) * low;
         let tip = if buckle {
             ease(self.elapsed / 0.31)
         } else {
@@ -380,13 +382,13 @@ impl Collapse {
             0.
         };
         let relax = ease((self.elapsed - 0.62) / 0.66);
-        let sink = low * ease(self.elapsed / 0.31);
+        let sink = low * ease((self.elapsed - 0.10) / 0.29);
         let roll = self.rest_roll
             * (if buckle { 1.24 } else { 0.49 - 0.33 * self.run })
             * (1. - 0.89 * low)
             * (contact - 0.16 * relax)
             + self.roll * 0.14
-            + side * (0.27 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give);
+            + side * (0.045 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give);
         let hip = &mut f.chest.translation;
         hip.x *= 1. - contact;
         hip.x += side * (0.025 * jolt + 0.025 * sink);
@@ -394,29 +396,29 @@ impl Collapse {
             hip.x += side * (0.31 * tip + 0.17 * give);
             hip.y -= 0.08 * tip * (1. - contact) + 0.072 * give;
         }
-        hip.z -= self.run * (0.22 * tip + 0.12 * ease(self.elapsed / 0.12));
-        hip.y += self.run * 0.10 * tip * (1. - contact);
+        hip.z -= self.run * (0.52 * ease(self.elapsed / 0.50));
+        hip.y += self.run * 0.035 * tip * (1. - contact);
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
         let pelvis = *hip;
         let lurch =
-            self.run * ease(self.elapsed / 0.045) * (1. - ease((self.elapsed - 0.09) / 0.22));
+            self.run * ease(self.elapsed / 0.115) * (1. - ease((self.elapsed - 0.115) / 0.235));
         let pitch = (self.pitch_hint
             - 0.4 * lurch
             - 0.09 * self.run * self.reaction()
-            - (if buckle { 0.25 } else { 1.03 }) * tip
+            - (if buckle { 0.25 } else { 0.78 }) * tip
             - 0.19 * (1. - self.run) * self.upright() * self.reaction())
             * (1. - contact);
         f.chest.rotation =
-            Quat::from_rotation_y(side * (-0.42 * jolt + 0.10 * sink - 0.04 * low * relax))
+            Quat::from_rotation_y(side * (-0.08 * jolt + 0.08 * sink - 0.03 * low * relax))
                 * Quat::from_rotation_x(pitch)
                 * f.chest
                     .rotation
                     .slerp(Quat::from_rotation_x(-1.55), contact.max(sink))
                 * Quat::from_rotation_y(roll);
         let release = ease(
-            (self.elapsed - 0.08 + 0.07 * self.run)
-                / (0.42 - low * 0.18 + if buckle { 0.16 } else { 0. }),
+            (self.elapsed - 0.08 + 0.08 * self.run - low * 0.055)
+                / (0.42 - low * 0.18 - self.run * 0.15 + if buckle { 0.16 } else { 0. }),
         );
         let pivot = vec3(0., 0.446, -0.015);
         let shoulders = f.chest.transform_point(pivot);
@@ -437,11 +439,12 @@ impl Collapse {
             );
         let held = f.arms.transform_point(RIFLE);
         let mut rifle = held.lerp(landed, flight.lerp(ease(flight / 0.65), low));
+        rifle.z -= self.run * 0.23 * (std::f32::consts::PI * flight).sin();
         // Do not pull the free weapon down with the collapsing shoulder.
         let release_height = if buckle {
             0.62
         } else {
-            0.18 + 0.90 * self.upright()
+            0.18 + 0.90 * self.upright() - 0.13 * self.run
         };
         rifle.y = held
             .y
@@ -460,7 +463,7 @@ impl Collapse {
                 0.12
             };
             let bend = fold * (1. - 0.19 * relax)
-                + (jolt + sink * (1. - relax) * 0.6) * if near { 0.52 } else { 0.12 };
+                + (jolt + sink * (1. - relax) * 0.6) * if near { 0.13 } else { 0.05 };
             let leg = contact.max(sink).max(0.68 * tip * self.run);
             let start = pelvis + vec3(sign * 0.103, 0., 0.);
             let knee = start
@@ -494,7 +497,7 @@ impl Collapse {
             moving_ankle.y += self.run * stumble * (0.12 + 0.12 * sign);
             let mut ankle = moving_ankle.lerp(ankle, leg);
             ankle.y += if near {
-                0.14 * jolt
+                0.018 * jolt
                     + self.run
                         * 0.21
                         * ease(self.elapsed / 0.44)
@@ -523,8 +526,13 @@ impl Collapse {
                 elbow.z - 0.23 + low * 0.13 + if near { 0.04 * lag } else { 0.42 * lag },
             );
             let hand = elbow + (hand - elbow).clamp_length_max(0.32);
-            f.elbows[i] = f.elbows[i].lerp(local(elbow), release);
-            f.hands[i] = f.hands[i].lerp(local(hand), release);
+            let relax_arm = |from: Vec3, to: Vec3| {
+                let mut world = f.arms.transform_point(from).lerp(to, release);
+                world.y = world.y.max(0.055);
+                local(world)
+            };
+            f.elbows[i] = relax_arm(f.elbows[i], elbow);
+            f.hands[i] = relax_arm(f.hands[i], hand);
         }
         f
     }
