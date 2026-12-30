@@ -25,11 +25,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 from mcp.server.fastmcp import FastMCP, Image as McpImage
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 DESIGN_GUIDE = """
 Work like a level designer. A vague aesthetic request delegates creative choices.
@@ -394,11 +394,29 @@ async def wait_for_instruction(timeout_seconds: int = 20) -> dict:
     return {"waiting": "No brief yet. Call again to keep listening."}
 
 
+def _member_index(kind: str):
+    """Keep the original numeric wire format at the bridge boundary."""
+    pattern = rf"^{kind}-(0|[1-9][0-9]{{0,8}})$"
+
+    def parse(value):
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            return int(value.split("-")[1])
+        return value
+
+    return BeforeValidator(
+        parse, json_schema_input_type=Annotated[str, Field(pattern=pattern)] | int
+    )
+
+
+SolidIndex = Annotated[int, Field(strict=True, ge=0), _member_index("solid")]
+DetailIndex = Annotated[int, Field(strict=True, ge=0), _member_index("detail")]
+
+
 @app.tool()
 def set_new_texture(
     selection: int,
     filename: str,
-    index: int | None = None,
+    index: SolidIndex | None = None,
     finish_id: str | None = None,
 ) -> dict:
     """Set finish_id instead of index to register a shared per-face tile. Stage a PNG or JPEG from ~/FirstContactTextures on the pinned solid or a nearby texturable index from inspect_selection. Apply using commit_preview with the returned selection."""
@@ -524,15 +542,31 @@ class MeshAddress(Edit):
     primitive: int = Field(default=0, ge=0, lt=65536)
 
 
+_MESH_ID = r"^(detail|model|scene)-(0|[1-9][0-9]{0,8})(?::(0|[1-9][0-9]{0,4}))?$"
+
+
+def _mesh_address(value):
+    if isinstance(value, str) and (match := re.fullmatch(_MESH_ID, value)):
+        kind, index, primitive = match.groups()
+        return {"kind": kind, "index": int(index), "primitive": int(primitive or 0)}
+    return value
+
+
+MeshRef = Annotated[
+    MeshAddress,
+    BeforeValidator(_mesh_address, json_schema_input_type=Annotated[str, Field(pattern=_MESH_ID)] | MeshAddress),
+]
+
+
 @app.tool()
-def select_visual(selection: int, target: MeshAddress) -> dict:
-    """Choose one of pose.visual_hits, even through overlapping artwork. Clears the collision selection. Use the returned ticket. Requires a graphical client."""
+def select_visual(selection: int, target: MeshRef) -> dict:
+    """Pass the target_id from pose.visual_hits, even through overlapping artwork. Clears the collision selection. Use the returned ticket. Requires a graphical client."""
     return rpc("focus", selection=selection, message=target.model_dump_json())
 
 
 @app.tool()
-def inspect_mesh(selection: int, target: MeshAddress, offset: int = 0, count: int = 32) -> dict:
-    """Read a placement's local vertices, UV0 and triangle indices. Pages start at offset in both arrays, count 1–128. Returns sibling primitive numbers and current override. Use a graphical client."""
+def inspect_mesh(selection: int, target: MeshRef, offset: int = 0, count: int = 32) -> dict:
+    """Use target_id (e.g. model-12:1) to read a placement's local vertices, UV0 and triangle indices. Pages start at offset in both arrays, count 1–128. Returns sibling primitive numbers and current override. Use a graphical client."""
     return rpc("mesh", selection=selection, message=json.dumps({
         "target": target.model_dump(), "offset": offset, "count": count,
     }))
@@ -541,7 +575,7 @@ def inspect_mesh(selection: int, target: MeshAddress, offset: int = 0, count: in
 @app.tool()
 def preview_mesh_edit(
     selection: int,
-    target: MeshAddress,
+    target: MeshRef,
     positions: dict[str, list[float]] | None = None,
     uvs: dict[str, list[float]] | None = None,
     color: int | None = None,
@@ -549,7 +583,7 @@ def preview_mesh_edit(
     filename: str | None = None,
     reset: bool = False,
 ) -> dict:
-    """Replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
+    """Use target_id to replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
     edit = {"target": target.model_dump()}
     for key, values, width in (("positions", positions, 3), ("uvs", uvs, 2)):
         if values:
@@ -636,8 +670,8 @@ def preview_texture_variation(
 
 
 class Members(Edit):
-    solids: list[int] = Field(default_factory=list)
-    decorations: list[int] = Field(default_factory=list)
+    solids: list[SolidIndex] = Field(default_factory=list)
+    decorations: list[DetailIndex] = Field(default_factory=list)
 
 
 class Group(Edit):
@@ -647,9 +681,9 @@ class Group(Edit):
 
 
 class Component(Edit):
-    solid: int = Field(ge=0, description="Collision index from vicinity.compounds")
-    parts: list[int] = Field(min_length=1, max_length=64, description="Detail indices to remove or stretch")
-    translate: list[int] = Field(default_factory=list, max_length=64, description="Upper trim to move rigidly when leveling")
+    solid: SolidIndex = Field(description="Solid ID from vicinity.compounds")
+    parts: list[DetailIndex] = Field(min_length=1, max_length=64, description="Detail IDs to remove or stretch")
+    translate: list[DetailIndex] = Field(default_factory=list, max_length=64, description="Upper trim to move rigidly when leveling")
 
 
 class RemoveCompound(Edit):
@@ -920,7 +954,7 @@ def preview_object(
     selection: int,
     operation: Group | RemoveCompound | LevelCompound | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. Use inspect_selection(include_nearby=true) for vicinity.compounds within 24 m. Verify candidate ownership from local offset and extent. remove_compound removes each collision solid and its listed parts. level_compound moves each top by up to 1 m to world top_m, stretching upright parts, moving translate indices rigidly and leaving omitted details like footings fixed. Group indices into a named assembly or use solid-N/detail-N IDs. Transform one id or up to 128 distinct ids together around their shared centre. Use transform-capable solid-N/detail-N or assembly IDs. Set duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    """Stage a single undoable world edit. Use inspect_selection(include_nearby=true) for vicinity.compounds within 24 m. Verify candidate ownership from local offset and extent. remove_compound removes each collision solid and its listed parts. level_compound moves each top by up to 1 m to world top_m, stretching upright parts, moving translate indices rigidly and leaving omitted details like footings fixed. Use solid-N/detail-N IDs for compound members and named groups. Transform one id or up to 128 distinct ids together around their shared centre. Use transform-capable solid-N/detail-N or assembly IDs. Set duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
     if isinstance(operation, ObjectTransform) and (operation.id is None) == (operation.ids is None):
         return {"error": "Supply either id or ids"}
     data = operation.model_dump(exclude_none=True)
@@ -973,7 +1007,7 @@ class Create(Edit):
 
 class Transform(Edit):
     kind: Literal["transform"]
-    indices: list[int] = Field(min_length=1, max_length=8192)
+    indices: list[SolidIndex] = Field(min_length=1, max_length=8192)
     translation: list[float] = Field(
         default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3
     )
@@ -1004,7 +1038,7 @@ class Appearance(Edit):
     ] | None = None
     texture: DetailTexture | None = None
     opacity: float | None = Field(default=None, ge=0, le=1)
-    index: int = Field(ge=0)
+    index: DetailIndex
     color: int | None = Field(default=None, ge=0, le=0xFFFFFF)
     shape: Literal["box", "cylinder", "rounded_cylinder", "sphere", "cone", "wedge"] | None = None
     size: list[float] | None = Field(default=None, min_length=3, max_length=3)
@@ -1024,7 +1058,7 @@ class Details(Edit):
 def preview_edit(
     selection: int, edit: Create | Transform | Surface | Planting | Details | Modify | Remove
 ) -> dict:
-    """Stage one reversible edit. Use modify with vicinity.decorations indices to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
+    """Stage one reversible edit. Use modify with vicinity.decorations detail-N IDs to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
     if isinstance(edit, (Create, Transform)):
         patch = {"action": edit.model_dump(exclude_none=True)}
     elif isinstance(edit, Remove):

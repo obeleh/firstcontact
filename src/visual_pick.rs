@@ -171,6 +171,7 @@ pub(super) fn hits(
             }
             json!({
                 "id":format!("{}-{}",target.kind,target.index),
+                "target_id":format!("{}-{}:{}",target.kind,target.index,target.primitive),
                 "capabilities":capabilities,
                 "target":target,"distance_m":face.t,"point":eye+face.t*dir,"normal":normal,
                 "triangle":face.triangle,"vertices":face.vertices
