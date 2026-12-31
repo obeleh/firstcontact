@@ -294,6 +294,54 @@ fn foot_roll(pitch: f32) -> (f32, f32) {
     )
 }
 
+/// The ground a boot covers while planted, the length of a whole cycle and
+/// the share of it each boot stands. A boot lets go before a sidestep would
+/// bring the boots together, or a backward one would overreach the leg.
+fn stance(speed: Vec3) -> (f32, f32, f32) {
+    let ground = vec3(speed.x, 0., speed.z);
+    let direction = ground.normalize_or_zero();
+    let pace = ground.length().min(5.);
+    let forward = (-direction.z).max(0.);
+    let cycle = gait_cycle(speed, 0.);
+    let reach = 0.46 + (0.04 + 0.05 * pace) * forward;
+    let planted = reach
+        .min(0.2356 / direction.x.abs().max(0.01))
+        .min(0.58 * cycle);
+    (planted, cycle, planted / cycle)
+}
+
+/// How the pelvis turns and tilts through a stride, in the soldier frame.
+/// From the CMU walk 16_15: it turns 0.066 rad, most to the left 63% of the
+/// way through the cycle from the left heel strike, and tilts 0.094 rad,
+/// the right hip highest at that strike. A jog turns more and tilts less.
+pub fn pelvis_swing(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> Quat {
+    use std::f32::consts::TAU;
+    let (t, moving, faster) = gait_clock(stride, speed, crouch, prone);
+    let turn = (0.066 + 0.013 * faster) * (t - TAU * 0.627).cos();
+    let tilt = (0.094 - 0.023 * faster) * (t - TAU * 0.017).cos();
+    Quat::from_rotation_y(turn * moving) * Quat::from_rotation_z(tilt * moving)
+}
+
+/// How far the shoulders roll through a stride, the right one up positive:
+/// 0.032 rad in the CMU walk, highest 16% of the way from the left heel
+/// strike, against the pelvis.
+pub fn shoulder_roll(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> f32 {
+    use std::f32::consts::TAU;
+    let (t, moving, _) = gait_clock(stride, speed, crouch, prone);
+    0.032 * (t - TAU * 0.159).cos() * moving
+}
+
+/// Where a stride is from the left heel strike in radians, how much of the
+/// gait shows and how far the pace is above a walk.
+fn gait_clock(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> (f32, f32, f32) {
+    use std::f32::consts::PI;
+    let pace = speed.xz().length();
+    let moving = smoothstep(pace / 0.36) * (1. - prone) * (1. - 0.5 * crouch);
+    // The left boot strikes at `stride` = -PI * duty (see `walking_step`).
+    let t = stride + PI * stance(speed).2;
+    (t, moving, (pace - 1.).clamp(0., 1.5))
+}
+
 /// The ankle's offset from rest and the boot's pitch, toes down positive.
 /// The planted sole cancels ground travel: it lands on the heel, flattens,
 /// then peels off over the ball. The swinging foot folds up behind the body
@@ -308,14 +356,9 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
     let lateral = direction.x.abs();
     // Only a forward step rolls from heel to toe.
     let forward = (-direction.z).max(0.);
-    let cycle = gait_cycle(speed, 0.);
+    let (planted, cycle, duty) = stance(speed);
     let phase = (stride + if side < 0. { PI } else { 0. }).rem_euclid(TAU);
     let u = phase / TAU;
-    // Ground covered while planted. Release the foot before a sidestep would
-    // bring the boots together, or a backward one would overreach the leg.
-    let reach = 0.46 + (0.04 + 0.05 * pace) * forward;
-    let planted = reach.min(0.2356 / lateral.max(0.01)).min(0.58 * cycle);
-    let duty = planted / cycle;
     let t = (u - 0.5 + duty * 0.5).rem_euclid(1.);
     // The boot lands closer to the hips than it leaves them.
     let trail = (0.10 * planted + hips).lerp(-0.09, crouch) * forward;
@@ -397,6 +440,8 @@ pub struct Rig {
     hips: f32,
     /// Where the soldier looks, up positive, in radians (see [`Rig::looking`]).
     pub look: f32,
+    /// The pelvis turn and tilt of the stride, in the soldier frame.
+    pub pelvis: Quat,
 }
 impl Rig {
     pub fn new(height: f32, lean: f32, drop: f32) -> Self {
@@ -415,6 +460,7 @@ impl Rig {
             crouch,
             hips: 0.,
             look: 0.,
+            pelvis: Quat::IDENTITY,
         }
     }
 
@@ -445,7 +491,7 @@ impl Rig {
     pub fn leg(&self, side: f32, stride: f32, speed: Vec3) -> ([Vec3; 3], f32) {
         let movement = speed.clamp_length_max(3.) / 3.;
         let mut pitch = 0.;
-        let start = self.chest.translation + Vec3::X * side * 0.103;
+        let start = self.chest.translation + self.pelvis * (Vec3::X * side * 0.103);
         // Standing still, the boots stagger into a ready stance: the support
         // (left) foot forward, the firing foot back and a little wider.
         let ready = ready_stance(speed, self.prone) * (1. - self.crouch);
@@ -625,6 +671,9 @@ pub struct Figure {
     /// A drawn-only turn of the head about its hit capsule's centre, left
     /// positive: idle glances. The capsule does not move.
     pub glance: f32,
+    /// The pelvis bone's turn and tilt through the stride, in the soldier
+    /// frame on top of the chest's. The spine twists back up to the chest.
+    pub pelvis: Quat,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -695,6 +744,8 @@ impl Figure {
         let climbing = speed.y.abs() > 0.35 && speed.xz().length() < 0.25;
         let phase = stride.sin();
         let mut rig = *rig;
+        // The pelvis bone's turn on top of the chest's.
+        let mut pelvis = Quat::IDENTITY;
         // Transfer weight towards the planted leg. Move the rifle with
         // the chest and solve the knees from the shifted hips, keeping
         // the feet fixed in their own frame.
@@ -724,8 +775,16 @@ impl Figure {
                 0.085 * drive,
             ) * weight;
             rig.hips = shift.z;
+            rig.pelvis = pelvis_swing(stride, speed, rig.crouch, rig.prone);
             rig.chest.translation += shift;
             rig.arms.translation += shift;
+            // The chest rolls against the pelvis; the rifle stays steady on
+            // the shoulders.
+            let roll = shoulder_roll(stride, speed, rig.crouch, rig.prone) * weight;
+            let shoulder = rig.chest.rotation * pivot;
+            rig.chest.rotation = Quat::from_rotation_z(roll) * rig.chest.rotation;
+            rig.arms.translation += rig.chest.rotation * pivot - shoulder;
+            pelvis = rig.pelvis * Quat::from_rotation_z(-roll);
             // At the ready the knees give and the chest leans over the toes,
             // the hips back to balance it.
             let ready = ready_stance(speed, rig.prone) * (1. - rig.crouch) * standing;
@@ -773,6 +832,7 @@ impl Figure {
             raise: Vec3::ZERO,
             look: rig.look,
             glance: 0.,
+            pelvis,
         };
         let cant = reload_cant(reload);
         figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
@@ -810,6 +870,7 @@ impl Figure {
         let arm = |p| self.arms.transform_point(p);
         crate::skeleton::Drivers {
             chest: self.chest,
+            pelvis: self.pelvis,
             head: self.chest,
             arms: self.arms,
             hips: self.thighs.map(|t| t.at.translation),
@@ -2187,6 +2248,29 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn the_pelvis_turns_and_tilts_through_a_walk_like_the_captured_one() {
+        use std::f32::consts::PI;
+        let walk = vec3(0., 0., -1.06);
+        let duty = stance(walk).2;
+        let rig = Rig::new(1.75, 0., 0.);
+        let hips = |stride: f32| {
+            let f = Figure::with_aim(&rig, stride, walk, 1., 0.);
+            [f.thighs[0].at.translation, f.thighs[1].at.translation]
+        };
+        // Into the left heel strike the left hip is ahead (forward is -Z)
+        // and lower; half a cycle on, the right one.
+        let [left, right] = hips(-PI * duty + 0.4 * PI);
+        assert!(left.z < right.z - 0.005, "{left} {right}");
+        let [left, right] = hips(-PI * duty + 1.4 * PI);
+        assert!(right.z < left.z - 0.005, "{left} {right}");
+        let [left, right] = hips(-PI * duty);
+        assert!(right.y > left.y + 0.01, "{left} {right}");
+        // Standing still the pelvis is square.
+        let still = Figure::with_aim(&rig, 1., Vec3::ZERO, 1., 0.);
+        assert_eq!(still.pelvis, Quat::IDENTITY);
+    }
+
     #[test]
     fn soldiers_at_rest_each_stand_their_own_way_and_line_up_when_aiming() {
         let base = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 1., 0.);

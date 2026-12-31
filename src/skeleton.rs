@@ -177,6 +177,9 @@ pub fn wrist(side: f32, held: Vec3, rotation: Quat) -> Vec3 {
 #[derive(Clone, Copy, Debug)]
 pub struct Drivers {
     pub chest: Transform,
+    /// The stride's pelvis turn and tilt in the soldier frame, on top of
+    /// the chest's.
+    pub pelvis: Quat,
     pub head: Transform,
     pub arms: Transform,
     /// Left then right.
@@ -205,8 +208,16 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         Transform::from_translation(frame.transform_point(head(bone) - PELVIS))
             .with_rotation(frame.rotation)
     };
-    for bone in [ROOT, SPINE05, SPINE03, SPINE01] {
+    for bone in [SPINE03, SPINE01] {
         out[bone] = on(&d.chest, bone);
+    }
+    // The pelvis swings with the stride and the lower spine takes half of
+    // it back, so the chest stays square to the rifle.
+    for (bone, share) in [(ROOT, 1.), (SPINE05, 0.5)] {
+        let turn = Quat::IDENTITY.slerp(d.pelvis, share);
+        let mut frame = d.chest;
+        frame.rotation = turn * d.chest.rotation;
+        out[bone] = on(&frame, bone);
     }
     out[NECK01] = on(&d.chest, NECK01).with_rotation(d.chest.rotation.slerp(d.head.rotation, 0.5));
     out[HEAD] = on(&d.head, HEAD);
@@ -334,6 +345,7 @@ pub fn rest_drivers() -> Drivers {
     let at = |bone: usize| head(bone);
     Drivers {
         chest: Transform::from_translation(PELVIS),
+        pelvis: Quat::IDENTITY,
         head: Transform::from_translation(PELVIS),
         arms: Transform::from_translation(PELVIS),
         hips: [at(UPPERLEG01_L), at(UPPERLEG01_R)],

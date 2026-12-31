@@ -703,6 +703,8 @@ impl Collapse {
             * (contact - 0.16 * relax)
             + self.roll * 0.14
             + side * (0.045 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give);
+        // Where the live stride's pelvis turn left each hip.
+        let hips = [0, 1].map(|i| f.thighs[i].at.translation - f.chest.translation);
         let hip = &mut f.chest.translation;
         hip.x *= 1. - contact;
         hip.x += side * (0.025 * jolt + 0.025 * sink);
@@ -799,7 +801,7 @@ impl Collapse {
             let bend = fold * (1. - 0.19 * relax)
                 + (jolt + sink * (1. - relax) * 0.6) * if near { 0.13 } else { 0.05 };
             let leg = contact.max(sink).max(0.68 * tip * self.run);
-            let start = pelvis + vec3(sign * 0.103, 0., 0.);
+            let start = pelvis + hips[i].lerp(vec3(sign * 0.103, 0., 0.), leg);
             let knee = start
                 + vec3(
                     sign * 0.39 * bend.sin(),
