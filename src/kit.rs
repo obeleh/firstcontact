@@ -557,6 +557,8 @@ pub struct Remote {
     rest_yaw: f32,
     /// How far the sights are up, eased like the server raises them.
     ads: f32,
+    /// Smoothed change of speed, for the drawn lean into starts and stops.
+    accel: Vec3,
 }
 impl Remote {
     pub fn id(&self) -> u64 {
@@ -897,6 +899,10 @@ pub fn remotes(
             root.translation = pose.feet;
             root.rotation = Quat::from_rotation_y(pose.yaw);
             actor.height = pose.height;
+            if dt > 0. {
+                let change = ((pose.speed - actor.speed) / dt).clamp_length_max(20.);
+                actor.accel = actor.accel.lerp(change, 1. - (-dt * 6.).exp());
+            }
             actor.speed = pose.speed;
             actor.stride = pose.stride;
             actor.rest_feet = pose.feet;
@@ -924,10 +930,13 @@ pub fn remotes(
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
             }
-            figure.breathe(
+            let phase = (actor.id % 97) as f32 * 0.618;
+            figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
+            figure.brace(root.rotation.inverse() * actor.accel);
+            figure.look_around(
                 time.elapsed_secs(),
-                (actor.id % 97) as f32 * 0.618,
-                actor.speed.length() / 6.,
+                phase,
+                (1. - actor.ads) * (1. - actor.speed.length() / 3.),
             );
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
@@ -1011,6 +1020,7 @@ pub fn remotes(
                     rest_feet: pose.feet,
                     rest_yaw: pose.yaw,
                     ads: 0.,
+                    accel: Vec3::ZERO,
                 },
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
@@ -1087,7 +1097,8 @@ impl Joint {
                 let down = -(head.rotation * Vec3::NEG_Z).y;
                 let pitch =
                     (down.clamp(-1., 1.).asin() - 0.08 + 0.9 * figure.look).clamp(-0.7, 1.3);
-                head.rotation *= Quat::from_rotation_x(pitch);
+                head.rotation *=
+                    Quat::from_rotation_y(figure.glance) * Quat::from_rotation_x(pitch);
                 head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
                 head
             }

@@ -582,6 +582,9 @@ pub struct Figure {
     pub raise: Vec3,
     /// Where the soldier looks, up positive, from [`Rig::looking`].
     pub look: f32,
+    /// A drawn-only turn of the head about its hit capsule's centre, left
+    /// positive: idle glances. The capsule does not move.
+    pub glance: f32,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -594,6 +597,26 @@ impl Figure {
     /// Breathing and a slow weight shift, drawn only: the chest and the
     /// rifle with it turn about the pelvis by under a degree. `phase` keeps
     /// soldiers out of step; `effort` from 0 to 1 deepens and quickens it.
+    /// Idle glances: every few seconds a soldier who is not aiming or
+    /// moving fast looks a little aside and back, on its own beat.
+    pub fn look_around(&mut self, seconds: f32, phase: f32, calm: f32) {
+        let slow = (seconds * 0.23 + phase).sin() + 0.5 * (seconds * 0.61 + 1.7 * phase).sin();
+        self.glance = 0.16 * (slow / 1.5).clamp(-1., 1.) * calm.clamp(0., 1.);
+    }
+
+    /// Lean the upper body into a change of speed, in the soldier's frame:
+    /// forward as it sets off, back as it stops, into a sidestep. Drawn
+    /// only, and held under 2.6 degrees.
+    pub fn brace(&mut self, accel: Vec3) {
+        let tip = (0.006 * accel.z).clamp(-0.045, 0.045);
+        let side = (-0.005 * accel.x).clamp(-0.035, 0.035);
+        let q = Quat::from_rotation_x(tip) * Quat::from_rotation_z(side);
+        let pelvis = self.chest.translation;
+        self.chest.rotation = q * self.chest.rotation;
+        self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
+        self.arms.rotation = q * self.arms.rotation;
+    }
+
     pub fn breathe(&mut self, seconds: f32, phase: f32, effort: f32) {
         use std::f32::consts::TAU;
         let effort = effort.clamp(0., 1.);
@@ -683,6 +706,7 @@ impl Figure {
             reload,
             raise: Vec3::ZERO,
             look: rig.look,
+            glance: 0.,
         };
         figure.carry(stride, speed, aim, rig.crouch);
         let mut figure = figure.aimed(aim);
@@ -2593,6 +2617,26 @@ mod tests {
             0.,
         );
         assert_eq!(reloading.figure.raise, Vec3::ZERO);
+    }
+
+    #[test]
+    fn bracing_leans_into_a_start_and_glances_stay_small() {
+        let still = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        // Setting off forward (-Z) hard leans the chest forward.
+        let mut f = still;
+        f.brace(vec3(0., 0., -12.));
+        let top = |f: &Figure| f.chest.transform_point(vec3(0., 0.6, 0.));
+        let ahead = top(&still).z - top(&f).z;
+        assert!(ahead > 0.01 && ahead < 0.03, "{ahead}");
+        // The glance is bounded.
+        for i in 0..400 {
+            let mut f = still;
+            f.look_around(i as f32 * 0.25, 0.9, 1.);
+            assert!(f.glance.abs() <= 0.16);
+        }
+        let mut f = still;
+        f.look_around(3., 0.9, 0.);
+        assert_eq!(f.glance, 0.);
     }
 
     #[test]
