@@ -188,6 +188,8 @@ mod escape_menu;
 mod frame_log;
 #[path = "main_menu.rs"]
 mod main_menu;
+#[path = "silhouettes.rs"]
+mod silhouettes;
 #[path = "theater.rs"]
 mod theater;
 #[path = "watch.rs"]
@@ -1555,7 +1557,7 @@ fn launch(
                             .in_set(Eye),
                         watch::effects,
                         watch::hud,
-                        watch::overlay,
+                        watch::overlay.after(kit::remotes),
                     )
                         .chain(),
                     level_editor::update,
@@ -1618,6 +1620,7 @@ fn launch(
         );
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
+    silhouettes::plugin(&mut app);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
     frame_log::install(&mut app, offscreen);

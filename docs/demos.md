@@ -34,9 +34,10 @@ Demos are saved in the `replays/` folder beside the game, named like replays but
 | **K** | Turn the killcam on or off. |
 | **H** | Hide or show the whole HUD, this viewer's panel included. The crosshair and the view through a scope or goggles stay. |
 | **X** | Hide or show the crosshair. A scope keeps its own. |
+| **O** | Show or hide every player through walls: a solid shape in their team's colour, their name, weapon and health, and a short white line towards where they look. The player whose eyes you look through is left out. |
 | **Esc** | Leave. |
 
-In the free camera you see the recorded player's own soldier. The scope, night vision, crosshair and hit direction belong to their view and are hidden. Sounds are still heard from where the player stands.
+The free camera starts just behind the recorded player. In it you see the recorded player's own soldier. The scope, night vision, crosshair and hit direction belong to their view and are hidden. Sounds are still heard from where the player stands.
 
 ## Killcam
 

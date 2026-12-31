@@ -546,6 +546,8 @@ pub fn local_shadow(
 #[derive(Component)]
 pub struct Remote {
     id: u64,
+    /// As last drawn, for the overlay of a demo.
+    pose: net::Pose,
     height: f32,
     stride: f32,
     speed: Vec3,
@@ -557,8 +559,29 @@ pub struct Remote {
     ads: f32,
 }
 impl Remote {
+    fn new(pose: &net::Pose) -> Self {
+        Self {
+            id: pose.id,
+            pose: *pose,
+            height: pose.height,
+            stride: pose.stride,
+            speed: pose.speed,
+            alive: true,
+            collapse: None,
+            rest_feet: pose.feet,
+            rest_yaw: pose.yaw,
+            ads: 0.,
+        }
+    }
+    #[cfg(test)]
+    pub fn standing(id: u64) -> Self {
+        Self::new(&net::Pose::of(id, &Player::default()))
+    }
     pub fn id(&self) -> u64 {
         self.id
+    }
+    pub fn pose(&self) -> &net::Pose {
+        &self.pose
     }
     pub fn height(&self) -> f32 {
         self.height
@@ -907,6 +930,7 @@ pub fn remotes(
             commands.entity(entity).despawn();
             continue;
         };
+        actor.pose = *pose;
         if pose.alive() {
             if !actor.alive || actor.collapse.is_some() {
                 // Respawn: clear any collapse, wound marks, and flinch cleanly.
@@ -1017,17 +1041,7 @@ pub fn remotes(
         }
         commands
             .spawn((
-                Remote {
-                    id: pose.id,
-                    height: pose.height,
-                    stride: pose.stride,
-                    speed: pose.speed,
-                    alive: true,
-                    collapse: None,
-                    rest_feet: pose.feet,
-                    rest_yaw: pose.yaw,
-                    ads: 0.,
-                },
+                Remote::new(pose),
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
                 Visibility::default(),

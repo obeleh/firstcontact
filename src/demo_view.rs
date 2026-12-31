@@ -34,6 +34,7 @@ pub struct DemoView {
     paused: bool,
     speed: usize,
     pub hide: watch::Hide,
+    overlay: bool,
     seat: Seat,
     /// The camera flies free of the recorded player.
     free: bool,
@@ -64,6 +65,7 @@ impl Default for DemoView {
             paused: false,
             speed: NORMAL,
             hide: watch::Hide::default(),
+            overlay: false,
             seat: Seat::default(),
             free: false,
             place: None,
@@ -85,6 +87,11 @@ impl DemoView {
     /// the present, which a killcam would replace.
     pub fn killcam(&self) -> bool {
         !self.open || self.killcam && !self.free
+    }
+
+    /// Whether every soldier shows through walls. Never in live play.
+    pub fn overlay(&self) -> bool {
+        self.open && self.overlay
     }
 
     /// Plays `request` as soon as the game is up.
@@ -158,7 +165,7 @@ pub fn control(
         );
         view.restore.get_or_insert(old);
         (view.open, view.paused, view.speed) = (true, false, NORMAL);
-        (view.seat, view.hide) = (seat, default());
+        (view.seat, view.hide, view.overlay) = (seat, default(), false);
         (view.free, view.place) = (false, None);
         forget(&mut scene, &mut commands);
         menu.open = false;
@@ -214,6 +221,7 @@ pub fn control(
         jump = Some((now + skip).min(end));
     }
     view.hide.control(&real);
+    view.overlay ^= real.just_pressed(KeyCode::KeyO);
     if real.just_pressed(KeyCode::KeyK) {
         prefs.toggle_playback_killcam();
     }
@@ -435,7 +443,9 @@ pub fn fly(
     };
     let (at, look) = view.place.unwrap_or_else(|| {
         let (yaw, pitch, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
-        (camera.0.translation, vec2(yaw, pitch))
+        // Behind their shoulder rather than inside their head.
+        let back = camera.0.rotation * vec3(0., 0.25, 1.8);
+        (camera.0.translation + back, vec2(yaw, pitch))
     });
     let look = watch::turned(look, view.turn, &prefs);
     let speed = watch::FLY * if view.fast { watch::FAST } else { 1. };
@@ -627,12 +637,13 @@ pub fn hud(
     );
     let help = if view.free {
         format!(
-            "{}\nSPACE pause  C back  H {} HUD  ESC leave",
+            "{}\nSPACE pause  C back  H {} HUD  O {} players  ESC leave",
             watch::FLY_KEYS,
-            watch::verb(!view.hide.hud)
+            watch::verb(!view.hide.hud),
+            watch::verb(view.overlay)
         )
     } else {
-        format!("{KEYS}\n{}", view.hide.keys(view.killcam))
+        format!("{KEYS}\n{}", view.hide.keys(view.killcam, view.overlay))
     };
     if hint.0 != help {
         hint.0 = help;
@@ -647,15 +658,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_overlay_never_shows_in_live_play() {
+        let mut view = DemoView {
+            overlay: true,
+            ..default()
+        };
+        assert!(!view.overlay());
+        view.open = true;
+        assert!(view.overlay());
+    }
+
+    #[test]
     fn a_demo_shows_the_killcam_only_when_asked_for_and_never_in_the_free_camera() {
         let mut view = DemoView::default();
         assert!(view.killcam(), "live play always has it");
         view.open = true;
         assert!(!view.killcam());
-        assert!(view.hide.keys(view.killcam).contains("K show killcam"));
+        assert!(
+            view.hide
+                .keys(view.killcam, false)
+                .contains("K show killcam")
+        );
         view.killcam = true;
         assert!(view.killcam());
-        assert!(view.hide.keys(view.killcam).contains("K hide killcam"));
+        assert!(
+            view.hide
+                .keys(view.killcam, false)
+                .contains("K hide killcam")
+        );
         view.free = true;
         assert!(!view.killcam());
     }

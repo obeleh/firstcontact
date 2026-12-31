@@ -11,8 +11,8 @@
 //! orbits, the wheel zooms) or flying free (the mouse looks, WASD moves,
 //! Q/E go down and up, Shift is faster). H hides the HUD and X the crosshair for clean
 //! footage. I cycles teammate names for recordings. O shows each soldier's
-//! name, health and weapon over their head, and an outline in their team
-//! colour through walls.
+//! name, health and weapon over their head, and the soldier in their team's
+//! colour through walls, with a line towards where they look.
 //! Space plays or pauses, Up and Down change the speed, Left and
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
@@ -50,12 +50,13 @@ impl Hide {
     }
 
     /// The help line for the keys that show and hide things.
-    pub(super) fn keys(self, killcam: bool) -> String {
+    pub(super) fn keys(self, killcam: bool, overlay: bool) -> String {
         format!(
-            "K {} killcam  H {} HUD  X {} crosshair",
+            "K {} killcam  H {} HUD  X {} crosshair  O {} players",
             verb(killcam),
             verb(!self.hud),
-            verb(!self.crosshair)
+            verb(!self.crosshair),
+            verb(overlay)
         )
     }
 }
@@ -804,6 +805,21 @@ impl Tag {
         self.pose.feet + Vec3::Y * (self.pose.height + 0.35)
     }
 
+    /// A short line from their eyes to where they look.
+    pub fn gaze(&self) -> (Vec3, Vec3) {
+        let pose = &self.pose;
+        let eye = Player {
+            feet: pose.feet,
+            height: pose.height,
+            yaw: pose.yaw,
+            lean: pose.lean,
+            ..default()
+        }
+        .eye();
+        let look = Quat::from_euler(EulerRot::YXZ, pose.yaw, pose.pitch, 0.) * Vec3::NEG_Z;
+        (eye, eye + look * GAZE)
+    }
+
     pub fn color(&self) -> Color {
         self.team
             .map_or_else(|| scene::color(0xffae53), super::match_hud::team_color)
@@ -822,7 +838,10 @@ pub fn screen(clip_from_world: Mat4, point: Vec3, size: Vec2) -> Option<Vec2> {
         .then(|| vec2((ndc.x + 1.) / 2. * size.x, (1. - ndc.y) / 2. * size.y))
 }
 
-/// The overlay's outlines, drawn over walls.
+/// How long the overlay's lines of sight are, in metres.
+const GAZE: f32 = 1.5;
+
+/// The overlay's lines of sight, drawn over walls.
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct Xray;
 
@@ -1378,11 +1397,12 @@ pub fn hud(
 ) {
     let keys = if watch.view == View::Free {
         format!(
-            "{FLY_KEYS}\nSPACE pause  C camera  H {} HUD  O overlay  ESC leave",
-            verb(!watch.hide.hud)
+            "{FLY_KEYS}\nSPACE pause  C camera  H {} HUD  O {} players  ESC leave",
+            verb(!watch.hide.hud),
+            verb(watch.overlay)
         )
     } else {
-        format!("{KEYS}\n{}  O overlay", watch.hide.keys(watch.killcam))
+        format!("{KEYS}\n{}", watch.hide.keys(watch.killcam, watch.overlay))
     };
     if help.0 != keys {
         help.0 = keys;
@@ -1431,14 +1451,13 @@ pub fn hud(
     let header = playback.header();
     let state = if playback.paused { "PAUSED" } else { "PLAYING" };
     status.0 = format!(
-        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}{}{}",
+        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}{}",
         header.map,
         header.mode.label(),
         clock(playback.time()),
         clock(playback.duration()),
         playback.speed(),
         watch.view.label(),
-        if watch.overlay { "   OVERLAY" } else { "" },
         if watch.killcam { "   KILLCAM ON" } else { "" }
     );
     if let Some(error) = &watch.error {
@@ -1457,11 +1476,15 @@ pub fn hud(
     caption.1.0 = scene::color(hud_style::TEXT_PRIMARY);
 }
 
-/// Draws the overlay: an outline through walls and a label over each
-/// soldier. Runs after the camera has moved.
+/// Draws the overlay of a replay or demo: every soldier in their team's
+/// colour through walls, where they look, and a label. Runs after the camera
+/// has moved and the soldiers are posed.
 #[allow(clippy::type_complexity)]
 pub fn overlay(
     mut watch: ResMut<Watch>,
+    (demo, link): (Res<super::demo_view::DemoView>, Option<Res<net::Client>>),
+    soldiers: Query<(&super::kit::Remote, &Visibility)>,
+    mut silhouettes: ResMut<super::silhouettes::Silhouettes>,
     camera: Single<(&Camera, &Transform), With<Camera3d>>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut xray: Gizmos<Xray>,
@@ -1469,23 +1492,24 @@ pub fn overlay(
     mut texts: Query<(&LabelText, &mut Text, &mut TextColor)>,
     mut fills: Query<(&LabelFill, &mut Node, &mut BackgroundColor), Without<Label>>,
 ) {
-    let tags = watch.tags();
+    let tags = match link.filter(|_| demo.overlay()) {
+        Some(link) => soldiers
+            .iter()
+            // The one whose eyes the camera is in is hidden.
+            .filter(|(s, visibility)| s.pose().alive() && **visibility != Visibility::Hidden)
+            .map(|(s, _)| Tag::new(s.pose(), link.scores().iter().find(|o| o.id == s.id())))
+            .collect(),
+        None => watch.tags(),
+    };
+    silhouettes.0.clear();
     let (lens, at) = *camera;
     let clip_from_world = lens.clip_from_view() * at.to_matrix().inverse();
     let size = vec2(window.width(), window.height());
     let mut placed = vec![None; LABELS];
     for (n, tag) in tags.iter().enumerate() {
-        let color = tag.color();
-        fc_server::rewind::body(&tag.pose).visit_volumes(|v| {
-            let axis = v.b - v.a;
-            let rotation = Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y));
-            xray.primitive_3d(
-                &Capsule3d::new(v.radius, axis.length()),
-                Isometry3d::new(v.a.lerp(v.b, 0.5), rotation),
-                color,
-            )
-            .resolution(8);
-        });
+        silhouettes.0.insert(tag.pose.id, tag.color());
+        let (eye, end) = tag.gaze();
+        xray.line(eye, end, Color::WHITE);
         if let Some(slot) = placed.get_mut(n) {
             *slot = screen(clip_from_world, tag.head(), size).map(|p| (p, tag));
         }
@@ -2022,6 +2046,13 @@ mod tests {
         assert_eq!(tags[1].name, "Soldier 9", "a soldier the scores lack");
         assert_eq!(tags[0].health(), 1.);
         assert!(tags[0].head().y > tags[0].pose.feet.y + tags[0].pose.height);
+        let mut turned = tags[0].clone();
+        (turned.pose.yaw, turned.pose.pitch) = (std::f32::consts::FRAC_PI_2, 0.);
+        let (eye, end) = turned.gaze();
+        assert!(
+            (end - eye).abs_diff_eq(Vec3::NEG_X * GAZE, 1e-5),
+            "left is -x"
+        );
         // The fallen get no tag.
         watch.advance(1.5);
         assert_eq!(ids(&mut watch), [9]);

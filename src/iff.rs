@@ -116,10 +116,11 @@ type Sources<'w> = (
     Option<Res<'w, net::Client>>,
     Res<'w, super::watch::Watch>,
     Res<'w, super::settings::Settings>,
+    Res<'w, super::demo_view::DemoView>,
 );
 
 pub(super) fn update(
-    (link, watch, prefs): Sources,
+    (link, watch, prefs, demo): Sources,
     (map, grenades): (Res<Range>, Res<frag::Grenades>),
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     window: Single<&Window>,
@@ -130,8 +131,8 @@ pub(super) fn update(
     let mut labels = labels.iter_mut();
     // Never use a viewer preference to relax the live server's policy.
     let source = if let Some(link) = link.as_deref() {
-        link.error
-            .is_none()
+        // A demo's overlay already has names.
+        (link.error.is_none() && !demo.overlay())
             .then(|| (link.iff(), link.team(link.id), link.scores(), None))
     } else {
         let mode = prefs.replay_iff();
