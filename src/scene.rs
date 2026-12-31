@@ -150,8 +150,8 @@ impl ShadowBudget {
     // Bevy's PCSS light size controls the blocker search and penumbra width.
     // A wider search produces visible grain on sunlit walls with MSAA.
     // Keep the cheaper fixed filter whenever we reduce shadow resolution.
-    fn sun_soft_shadow_size(&self, detail: Detail) -> Option<f32> {
-        (!self.reduced && shadow_map_size(detail) == SHADOW_MAP_SIZE).then_some(3.0)
+    fn sun_soft_shadow_size(&self, detail: Detail, pcss: bool) -> Option<f32> {
+        (pcss && !self.reduced && shadow_map_size(detail) == SHADOW_MAP_SIZE).then_some(3.0)
     }
 
     fn update(&mut self, target: Option<u16>, dt: f32) {
@@ -216,7 +216,7 @@ pub(super) fn shadow_quality(
     if map.size != size {
         map.size = size;
     }
-    let soft_shadow_size = budget.sun_soft_shadow_size(*detail);
+    let soft_shadow_size = budget.sun_soft_shadow_size(*detail, settings.pcss);
     for (mut config, mut sun) in &mut lights {
         if sun.soft_shadow_size != soft_shadow_size {
             sun.soft_shadow_size = soft_shadow_size;
@@ -230,15 +230,16 @@ pub(super) fn shadow_quality(
 #[test]
 fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
     let mut budget = ShadowBudget::default();
-    assert!(budget.sun_soft_shadow_size(Detail::Native).is_some());
-    assert_eq!(budget.sun_soft_shadow_size(Detail::Performance), None);
+    assert_eq!(budget.sun_soft_shadow_size(Detail::Native, false), None);
+    assert!(budget.sun_soft_shadow_size(Detail::Native, true).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::Performance, true), None);
     budget.update(Some(60), 3.);
     assert!(!budget.reduced);
     for _ in 0..90 {
         budget.update(Some(60), 0.025);
     }
     assert!(budget.reduced);
-    assert_eq!(budget.sun_soft_shadow_size(Detail::High), None);
+    assert_eq!(budget.sun_soft_shadow_size(Detail::High, true), None);
     for _ in 0..200 {
         budget.update(Some(60), 0.01);
     }
@@ -248,7 +249,7 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
     }
     assert!(!budget.reduced);
     assert_eq!(
-        budget.sun_soft_shadow_size(Detail::High).is_some(),
+        budget.sun_soft_shadow_size(Detail::High, true).is_some(),
         !Detail::High.apple_high()
     );
     assert_eq!(
@@ -972,6 +973,7 @@ fn hit_direction_tracks_view_rotation() {
 pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
+    settings: Res<settings::Settings>,
     (wardrobe, assets): (Res<garment::Wardrobe>, Res<AssetServer>),
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
@@ -1145,7 +1147,8 @@ pub fn setup(
                 illuminance: 76500.,
                 color: color(0xffefd9),
                 shadow_maps_enabled: true,
-                soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
+                soft_shadow_size: ShadowBudget::default()
+                    .sun_soft_shadow_size(*detail, settings.pcss),
                 shadow_depth_bias: SHADOW_DEPTH_BIAS,
                 shadow_normal_bias: SHADOW_NORMAL_BIAS,
                 ..default()
