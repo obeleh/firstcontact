@@ -20,7 +20,8 @@ use bevy::prelude::*;
 /// rifle barrel does not throw a dark halo on the wall far behind it.
 const THICKNESS: f32 = 0.2;
 
-/// The occlusion for a preset; `None` while the setting is off.
+/// The occlusion for a preset; `None` while the setting is off. The lighter
+/// presets compute it at low quality and half resolution.
 fn occlusion(choice: Occlusion, detail: Detail) -> Option<ScreenSpaceAmbientOcclusion> {
     let lighter =
         detail == Detail::Performance || (choice == Occlusion::Auto && detail.apple_high());
@@ -33,6 +34,7 @@ fn occlusion(choice: Occlusion, detail: Detail) -> Option<ScreenSpaceAmbientOccl
                 ScreenSpaceAmbientOcclusionQualityLevel::Medium
             },
             constant_object_thickness: THICKNESS,
+            half_resolution: lighter,
             ..default()
         })
 }
@@ -137,6 +139,8 @@ mod tests {
             low.quality_level,
             ScreenSpaceAmbientOcclusionQualityLevel::Low
         );
+        assert!(low.half_resolution && !high.half_resolution);
+        assert_eq!(auto.half_resolution, Detail::High.apple_high());
 
         let mut app = App::new();
         let mut settings = super::super::settings::Settings::fresh();
