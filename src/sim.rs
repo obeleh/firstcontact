@@ -1611,6 +1611,9 @@ pub struct Player {
     /// Body heading while prone, independent of the direction of aim.
     pub prone_yaw: f32,
     pub jog: bool,
+    /// Whether the last step on the ground was a sprint: the key alone may
+    /// only strafe, back away or hold breath.
+    pub sprinting: bool,
     /// Held shuffle walk: a slow, careful step that barely makes a sound (#208).
     pub shuffle: bool,
     pub speed: Vec3,
@@ -1707,6 +1710,7 @@ impl Default for Player {
             prone: false,
             prone_yaw: 0.,
             jog: false,
+            sprinting: false,
             shuffle: false,
             speed: Vec3::ZERO,
             ads: 0.,
@@ -2843,6 +2847,7 @@ impl Player {
         if was_grounded {
             let running = self.health.legs == 0 && self.jog && self.ads < 0.1 && self.lean == 0.;
             let sprinting = running && movement.y < 0.;
+            self.sprinting = sprinting;
             // A shuffle slows a standing or crouched step; sprinting overrides it.
             let shuffling = self.shuffle && !sprinting;
             let set = |knob| self.tuning.get(knob);

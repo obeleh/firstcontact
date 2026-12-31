@@ -382,7 +382,14 @@ pub fn shadow_casters(
     shadow_only: Res<ShadowOnlyMaterial>,
     added: Query<Entity, (Added<Mesh3d>, Without<ReflexDot>)>,
     parents: Query<&ChildOf>,
-    held: Query<(), Or<(With<scene::Rifle>, With<super::binoculars::ViewHand>)>>,
+    held: Query<
+        (),
+        Or<(
+            With<scene::Rifle>,
+            With<super::binoculars::ViewHand>,
+            With<super::rocket_launcher::ViewModel>,
+        )>,
+    >,
     looks: Query<&RifleLook>,
     shadow_bodies: Query<(), With<LocalShadowBody>>,
 ) {

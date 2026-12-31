@@ -36,10 +36,10 @@ pub const STOW_SECONDS: f32 = 0.9;
 pub const SWAY: f32 = 0.7;
 /// Magnification of the optical sight.
 pub const SIGHT_POWER: f32 = 3.8;
-/// Half-angle of a launch from the hip, in radians, before movement.
-const HIP_CONE: f32 = 0.03;
-/// Fastest pace a round can be changed at: a slow walk, not a normal one.
-pub const RELOAD_PACE: f32 = 1.5;
+/// How far a launch from the hip strays each way, in radians, on top of the
+/// spread every hip shot has: about 5 degrees at worst, 1.5 m where the round
+/// arms.
+const HIP_CONE: f32 = 0.06;
 
 /// Direct damage of the solid body of a rocket, armed or not.
 pub const IMPACT_DAMAGE: u8 = 100;
@@ -74,9 +74,9 @@ impl Stage {
     pub const ALL: [Self; 3] = [Self::Unlatch, Self::Load, Self::Lock];
     pub const fn seconds(self) -> f32 {
         match self {
-            Self::Unlatch => 1.2,
-            Self::Load => 2.4,
-            Self::Lock => 1.4,
+            Self::Unlatch => 0.96,
+            Self::Load => 1.92,
+            Self::Lock => 1.12,
         }
     }
     pub const fn label(self) -> &'static str {
@@ -308,19 +308,16 @@ impl Player {
             EQUIP_SECONDS
         }
     }
-    /// Still, or no faster than a slow walk, with both feet on the ground.
+    /// Standing or walking with both feet on the ground, not sprinting.
     pub fn steady_enough_to_load(&self) -> bool {
-        !self.jumped
-            && !self.climbing
-            && self.velocity.abs() < 0.5
-            && self.speed.xz().length() <= RELOAD_PACE
+        !self.jumped && !self.climbing && !self.sprinting && self.velocity.abs() < 0.5
     }
     /// The stage of the reload under way, and progress through it.
     pub fn rocket_stage(&self) -> Option<(Stage, f32)> {
         (self.slot == WeaponSlot::Rocket && self.rocket_reload > 0.)
             .then(|| Stage::at(self.rocket_reload))
     }
-    /// Works through a reload. Moving faster than a slow walk holds it and
+    /// Works through a reload. A sprint, a jump or a ladder holds it and
     /// loses the progress of the stage it was in.
     pub(super) fn work_rocket(&mut self, start: bool, dt: f32) {
         if self.slot != WeaponSlot::Rocket {
@@ -344,7 +341,8 @@ impl Player {
             self.rockets -= self.spent();
         }
     }
-    /// Launches the loaded round along the sight line.
+    /// Launches the loaded round along the sight line. The launcher is off
+    /// the shoulder in a sprint and cannot fire.
     pub fn fire_rocket(&mut self) -> Option<Launch> {
         if self.health.hp == 0
             || self.slot != WeaponSlot::Rocket
@@ -352,6 +350,7 @@ impl Player {
             || !self.rocket_loaded
             || self.rocket_reload > 0.
             || self.climbing
+            || self.sprinting
         {
             return None;
         }

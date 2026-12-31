@@ -20,6 +20,11 @@ pub enum Holder {
 #[derive(Component)]
 pub struct Launcher(pub Holder);
 
+/// Marks the first-person model, which takes the view's light and casts no
+/// shadow of its own.
+#[derive(Component)]
+pub struct ViewModel;
+
 /// The encased round latched onto a launcher's rear.
 #[derive(Component)]
 pub struct Round(Holder);
@@ -91,7 +96,7 @@ fn lowered(left: f32) -> f32 {
     if left <= 0. {
         return 0.;
     }
-    smooth((rocket::RELOAD_SECONDS - left) / 0.45) * smooth(left / 0.45)
+    smooth((rocket::RELOAD_SECONDS - left) / 0.36) * smooth(left / 0.36)
 }
 
 /// The round in the launcher's frame, or `None` while the hand is away for
@@ -136,7 +141,7 @@ fn left_hand(left: f32) -> Transform {
     let round = round_pose(left).unwrap_or(Transform::from_xyz(0.05, -0.6, 0.3));
     let under = Transform::from_translation(round.translation + vec3(0., -0.062, LATCH + 0.2))
         .with_rotation(Quat::from_rotation_x(-FRAC_PI_2) * Quat::from_rotation_y(0.35));
-    let on = smooth((rocket::RELOAD_SECONDS - left) / 0.35) * smooth(left / 0.45);
+    let on = smooth((rocket::RELOAD_SECONDS - left) / 0.28) * smooth(left / 0.36);
     Transform {
         translation: fore.translation.lerp(under.translation, on),
         rotation: fore.rotation.slerp(under.rotation, on),
@@ -197,200 +202,14 @@ pub fn hold(figure: &mut injury::Figure, carry: Carry) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Finish {
-    /// Olive drab paint on the tube.
-    Paint,
-    /// The lighter green of the disposable round's case.
-    Case,
-    /// Matte black grips, pads and caps.
-    Rubber,
-    /// Worn steel: latch, bolts, the spotting rifle.
-    Steel,
-    /// The yellow band of a high explosive round.
-    Band,
-    Glass,
-}
+/// The scenes of `kit/rocket-launcher.glb`, made by
+/// `scripts/make-rocket-launcher.py` in the launcher's own frame.
+const TUBE_SCENE: usize = 0;
+const ROUND_SCENE: usize = 1;
+const ROCKET_SCENE: usize = 2;
 
-type Part = (Mesh, Transform, Finish);
-
-fn along(x: f32, y: f32, z: f32) -> Transform {
-    Transform::from_xyz(x, y, z).with_rotation(Quat::from_rotation_x(FRAC_PI_2))
-}
-/// A bar of radius `r` along the bore from `from` to `to`.
-fn bar(x: f32, y: f32, r: f32, from: f32, to: f32, finish: Finish) -> Part {
-    let mesh = Cylinder::new(r, (to - from).abs())
-        .mesh()
-        .resolution(28)
-        .build();
-    (mesh, along(x, y, (from + to) / 2.), finish)
-}
-fn ring(x: f32, y: f32, r: f32, wire: f32, z: f32, finish: Finish) -> Part {
-    let mesh = Torus::new(r - wire, r + wire)
-        .mesh()
-        .minor_resolution(10)
-        .build();
-    (mesh, along(x, y, z), finish)
-}
-/// An open tube, so the muzzle and the breech read as hollow.
-fn pipe(r: f32, wall: f32, from: f32, to: f32, finish: Finish) -> Part {
-    let mesh = Extrusion::new(Annulus::new(r - wall, r), (to - from).abs())
-        .mesh()
-        .build();
-    (mesh, Transform::from_xyz(0., 0., (from + to) / 2.), finish)
-}
-fn block(size: Vec3, at: Vec3, finish: Finish) -> Part {
-    let mesh = Cuboid::from_size(size).into();
-    (mesh, Transform::from_translation(at), finish)
-}
-
-/// The reusable launcher: tube, sight on its left, spotting rifle on its
-/// right, two grips and the shoulder rest. The bore runs along -Z.
-fn tube_parts() -> Vec<Part> {
-    use Finish::*;
-    let mut parts = vec![
-        pipe(0.045, 0.004, -0.56, LATCH, Paint),
-        ring(0., 0., 0.0465, 0.005, -0.557, Rubber),
-        ring(0., 0., 0.0465, 0.0035, -0.33, Steel),
-        ring(0., 0., 0.0465, 0.0035, -0.1, Steel),
-        // The latch: a steel collar with two lugs.
-        pipe(0.052, 0.007, LATCH - 0.035, LATCH, Steel),
-        block(
-            vec3(0.02, 0.014, 0.026),
-            vec3(0., 0.056, LATCH - 0.016),
-            Steel,
-        ),
-        block(
-            vec3(0.02, 0.014, 0.026),
-            vec3(0., -0.056, LATCH - 0.016),
-            Steel,
-        ),
-        // Shoulder rest.
-        block(vec3(0.07, 0.022, 0.13), vec3(0., -0.056, 0.01), Rubber),
-        // Trigger housing under the tube, its guard and trigger.
-        block(vec3(0.034, 0.03, 0.27), vec3(0., -0.058, -0.29), Paint),
-        block(vec3(0.008, 0.005, 0.06), vec3(0., -0.112, -0.255), Steel),
-        block(vec3(0.006, 0.026, 0.006), vec3(0., -0.086, -0.238), Steel),
-        // The spotting rifle beside the tube.
-        block(vec3(0.026, 0.034, 0.17), vec3(0.064, 0.004, -0.22), Steel),
-        bar(0.064, 0.006, 0.0085, -0.58, -0.3, Steel),
-        ring(0.064, 0.006, 0.0085, 0.003, -0.575, Steel),
-        block(vec3(0.02, 0.012, 0.03), vec3(0.053, 0.004, -0.47), Paint),
-    ];
-    for grip in [GRIP, FORE] {
-        let lean = Quat::from_rotation_x(-0.16);
-        parts.push((
-            Capsule3d::new(0.0165, 0.075).into(),
-            Transform::from_translation(grip).with_rotation(lean),
-            Rubber,
-        ));
-    }
-    // The optical sight on its bracket.
-    let (x, y) = (EYEPIECE.x, EYEPIECE.y);
-    parts.extend([
-        block(vec3(0.052, 0.012, 0.05), vec3(-0.06, 0.036, -0.2), Steel),
-        block(vec3(0.036, 0.05, 0.12), vec3(x, y, -0.2), Paint),
-        bar(x, y, 0.0155, -0.155, -0.1, Rubber),
-        ring(x, y, 0.0165, 0.004, -0.102, Rubber),
-        bar(x, y, 0.0125, -0.106, -0.1005, Glass),
-        bar(x, y, 0.021, -0.3, -0.25, Paint),
-        ring(x, y, 0.0205, 0.003, -0.3, Rubber),
-        bar(x, y, 0.0185, -0.3015, -0.297, Glass),
-        bar(x, y + 0.03, 0.009, -0.215, -0.2, Steel),
-    ]);
-    // Folding iron sights on top.
-    for z in [-0.5, -0.06] {
-        parts.push(block(
-            vec3(0.006, 0.03, 0.004),
-            vec3(-0.03, 0.054, z),
-            Steel,
-        ));
-    }
-    parts
-}
-
-/// The encased round: a sealed case with a flared venturi behind.
-fn round_parts() -> Vec<Part> {
-    use Finish::*;
-    let bell = ConicalFrustum {
-        radius_top: 0.066,
-        radius_bottom: 0.05,
-        height: 0.07,
-    };
-    vec![
-        pipe(0.049, 0.004, LATCH + 0.002, 0.63, Case),
-        (bell.into(), along(0., 0., 0.665), Case),
-        ring(0., 0., 0.064, 0.005, 0.7, Rubber),
-        bar(0., 0., 0.05, 0.695, 0.7005, Rubber),
-        ring(0., 0., 0.05, 0.0045, LATCH + 0.012, Steel),
-        ring(0., 0., 0.05, 0.004, 0.6, Rubber),
-        pipe(0.0502, 0.002, 0.2, 0.225, Band),
-        // The front cap keeps the rocket sealed until it is latched.
-        bar(0., 0., 0.044, LATCH + 0.001, LATCH + 0.006, Rubber),
-        block(vec3(0.014, 0.012, 0.3), vec3(0., 0.054, 0.4), Rubber),
-    ]
-}
-
-/// The rocket itself, nose towards -Z.
-fn rocket_parts() -> Vec<Part> {
-    use Finish::*;
-    let nose = ConicalFrustum {
-        radius_top: 0.036,
-        radius_bottom: 0.012,
-        height: 0.13,
-    };
-    let mut parts = vec![
-        (nose.into(), along(0., 0., -0.27), Paint),
-        bar(0., 0., 0.012, -0.36, -0.33, Steel),
-        bar(0., 0., 0.038, -0.205, 0.05, Paint),
-        ring(0., 0., 0.038, 0.002, -0.13, Band),
-        bar(0., 0., 0.026, 0.05, 0.3, Steel),
-    ];
-    for i in 0..6 {
-        let turn = Quat::from_rotation_z(i as f32 * std::f32::consts::FRAC_PI_3);
-        parts.push((
-            Cuboid::new(0.002, 0.06, 0.07).into(),
-            Transform::from_translation(turn * vec3(0., 0.05, 0.26)).with_rotation(turn),
-            Steel,
-        ));
-    }
-    parts
-}
-
-fn material(assets: &AssetServer, finish: Finish) -> Handle<StandardMaterial> {
-    let paint = |color: u32, roughness: f32, metallic: f32| StandardMaterial {
-        base_color: scene::color(color),
-        perceptual_roughness: roughness,
-        metallic,
-        reflectance: 0.35,
-        ..default()
-    };
-    assets.add(match finish {
-        Finish::Paint => paint(0x4a4f36, 0.78, 0.),
-        Finish::Case => paint(0x5d6345, 0.7, 0.),
-        Finish::Rubber => paint(0x17191a, 0.86, 0.),
-        Finish::Steel => paint(0x34373a, 0.48, 0.75),
-        Finish::Band => paint(0xb99a2c, 0.7, 0.),
-        Finish::Glass => paint(0x10202c, 0.06, 0.3),
-    })
-}
-
-fn build(parent: &mut ChildSpawnerCommands, assets: &AssetServer, parts: Vec<Part>, view: bool) {
-    let mut made: Vec<(Finish, Handle<StandardMaterial>)> = vec![];
-    for (mesh, pose, finish) in parts {
-        let paint = match made.iter().find(|m| m.0 == finish) {
-            Some((_, paint)) => paint.clone(),
-            None => {
-                let paint = material(assets, finish);
-                made.push((finish, paint.clone()));
-                paint
-            }
-        };
-        let mut part = parent.spawn((Mesh3d(assets.add(mesh)), MeshMaterial3d(paint), pose));
-        if view {
-            part.insert(bevy::light::NotShadowCaster);
-        }
-    }
+fn scene(assets: &AssetServer, index: usize) -> WorldAssetRoot {
+    WorldAssetRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/rocket-launcher.glb")))
 }
 
 /// Adds a launcher for `holder` under `parent`, hidden until it is in hand.
@@ -399,9 +218,14 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, holder: Ho
     parent
         .spawn((Launcher(holder), Transform::default(), Visibility::Hidden))
         .with_children(|tube| {
-            build(tube, assets, tube_parts(), view);
-            tube.spawn((Round(holder), Transform::default(), Visibility::default()))
-                .with_children(|round| build(round, assets, round_parts(), view));
+            let mut body = tube.spawn(scene(assets, TUBE_SCENE));
+            if view {
+                body.insert(ViewModel);
+            }
+            let mut round = tube.spawn((Round(holder), scene(assets, ROUND_SCENE)));
+            if view {
+                round.insert(ViewModel);
+            }
             if view {
                 let glove = assets.load(GltfAssetLabel::Scene(1).from_asset("kit/hands-view.glb"));
                 for side in [-1., 1.] {
@@ -442,7 +266,7 @@ pub fn show(
     p: Res<Player>,
     c: Res<Controls>,
     held: Res<Held>,
-    fixed: Res<Time<Fixed>>,
+    (time, fixed, mut run): (Res<Time>, Res<Time<Fixed>>, Local<f32>),
     watch: Res<super::watch::Watch>,
     killcam: Res<super::killcam::Killcam>,
     mut launchers: Query<(&Launcher, &mut Transform, &mut Visibility)>,
@@ -469,6 +293,12 @@ pub fn show(
         *pose = if own {
             let equip = (p.equip / rocket::RAISE_SECONDS).clamp(0., 1.);
             let mut at = view_pose(ads / sim::SCOPE_ADS, equip, carry.left);
+            // Off the shoulder in a sprint, where it cannot fire.
+            let step = time.delta_secs() * 5.;
+            *run += (f32::from(u8::from(p.sprinting)) - *run).clamp(-step, step);
+            let run = smooth(*run) * (1. - lowered(carry.left));
+            at.translation += vec3(-0.03, -0.075, 0.02) * run;
+            at.rotation *= Quat::from_euler(EulerRot::YXZ, 0.32 * run, -0.2 * run, 0.);
             // Sway with the arms, and rock back as a round leaves.
             let resting = Player {
                 ads: p.ads,
@@ -750,13 +580,16 @@ fn status(p: &Player, map: &Range, wind: Vec3) -> Option<String> {
     }
     if let Some((stage, done)) = p.rocket_stage() {
         if !p.steady_enough_to_load() {
-            return Some("HOLD STILL OR WALK SLOWLY TO RELOAD".into());
+            return Some("STOP SPRINTING TO RELOAD".into());
         }
         let step = Stage::ALL.iter().position(|&s| s == stage).unwrap_or(0) + 1;
         return Some(format!("{step}/3  {}  {:.0}%", stage.label(), done * 100.));
     }
     if !p.rocket_loaded {
         return Some("TUBE EMPTY".into());
+    }
+    if p.sprinting {
+        return Some("STOP SPRINTING TO FIRE".into());
     }
     if p.rocket_too_close(map) {
         return Some(format!("DUD  < {} m", rocket::ARM_DISTANCE));
@@ -815,26 +648,19 @@ pub const OFFLINE: u64 = 0;
 #[derive(Component)]
 pub struct Body(usize);
 
-/// The parts of a rocket, made once and shared by every one drawn.
-pub struct Shape(Vec<(Handle<Mesh>, Transform, Handle<StandardMaterial>)>);
-impl Shape {
-    fn new(assets: &AssetServer) -> Self {
-        let mut parts: Vec<_> = rocket_parts()
-            .into_iter()
-            .map(|(mesh, pose, finish)| (assets.add(mesh), pose, material(assets, finish)))
-            .collect();
-        // The last of the motor still glows as it goes.
-        parts.push((
-            assets.add(Cylinder::new(0.022, 0.05).into()),
-            along(0., 0., 0.32),
-            assets.add(StandardMaterial {
-                base_color: Color::linear_rgb(18., 7., 1.5),
-                unlit: true,
-                ..default()
-            }),
-        ));
-        Self(parts)
-    }
+type Glow = (Mesh3d, MeshMaterial3d<StandardMaterial>, Transform);
+
+/// The last of the motor, still glowing in the nozzle as the rocket goes.
+fn motor_glow(assets: &AssetServer) -> Glow {
+    (
+        Mesh3d(assets.add(Cylinder::new(0.022, 0.05).into())),
+        MeshMaterial3d(assets.add(StandardMaterial {
+            base_color: Color::linear_rgb(18., 7., 1.5),
+            unlit: true,
+            ..default()
+        })),
+        Transform::from_xyz(0., 0., 0.31).with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+    )
 }
 
 /// Where the drawn rocket stands: out of the tube, not out of the eye.
@@ -855,7 +681,7 @@ pub fn fly(
     map: Res<Range>,
     sky: Res<atmosphere::Sky>,
     assets: Res<AssetServer>,
-    mut shape: Local<Option<Shape>>,
+    mut glow: Local<Option<Glow>>,
     mut c: ResMut<Controls>,
     mut flying: ResMut<Flying>,
     mut grenades: ResMut<frag::Grenades>,
@@ -878,6 +704,7 @@ pub fn fly(
             _ => {}
         }
     }
+    c.jolt = (c.jolt - 1.4 * time.delta_secs()).max(0.);
     flying.owed = (flying.owed + time.delta_secs()).min(0.25);
     let wind = sky.wind();
     while flying.owed >= net::DT {
@@ -892,7 +719,7 @@ pub fn fly(
             !rocket.spent() && map.ray(from, dir, len).is_none()
         });
     }
-    let shape = shape.get_or_insert_with(|| Shape::new(&assets));
+    let glow = glow.get_or_insert_with(|| motor_glow(&assets));
     let mut drawn = 0;
     for (entity, body, mut pose) in &mut bodies {
         if let Some((_, rocket)) = flying.rockets.get(body.0) {
@@ -904,15 +731,9 @@ pub fn fly(
     }
     for (i, (_, rocket)) in flying.rockets.iter().enumerate().skip(drawn) {
         commands
-            .spawn((Body(i), drawn_at(rocket), Visibility::default()))
+            .spawn((Body(i), drawn_at(rocket), scene(&assets, ROCKET_SCENE)))
             .with_children(|body| {
-                for (mesh, pose, material) in &shape.0 {
-                    body.spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        *pose,
-                    ));
-                }
+                body.spawn(glow.clone());
             });
     }
 }
@@ -1024,11 +845,11 @@ pub fn reload_sounds(c: &mut Controls, p: &Player) {
         return;
     }
     let clip = match (c.rocket_stage, stage) {
-        (_, Some(Stage::Unlatch)) => Some(("reload-out.ogg", 0.62)),
-        (_, Some(Stage::Load)) => Some(("reload-in.ogg", 0.55)),
-        (_, Some(Stage::Lock)) => Some(("reload-bolt.ogg", 0.7)),
+        (_, Some(Stage::Unlatch)) => Some(("reload-out.ogg", 0.78)),
+        (_, Some(Stage::Load)) => Some(("reload-in.ogg", 0.69)),
+        (_, Some(Stage::Lock)) => Some(("reload-bolt.ogg", 0.88)),
         // Locked, not abandoned.
-        (Some(Stage::Lock), None) if p.rocket_loaded => Some(("reload-in.ogg", 0.95)),
+        (Some(Stage::Lock), None) if p.rocket_loaded => Some(("reload-in.ogg", 1.1)),
         _ => None,
     };
     c.rocket_stage = stage;
@@ -1037,6 +858,23 @@ pub fn reload_sounds(c: &mut Controls, p: &Player) {
         sound.speed = speed;
         c.sounds.push(sound);
     }
+}
+
+/// How hard a warhead this far off shakes the view, 0 to 1.
+fn jolt(distance: f32) -> f32 {
+    (1. - distance / 70.).max(0.).powi(2)
+}
+
+/// The turn a jolt gives the view: a sharp rock that rings out. It moves
+/// the picture and never the aim.
+pub fn shaken(jolt: f32, time: f32) -> Quat {
+    let size = jolt * jolt * 0.05;
+    Quat::from_euler(
+        EulerRot::YXZ,
+        size * 0.6 * (time * 47.).sin(),
+        size * (time * 61.).sin(),
+        size * 0.8 * (time * 38.).sin(),
+    )
 }
 
 /// What a launch or an impact sounds like.
@@ -1049,7 +887,13 @@ pub fn sounds(c: &mut Controls, eye: Vec3, cue: net::GrenadeCue) {
         ),
         net::GrenadeCue::RocketHit {
             at, armed: true, ..
-        } => (at, &[("frag-blast.ogg", 1.1, 0.72)]),
+        } => {
+            c.jolt = c.jolt.max(jolt(at.distance(eye)));
+            (
+                at,
+                &[("frag-blast.ogg", 1.25, 0.72), ("frag-blast.ogg", 0.9, 0.5)],
+            )
+        }
         net::GrenadeCue::RocketHit { at, .. } => (
             at,
             &[("metal.ogg", 1., 0.6), ("impact-masonry.ogg", 0.9, 0.8)],

@@ -1,5 +1,5 @@
 use super::*;
-use crate::sim::{DT, WALK_PACE};
+use crate::sim::DT;
 
 fn rocketeer() -> Player {
     let mut p = Player {
@@ -194,7 +194,7 @@ fn two_spares_reload_while_still_and_then_the_launcher_is_empty() {
 }
 
 #[test]
-fn walking_holds_the_reload_and_a_slow_walk_does_not() {
+fn a_reload_carries_on_at_a_walk_and_waits_out_a_sprint() {
     let map = Range::layout();
     let mut p = shouldered();
     p.rocket_loaded = false;
@@ -204,7 +204,12 @@ fn walking_holds_the_reload_and_a_slow_walk_does_not() {
         p.tick(&map, false, false, DT);
     }
     let left = p.rocket_reload;
-    p.speed = Vec3::NEG_Z * 2.;
+    let ahead = vec2(0., -1.);
+    p.walk(&map, ahead, false, DT);
+    p.tick(&map, false, false, DT);
+    assert!(p.rocket_reload < left, "a walk carries on");
+    p.jog = true;
+    p.walk(&map, ahead, false, DT);
     p.tick(&map, false, false, DT);
     assert!(p.rocket_reload > left, "the stage starts over");
     assert_eq!(Stage::at(p.rocket_reload), (Stage::Load, 0.));
@@ -213,9 +218,10 @@ fn walking_holds_the_reload_and_a_slow_walk_does_not() {
         p.tick(&map, false, false, DT);
     }
     assert_eq!(p.rocket_reload, held, "and waits");
-    p.speed = Vec3::NEG_Z * 1.2;
+    p.jog = false;
+    p.walk(&map, ahead, false, DT);
     p.tick(&map, false, false, DT);
-    assert!(p.rocket_reload < held, "a slow walk carries on");
+    assert!(p.rocket_reload < held, "and goes on at a walk");
     // Putting the launcher away abandons the change of round.
     p.switch_weapon(WeaponSlot::Rifle);
     p.tick(&map, false, false, DT);
@@ -230,7 +236,7 @@ fn the_launcher_is_slow_to_raise_carry_and_aim() {
     assert!(p.fire_rocket().is_none(), "not up yet");
     p.switch_weapon(WeaponSlot::Rifle);
     assert_eq!(p.equip, STOW_SECONDS);
-    assert!(STOW_SECONDS > EQUIP_SECONDS && RAISE_SECONDS > STOW_SECONDS);
+    const { assert!(STOW_SECONDS > EQUIP_SECONDS && RAISE_SECONDS > STOW_SECONDS) };
 
     let map = Range::layout();
     let pace = |slot| {
@@ -244,6 +250,38 @@ fn the_launcher_is_slow_to_raise_carry_and_aim() {
     };
     let (light, heavy) = (pace(WeaponSlot::Rifle), pace(WeaponSlot::Rocket));
     assert!((heavy / light - PACE).abs() < 0.02, "{heavy} of {light}");
-    // A normal walk under the launcher is still too fast to reload.
-    assert!(WALK_PACE * PACE * 0.9 > RELOAD_PACE);
+}
+
+#[test]
+fn a_sprint_cannot_launch_and_a_walk_can() {
+    let map = Range::layout();
+    let ahead = vec2(0., -1.);
+    let mut p = shouldered();
+    p.jog = true;
+    p.walk(&map, ahead, false, DT);
+    assert!(p.sprinting && p.fire_rocket().is_none());
+    assert!(p.rocket_loaded, "the round is kept");
+    // The key without a forward step is no sprint.
+    p.walk(&map, vec2(1., 0.), false, DT);
+    assert!(!p.sprinting);
+    p.jog = false;
+    p.walk(&map, ahead, false, DT);
+    assert!(p.fire_rocket().is_some());
+}
+
+#[test]
+fn a_launch_from_the_hip_strays_and_an_aimed_one_does_not() {
+    let stray = |ads: f32| {
+        (0..200)
+            .map(|i| {
+                let mut p = shouldered();
+                (p.ads, p.sway_time) = (ads, i as f32 * 0.37);
+                let launch = p.fire_rocket().unwrap();
+                launch.dir.angle_between(p.rot() * Vec3::NEG_Z)
+            })
+            .fold(0., f32::max)
+    };
+    let (hip, aimed) = (stray(0.), stray(1.));
+    assert!((0.07..0.1).contains(&hip), "{hip}");
+    assert!(aimed < 0.002, "{aimed}");
 }

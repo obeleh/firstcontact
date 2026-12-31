@@ -13445,7 +13445,7 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
-    fn the_rocket_kit_launches_over_the_network_and_reloads_only_when_still() {
+    fn the_rocket_kit_launches_over_the_network_and_waits_out_a_sprint() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -13461,13 +13461,16 @@ mod tests {
             }
             let cmd = Input {
                 switch: (tick == 64).then_some(WeaponSlot::Rocket),
-                fire: tick == 200,
+                // The first is mid sprint and must not launch.
+                fire: matches!(tick, 165 | 200),
                 reload: tick == 240,
-                // A pace too quick for the latch, for a second.
-                movement: if (300..364).contains(&tick) {
-                    vec2(0., 1.)
-                } else {
-                    Vec2::ZERO
+                // One sprint with the round in the tube, a second of it
+                // while loading, and then a walk that costs nothing.
+                jog: tick < 400,
+                movement: match tick {
+                    155..170 | 336..400 => vec2(0., -1.),
+                    420..460 => vec2(0., 1.),
+                    _ => Vec2::ZERO,
                 },
                 // Between the range boards, or the round is a dud at 10 m.
                 yaw: 0.25,
@@ -13497,8 +13500,9 @@ mod tests {
         assert_eq!(blasts.len(), 1);
         assert!(blasts[0].distance(player.feet) > rocket::ARM_DISTANCE);
         assert_eq!((player.rocket_loaded, player.rockets), (true, 1));
-        // Uninterrupted it would be ready 320 ticks after the key.
-        assert!(done.unwrap() > 240 + 360, "loaded at {done:?}");
+        // Four seconds, the sprint and the part of a stage it cost.
+        let took = done.unwrap() - 240;
+        assert!((256 + 64..256 + 64 + 70).contains(&took), "took {took}");
     }
 
     #[cfg(feature = "client")]

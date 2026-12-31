@@ -115,10 +115,15 @@ fn the_status_line_explains_duds_and_held_reloads() {
     let mut p = rocketeer();
     p.pitch = -1.2;
     assert_eq!(status(&p, &map, Vec3::X).unwrap(), "DUD  < 17 m");
-    p.rocket_reload = rocket::RELOAD_SECONDS - 0.6;
+    p.rocket_reload = rocket::RELOAD_SECONDS - 0.48;
     assert_eq!(status(&p, &map, Vec3::X).unwrap(), "1/3  UNLATCHING  50%");
-    p.speed = Vec3::X * 3.;
-    assert!(status(&p, &map, Vec3::X).unwrap().contains("HOLD STILL"));
+    p.sprinting = true;
+    assert_eq!(
+        status(&p, &map, Vec3::X).unwrap(),
+        "STOP SPRINTING TO RELOAD"
+    );
+    p.rocket_reload = 0.;
+    assert_eq!(status(&p, &map, Vec3::X).unwrap(), "STOP SPRINTING TO FIRE");
     p = rocketeer();
     p.slot = WeaponSlot::Rifle;
     assert_eq!(status(&p, &map, Vec3::X), None);
@@ -147,25 +152,60 @@ fn an_offline_round_flies_strikes_and_leaves_the_tube_empty() {
 }
 
 #[test]
-fn every_launcher_part_is_finite_and_the_round_meets_the_latch() {
-    let ends = |parts: Vec<Part>| {
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for (mesh, pose, _) in parts {
-            let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                panic!("positions");
-            };
-            for &point in points {
-                let z = pose.transform_point(point.into()).z;
-                assert!(z.is_finite());
-                (lo, hi) = (lo.min(z), hi.max(z));
-            }
-        }
-        (lo, hi)
+fn the_model_meets_the_latch_the_hands_and_the_eye() {
+    let doc = gltf::Gltf::open("assets/kit/rocket-launcher.glb").unwrap();
+    let bytes = doc.blob.as_deref().unwrap();
+    let scenes: Vec<_> = doc.scenes().collect();
+    let points = |index: usize| -> Vec<Vec3> {
+        scenes[index]
+            .nodes()
+            .flat_map(|node| node.mesh().unwrap().primitives().collect::<Vec<_>>())
+            .flat_map(|part| {
+                part.reader(|_| Some(bytes))
+                    .read_positions()
+                    .unwrap()
+                    .map(Vec3::from)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     };
-    let (tube, round) = (ends(tube_parts()), ends(round_parts()));
-    assert!((tube.1 - LATCH).abs() < 0.02, "{tube:?}");
-    assert!((round.0 - LATCH).abs() < 0.02, "{round:?}");
-    assert!((round.1 - rocket::VENTURI).abs() < 0.1, "{round:?}");
+    let (tube, round, flight) = (
+        points(TUBE_SCENE),
+        points(ROUND_SCENE),
+        points(ROCKET_SCENE),
+    );
+    let ends = |points: &[Vec3]| {
+        points
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.z), b.max(p.z)))
+    };
+    let along = |p: &Vec3| p.xy().length() < 0.06;
+    let barrel: Vec<_> = tube.iter().copied().filter(along).collect();
+    assert!((ends(&barrel).1 - LATCH).abs() < 0.01);
+    assert!((ends(&round).0 - LATCH).abs() < 0.01);
+    assert!((ends(&round).1 - rocket::VENTURI).abs() < 0.1);
+    assert!(ends(&flight).0 < -0.3);
+    // A grip in each hand, and the eyecup round the sight line.
+    for grip in [GRIP, FORE] {
+        assert!(tube.iter().filter(|p| p.distance(grip) < 0.03).count() > 50);
+    }
+    assert!(tube.iter().filter(|p| p.distance(EYEPIECE) < 0.022).count() > 50);
+    for scene in &scenes {
+        for part in scene
+            .nodes()
+            .flat_map(|n| n.mesh().unwrap().primitives().collect::<Vec<_>>())
+        {
+            assert!(part.get(&gltf::Semantic::Normals).is_some());
+            let textured = part.material().normal_texture().is_some();
+            assert_eq!(textured, part.get(&gltf::Semantic::Tangents).is_some());
+        }
+    }
+}
+
+#[test]
+fn a_near_warhead_shakes_the_view_and_a_far_one_does_not() {
+    let turn = |distance| shaken(jolt(distance), 0.026).angle_between(Quat::IDENTITY);
+    assert!(turn(15.) > 0.008 && turn(15.) < 0.06, "{}", turn(15.));
+    assert!(turn(15.) > turn(40.));
+    assert_eq!(jolt(90.), 0.);
 }

@@ -348,7 +348,8 @@ pub struct Burst {
 }
 
 enum Motion {
-    Flash,
+    /// Light and fire, this many metres across at first.
+    Flash(f32),
     Scorch,
     Ejecta {
         origin: Vec3,
@@ -474,7 +475,7 @@ fn launch_blast(
         unlit: true,
         ..default()
     });
-    let flash = spawn(Motion::Flash, 0.12, tail + back * 0.4, fire);
+    let flash = spawn(Motion::Flash(0.95), 0.12, tail + back * 0.4, fire);
     let turn = Quat::from_rotation_arc(Vec3::NEG_Z, back);
     let jets = counts(detail).1.max(4) * 2;
     let hot = Color::linear_rgba(12., 4., 0.6, 0.75);
@@ -539,8 +540,12 @@ fn launch_blast(
     });
 }
 
-/// The larger fireball of a rocket's warhead, over the blast that every
-/// explosive shows.
+/// How long the smoke of a warhead hangs: twice what a frag leaves.
+const WARHEAD_SMOKE: f32 = 4.9;
+
+/// A rocket's warhead, over the blast that every explosive shows: a flash
+/// that lights the street, a rolling fireball, burning splinters, a ring of
+/// dust thrown out as far as the blast hurts, and smoke that hangs.
 fn warhead(
     commands: &mut Commands,
     materials: &mut Assets<StandardMaterial>,
@@ -549,35 +554,109 @@ fn warhead(
     detail: Detail,
     pos: Vec3,
 ) {
-    let (_, normal) = surface(map, pos);
+    use crate::sim::rocket::BLAST_RADIUS;
+    let (kind, normal) = surface(map, pos);
     let basis = Quat::from_rotation_arc(Vec3::Y, normal);
-    let jets = counts(detail).1.max(4) + 4;
+    let from = pos + normal * 0.15;
+    let mut spawn = |motion, life, at: Vec3, mesh: &Handle<Mesh>, material| {
+        commands
+            .spawn((
+                Burst {
+                    age: 0.,
+                    life,
+                    motion,
+                },
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(at).with_scale(Vec3::splat(0.02)),
+                bevy::light::NotShadowCaster,
+            ))
+            .id()
+    };
+    let fire = materials.add(StandardMaterial {
+        base_color: Color::linear_rgba(5., 2.4, 0.6, 1.),
+        base_color_texture: Some(looks.blast_texture.clone()),
+        emissive: LinearRgba::rgb(40., 20., 6.),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let flash = spawn(Motion::Flash(3.4), 0.36, from, &looks.smoke_card, fire);
+    let jets = counts(detail).1.max(4) * 2;
+    let hot = Color::linear_rgba(12., 4., 0.6, 0.75);
     for i in 0..jets {
         let (sin, cos) = (i as f32 * 2.399_963_1 + pos.x).sin_cos();
         let k = (i * 11 % 17) as f32 / 17.;
+        let out = 7. + 11. * k;
         let motion = Motion::Plume {
-            velocity: basis * vec3(cos * (6. + 9. * k), 4. + 9. * (1. - k), sin * (6. + 9. * k)),
+            velocity: basis * vec3(cos * out, 4. + 12. * (1. - k), sin * out),
             angle: cos * 1.6,
             drift: basis * vec3(cos, 0.3, sin) * 0.6,
-            burn: 0.14 + 0.16 * k,
-            width: 1.5 + 0.9 * k,
+            burn: 0.3 + 0.3 * k,
+            width: 1.8 + 1.1 * k,
         };
-        commands.spawn((
-            Burst {
-                age: 0.,
-                life: 1.1 + 0.6 * k,
-                motion,
-            },
-            Mesh3d(looks.smoke_card.clone()),
-            MeshMaterial3d(puff(
-                materials,
-                looks,
-                Color::linear_rgba(12., 4., 0.6, 0.75),
-            )),
-            Transform::from_translation(pos + normal * 0.15).with_scale(Vec3::splat(0.3)),
-            bevy::light::NotShadowCaster,
-        ));
+        let material = puff(materials, looks, hot);
+        let life = WARHEAD_SMOKE * (0.45 + 0.25 * k);
+        spawn(motion, life, from, &looks.smoke_card, material);
     }
+    // Dust slows by e^-4t, so it stops a quarter of its speed away.
+    let dust = super::scene::color(if kind == Surface::Stone {
+        0xc0bcb2
+    } else {
+        0xb39672
+    });
+    for i in 0..jets * 2 {
+        let (sin, cos) = (i as f32 / jets as f32 * std::f32::consts::PI).sin_cos();
+        let k = (i * 7 % 5) as f32 / 5.;
+        let motion = Motion::Dust {
+            velocity: basis * vec3(cos, 0.05, sin) * (BLAST_RADIUS * 4. * (0.8 + 0.2 * k)),
+            variation: 1.6 + 0.8 * k,
+        };
+        let material = puff(materials, looks, dust.with_alpha(0.));
+        let at = from + normal * 0.2;
+        spawn(motion, WARHEAD_SMOKE * 0.6, at, &looks.smoke_card, material);
+    }
+    let ember = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(22., 6., 0.4),
+        unlit: true,
+        ..default()
+    });
+    let mut embers = vec![];
+    for i in 0..jets * 2 {
+        let (sin, cos) = (i as f32 * 2.399_963_1).sin_cos();
+        let k = (i * 13 % 23) as f32 / 23.;
+        let dir = basis * vec3(cos, 0.25 + 1.3 * k, sin).normalize();
+        let motion = Motion::Spark(dir * (24. + 26. * (1. - k)));
+        let life = 0.4 + 0.45 * k;
+        embers.push(spawn(motion, life, from, &looks.shard, ember.clone()));
+    }
+    for ember in embers {
+        let long = Transform::from_translation(from).with_scale(vec3(0.022, 0.022, 1.1));
+        commands.entity(ember).insert(long);
+    }
+    commands.entity(flash).insert(PointLight {
+        color: super::scene::color(0xffc780),
+        intensity: FIRE_LUMENS,
+        range: 32.,
+        ..default()
+    });
+    commands.spawn((
+        BlastCloud {
+            origin: pos,
+            age: 0.,
+            life: WARHEAD_SMOKE,
+            size: 1.6,
+        },
+        Transform::from_translation(pos).with_scale(Vec3::splat(0.1)),
+        bevy::light::FogVolume {
+            density_texture: Some(looks.blast_cloud.clone()),
+            density_factor: 0.,
+            scattering_asymmetry: 0.,
+            light_intensity: 3.,
+            ..default()
+        },
+    ));
 }
 
 fn detonate(
@@ -600,6 +679,8 @@ fn detonate(
         BlastCloud {
             origin: pos,
             age: 0.,
+            life: 2.45,
+            size: 1.,
         },
         Transform::from_translation(pos)
             .with_rotation(Quat::from_rotation_y(pos.x * 3.1 + pos.z))
@@ -625,7 +706,7 @@ fn detonate(
         Burst {
             age: 0.,
             life: 0.19,
-            motion: Motion::Flash,
+            motion: Motion::Flash(0.95),
         },
         Mesh3d(looks.smoke_card.clone()),
         MeshMaterial3d(fire),
@@ -964,6 +1045,9 @@ fn blast_density() -> Image {
 pub(super) struct BlastCloud {
     origin: Vec3,
     age: f32,
+    /// Seconds until it has thinned out, and its size beside a frag's.
+    life: f32,
+    size: f32,
 }
 
 /// Bake a mature Smokescreen cloud once. The shared simulation owns its
@@ -1049,15 +1133,16 @@ pub fn smoke(
     for (entity, mut cloud, mut pose, mut fog) in &mut blasts {
         cloud.age += time.delta_secs();
         let age = cloud.age;
-        let t = age / 2.45;
+        let t = age / cloud.life;
         if t >= 1. {
             commands.entity(entity).despawn();
             continue;
         }
         let bloom = 1. - (-age * 7.).exp();
         let width = 0.25 + 3.45 * bloom + 2.2 * t;
-        pose.scale = vec3(width, 0.2 + 2.8 * bloom + 3.1 * t, width * 0.86);
-        pose.translation = cloud.origin + vec3(t * t * 1.3, 0.72 * bloom + 1.65 * t, -0.48 * t);
+        pose.scale = vec3(width, 0.2 + 2.8 * bloom + 3.1 * t, width * 0.86) * cloud.size;
+        let rise = vec3(t * t * 1.3, 0.72 * bloom + 1.65 * t, -0.48 * t);
+        pose.translation = cloud.origin + rise * cloud.size;
         fog.density_factor = 1.28 * bloom * (1. - t).powi(2);
     }
     // Diffuse sky light keeps smoke from going dark in the shadow of a bank
@@ -1445,15 +1530,15 @@ pub fn update(
                 }
                 continue;
             }
-            Motion::Flash => {
+            Motion::Flash(size) => {
                 pose.rotation = camera.rotation();
-                pose.scale = Vec3::splat(0.95 + 1.15 * (1. - fade));
+                pose.scale = Vec3::splat(*size * (1. + 1.21 * (1. - fade)));
                 if let Some(mut material) = materials.get_mut(&material.0) {
                     material.base_color.set_alpha(fade);
                     material.emissive = LinearRgba::rgb(40., 20., 6.) * fade;
                 }
                 if let Some(mut light) = light {
-                    light.intensity = FIRE_LUMENS * fade;
+                    light.intensity = FIRE_LUMENS * fade * (*size / 0.95).powi(2);
                 }
                 continue;
             }

@@ -298,6 +298,8 @@ struct Controls {
     rocket_cues: Vec<net::GrenadeCue>,
     /// The stage of the rocket reload last heard.
     rocket_stage: Option<sim::rocket::Stage>,
+    /// How hard a warhead is still shaking the view, 0 to 1.
+    jolt: f32,
     /// Offline motion sensors and when each was set down.
     sensors: Vec<(Vec3, f32)>,
     down_since: Option<std::time::Instant>,
@@ -3461,6 +3463,9 @@ fn display(
         *death = None;
         camera.0.translation = c.view.eye(p.eye(), fraction);
         camera.0.rotation = p.view_rotation(c.previous_gait.lerp(p.gait_sway(), fraction));
+        if c.jolt > 0. {
+            camera.0.rotation *= rocket_launcher::shaken(c.jolt, time.elapsed_secs());
+        }
     }
     if let Projection::Perspective(lens) = &mut *camera.1 {
         let raised = c.previous_ads.lerp(p.ads, fraction)
