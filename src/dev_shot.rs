@@ -32,6 +32,12 @@
 //! soldier's launch crosses the view 9 m ahead, seen from the side.
 //! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
 //! unzoomed camera at each pose even through a death.
+//! With `FC_SHOT_GAIT`, `FC_PARADE_TURN` turns the soldiers per shot in
+//! degrees, as in `165;120;60;345`, and `FC_PARADE_COUNT`, `FC_PARADE_FIRST`
+//! and `FC_PARADE_X` set how many stand, which kit they start from and how
+//! far right they move. `FC_PARADE_ADS` (0 to 1), `FC_PARADE_RELOAD`
+//! (seconds left) and `FC_PARADE_PITCH` (degrees up) pose them, and
+//! `FC_SHOT_HITBOXES` draws the server's hit volumes over them.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -505,20 +511,19 @@ pub(super) fn update(
         if shots.frame > 10 {
             exit.write(AppExit::Success);
         }
-    } else if shots.frame >= shots.settle {
-        if std::env::var_os("FC_SHOT_TIMING_ONLY").is_none() {
-            let path = shots.dir.join(format!("shot-{}.png", shots.shot));
-            commands
-                .spawn(match targets.single() {
-                    Ok(bevy::camera::RenderTarget::Image(img)) => {
-                        Screenshot::image(img.handle.clone())
-                    }
-                    _ => Screenshot::primary_window(),
-                })
-                .observe(save_to_disk(path));
-        }
+    } else if shots.frame > shots.settle {
+        // Move on a frame after the request, so every system that ran in
+        // the captured frame posed the same shot.
         shots.shot += 1;
         shots.frame = 0;
+    } else if shots.frame == shots.settle && std::env::var_os("FC_SHOT_TIMING_ONLY").is_none() {
+        let path = shots.dir.join(format!("shot-{}.png", shots.shot));
+        commands
+            .spawn(match targets.single() {
+                Ok(bevy::camera::RenderTarget::Image(img)) => Screenshot::image(img.handle.clone()),
+                _ => Screenshot::primary_window(),
+            })
+            .observe(save_to_disk(path));
     }
 }
 
