@@ -15,6 +15,9 @@ pub(super) fn pin(c: &mut Controls) {
 
 pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {
     let (source, path, volume, speed) = match cue {
+        GrenadeCue::Rocket { .. } | GrenadeCue::RocketHit { .. } => {
+            return super::rocket_launcher::sounds(c, eye, cue);
+        }
         // Shorten the cloth movement to a sleeve swish at release.
         GrenadeCue::Throw(pos) => (pos, "stand.ogg", 0.19, 1.85),
         GrenadeCue::Bounce(pos) => {

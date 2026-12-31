@@ -194,6 +194,20 @@ impl Weather {
         }
     }
 
+    /// The wind, in metres per second. It blows across the maps toward +X,
+    /// the way rain and snow slant, and carries rockets with it.
+    pub fn wind(self) -> bevy::math::Vec3 {
+        let speed = match self {
+            Self::LightFog | Self::DenseFog => 1.,
+            Self::Default | Self::Clear => 2.,
+            Self::Drizzle => 3.,
+            Self::Clouded | Self::Snow => 4.,
+            Self::Rain => 6.,
+            Self::Storm => 12.,
+        };
+        bevy::math::Vec3::X * speed
+    }
+
     /// The command word: the label without spaces, so `lightfog`.
     pub fn slug(self) -> String {
         self.label().replace(' ', "").to_ascii_lowercase()

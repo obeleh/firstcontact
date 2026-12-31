@@ -346,7 +346,7 @@ pub fn body(p: &Pose) -> Body {
         p.lean,
         p.stride,
         injury::gait_velocity(p.speed, p.yaw, p.jumped),
-        p.reload,
+        p.rifle_reload(),
         if p.aiming { 1. } else { 0. },
     )
 }
@@ -386,6 +386,7 @@ mod tests {
             aiming: false,
             glasses: false,
             torch: false,
+            rocket: false,
         }
     }
 

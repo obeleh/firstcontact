@@ -1,6 +1,7 @@
 use crate::injury::{self, Health};
 use crate::rewind;
 use crate::shot_trace::{self, ShotTrace};
+use crate::sim::rocket::{self, Launch, Rocket};
 use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::*;
 use bevy::prelude::*;
@@ -287,10 +288,16 @@ impl Input {
             WeaponSlot::Rifle => !p.rechamber && p.reload <= 0.,
             // Binoculars come up to the eyes once they are in hand (#680).
             WeaponSlot::Binoculars => p.ready(),
+            WeaponSlot::Rocket => p.ready() && p.rocket_reload <= 0.,
             _ => false,
         };
         let zoom = if self.aim && raise { 1. } else { 0. };
-        let step = DT * 6. * p.health.steadiness() * p.rifle.specs().ads_speed;
+        let handling = if p.slot == WeaponSlot::Rocket {
+            crate::sim::rocket::ADS_SPEED
+        } else {
+            p.rifle.specs().ads_speed
+        };
+        let step = DT * 6. * p.health.steadiness() * handling;
         p.ads += (zoom - p.ads).clamp(-step, step);
         if self.jump && !self.duck && !self.prone {
             p.try_jump(map, self.movement);
@@ -341,6 +348,10 @@ impl Input {
     /// Whether this tick fires the 40mm launcher held in hand.
     pub fn launches(&self, p: &Player) -> bool {
         self.fire && p.slot == WeaponSlot::Launcher && p.ready()
+    }
+    /// Whether this tick fires the rocket launcher held in hand.
+    pub fn rockets(&self, p: &Player) -> bool {
+        self.fire && p.slot == WeaponSlot::Rocket && p.ready()
     }
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -395,8 +406,16 @@ pub struct Pose {
     pub glasses: bool,
     /// The rifle's flashlight is lit.
     pub torch: bool,
+    /// The rocket launcher in hand. `ammo` then says whether it is loaded
+    /// and `reload` how much of changing the round is left.
+    pub rocket: bool,
 }
 impl Pose {
+    /// Seconds left on the rifle's own reload; `reload` times the rocket
+    /// launcher's while that is in hand.
+    pub fn rifle_reload(&self) -> f32 {
+        if self.rocket { 0. } else { self.reload }
+    }
     pub fn alive(&self) -> bool {
         self.hp > 0
     }
@@ -415,12 +434,13 @@ impl Pose {
             lean: p.lean,
             jumped: p.jumped,
             shuffle: p.shuffle,
-            reload: p.reload.max(0.),
+            reload: p.reload.max(p.rocket_reload).max(0.),
             ammo: p.ammo_readout().in_magazine,
             recoil: p.recoil.hypot(p.kick),
             aiming: p.ads >= 0.5,
             glasses: p.slot == WeaponSlot::Binoculars,
             torch: p.torch && p.can_light(),
+            rocket: p.slot == WeaponSlot::Rocket,
         }
     }
 }
@@ -454,7 +474,8 @@ struct WirePose {
     reload: f32,
     /// Rounds in bits 0 to 5 (no magazine holds more than 63), the flashlight
     /// in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
-    /// flags clear.
+    /// flags clear. A light needs a rifle in hand, so both flags together
+    /// mean the rocket launcher.
     ammo: u8,
 }
 impl From<Pose> for WirePose {
@@ -473,7 +494,9 @@ impl From<Pose> for WirePose {
                 | u8::from(p.shuffle) << 1
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
-            ammo: p.ammo.min(63) | u8::from(p.torch) << 6 | u8::from(p.glasses) << 7,
+            ammo: p.ammo.min(63)
+                | u8::from(p.torch || p.rocket) << 6
+                | u8::from(p.glasses || p.rocket) << 7,
         }
     }
 }
@@ -495,8 +518,9 @@ impl From<WirePose> for Pose {
             ammo: w.ammo & 63,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
-            glasses: w.ammo & 128 != 0,
-            torch: w.ammo & 64 != 0,
+            glasses: w.ammo & 192 == 128,
+            torch: w.ammo & 192 == 64,
+            rocket: w.ammo & 192 == 192,
         }
     }
 }
@@ -631,6 +655,18 @@ pub enum GrenadeCue {
     Throw(Vec3),
     Bounce(Vec3),
     Ignite(Vec3),
+    /// A rocket leaves soldier `owner`'s launcher. Everyone flies it on from
+    /// here themselves: nothing steers it, so nothing more need be sent.
+    Rocket {
+        owner: u64,
+        launch: Launch,
+    },
+    /// Where `owner`'s rocket struck, and whether its warhead went off.
+    RocketHit {
+        owner: u64,
+        at: Vec3,
+        armed: bool,
+    },
 }
 
 /// Sent only to the owner's side, separately from public match statistics.
@@ -770,6 +806,8 @@ struct Combat {
     flights: Vec<(Event, injury::Flight)>,
     /// Frag and smoke grenades in flight or rolling, with their throwers.
     frags: Vec<(u64, Frag)>,
+    /// Rockets in flight, with who launched each and from where.
+    rockets: Vec<(u64, Launch, Rocket)>,
     // Predicted landing and first safe tick, shared only with the throwing team.
     bot_blast: [Option<(Vec3, u64)>; 2],
     /// Recent explosions: id, tick and position.
@@ -856,6 +894,7 @@ impl Combat {
             map_shots: default(),
             flights: vec![],
             frags: vec![],
+            rockets: vec![],
             bot_blast: [None; 2],
             blasts: vec![],
             smokes: vec![],
@@ -948,6 +987,7 @@ impl Combat {
         self.map_shots.clear();
         self.flights.clear();
         self.frags.clear();
+        self.rockets.clear();
         self.bot_blast = [None; 2];
         self.blasts.clear();
         self.smokes.clear();
@@ -1209,6 +1249,8 @@ pub enum Cause {
     TeamSwitch,
     /// The player typed `/kill`.
     Suicide,
+    /// A rocket's body, blast or fragments, or the backblast of a launch.
+    Rocket,
 }
 
 /// One ended life. A fall, a team switch or a player's own grenade has no killer.
@@ -2189,7 +2231,13 @@ fn kill(
                 wallbang: e.shot.entry.is_some(),
             },
         ),
-        (None, Some(k)) => (Some(k), Cause::Grenade),
+        (None, Some(k)) => (
+            Some(k),
+            chosen
+                .iter()
+                .find(|(id, cause)| *id == victim && *cause == Cause::Rocket)
+                .map_or(Cause::Grenade, |(_, cause)| cause.clone()),
+        ),
         (None, None) => (
             None,
             chosen
@@ -2684,6 +2732,8 @@ struct Peer {
     frag: Option<Frag>,
     /// A 40mm round fired from the hand this tick, waiting to land.
     launch: Option<GrenadeBlast>,
+    /// The rocket fired on this tick.
+    rocket: Option<Launch>,
     /// Where a motion sensor was set down this tick (#209).
     deploy: Option<Vec3>,
     /// Where this tick's binocular mark landed (#680).
@@ -2738,9 +2788,13 @@ impl Peer {
             return Ok(format!("{} finish selected", self.finish.label()));
         }
 
-        const USAGE: &str = "Usage: /role rifleman | sniper | medic | grenadier [rifle [finish]]";
+        const USAGE: &str =
+            "Usage: /role rifleman | sniper | medic | grenadier [rifle | rocket [finish]]";
         let role = words.next().and_then(UnitRole::parse).ok_or(USAGE)?;
         let rifle = match words.next() {
+            // The launcher names the Grenadier's second kit better than its
+            // carbine does.
+            Some("rocket" | "launcher") if role == UnitRole::Grenadier => RifleVariant::Carbine,
             Some(name) => {
                 RifleVariant::parse(name).ok_or_else(|| format!("No rifle called {name}."))?
             }
@@ -2778,19 +2832,16 @@ impl Peer {
         self.player = Player {
             feet,
             yaw: self.player.yaw,
-            ammo: rifle.specs().capacity,
-            rifle,
-            role,
             tuning: self.player.tuning,
             endless: self.player.endless,
-            medkits: role.specs().medkits,
-            grenades: role.specs().grenades,
             health: Health {
                 shield: spawn_protection_ticks(),
                 ..default()
             },
             ..default()
         };
+        // The kit was valid when it was picked, so it is again now.
+        let _ = self.player.select_kit(role, rifle);
         self.held = Input {
             yaw: self.player.yaw,
             ..default()
@@ -3052,6 +3103,9 @@ impl Peer {
         if self.held.launches(&self.player) {
             self.launch = self.player.fire_grenade(map);
         }
+        if self.held.rockets(&self.player) {
+            self.rocket = self.player.fire_rocket();
+        }
         if self.held.deploys(&self.player) {
             self.deploy = self.player.deploy_sensor(map);
         }
@@ -3137,6 +3191,138 @@ fn launcher_hits(
         hits += 1;
     }
     hits
+}
+
+/// A living soldier a rocket can hurt: id, player, killer, and the wire of a
+/// human, whose killcam wants the trajectory.
+type Target<'a> = (
+    u64,
+    &'a mut Player,
+    &'a mut Option<(u64, Vec3)>,
+    Option<&'a mut Wire>,
+);
+fn rocket_targets<'a>(
+    peers: &'a mut [Peer],
+    bots: &'a mut [Computer],
+) -> impl Iterator<Item = Target<'a>> {
+    peers
+        .iter_mut()
+        .filter(|p| !p.player.noclip)
+        .map(|p| (p.id, &mut p.player, &mut p.killer, Some(&mut p.wire)))
+        .chain(
+            bots.iter_mut()
+                .map(|b| (b.id, &mut b.player, &mut b.killer, None)),
+        )
+        .filter(|(_, player, _, _)| player.health.hp > 0)
+}
+
+/// What a launch or a rocket did to soldiers, for the scores.
+struct Harm<'a> {
+    owner: u64,
+    owner_eye: Vec3,
+    tick: u64,
+    damage: &'a mut std::collections::HashMap<u64, Vec<u64>>,
+    dealt: &'a mut Vec<Dealt>,
+    chosen: &'a mut Vec<(u64, Cause)>,
+}
+impl Harm<'_> {
+    /// Hurts one soldier, friend or foe, and says whether it did.
+    fn hurt(&mut self, target: Target, amount: u8, blast: Option<GrenadeBlast>) -> bool {
+        let (id, player, killer, wire) = target;
+        let before = player.health.hp;
+        if !player.health.blast(amount) {
+            return false;
+        }
+        self.damage.entry(id).or_default().push(self.owner);
+        self.dealt.push(Dealt {
+            by: self.owner,
+            to: id,
+            hp: u32::from(before - player.health.hp),
+            bullet: false,
+        });
+        if player.health.hp == 0 {
+            *killer = Some((self.owner, self.owner_eye));
+            self.chosen.push((id, Cause::Rocket));
+            if id != self.owner
+                && let (Some(wire), Some(blast)) = (wire, blast)
+            {
+                let _ = wire.send(&transport::Reply::FatalLauncher(self.tick, blast));
+            }
+        }
+        true
+    }
+
+    /// The gas behind a launch. It spares nobody but the shooter.
+    fn backblast(
+        &mut self,
+        map: &Range,
+        launch: &Launch,
+        peers: &mut [Peer],
+        bots: &mut [Computer],
+    ) -> usize {
+        let mut hits = 0;
+        let owner = self.owner;
+        for target in rocket_targets(peers, bots).filter(|t| t.0 != owner) {
+            let p = &target.1;
+            let amount = rocket::backblast(map, launch.eye, launch.dir, p.feet, p.height);
+            hits += usize::from(self.hurt(target, amount, None));
+        }
+        hits
+    }
+
+    /// A rocket striking at `at`, `struck` being the soldier it met. Under
+    /// the arming distance only that soldier is hurt.
+    fn rocket(
+        &mut self,
+        map: &mut Range,
+        blast: GrenadeBlast,
+        struck: Option<u64>,
+        peers: &mut [Peer],
+        bots: &mut [Computer],
+    ) -> usize {
+        let at = blast.impact;
+        if blast.armed {
+            // Glass nearby breaks first, so the blast reaches through it (#366).
+            map.blast_panes(at);
+        }
+        let mut hits = 0;
+        for target in rocket_targets(peers, bots) {
+            let (id, p) = (target.0, &mut *target.1);
+            let mut amount = 0_u8;
+            if struck == Some(id) {
+                amount = rocket::IMPACT_DAMAGE;
+            }
+            if blast.armed {
+                amount = amount
+                    .saturating_add(rocket::blast(map, at, p.feet, p.height))
+                    .saturating_add(rocket::fragments(map, at, p.feet, p.height));
+                if amount > 0 {
+                    p.knock(frag_knockback(at, rocket::BLAST_RADIUS, p.feet, p.height));
+                }
+            }
+            hits += usize::from(self.hurt(target, amount, Some(blast)));
+        }
+        hits
+    }
+}
+
+/// The first soldier on the straight path a rocket flew this tick.
+fn rocket_meets(
+    from: Vec3,
+    to: Vec3,
+    owner: u64,
+    peers: &[Peer],
+    bots: &[Computer],
+) -> Option<(u64, Vec3)> {
+    let (dir, len) = (to - from).normalize_and_length();
+    peers
+        .iter()
+        .map(|p| (p.id, &p.player))
+        .chain(bots.iter().map(|b| (b.id, &b.player)))
+        .filter(|(id, p)| *id != owner && p.health.hp > 0 && !p.noclip)
+        .filter_map(|(id, p)| Some((id, injury::Body::player(p).struck_at(from, dir, len)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, at)| (id, from + dir * at))
 }
 
 // Server-side only. Consume the same distance counter as local footstep audio.
@@ -5742,6 +5928,74 @@ fn serve_hosted(
                 blast.impact, blast.armed
             );
         }
+        let launches: Vec<_> = peers
+            .iter_mut()
+            .filter_map(|p| p.rocket.take().map(|launch| (p.id, p.team, launch)))
+            .collect();
+        for (owner, side, launch) in launches {
+            cues.push(GrenadeCue::Rocket { owner, launch });
+            let hits = Harm {
+                owner,
+                owner_eye: launch.eye,
+                tick,
+                damage: &mut combat.damage,
+                dealt: &mut dealt,
+                chosen: &mut chosen,
+            }
+            .backblast(&map, &launch, &mut peers, &mut bots);
+            for b in bots
+                .iter_mut()
+                .filter(|b| b.player.health.hp > 0 && (side.is_none() || b.team != side))
+            {
+                b.brain.hear(&map, &b.player, owner, launch.eye);
+            }
+            println!(
+                "rocket {owner} launched from {} backblast hits {hits}",
+                launch.eye
+            );
+            combat.rockets.push((owner, launch, launch.rocket()));
+        }
+        let wind = environment.weather.wind();
+        let mut flying = std::mem::take(&mut combat.rockets);
+        flying.retain_mut(|(owner, launch, round)| {
+            let owner = *owner;
+            let from = round.step(wind, DT);
+            let (dir, len) = (round.pos - from).normalize_and_length();
+            let wall = map.ray(from, dir, len);
+            let reach = wall.map_or(round.pos, |h| h.point);
+            let body = rocket_meets(from, reach, owner, &peers, &bots);
+            let at = match (body, wall) {
+                (Some((_, at)), _) => at,
+                // Clear of the surface, or it would shield everyone.
+                (None, Some(hit)) => hit.point - dir * 0.1,
+                (None, None) => return !round.spent(),
+            };
+            let blast = launch.impact(round, at);
+            cues.push(GrenadeCue::RocketHit {
+                owner,
+                at,
+                armed: blast.armed,
+            });
+            if blast.armed {
+                blast_id += 1;
+                combat.blasts.push((blast_id, tick, at));
+            }
+            let hits = Harm {
+                owner,
+                owner_eye: launch.eye,
+                tick,
+                damage: &mut combat.damage,
+                dealt: &mut dealt,
+                chosen: &mut chosen,
+            }
+            .rocket(&mut map, blast, body.map(|b| b.0), &mut peers, &mut bots);
+            println!(
+                "rocket {owner} struck at {at} armed {} hits {hits}",
+                blast.armed
+            );
+            false
+        });
+        combat.rockets = flying;
         combat.blasts.retain(|&(_, at, _)| tick - at < 32);
         combat.smokes.retain_mut(|cloud| {
             cloud.tune(&tuning);
@@ -5936,7 +6190,7 @@ fn serve_hosted(
             previous_supplies = supplies;
         }
         let kit_label = |player: &Player| {
-            if player.role == UnitRole::Grenadier {
+            if player.role == UnitRole::Grenadier && !player.rocketeer() {
                 crate::sim::GRENADIER_RIFLE_LABEL
             } else {
                 player.rifle.specs().label
@@ -6339,6 +6593,7 @@ fn serve_hosted(
                 shown: None,
                 frag: None,
                 launch: None,
+                rocket: None,
                 deploy: None,
                 mark: None,
                 marks_sent: vec![],
@@ -10597,6 +10852,7 @@ mod tests {
                 aiming: jumped,
                 glasses: false,
                 torch: false,
+                rocket: false,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
@@ -10640,6 +10896,7 @@ mod tests {
             aiming: false,
             glasses: false,
             torch: false,
+            rocket: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -10722,7 +10979,6 @@ mod tests {
             (true, false, 0),
             (false, true, 30),
             (false, true, 0),
-            (true, true, 63),
         ] {
             let got: Pose = transport::decode(
                 &transport::encode(&Pose {
@@ -10735,6 +10991,20 @@ mod tests {
             )
             .unwrap();
             assert_eq!((got.glasses, got.torch, got.ammo), (glasses, torch, ammo));
+            assert!(!got.rocket);
+        }
+        // The rocket launcher uses the pair of flags no soldier can have.
+        for ammo in [0, 1] {
+            let sent = Pose {
+                rocket: true,
+                ammo,
+                ..sent
+            };
+            let got: Pose = transport::decode(&transport::encode(&sent).unwrap()).unwrap();
+            assert_eq!(
+                (got.rocket, got.glasses, got.torch, got.ammo),
+                (true, false, false, ammo)
+            );
         }
     }
 
@@ -10996,6 +11266,7 @@ mod tests {
             shown: None,
             frag: None,
             launch: None,
+            rocket: None,
             deploy: None,
             mark: None,
             marks_sent: vec![],
@@ -11304,6 +11575,123 @@ mod tests {
         assert_eq!(peers[0].player.health.hp, 100);
         assert!(peers[1].player.health.hp < 100);
         assert!(!damage.contains_key(&1) && damage.contains_key(&2));
+    }
+
+    /// Soldiers `(id, team, feet)` as peers, for rocket tests.
+    fn rocket_range(soldiers: &[(u64, Team, Vec3)]) -> Vec<Peer> {
+        soldiers
+            .iter()
+            .map(|&(id, team, feet)| {
+                let (_, mut peer) = connected_peer();
+                (peer.id, peer.team, peer.player.feet) = (id, Some(team), feet);
+                peer
+            })
+            .collect()
+    }
+    fn harm<'a>(
+        damage: &'a mut std::collections::HashMap<u64, Vec<u64>>,
+        dealt: &'a mut Vec<Dealt>,
+        chosen: &'a mut Vec<(u64, Cause)>,
+    ) -> Harm<'a> {
+        Harm {
+            owner: 1,
+            owner_eye: Vec3::Y * 1.55,
+            tick: 5,
+            damage,
+            dealt,
+            chosen,
+        }
+    }
+
+    #[test]
+    fn a_launch_kills_friend_and_foe_behind_the_tube_but_not_the_shooter() {
+        let map = Range::default();
+        let mut peers = rocket_range(&[
+            (1, Team::Gold, Vec3::ZERO),
+            (2, Team::Gold, vec3(0.3, 0., 3.)),
+            (3, Team::Blue, vec3(-0.3, 0., 4.)),
+            (4, Team::Blue, vec3(0., 0., -4.)),
+        ]);
+        let launch = Launch {
+            eye: Vec3::Y * 1.55,
+            dir: Vec3::NEG_Z,
+        };
+        let (mut damage, mut dealt, mut chosen) = default();
+        let hits = harm(&mut damage, &mut dealt, &mut chosen).backblast(
+            &map,
+            &launch,
+            &mut peers,
+            &mut [],
+        );
+        assert_eq!(hits, 2);
+        let hp: Vec<_> = peers.iter().map(|p| p.player.health.hp).collect();
+        assert_eq!(hp, [100, 0, 0, 100]);
+        assert_eq!(peers[1].killer.unwrap().0, 1);
+        assert_eq!(chosen, [(2, Cause::Rocket), (3, Cause::Rocket)]);
+    }
+
+    #[test]
+    fn a_dud_hurts_only_the_soldier_it_strikes_and_an_armed_round_all_nearby() {
+        for armed in [false, true] {
+            let mut map = Range::default();
+            let at = vec3(0., 1., -30.);
+            let mut peers = rocket_range(&[
+                (2, Team::Blue, at.with_y(0.)),
+                (3, Team::Blue, vec3(1.5, 0., -30.)),
+                (4, Team::Gold, vec3(-3.5, 0., -30.)),
+            ]);
+            let blast = GrenadeBlast {
+                muzzle: Vec3::Y * 1.55,
+                flight_seconds: 0.15,
+                impact: at,
+                armed,
+                distance: 30.,
+            };
+            let (mut damage, mut dealt, mut chosen) = default();
+            harm(&mut damage, &mut dealt, &mut chosen).rocket(
+                &mut map,
+                blast,
+                Some(2),
+                &mut peers,
+                &mut [],
+            );
+            let hp: Vec<_> = peers.iter().map(|p| p.player.health.hp).collect();
+            assert_eq!(hp[0], 0, "the body of the rocket kills either way");
+            if armed {
+                assert!(hp[1] == 0 && hp[2] < 100, "{hp:?}");
+            } else {
+                assert_eq!(hp[1..], [100, 100]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rocket_flies_past_a_soldier_and_never_turns_toward_them() {
+        let near_miss = vec3(1.2, 0., -60.);
+        let peers = rocket_range(&[(2, Team::Blue, near_miss)]);
+        let launch = Launch {
+            eye: Vec3::Y * 1.55,
+            dir: Vec3::NEG_Z,
+        };
+        let mut round = launch.rocket();
+        for _ in 0..40 {
+            let from = round.step(Vec3::ZERO, DT);
+            assert!(rocket_meets(from, round.pos, 1, &peers, &[]).is_none());
+            assert_eq!(round.pos.x, 0.);
+        }
+        assert!(round.pos.z < near_miss.z);
+        // The same path through a body does strike it.
+        let peers = rocket_range(&[
+            (1, Team::Gold, Vec3::ZERO),
+            (2, Team::Blue, vec3(0., 0., -3.)),
+        ]);
+        let mut round = launch.rocket();
+        let from = round.step(Vec3::ZERO, DT);
+        assert_eq!(
+            rocket_meets(from, round.pos, 1, &peers, &[]).map(|(id, _)| id),
+            Some(2),
+            "and passes the shooter's own body"
+        );
     }
 
     #[test]
@@ -11721,8 +12109,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC81"),
-            "expected FC81 tag, got {:?}",
+            encoded.starts_with(b"FC82"),
+            "expected FC82 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11745,7 +12133,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -13053,6 +13441,64 @@ mod tests {
             player.rifle.specs().capacity,
             "the trigger never fired the rifle while a frag was in hand"
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn the_rocket_kit_launches_over_the_network_and_reloads_only_when_still() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut cues, mut slots, mut blasts) = (vec![], vec![], vec![]);
+        let mut done = None;
+        for tick in 0..900 {
+            if tick == 8 {
+                client.say("/role grenadier rocket".into());
+            }
+            let cmd = Input {
+                switch: (tick == 64).then_some(WeaponSlot::Rocket),
+                fire: tick == 200,
+                reload: tick == 240,
+                // A pace too quick for the latch, for a second.
+                movement: if (300..364).contains(&tick) {
+                    vec2(0., 1.)
+                } else {
+                    Vec2::ZERO
+                },
+                // Between the range boards, or the round is a dud at 10 m.
+                yaw: 0.25,
+                pitch: -0.02,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            if slots.last() != Some(&player.slot) {
+                slots.push(player.slot);
+            }
+            cues.extend_from_slice(client.grenade_cues());
+            blasts.extend(client.blasts.iter().copied());
+            if tick > 240 && player.rocket_loaded && done.is_none() {
+                done = Some(tick);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(slots, [WeaponSlot::Rifle, WeaponSlot::Rocket]);
+        let launches = cues
+            .iter()
+            .filter(|c| matches!(c, GrenadeCue::Rocket { owner, .. } if *owner == client.id));
+        assert_eq!(launches.count(), 1);
+        assert!(
+            cues.iter()
+                .any(|c| matches!(c, GrenadeCue::RocketHit { armed: true, .. }))
+        );
+        assert_eq!(blasts.len(), 1);
+        assert!(blasts[0].distance(player.feet) > rocket::ARM_DISTANCE);
+        assert_eq!((player.rocket_loaded, player.rockets), (true, 1));
+        // Uninterrupted it would be ready 320 ticks after the key.
+        assert!(done.unwrap() > 240 + 360, "loaded at {done:?}");
     }
 
     #[cfg(feature = "client")]

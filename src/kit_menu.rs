@@ -44,7 +44,7 @@ fn request(old: Kit, kit: Kit, finish: RifleFinish) -> String {
 
 /// One menu row: the role, the rifle and the role's own equipment.
 fn row_label((role, rifle): Kit) -> String {
-    let equipment = role.equipment();
+    let equipment = role.equipment(rifle);
     let mut label = format!("{:<10} {}", role.specs().label, rifle.specs().label);
     if !equipment.is_empty() {
         label.push_str(&format!("   + {equipment}"));
@@ -63,7 +63,10 @@ fn current(p: &Player, finish: RifleFinish) -> String {
         p.smokes,
         p.sensors
     );
-    if p.role == UnitRole::Grenadier {
+    if p.rocketeer() {
+        let loaded = u8::from(p.rocket_loaded);
+        kit.push_str(&format!(", rockets {loaded}+{}", p.rockets));
+    } else if p.role == UnitRole::Grenadier {
         kit.push_str(&format!(", 40mm {}", p.grenades));
     }
     if p.role == UnitRole::Medic {
@@ -446,7 +449,7 @@ mod tests {
     #[test]
     fn the_menu_lists_every_role_with_its_rifles_and_orders_them_by_chat() {
         let kits = options();
-        assert_eq!(kits.len(), 8);
+        assert_eq!(kits.len(), 9);
         let sniper: Vec<_> = kits
             .iter()
             .filter(|(role, _)| *role == UnitRole::Sniper)
@@ -469,6 +472,8 @@ mod tests {
             assert_eq!(words.next().and_then(RifleVariant::parse), Some(kit.1));
         }
         assert!(row_label((UnitRole::Grenadier, RifleVariant::Service)).contains("40mm"));
+        let rocket = row_label((UnitRole::Grenadier, RifleVariant::Carbine));
+        assert!(rocket.contains("rocket launcher") && !rocket.contains("40mm"));
     }
 
     #[test]

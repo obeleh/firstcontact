@@ -481,7 +481,9 @@ pub fn local_shadow(
             p.reload.max(0.),
             p.ads,
         );
-        if p.slot == WeaponSlot::Binoculars {
+        if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
+            super::rocket_launcher::hold(&mut figure, carry);
+        } else if p.slot == WeaponSlot::Binoculars {
             hold_glasses(&mut figure, p.ads >= 0.5);
         } else if !rifle_in_hand(p.slot) {
             // Only the local shadow changes pose. Keep the elbow motion
@@ -741,6 +743,8 @@ pub fn soldier(
                 Visibility::Hidden,
             ))
             .with_children(|pair| super::binoculars::model(pair, assets, false));
+        let holder = super::rocket_launcher::Holder::Soldier(owner);
+        super::rocket_launcher::model(upper, assets, holder);
         for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
             let shoulder = shoulder(side);
             let elbow = injury::crawl_elbow(side, 0., 0., Vec3::ZERO);
@@ -824,8 +828,9 @@ pub fn remotes(
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     (time, fixed, map): (Res<Time>, Res<Time<Fixed>>, Res<Range>),
-    (mut held, mut lit): (
+    (mut held, mut launchers, mut lit): (
         ResMut<super::binoculars::Held>,
+        ResMut<super::rocket_launcher::Held>,
         ResMut<super::flashlight::Lit>,
     ),
     killcam: Res<super::killcam::Killcam>,
@@ -864,6 +869,7 @@ pub fn remotes(
         return;
     };
     let dt = time.delta_secs();
+    launchers.update(&poses);
     held.0 = poses
         .iter()
         .filter(|p| p.alive() && p.glasses)
@@ -919,9 +925,12 @@ pub fn remotes(
                 &Rig::new(actor.height, pose.lean, 0.),
                 pose.stride,
                 root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
-                pose.reload,
+                pose.rifle_reload(),
                 actor.ads,
             );
+            if pose.rocket {
+                super::rocket_launcher::hold(&mut figure, super::rocket_launcher::Carry::of(pose));
+            }
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
             }

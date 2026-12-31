@@ -14,6 +14,12 @@ pub struct Grenades {
     /// where only positions are known, as in replays: those draw as frags.
     pub smoking: Vec<bool>,
     pub blasts: Vec<Vec3>,
+    /// Rocket launches whose flash and backblast are not yet shown.
+    pub launches: Vec<crate::sim::rocket::Launch>,
+    /// Smoke left along rockets' paths since the last frame.
+    pub trail: Vec<Vec3>,
+    /// Rocket warheads going off: more fire on top of a blast.
+    pub warheads: Vec<Vec3>,
     pub smokes: Vec<Smoke>,
     /// Centres of the motion sensors set down nearby (#209).
     pub sensors: Vec<Vec3>,
@@ -410,6 +416,167 @@ fn counts(detail: Detail) -> (usize, usize) {
     match detail {
         Detail::Performance => (12, 4),
         Detail::High | Detail::Native => (30, 8),
+    }
+}
+
+/// A card of the blast texture whose look one [`Burst`] animates.
+fn puff(
+    materials: &mut Assets<StandardMaterial>,
+    looks: &Looks,
+    color: Color,
+) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial {
+        base_color: color,
+        base_color_texture: Some(looks.blast_texture.clone()),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    })
+}
+
+/// The flash and gas of a rocket launch: a long cone of fire and smoke
+/// behind the tube, a small puff at the muzzle, and dust off the ground.
+fn launch_blast(
+    commands: &mut Commands,
+    materials: &mut Assets<StandardMaterial>,
+    looks: &Looks,
+    map: &Range,
+    detail: Detail,
+    launch: crate::sim::rocket::Launch,
+) {
+    use crate::sim::rocket::{BACKBLAST_ANGLE, VENTURI};
+    let back = -launch.dir;
+    // The tube lies beside the eye.
+    let side = launch.dir.cross(Vec3::Y).normalize_or_zero() * 0.17 - Vec3::Y * 0.08;
+    let tail = launch.eye + side + back * VENTURI;
+    let muzzle = launch.eye + side + launch.dir * 0.8;
+    let mut spawn = |motion, life, at: Vec3, material: Handle<StandardMaterial>| {
+        commands
+            .spawn((
+                Burst {
+                    age: 0.,
+                    life,
+                    motion,
+                },
+                Mesh3d(looks.smoke_card.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(at).with_scale(Vec3::splat(0.1)),
+                bevy::light::NotShadowCaster,
+            ))
+            .id()
+    };
+    let fire = materials.add(StandardMaterial {
+        base_color: Color::linear_rgba(5., 2.4, 0.6, 1.),
+        base_color_texture: Some(looks.blast_texture.clone()),
+        emissive: LinearRgba::rgb(40., 20., 6.),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let flash = spawn(Motion::Flash, 0.12, tail + back * 0.4, fire);
+    let turn = Quat::from_rotation_arc(Vec3::NEG_Z, back);
+    let jets = counts(detail).1.max(4) * 2;
+    let hot = Color::linear_rgba(12., 4., 0.6, 0.75);
+    for i in 0..jets {
+        let (sin, cos) = (i as f32 * 2.399_963_1).sin_cos();
+        let k = (i * 13 % 29) as f32 / 29.;
+        // Evenly through the cone that hurts, so what is seen is what kills.
+        let open = BACKBLAST_ANGLE * 0.85 * ((i as f32 + 0.5) / jets as f32).sqrt();
+        let axis = turn * vec3(cos * open.sin(), sin * open.sin(), -open.cos());
+        let motion = Motion::Plume {
+            velocity: axis * (18. + 34. * k),
+            angle: cos * 1.6,
+            drift: axis * 0.5,
+            burn: 0.1 + 0.16 * (1. - k),
+            width: 0.9 + 0.9 * k,
+        };
+        let material = puff(materials, looks, hot);
+        spawn(motion, 0.9 + 0.5 * k, tail + axis * 0.2, material);
+    }
+    for i in 0..4 {
+        let (sin, cos) = (i as f32 * 1.7).sin_cos();
+        let velocity = launch.dir * (8. + 3. * cos) + vec3(cos, sin.abs(), sin) * 0.6;
+        let motion = Motion::Plume {
+            velocity,
+            angle: sin,
+            drift: Vec3::Y * 0.1,
+            burn: 0.05,
+            width: 0.2,
+        };
+        let material = puff(materials, looks, hot);
+        spawn(motion, 0.55, muzzle, material);
+    }
+    // Dust the gas lifts where it meets the ground behind.
+    for i in 0..jets {
+        let along = 1.5 + 7. * i as f32 / jets as f32;
+        let across = turn * Vec3::X * (((i * 7 % 5) as f32 - 2.) * 0.22 * along);
+        let from = tail + back * along + across;
+        if map
+            .ray(tail, (from - tail).normalize(), tail.distance(from))
+            .is_some()
+        {
+            continue;
+        }
+        if let Some(ground) = map.ray(from, Vec3::NEG_Y, 3.) {
+            let dust = puff(
+                materials,
+                looks,
+                super::scene::color(0xb39672).with_alpha(0.),
+            );
+            let motion = Motion::Dust {
+                velocity: back.with_y(0.) * 5. + Vec3::Y * 0.5,
+                variation: (i * 5 % 7) as f32 / 7. + 0.6,
+            };
+            spawn(motion, 1.3, ground.point + Vec3::Y * 0.2, dust);
+        }
+    }
+    commands.entity(flash).insert(PointLight {
+        color: super::scene::color(0xffc780),
+        intensity: FIRE_LUMENS,
+        range: 14.,
+        ..default()
+    });
+}
+
+/// The larger fireball of a rocket's warhead, over the blast that every
+/// explosive shows.
+fn warhead(
+    commands: &mut Commands,
+    materials: &mut Assets<StandardMaterial>,
+    looks: &Looks,
+    map: &Range,
+    detail: Detail,
+    pos: Vec3,
+) {
+    let (_, normal) = surface(map, pos);
+    let basis = Quat::from_rotation_arc(Vec3::Y, normal);
+    let jets = counts(detail).1.max(4) + 4;
+    for i in 0..jets {
+        let (sin, cos) = (i as f32 * 2.399_963_1 + pos.x).sin_cos();
+        let k = (i * 11 % 17) as f32 / 17.;
+        let motion = Motion::Plume {
+            velocity: basis * vec3(cos * (6. + 9. * k), 4. + 9. * (1. - k), sin * (6. + 9. * k)),
+            angle: cos * 1.6,
+            drift: basis * vec3(cos, 0.3, sin) * 0.6,
+            burn: 0.14 + 0.16 * k,
+            width: 1.5 + 0.9 * k,
+        };
+        commands.spawn((
+            Burst {
+                age: 0.,
+                life: 1.1 + 0.6 * k,
+                motion,
+            },
+            Mesh3d(looks.smoke_card.clone()),
+            MeshMaterial3d(puff(
+                materials,
+                looks,
+                Color::linear_rgba(12., 4., 0.6, 0.75),
+            )),
+            Transform::from_translation(pos + normal * 0.15).with_scale(Vec3::splat(0.3)),
+            bevy::light::NotShadowCaster,
+        ));
     }
 }
 
@@ -1206,6 +1373,32 @@ pub fn update(
                     ));
                 }
             });
+    }
+    for launch in std::mem::take(&mut grenades.launches) {
+        launch_blast(&mut commands, &mut materials, &looks, &map, *detail, launch);
+    }
+    for pos in std::mem::take(&mut grenades.warheads) {
+        warhead(&mut commands, &mut materials, &looks, &map, *detail, pos);
+    }
+    for (i, pos) in std::mem::take(&mut grenades.trail).into_iter().enumerate() {
+        commands.spawn((
+            Burst {
+                age: 0.,
+                life: 1.1,
+                motion: Motion::Dust {
+                    velocity: Vec3::ZERO,
+                    variation: (i % 3) as f32 * 0.12,
+                },
+            },
+            Mesh3d(looks.smoke_card.clone()),
+            MeshMaterial3d(puff(
+                &mut materials,
+                &looks,
+                super::scene::color(0xc9c7c1).with_alpha(0.),
+            )),
+            Transform::from_translation(pos).with_scale(Vec3::splat(0.1)),
+            bevy::light::NotShadowCaster,
+        ));
     }
     for pos in grenades.blasts.drain(..) {
         detonate(

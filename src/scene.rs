@@ -1180,6 +1180,7 @@ pub fn setup(
             Visibility::Hidden,
         ))
         .with_children(|pair| binoculars::model(pair, &assets, true));
+        rocket_launcher::model(cam, &assets, rocket_launcher::Holder::View);
     });
     commands.insert_resource(wounds);
     commands
@@ -1335,6 +1336,7 @@ pub fn setup(
     night_vision::spawn(&mut commands);
     scope::spawn(&mut commands);
     binoculars::spawn(&mut commands);
+    rocket_launcher::spawn(&mut commands);
     commands
         .spawn((
             Reticle,

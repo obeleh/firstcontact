@@ -411,7 +411,9 @@ pub fn update(
     let p = killer.as_ref().unwrap_or(&p);
     let readout = p.ammo_readout();
     let reload_progress = if readout.reloading {
-        if killer.is_none() && c.reload_view.elapsed.is_some() {
+        if p.rocket_reload > 0. {
+            1. - p.rocket_reload / crate::sim::rocket::RELOAD_SECONDS
+        } else if killer.is_none() && c.reload_view.elapsed.is_some() {
             c.reload_view.progress(fixed.overstep_fraction())
         } else {
             p.rifle_reload_progress()

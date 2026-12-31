@@ -62,6 +62,8 @@ mod night_vision;
 mod pale_stone;
 #[path = "plume.rs"]
 mod plume;
+#[path = "rocket_launcher.rs"]
+mod rocket_launcher;
 mod rustle;
 #[path = "scope.rs"]
 mod scope;
@@ -290,6 +292,12 @@ struct Controls {
     smokes: Vec<sim::Smoke>,
     /// Offline 40mm detonations still to show and play (#490).
     launched: Vec<Vec3>,
+    /// Offline rockets in flight, which the offline game judges.
+    rounds: Vec<(sim::rocket::Launch, sim::rocket::Rocket)>,
+    /// Launches and impacts of rockets still to draw.
+    rocket_cues: Vec<net::GrenadeCue>,
+    /// The stage of the rocket reload last heard.
+    rocket_stage: Option<sim::rocket::Stage>,
     /// Offline motion sensors and when each was set down.
     sensors: Vec<(Vec3, f32)>,
     down_since: Option<std::time::Instant>,
@@ -1253,6 +1261,8 @@ fn launch(
         .init_resource::<Controls>()
         .init_resource::<binoculars::Binoculars>()
         .init_resource::<binoculars::Held>()
+        .init_resource::<rocket_launcher::Held>()
+        .init_resource::<rocket_launcher::Flying>()
         .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
         .init_resource::<scene::ReplayAim>()
@@ -1407,6 +1417,7 @@ fn launch(
                 (dev_shot::open_f5, dev_shot::open_menu),
                 dev_shot::goggles.before(dev_shot::update),
                 dev_shot::rustle.before(dev_shot::update),
+                dev_shot::launch.before(dev_shot::update),
                 fullscreen::toggle,
             ),
         )
@@ -1420,7 +1431,7 @@ fn launch(
                 (
                     kit::remotes,
                     binoculars::in_hand,
-                    binoculars::view,
+                    (binoculars::view, rocket_launcher::show),
                     rifle_models::attach,
                     flashlight::attach,
                     rifle_models::show,
@@ -1446,7 +1457,7 @@ fn launch(
                     night_vision::lift_people.after(night_vision::update),
                     night_vision::fit_tubes,
                     scope::update,
-                    binoculars::update,
+                    (binoculars::update, rocket_launcher::hud),
                     binoculars::draw_marks.after(binoculars::update),
                 ),
                 kit::react,
@@ -1509,7 +1520,7 @@ fn launch(
                     minimap::zones.after(minimap::update),
                     minimap::sensor_rings.after(minimap::update),
                     (
-                        frag::update,
+                        (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
                         frag::smoke.after(display),
@@ -2082,7 +2093,10 @@ fn input(
     p.shuffle = prefs.pressed(&keys, ControlLeft);
     c.peek = prefs.pressed(&keys, KeyE) as i8 - prefs.pressed(&keys, KeyQ) as i8;
     prefs.update_aim(&mut c.aim, &keys, &mouse);
-    let aim_fov_scale = if c.aim.active && p.slot == WeaponSlot::Binoculars {
+    let aim_fov_scale = if c.aim.active && p.slot == WeaponSlot::Rocket {
+        let sight = binoculars::fov(1.05, sim::rocket::SIGHT_POWER, p.ads);
+        (sight / (1.05 - 0.51)).clamp(0.05, 1.15)
+    } else if c.aim.active && p.slot == WeaponSlot::Binoculars {
         // Turn as slowly as the view is narrow, so a mark lands where aimed.
         (binoculars::fov(1.05, glasses.magnification(), 1.) / (1.05 - 0.51)).clamp(0.05, 1.15)
     } else if c.aim.active {
@@ -2111,7 +2125,8 @@ fn input(
     } else if prefs.just_pressed(&keys, Digit2) {
         Some(WeaponSlot::Frag)
     } else if prefs.just_pressed(&keys, Digit3) {
-        Some(WeaponSlot::Launcher)
+        // Whichever launcher the kit has.
+        Some(p.launcher_slot())
     } else if prefs.just_pressed(&keys, Digit4) {
         Some(WeaponSlot::Smoke)
     } else if prefs.just_pressed(&keys, Digit5) {
@@ -2169,6 +2184,10 @@ fn input(
             p.select_role(UnitRole::Grenadier);
             c.held = false;
         }
+        if keys.just_pressed(Digit8) {
+            let _ = p.select_kit(UnitRole::Grenadier, RifleVariant::Carbine);
+            c.held = false;
+        }
         if let Some(variant) = picked {
             p.select_rifle(variant);
             if !variant.specs().auto_capable {
@@ -2199,7 +2218,9 @@ fn input(
     let single = match p.slot {
         WeaponSlot::Rifle => c.semi,
         WeaponSlot::Frag | WeaponSlot::Smoke => false,
-        WeaponSlot::Launcher | WeaponSlot::Sensor | WeaponSlot::Binoculars => true,
+        WeaponSlot::Launcher | WeaponSlot::Rocket | WeaponSlot::Sensor | WeaponSlot::Binoculars => {
+            true
+        }
     };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
@@ -2353,7 +2374,11 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
-    (mut glasses, torch): (ResMut<binoculars::Binoculars>, Res<flashlight::Flashlight>),
+    (mut glasses, torch, sky): (
+        ResMut<binoculars::Binoculars>,
+        Res<flashlight::Flashlight>,
+        Res<atmosphere::Sky>,
+    ),
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -2570,6 +2595,11 @@ fn simulate(
             c.hits += launch_offline(&mut map, blast, &mut c.launched);
         }
         grenades.blasts.append(&mut c.launched);
+        if input.rockets(&p) {
+            rocket_launcher::fire_offline(&mut c, &mut p, &mut map);
+        }
+        let struck = rocket_launcher::offline(&mut c, &mut p, &mut map, sky.wind());
+        grenades.blasts.extend(struck);
         let thrown = if input.throws(&p) {
             p.throw_frag(&map)
         } else if input.smokes(&p) {
@@ -2715,6 +2745,7 @@ fn simulate(
         p.cooldown,
         p.health.hp == 0 || (reports > 0 && p.reload <= 0.),
     );
+    rocket_launcher::reload_sounds(&mut c, &p);
     if p.reload > 0. {
         c.held = false;
     }
@@ -3414,7 +3445,7 @@ fn display(
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
     // The scope draws its own crosshair.
-    let scoped = scope::through_optic(&p);
+    let scoped = scope::through_optic(&p) || p.rocket_sight_up();
     let stowed = !rifle_in_hand(p.slot);
     for (mut visibility, is_rifle) in &mut rig_visibility {
         visibility.set_if_neq(if dead || scoped || (is_rifle && stowed) {
@@ -3436,6 +3467,8 @@ fn display(
             * death.as_ref().map_or(1., |v| 1. - v.fall.progress());
         lens.fov = if p.slot == WeaponSlot::Binoculars {
             binoculars::fov(1.05, glasses.magnification(), raised)
+        } else if p.slot == WeaponSlot::Rocket {
+            binoculars::fov(1.05, sim::rocket::SIGHT_POWER, raised)
         } else {
             1.05 - p.rifle.specs().ads_zoom * raised
         };
@@ -3534,6 +3567,13 @@ fn display(
             p.role.specs().label,
             rifle_specs.label,
             p.medkits
+        ),
+        UnitRole::Grenadier if p.rocketeer() => format!(
+            "{} ({}, {}+{} rockets)",
+            p.role.specs().label,
+            rifle_specs.label,
+            u8::from(p.rocket_loaded),
+            p.rockets
         ),
         UnitRole::Grenadier => {
             format!(
@@ -4477,6 +4517,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         aiming: false,
         glasses: false,
         torch: false,
+        rocket: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -4515,6 +4556,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             aiming: false,
             glasses: false,
             torch: false,
+            rocket: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -4554,6 +4596,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         aiming: false,
         glasses: false,
         torch: false,
+        rocket: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);

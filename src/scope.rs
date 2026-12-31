@@ -148,7 +148,9 @@ pub fn update(
             mask.0.image = images.add(scope_image(width, MASK_HEIGHT));
         }
     }
-    let breathing = !replaying && scoped && p.optic_up() && (p.steady || p.breath < BREATH_SECONDS);
+    let looking = scoped || (p.health.hp > 0 && p.rocket_sight_up());
+    let breathing =
+        !replaying && looking && p.optic_up() && (p.steady || p.breath < BREATH_SECONDS);
     bar.display = if breathing {
         Display::Flex
     } else {

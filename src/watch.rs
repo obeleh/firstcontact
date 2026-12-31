@@ -455,7 +455,7 @@ impl Watch {
         let (poses, Some(id)) = self.shown()? else {
             return None;
         };
-        let pose = poses.iter().find(|p| p.id == id)?;
+        let pose = poses.iter().find(|p| p.id == id && !p.rocket)?;
         let look = self
             .scores
             .iter()

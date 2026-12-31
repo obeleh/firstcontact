@@ -450,6 +450,7 @@ mod tests {
                     aiming: false,
                     glasses: false,
                     torch: false,
+                    rocket: false,
                 };
                 playback.push_at(tick, vec![pose], arrivals[next].1);
                 next += 1;
@@ -622,6 +623,7 @@ mod tests {
                     aiming: false,
                     glasses: false,
                     torch: false,
+                    rocket: false,
                 }],
             );
         }
@@ -657,6 +659,7 @@ mod tests {
             aiming: false,
             glasses: false,
             torch: false,
+            rocket: false,
         };
         let mut recording = Recording::default();
         // Down at 100, back up at 300, down again at 2000.

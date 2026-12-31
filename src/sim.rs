@@ -13,6 +13,8 @@ pub mod glass;
 pub mod map_repair;
 #[path = "maps.rs"]
 pub mod maps;
+#[path = "rocket.rs"]
+pub mod rocket;
 #[path = "solid_index.rs"]
 pub mod solid_index;
 #[path = "spinners.rs"]
@@ -515,14 +517,18 @@ impl UnitRole {
                 RifleVariant::Marksman,
             ],
             Self::Medic => &[RifleVariant::Carbine],
-            Self::Grenadier => &[RifleVariant::Service],
+            // The M4A1 comes with the rocket launcher (see [`rocket`]).
+            Self::Grenadier => &[RifleVariant::Service, RifleVariant::Carbine],
         }
     }
 
     /// The role's own equipment besides the rifle, frags, smoke and sensor.
-    pub fn equipment(self) -> String {
+    /// Only the Grenadier's depends on the rifle.
+    pub fn equipment(self, rifle: RifleVariant) -> String {
         let specs = self.specs();
-        if specs.grenades > 0 {
+        if rocket::carried_by(self, rifle) {
+            format!("rocket launcher, 1 loaded + {} spare", rocket::SPARES)
+        } else if specs.grenades > 0 {
             format!("40mm launcher, {} rounds", specs.grenades)
         } else if specs.medkits > 0 {
             format!("{} medkits", specs.medkits)
@@ -854,13 +860,16 @@ pub enum WeaponSlot {
     /// Binoculars, carried by everyone (#680): aim looks through them with a
     /// rangefinder, and the trigger marks the aimed spot for the team.
     Binoculars,
+    /// The grenadier's shoulder-fired rocket launcher (see [`rocket`]).
+    Rocket,
 }
 impl WeaponSlot {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Rifle,
         Self::Frag,
         Self::Launcher,
+        Self::Rocket,
         Self::Smoke,
         Self::Sensor,
         Self::Binoculars,
@@ -874,6 +883,7 @@ impl WeaponSlot {
             Self::Smoke => "SMOKE",
             Self::Sensor => "SENSOR",
             Self::Binoculars => "BINOCULARS",
+            Self::Rocket => "ROCKET",
         }
     }
 }
@@ -1656,6 +1666,12 @@ pub struct Player {
     pub medkits: u8,
     pub grenades: u8,
     pub grenade_reload: f32,
+    /// A round is locked onto the rocket launcher.
+    pub rocket_loaded: bool,
+    /// Spare rockets on the back.
+    pub rockets: u8,
+    /// Seconds left to change the rocket, zero when not reloading.
+    pub rocket_reload: f32,
     /// Frag grenades left this life.
     pub frags: u8,
     pub frag_cooldown: f32,
@@ -1720,6 +1736,9 @@ impl Default for Player {
             medkits: 0,
             grenades: 0,
             grenade_reload: 0.,
+            rocket_loaded: false,
+            rockets: 0,
+            rocket_reload: 0.,
             frags: FRAG_COUNT,
             frag_cooldown: 0.,
             charge: 0.,
@@ -1866,9 +1885,9 @@ impl Player {
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
         self.medkits = role.specs().medkits;
-        self.grenades = role.specs().grenades;
         self.grenade_reload = 0.;
         self.select_rifle(role.specs().default_rifle);
+        self.issue_launcher();
         self.slot = WeaponSlot::Rifle;
         self.equip = 0.;
     }
@@ -1886,6 +1905,10 @@ impl Player {
         }
         self.select_role(role);
         self.select_rifle(rifle);
+        // A carbine alone reads as a rifleman's; the Grenadier's brings the
+        // rocket launcher in place of the 40mm.
+        self.role = role;
+        self.issue_launcher();
         Ok(())
     }
     /// Whether `slot` holds a weapon this soldier can use.
@@ -1894,6 +1917,7 @@ impl Player {
             WeaponSlot::Rifle => true,
             WeaponSlot::Frag => self.frags > 0,
             WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
+            WeaponSlot::Rocket => self.rocketeer() && (self.rocket_loaded || self.rockets > 0),
             WeaponSlot::Smoke => self.smokes > 0,
             WeaponSlot::Sensor => self.sensors > 0,
             WeaponSlot::Binoculars => true,
@@ -1901,13 +1925,14 @@ impl Player {
     }
     /// Puts `slot` in hand. Selecting the weapon already in hand or an empty
     /// slot does nothing. A switch drops aim, cancels a reload and blocks
-    /// firing for [`EQUIP_SECONDS`].
+    /// firing for [`EQUIP_SECONDS`], longer for the rocket launcher.
     pub fn switch_weapon(&mut self, slot: WeaponSlot) -> bool {
         if self.health.hp == 0 || slot == self.slot || !self.carries(slot) {
             return false;
         }
+        self.equip = self.swap_seconds(slot);
         self.slot = slot;
-        self.equip = EQUIP_SECONDS;
+        self.rocket_reload = 0.;
         // Putting the grenade away cancels its throw and keeps it.
         self.charge = 0.;
         self.ads = 0.;
@@ -1943,7 +1968,12 @@ impl Player {
         self.frags = FRAG_COUNT;
         self.smokes = SMOKE_COUNT;
         self.sensors = SENSOR_COUNT;
-        self.grenades = kit.grenades;
+        if self.rocketeer() {
+            // The tube still has to be reloaded between shots.
+            self.rockets = rocket::SPARES;
+        } else {
+            self.grenades = kit.grenades;
+        }
         self.medkits = kit.medkits;
     }
     /// What using one item takes from the kit.
@@ -1973,10 +2003,19 @@ impl Player {
         map.ray(eye, self.rot() * Vec3::NEG_Z, BINOCULAR_RANGE)
             .map(|hit| hit.point)
     }
-    /// Aiming through any rifle optic, the Mk12's included: the picture
+    /// Share of [`SCOPE_SWAY`] the optic of the weapon in hand drifts
+    /// through; 0 without one.
+    fn optic_drift(&self) -> f32 {
+        match self.slot {
+            WeaponSlot::Rifle => self.rifle.specs().optic_sway,
+            WeaponSlot::Rocket => rocket::SWAY,
+            _ => 0.,
+        }
+    }
+    /// Aiming through any optic, the Mk12's and the rocket sight included: the picture
     /// sways and breath steadies it (#614).
     pub fn optic_up(&self) -> bool {
-        self.slot == WeaponSlot::Rifle && self.rifle.specs().optic_sway > 0. && self.ads > SCOPE_ADS
+        self.optic_drift() > 0. && self.ads > SCOPE_ADS
     }
     /// Share of a shot's recoil the shooter takes: braced on the ground it
     /// is least, kneeling less than standing, and running adds to it.
@@ -2061,7 +2100,7 @@ impl Player {
             return Vec2::ZERO;
         }
         let amplitude = SCOPE_SWAY
-            * self.rifle.specs().optic_sway
+            * self.optic_drift()
             * if self.steady { STEADY_SWAY } else { 1. }
             * (1. + self.injury_sway_share() * (1. - self.health.steadiness()));
         let t = self.sway_time;
@@ -2070,8 +2109,8 @@ impl Player {
     /// Falls back to the rifle once the slot in hand is used up.
     fn drop_empty_slot(&mut self) {
         if !self.carries(self.slot) {
+            self.equip = self.swap_seconds(WeaponSlot::Rifle);
             self.slot = WeaponSlot::Rifle;
-            self.equip = EQUIP_SECONDS;
         }
     }
     pub fn fire_grenade(&mut self, map: &Range) -> Option<GrenadeBlast> {
@@ -2297,13 +2336,18 @@ impl Player {
             WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
             WeaponSlot::Smoke => (self.smokes, SMOKE_COUNT),
             WeaponSlot::Sensor => (self.sensors, SENSOR_COUNT),
+            WeaponSlot::Rocket => (u8::from(self.rocket_loaded), 1),
             WeaponSlot::Binoculars => (0, 0),
         };
         AmmoReadout {
             in_magazine,
             capacity,
-            reserve: None,
-            reloading: self.slot == WeaponSlot::Rifle && self.reload > 0.,
+            reserve: (self.slot == WeaponSlot::Rocket).then_some(self.rockets.into()),
+            reloading: match self.slot {
+                WeaponSlot::Rifle => self.reload > 0.,
+                WeaponSlot::Rocket => self.rocket_reload > 0.,
+                _ => false,
+            },
             held: self.slot,
         }
     }
@@ -2562,7 +2606,8 @@ impl Player {
         }
         let pace = self.tuning.get(Knob::SprintForward)
             * self.health.pace()
-            * self.role.specs().pace_scale;
+            * self.role.specs().pace_scale
+            * self.burden();
         let horizontal = self.speed.with_y(0.);
         let speed = horizontal.length();
         // Only a jump from a sprint, not from a run or a standstill.
@@ -2842,7 +2887,8 @@ impl Player {
             } else {
                 1.
             };
-            let fitness = wade * self.health.pace() * balance * self.role.specs().pace_scale;
+            let fitness =
+                wade * self.health.pace() * balance * self.role.specs().pace_scale * self.burden();
             let approach = |current: f32, target: f32| {
                 current + (target * fitness - current).clamp(-24. * dt, 24. * dt)
             };
@@ -2971,6 +3017,8 @@ impl Player {
         self.grenade_reload = (self.grenade_reload - dt).max(0.);
         self.frag_cooldown = (self.frag_cooldown - dt).max(0.);
         self.equip = (self.equip - dt).max(0.);
+        // Pulling the trigger on an empty tube also starts changing the round.
+        self.work_rocket(reload || fire, dt);
         let specs = self.rifle.specs();
         let rifle = self.slot == WeaponSlot::Rifle;
         if rifle && reload && !self.endless && self.ammo < specs.capacity && self.reload <= 0. {
@@ -3827,7 +3875,14 @@ mod tests {
                 assert_eq!(p.ammo, rifle.specs().capacity);
                 assert_eq!(
                     (p.grenades, p.medkits),
-                    (role.specs().grenades, role.specs().medkits)
+                    (
+                        if p.rocketeer() {
+                            0
+                        } else {
+                            role.specs().grenades
+                        },
+                        role.specs().medkits
+                    )
                 );
                 assert_eq!(RifleVariant::parse(rifle.specs().label), Some(rifle));
             }
@@ -3848,7 +3903,12 @@ mod tests {
             (p.role, p.rifle),
             (UnitRole::Rifleman, RifleVariant::Service)
         );
-        assert_eq!(UnitRole::Grenadier.equipment(), "40mm launcher, 4 rounds");
+        let gear = |rifle| UnitRole::Grenadier.equipment(rifle);
+        assert_eq!(gear(RifleVariant::Service), "40mm launcher, 4 rounds");
+        assert_eq!(
+            gear(RifleVariant::Carbine),
+            "rocket launcher, 1 loaded + 2 spare"
+        );
     }
     #[test]
     fn a_thrown_smoke_grenade_pours_a_cloud_that_hides_only_while_dense() {
