@@ -146,7 +146,8 @@ fn fragments_reach_past_the_blast_and_thin_out() {
         near > middle && middle > far && far > 0.,
         "{near} {middle} {far}"
     );
-    assert_eq!(blast(&map, burst, vec3(0., 0., 8.), 1.75), 0);
+    assert_eq!(blast(&map, burst, vec3(0., 0., BLAST_RADIUS + 1.), 1.75), 0);
+    assert!(blast(&map, burst, vec3(0., 0., BLAST_RADIUS - 1.), 1.75) > 0);
     assert_eq!(mean(FRAGMENT_RADIUS + 1.), 0.);
 }
 
@@ -267,6 +268,20 @@ fn a_sprint_cannot_launch_and_a_walk_can() {
     p.jog = false;
     p.walk(&map, ahead, false, DT);
     assert!(p.fire_rocket().is_some());
+}
+
+#[test]
+fn a_peek_cannot_launch_until_the_soldier_is_upright_again() {
+    let map = Range::layout();
+    for side in [-1, 1] {
+        let mut p = shouldered();
+        let lean = |p: &mut Player, side| (0..64).for_each(|_| p.peek(&map, side, DT));
+        lean(&mut p, side);
+        assert!(p.peeking() && p.fire_rocket().is_none(), "side {side}");
+        assert!(p.rocket_loaded, "the round is kept");
+        lean(&mut p, 0);
+        assert!(p.fire_rocket().is_some(), "side {side}");
+    }
 }
 
 #[test]

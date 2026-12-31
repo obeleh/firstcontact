@@ -39,15 +39,17 @@ pub const SIGHT_POWER: f32 = 3.8;
 /// Half-angle of a launch from the hip, in radians, before movement: a miss
 /// of up to 1 m where the round arms and 3 m at 50 m.
 const HIP_CONE: f32 = 0.06;
+/// How far the eye may lean to a side, in metres, and still launch.
+const PEEK_LIMIT: f32 = 0.05;
 
 /// Direct damage of the solid body of a rocket, armed or not.
 pub const IMPACT_DAMAGE: u8 = 100;
 /// The blast kills within the core and fades out at the radius.
-pub const BLAST_CORE: f32 = 2.;
-pub const BLAST_RADIUS: f32 = 6.5;
+pub const BLAST_CORE: f32 = 2.7;
+pub const BLAST_RADIUS: f32 = 8.775;
 /// Fragments reach past the blast.
-pub const FRAGMENT_RADIUS: f32 = 18.;
-const FRAGMENTS: f32 = 1200.;
+pub const FRAGMENT_RADIUS: f32 = 24.3;
+const FRAGMENTS: f32 = 2187.;
 const FRAGMENT_DAMAGE: f32 = 26.;
 
 /// The rear of the tube, behind the eye along the bore.
@@ -340,8 +342,12 @@ impl Player {
             self.rockets -= self.spent();
         }
     }
+    /// Leaning out to a side, too far to balance the launcher.
+    pub fn peeking(&self) -> bool {
+        self.lean.abs() > PEEK_LIMIT
+    }
     /// Launches the loaded round along the sight line. The launcher is off
-    /// the shoulder in a sprint and cannot fire.
+    /// the shoulder in a sprint and off balance in a peek, and cannot fire.
     pub fn fire_rocket(&mut self) -> Option<Launch> {
         if self.health.hp == 0
             || self.slot != WeaponSlot::Rocket
@@ -350,6 +356,7 @@ impl Player {
             || self.rocket_reload > 0.
             || self.climbing
             || self.sprinting
+            || self.peeking()
         {
             return None;
         }
