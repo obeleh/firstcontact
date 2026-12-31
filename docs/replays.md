@@ -68,7 +68,7 @@ Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts a
 
 Click **IFF** or press **I** to cycle teammate names for the player you follow. **Always** is the default and shows names through cover. **Line of sight** hides names behind walls, camouflage nets and smoke. **Reticle** shows only a visible teammate under the crosshair in first person. **Off** hides teammate names. The viewer remembers this choice across recordings and restarts. The server controls names during live play.
 
-The overlay (**O**) shows each living soldier's name, health bar and weapon over their head, and draws them as a solid shape in their team colour, also through walls. Soldiers without a team are orange. A short white line shows where each soldier looks. The player whose eyes you look through has no overlay.
+The overlay (**O**) shows each living soldier's name, health bar and weapon over their head, and draws them as a solid shape in their team colour with a dark outline, also through walls. Soldiers without a team are orange. A short white line shows where each soldier looks. The player whose eyes you look through has no overlay.
 
 | Control | Action |
 | --- | --- |
