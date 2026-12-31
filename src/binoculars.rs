@@ -123,11 +123,11 @@ pub fn hold(figure: &mut crate::injury::Figure, raised: bool) {
 enum Finish {
     /// The olive rubber armour over the barrels.
     Armour,
-    /// Black rubber: eyecups, the objective bells, the focus wheel.
+    /// Black rubber: eyecups, the objective hoods, the focus wheel.
     Rubber,
-    /// The dark eyepiece glass, set back inside each eyecup.
+    /// The domed eyepiece glass, set back inside each eyecup.
     Ocular,
-    /// The coated objective glass at the far end of each barrel.
+    /// The domed, coated objective glass, set back inside each hood.
     Objective,
 }
 
@@ -146,21 +146,26 @@ fn parts() -> Vec<(Mesh, Transform, Finish)> {
             .minor_resolution(12)
             .build()
     };
+    // An open sleeve along Z, its walls `outer - inner` thick.
+    let tube = |inner: f32, outer: f32, depth: f32| -> Mesh {
+        Extrusion::new(Annulus::new(inner, outer), depth)
+            .mesh()
+            .build()
+    };
+    let open = |x: f32, z: f32| Transform::from_xyz(x, 0., z);
+    // Lens glass: a flattened ball whose rim meets the sleeve's inner wall,
+    // so it bulges a little and catches the light across its face.
+    let lens = |radius: f32| -> Mesh { Sphere::new(radius).mesh().ico(4).unwrap() };
+    let domed =
+        |x: f32, z: f32, bulge: f32| Transform::from_xyz(x, 0., z).with_scale(vec3(1., 1., bulge));
     let mut parts = vec![];
     for side in [-1., 1.] {
         let x = side * 0.034;
-        // The eyecup: a sleeve with a rolled lip, glass set back inside.
+        // The eyecup: an open sleeve with a rolled lip, the glass set back
+        // inside it.
         parts.push((ring(0.0165, 0.0045), at(x, 0., -0.004), Rubber));
-        parts.push((
-            Cylinder::new(0.0205, 0.02).into(),
-            at(x, 0., -0.014),
-            Rubber,
-        ));
-        parts.push((
-            Cylinder::new(0.0125, 0.002).into(),
-            at(x, 0., -0.003),
-            Ocular,
-        ));
+        parts.push((tube(0.0125, 0.0205, 0.02), open(x, -0.014), Rubber));
+        parts.push((lens(0.0125), domed(x, -0.014, 0.3), Ocular));
         // The body widens from the eyepiece to the objective.
         let body = ConicalFrustum {
             radius_top: 0.0225,
@@ -169,18 +174,16 @@ fn parts() -> Vec<(Mesh, Transform, Finish)> {
         };
         parts.push((body.into(), at(x, 0., -0.073), Armour));
         parts.push((ring(0.026, 0.0028), at(x, 0., -0.092), Rubber));
-        // The objective bell, its rim and the coated glass inside.
+        // The objective bell: a closed back, an open hood with its rim, and
+        // the domed, coated glass a few millimetres inside it.
         parts.push((
-            Cylinder::new(0.0305, 0.024).into(),
-            at(x, 0., -0.132),
+            Cylinder::new(0.0305, 0.006).into(),
+            at(x, 0., -0.123),
             Rubber,
         ));
+        parts.push((tube(0.0236, 0.0305, 0.02), open(x, -0.136), Rubber));
         parts.push((ring(0.0285, 0.003), at(x, 0., -0.146), Rubber));
-        parts.push((
-            Cylinder::new(0.0262, 0.002).into(),
-            at(x, 0., -0.145),
-            Objective,
-        ));
+        parts.push((lens(0.0236), domed(x, -0.135, 0.2), Objective));
     }
     // The hinge: a central axle and two plates out to the barrels.
     parts.push((
@@ -208,15 +211,14 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
     };
     let armour = assets.add(paint(0x4b5337, 0.85));
     let rubber = assets.add(paint(0x17191b, 0.75));
-    let ocular = assets.add(StandardMaterial {
-        reflectance: 0.35,
-        ..paint(0x050608, 0.1)
-    });
-    let objective = assets.add(StandardMaterial {
-        metallic: 0.35,
-        reflectance: 0.9,
-        ..paint(0x1c2a3e, 0.05)
-    });
+    // Coated glass: dark, glossy, with the coating's tint in its sheen.
+    let glass = |color: u32, tint: u32, reflectance: f32| StandardMaterial {
+        reflectance,
+        specular_tint: scene::color(tint),
+        ..paint(color, 0.06)
+    };
+    let ocular = assets.add(glass(0x05080b, 0x8c9cb8, 0.4));
+    let objective = assets.add(glass(0x080c10, 0x9c96c8, 0.5));
     for (mesh, pose, finish) in parts() {
         let material = match finish {
             Finish::Armour => armour.clone(),
@@ -605,6 +607,32 @@ mod tests {
                 f.hands[0].z < f.hands[1].z - 0.015,
                 "{raised}: left hand leads"
             );
+        }
+    }
+
+    #[test]
+    fn each_lens_is_domed_glass_set_back_inside_its_open_sleeve() {
+        let parts = parts();
+        let glass: Vec<_> = parts
+            .iter()
+            .filter(|p| matches!(p.2, Finish::Objective | Finish::Ocular))
+            .collect();
+        assert_eq!(glass.len(), 4);
+        for (_, at, finish) in glass {
+            // The dome's crown, towards the open end.
+            let objective = *finish == Finish::Objective;
+            let radius = if objective { 0.0236 } else { 0.0125 };
+            let crown = at.translation.z + if objective { -1. } else { 1. } * radius * at.scale.z;
+            assert!(
+                at.scale.z > 0.1 && at.scale.z < 0.5,
+                "domed, not a flat disc"
+            );
+            if objective {
+                // The hood's rim lies at -0.146; the glass sits well inside.
+                assert!(crown > -0.143 && crown < -0.135, "objective at {crown}");
+            } else {
+                assert!(crown < -0.006 && crown > -0.024, "ocular at {crown}");
+            }
         }
     }
 
