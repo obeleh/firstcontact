@@ -1011,6 +1011,7 @@ type Addressed<'w, 's> = Query<
     's,
     (
         &'static super::super::mesh_edit::MeshAddress,
+        Option<&'static super::super::scenery_tiles::TileSource>,
         &'static Mesh3d,
         Option<&'static surface_pick::Receiver>,
         Option<&'static super::super::scene::MeshDetail>,
@@ -1020,10 +1021,13 @@ type Addressed<'w, 's> = Query<
 
 fn source<'a>(
     mesh: &'a Mesh3d,
+    tile: Option<&'a super::super::scenery_tiles::TileSource>,
     receiver: Option<&'a surface_pick::Receiver>,
     lod: Option<&'a super::super::scene::MeshDetail>,
 ) -> &'a Handle<Mesh> {
-    if let Some(r) = receiver {
+    if let Some(t) = tile {
+        &t.0
+    } else if let Some(r) = receiver {
         &r.source
     } else if let Some(l) = lod {
         &l.near

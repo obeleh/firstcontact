@@ -14,16 +14,17 @@ fn lookup<'a>(
     meshes: Option<&'a Assets<Mesh>>,
     parts: &Addressed,
 ) -> Result<(&'a Mesh, Mat4), String> {
-    let (_, mesh, receiver, lod, transform) = parts
+    let (_, tile, mesh, receiver, lod, transform) = parts
         .iter()
         .find(|(a, ..)| &a.0 == target)
         .ok_or("Primitive unavailable. Pin once the artwork has loaded.")?;
     let mesh = meshes
-        .and_then(|m| m.get(source(mesh, receiver, lod)))
+        .and_then(|m| m.get(source(mesh, tile, receiver, lod)))
         .ok_or("Mesh is loading")?;
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList
         || mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .try_attribute_option(Mesh::ATTRIBUTE_POSITION)
+            .map_err(|_| "Mesh vertex data unavailable")?
             .and_then(|a| a.as_float3())
             .is_none()
     {
@@ -106,4 +107,38 @@ pub(super) fn inspect(
     Ok(
         json!({"target":target,"selection":selection,"primitives":primitives,"vertex_count":xyz.len(),"triangle_count":n/3,"offset":offset,"vertices":vertices,"triangles":triangles,"entity_matrix_columns":world.to_cols_array_2d(),"override":active}),
     )
+}
+
+#[test]
+fn inspection_uses_original_vertices_after_tile_extraction() {
+    use crate::client::{mesh_edit::MeshAddress, scenery_tiles::TileSource};
+    use bevy::{asset::RenderAssetUsages, ecs::system::RunSystemOnce};
+
+    let mut world = World::new();
+    let mut meshes = Assets::<Mesh>::default();
+    let original = meshes.add(
+        Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0., 0., 0.]; 6]),
+    );
+    let mut tile = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[1., 0., 0.]; 3]);
+    tile.take_gpu_data().unwrap();
+    let entity = world
+        .spawn((
+            MeshAddress::imported(None, 59),
+            Mesh3d(meshes.add(tile)),
+            TileSource(original),
+        ))
+        .id();
+    world.insert_resource(meshes);
+    let read = |parts: Addressed, meshes: Res<Assets<Mesh>>| {
+        let target = MeshAddress::imported(None, 59);
+        lookup(&target.0, Some(&meshes), &parts).map(|(mesh, _)| mesh.count_vertices())
+    };
+    assert_eq!(world.run_system_once(read).unwrap(), Ok(6));
+    world.entity_mut(entity).remove::<TileSource>();
+    assert!(world.run_system_once(read).unwrap().is_err());
 }
