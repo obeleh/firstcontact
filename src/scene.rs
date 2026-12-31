@@ -3919,6 +3919,7 @@ fn spawn_map_visuals(
     for light in &visuals.lights {
         let [r, g, b] = light.color;
         commands.spawn((
+            super::lamps::MapLamp { range: light.range },
             PointLight {
                 color: Color::srgb(r, g, b),
                 intensity: light.intensity,

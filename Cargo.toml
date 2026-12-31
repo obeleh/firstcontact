@@ -43,8 +43,8 @@ fc-server = { path = "crates/fc-server", features = ["test-support"] }
 # Bevy 0.20.1 with First Contact fixes (obeleh/bevy first-contact-0.20). Avian and
 # its helpers also import Bevy crates directly and must share the same types.
 [patch.crates-io]
-bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "8d9e5946f5a51c166d7658cf36db61f4c0c253f6" }
-bevy_math = { git = "https://github.com/obeleh/bevy", rev = "8d9e5946f5a51c166d7658cf36db61f4c0c253f6" }
-bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "8d9e5946f5a51c166d7658cf36db61f4c0c253f6" }
-bevy_shape = { git = "https://github.com/obeleh/bevy", rev = "8d9e5946f5a51c166d7658cf36db61f4c0c253f6" }
-bevy_curve = { git = "https://github.com/obeleh/bevy", rev = "8d9e5946f5a51c166d7658cf36db61f4c0c253f6" }
+bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "1c79c1bfdf7640f0f5925b38a41c4abda12b438f" }
+bevy_math = { git = "https://github.com/obeleh/bevy", rev = "1c79c1bfdf7640f0f5925b38a41c4abda12b438f" }
+bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "1c79c1bfdf7640f0f5925b38a41c4abda12b438f" }
+bevy_shape = { git = "https://github.com/obeleh/bevy", rev = "1c79c1bfdf7640f0f5925b38a41c4abda12b438f" }
+bevy_curve = { git = "https://github.com/obeleh/bevy", rev = "1c79c1bfdf7640f0f5925b38a41c4abda12b438f" }

@@ -117,6 +117,8 @@ pub use indirect::bake_map;
 mod instances;
 #[path = "lagoon.rs"]
 mod lagoon;
+#[path = "lamps.rs"]
+mod lamps;
 #[path = "level_editor.rs"]
 mod level_editor;
 #[path = "match_hud.rs"]
@@ -1521,7 +1523,7 @@ fn launch(
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
                 (
-                    far_shadow::fit,
+                    (far_shadow::fit, lamps::daylight),
                     (auto_lod::build, auto_lod::select)
                         .chain()
                         .after(display)
