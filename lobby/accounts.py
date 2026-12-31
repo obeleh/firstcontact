@@ -86,20 +86,22 @@ def invite(messages):
         print("Calendar invitation delivery failed", type(error).__name__, flush=True)
 
 
-def send(email, token):
+def send(email, token, reset=False):
     try:
         message = EmailMessage()
         message["To"] = email
-        message["Subject"] = "Verify your First Contact email"
+        page = "reset-password" if reset else "verify-email"
+        message["Subject"] = "Reset your First Contact password" if reset else "Verify your First Contact email"
         message.set_content(
-            "Open this link to choose a password for First Contact. It expires in 30 minutes.\n\n"
-            f"{ORIGIN}/verify-email#{token}\n\nIf you did not request this, ignore this email."
+            "Open this link to choose a new password for First Contact. It expires in 30 minutes.\n\n"
+            f"{ORIGIN}/{page}#{token}\n\nIf you did not request this, ignore this email."
         )
         mail([message])
     except Exception as error:
-        print("Verification delivery failed", type(error).__name__, flush=True)
+        print("Account email delivery failed", type(error).__name__, flush=True)
         with db() as conn:
-            conn.execute("DELETE FROM signups WHERE digest=%s", (digest(token),))
+            query = "DELETE FROM password_resets WHERE digest=%s" if reset else "DELETE FROM signups WHERE digest=%s"
+            conn.execute(query, (digest(token),))
 
 
 def respond(request, code, body=None, cookie=None):
@@ -234,7 +236,7 @@ def route(request, registry, admin_servers, staged_for=lambda servers: {}):
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE digest=%s", (session,))
         return respond(request, 204, cookie="")
-    if path in ("/v1/signup", "/v1/login"):
+    if path in ("/v1/signup", "/v1/login", "/v1/forgot"):
         email = validate_email(data["email"], check_deliverability=False, allow_smtputf8=False).ascii_email.lower()
     # Traefik appends the immediate client at the right edge of X-Forwarded-For.
     ip = request.headers.get("X-Forwarded-For", request.client_address[0]).split(",")[-1].strip()
@@ -244,26 +246,49 @@ def route(request, registry, admin_servers, staged_for=lambda servers: {}):
             return respond(request, 429, {"error": "Too many attempts. Try later."})
         if path == "/v1/login" and not allowed(conn, "login:"+email, 10, 300):
             return respond(request, 429, {"error": "Too many attempts. Try later."})
-    if path == "/v1/signup":
+    if path in ("/v1/signup", "/v1/forgot"):
+        reset = path == "/v1/forgot"
         if not os.getenv("SIGNUP_SMTP_URL") or not os.getenv("SIGNUP_EMAIL_FROM"):
-            return respond(request, 503, {"error": "Email registration is not available yet."})
+            return respond(request, 503, {"error": "Account email is temporarily unavailable."})
         token = secrets.token_urlsafe(32)
         with db() as conn:
             conn.execute("DELETE FROM signups WHERE created < now()-interval '30 minutes'")
+            conn.execute("DELETE FROM password_resets WHERE created < now()-interval '30 minutes'")
             reserved = None
-            if allowed(conn, "mail:"+email, 3, 3600) and allowed(conn, "mail-total", 60, 3600):
-                reserved = conn.execute("""
-                    INSERT INTO signups(digest,email)
-                    SELECT %s,%s WHERE NOT EXISTS (SELECT 1 FROM players WHERE email=%s)
-                    ON CONFLICT(email) DO UPDATE SET digest=excluded.digest, created=now()
-                    WHERE signups.created < now()-interval '2 minutes' RETURNING 1
-                """, (digest(token), email, email)).fetchone()
+            if allowed(conn, ("reset:" if reset else "mail:")+email, 3, 3600) and allowed(conn, "mail-total", 60, 3600):
+                if reset:
+                    reserved = conn.execute("""
+                        INSERT INTO password_resets(digest,email)
+                        SELECT %s,email FROM players WHERE email=%s
+                        ON CONFLICT(email) DO UPDATE SET digest=excluded.digest, created=now()
+                        WHERE password_resets.created < now()-interval '2 minutes' RETURNING 1
+                    """, (digest(token), email)).fetchone()
+                else:
+                    reserved = conn.execute("""
+                        INSERT INTO signups(digest,email)
+                        SELECT %s,%s WHERE NOT EXISTS (SELECT 1 FROM players WHERE email=%s)
+                        ON CONFLICT(email) DO UPDATE SET digest=excluded.digest, created=now()
+                        WHERE signups.created < now()-interval '2 minutes' RETURNING 1
+                    """, (digest(token), email, email)).fetchone()
         if reserved:
-            Thread(target=send, args=(email, token), daemon=True).start()
+            Thread(target=send, args=(email, token, reset), daemon=True).start()
         return respond(request, 202, {})
     password = data["password"]
     if not 12 <= len(password) <= 128:
         return respond(request, 400, {"error": "Use 12 to 128 characters."})
+    if path == "/v1/reset":
+        with db() as conn:
+            row = conn.execute("""
+                DELETE FROM password_resets WHERE digest=%s AND created > now()-interval '30 minutes'
+                RETURNING email
+            """, (digest(data["token"]),)).fetchone()
+            if not row:
+                return respond(request, 400, {"error": "Reset link invalid or expired. Request a new link."})
+            email = row[0]
+            conn.execute("UPDATE players SET password_hash=%s WHERE email=%s", (passwords.hash(password), email))
+            conn.execute("DELETE FROM sessions WHERE email=%s", (email,))
+            conn.execute("DELETE FROM attempts WHERE bucket=%s", (digest("login:"+email),))
+        return respond(request, 204, cookie="")
     with db() as conn:
         if path == "/v1/verify":
             row = conn.execute("""
@@ -275,7 +300,8 @@ def route(request, registry, admin_servers, staged_for=lambda servers: {}):
             email = row[0]
             conn.execute("INSERT INTO players(email,password_hash) VALUES (%s,%s)", (email, passwords.hash(password)))
         else:
-            row = conn.execute("SELECT password_hash FROM players WHERE email=%s", (email,)).fetchone()
+            # Hold through session creation so a concurrent reset revokes this login too.
+            row = conn.execute("SELECT password_hash FROM players WHERE email=%s FOR SHARE", (email,)).fetchone()
             try:
                 passwords.verify(row[0] if row else dummy, password)
                 if not row:
