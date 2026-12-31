@@ -60,6 +60,37 @@ fn circle(center: Vec2, edge: Vec2, size: Vec2) -> Vec<Vec2> {
         .collect()
 }
 
+impl Editor {
+    /// Only Shift+F8 / Draw on view owns an annotation. Regular F8 feedback
+    /// shares the canvas machinery but must never be readable through MCP.
+    pub(in super::super) fn drawing_snapshot(
+        &self,
+        images: &Assets<Image>,
+    ) -> Result<Image, &'static str> {
+        let drawing = self
+            .annotation
+            .as_ref()
+            .filter(|d| !d.close)
+            .ok_or("Open Draw on view or Shift+F8 first")?;
+        let mut image = self
+            .canvas
+            .as_ref()
+            .and_then(|h| images.get(h))
+            .ok_or("Drawing canvas is not ready")?
+            .clone();
+        // The circle under the pointer is an overlay until release. Include
+        // it in the copy without committing it to the player's undo history.
+        if let Some((center, edge)) = drawing.drag {
+            let size = image.size().as_vec2();
+            let radius = stroke_radius(image.width(), image.height());
+            for pair in circle(center, edge, size).windows(2) {
+                paint_segment_rgba(&mut image, pair[0] * size, pair[1] * size, radius);
+            }
+        }
+        Ok(image)
+    }
+}
+
 pub(super) fn edit(
     editor: &mut Editor,
     images: &mut Assets<Image>,
@@ -330,6 +361,25 @@ mod tests {
     }
 
     #[test]
+    fn drawing_capture_never_reads_feedback_or_a_closed_canvas() {
+        let mut images = Assets::<Image>::default();
+        let mut editor = Editor {
+            tool: Tool::Draw,
+            canvas: Some(images.add(Image::default())),
+            ..default()
+        };
+        assert!(editor.drawing_snapshot(&images).is_err());
+        editor.annotation = Some(Drawing {
+            close: true,
+            ..default()
+        });
+        assert!(editor.drawing_snapshot(&images).is_err());
+        editor.annotation = Some(Drawing::default());
+        editor.canvas = None;
+        assert!(editor.drawing_snapshot(&images).is_err());
+    }
+
+    #[test]
     fn a_circle_stays_round_in_picture_pixels_and_is_one_undo_step() {
         let mut images = Assets::<Image>::default();
         let original = Image::from_dynamic(
@@ -395,8 +445,14 @@ mod tests {
             Some(center + Vec2::X * frame.width() / 8.),
             true,
         );
+        let snapshot = editor.drawing_snapshot(&images).unwrap();
+        assert_ne!(snapshot.data, pen);
+        assert_eq!(images.get(&canvas).unwrap().data, pen);
+        assert_eq!(editor.strokes.len(), 1);
         input(&mut editor, &mut images, None, false);
         assert_eq!(editor.strokes.len(), 2);
+        let committed = editor.drawing_snapshot(&images).unwrap();
+        assert_eq!(committed.data, images.get(&canvas).unwrap().data);
         for point in &editor.strokes[1] {
             assert!((((*point - Vec2::splat(0.5)) * size).length() - 40.).abs() < 0.01);
         }

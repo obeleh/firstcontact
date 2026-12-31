@@ -227,7 +227,7 @@ class Bridge(socketserver.StreamRequestHandler):
                 "nearby",
                 "survey",
                 "restart", "save", "checkpoint", "restore", "cancel", "catalog",
-                "capture",
+                "capture", "capture_drawing",
             ):
                 return
             result = local_rpc(op, **request)
@@ -305,7 +305,7 @@ def local_rpc(op, *, startup=False, **fields):
             return {"error": "Split this request into smaller edits"}
         tmp.write_bytes(data)
         tmp.replace(request)
-        limits = {"pin": 30, "capture": 15, "save": 15, "restore": 15}
+        limits = {"pin": 30, "capture": 15, "capture_drawing": 15, "save": 15, "restore": 15}
         if headless:
             limits.update(capture=30, editing=20)
         wait = 180 if startup else limits.get(op, 15 if headless else 4)
@@ -346,6 +346,19 @@ def capture_view(
         "show_weapon": show_weapon,
     }
     result = rpc("capture", view={k: v for k, v in view.items() if v is not None})
+    return _capture_image(result, max_size)
+
+
+@app.tool()
+def capture_drawing(max_size: int = Field(default=1280, ge=256, le=2048)):
+    """Read the current unsaved Shift+F8 or Draw on view canvas when the designer asks to share it. No pin needed. Includes marks without the drawing toolbar. Leaves the drawing open and untouched. Requires a graphical client and /edit on online. Never reads F8 feedback or saved screenshots."""
+    result = rpc("capture_drawing")
+    if "error" not in result and result.get("source") != "drawing":
+        return {"error": "No drawing returned by the client"}
+    return _capture_image(result, max_size)
+
+
+def _capture_image(result, max_size):
     if "error" in result:
         return result
     from PIL import Image

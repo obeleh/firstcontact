@@ -261,13 +261,19 @@ fn captured(
     }
     let job = capture.job.take().unwrap();
     capture.preview = None;
-    let image = event.image.clone().try_into_dynamic();
+    send_capture(job.dir, job.id, job.info, event.image.clone());
+}
+
+fn send_capture(dir: PathBuf, id: u64, mut info: Value, image: Image) {
     // Encode off the main thread so the game keeps its frame rate.
     std::thread::spawn(move || {
         let result = (|| {
-            let rgb = image.map_err(|e| e.to_string())?.to_rgb8();
-            let path = job.dir.join(format!("capture-{}.jpg", job.id));
-            let tmp = job.dir.join("capture.tmp");
+            let rgb = image
+                .try_into_dynamic()
+                .map_err(|e| e.to_string())?
+                .to_rgb8();
+            let path = dir.join(format!("capture-{id}.jpg"));
+            let tmp = dir.join(format!("capture-{id}.tmp"));
             let mut file =
                 std::io::BufWriter::new(fs::File::create(&tmp).map_err(|e| e.to_string())?);
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92)
@@ -275,15 +281,14 @@ fn captured(
                 .map_err(|e| e.to_string())?;
             drop(file);
             fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-            let mut info = job.info.clone();
             info["image"] = json!(path);
             info["width"] = json!(rgb.width());
             info["height"] = json!(rgb.height());
             Ok::<_, String>(info)
         })();
         let _ = write_reply(
-            &job.dir,
-            job.id,
+            &dir,
+            id,
             result.unwrap_or_else(|e| json!({"error":format!("Screenshot failed: {e}")})),
         );
     });
@@ -1122,9 +1127,11 @@ pub(in super::super) fn update(
     keys: Res<ButtonInput<KeyCode>>,
     mut typing: MessageReader<KeyboardInput>,
     mut dock: Single<&mut Node, With<Dock>>,
-    (mut save, draw): (
+    (mut save, draw, feedback, images): (
         SaveControls,
         Query<crate::client::hud_style::PointerState, With<Annotate>>,
+        Res<crate::client::feedback::Editor>,
+        Res<Assets<Image>>,
     ),
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
@@ -1272,6 +1279,33 @@ pub(in super::super) fn update(
             None => json!({"online":false,"editing":true}),
         };
         let _ = studio.reply(r.id, reply);
+        return;
+    }
+    // Drawing mode owns the input and may have no F7 selection. Read only
+    // its frozen canvas, independently of the live camera and any preview.
+    if op == "capture_drawing" {
+        let r = request.take().unwrap();
+        let image = if !allowed {
+            Err("Enable /edit on to share a drawing online")
+        } else if !controls.feedback {
+            Err("Open Draw on view or Shift+F8 first")
+        } else {
+            feedback.drawing_snapshot(&images)
+        };
+        match image {
+            Ok(image) => send_capture(
+                studio
+                    .dir
+                    .clone()
+                    .expect("received a design mailbox request"),
+                r.id,
+                json!({"source":"drawing"}),
+                image,
+            ),
+            Err(error) => {
+                let _ = studio.reply(r.id, json!({"error":error}));
+            }
+        }
         return;
     }
     if op == "capture" {
