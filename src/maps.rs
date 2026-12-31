@@ -4194,6 +4194,8 @@ mod tests {
     #[test]
     fn embassy_vehicle_bodies_are_rounded_and_fill_their_collision() {
         let map = fixture(Level::Embassy);
+        // The cars in the parking garage are one mesh of their own.
+        let parked = |s: &SolidData| s.pos[0] < -19. && s.pos[2] < -64.;
         let bodies: Vec<_> = map
             .solids
             .iter()
@@ -4206,8 +4208,7 @@ mod tests {
                     && s.size[1] < 3.
                     // The pot still in the distillery's hall is not a vehicle.
                     && !((-33. ..-16.).contains(&s.pos[0]) && (-48. ..-27.).contains(&s.pos[2]))
-                    // The cars in the parking garage are one mesh of their own.
-                    && !(s.pos[0] < -19. && s.pos[2] < -64.)
+                    && !parked(s)
             })
             .collect();
         assert!(bodies.len() >= 6, "{} vehicle bodies", bodies.len());
@@ -4263,7 +4264,7 @@ mod tests {
         let windows: Vec<_> = map
             .solids
             .iter()
-            .filter(|s| s.name == "glass" && s.collision_only)
+            .filter(|s| s.name == "glass" && s.collision_only && !parked(s))
             .collect();
         // Taxi, recovery truck, escort SUV and distillery truck glazing.
         assert!(windows.len() >= 14, "{} vehicle windows", windows.len());
