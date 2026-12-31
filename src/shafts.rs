@@ -112,17 +112,13 @@ struct Forced(Option<Shafts>);
 /// The world camera, never the haze volume it carries.
 type WorldCamera = (With<Camera3d>, Without<WorldHaze>);
 
-// March fewer samples through faint, uniform air. Keep the fine spacing
-// for bright shafts (default daylight is 71% of a clear sunset). Textured
-// clouds have a separate budget, even in otherwise clear air.
-fn steps(choice: Shafts, detail: Detail, glow: f32) -> Option<u32> {
+// Auto draws shafts only on High. Textured clouds have a separate budget,
+// even in otherwise clear air.
+fn steps(choice: Shafts, detail: Detail) -> Option<u32> {
     match choice {
         Shafts::Off => None,
         Shafts::Low => Some(16),
-        Shafts::Auto if detail == Detail::Performance => None,
-        Shafts::Auto if detail == Detail::High && glow < 0.8 * LOW_SUN_GLOW * DENSITY => {
-            Some(if detail.apple_high() { 4 } else { 12 })
-        }
+        Shafts::Auto if detail != Detail::High => None,
         Shafts::High | Shafts::Auto => Some(32),
     }
 }
@@ -148,7 +144,7 @@ fn apply(
     let choice = forced.0.unwrap_or(settings.light_shafts());
     // Sample a grenade at fixed positions along the ray. Re-spacing the
     // samples at every depth change can outline players inside the cloud.
-    let fixed_smoke = detail.apple_high() && choice == Shafts::Auto;
+    let fixed_smoke = choice == Shafts::Auto;
     for (entity, fixed) in &smoke {
         if fixed_smoke && !fixed {
             commands
@@ -160,8 +156,7 @@ fn apply(
     }
     let wanted = sky.as_deref().and_then(|sky| {
         let haze = haze(&sky.now)?;
-        let glow = sky.now.sun_illuminance * haze.light * haze.density;
-        let samples = NonZeroU32::new(steps(choice, *detail, glow)?)?;
+        let samples = NonZeroU32::new(steps(choice, *detail)?)?;
         Some((FogVolumeSteps::Uniform(samples), haze))
     });
     let camera_steps = if choice == Shafts::Low && wanted.is_some() {
@@ -299,7 +294,7 @@ mod tests {
             .query_filtered::<&FogVolumeSteps, With<WorldHaze>>();
         for preset in [
             Detail::High,
-            Detail::Native,
+            Detail::Balanced,
             Detail::Performance,
             Detail::High,
         ] {
@@ -309,16 +304,9 @@ mod tests {
             assert_eq!(world.get::<VolumetricFog>(eye).unwrap().step_count, 32);
             assert_eq!(
                 world.get::<FogVolumeSteps>(cloud).copied(),
-                preset
-                    .apple_high()
-                    .then(|| FogVolumeSteps::Fixed(NonZeroU32::new(16).unwrap()))
+                Some(FogVolumeSteps::Fixed(NonZeroU32::new(16).unwrap()))
             );
-            let count = match preset {
-                Detail::High if preset.apple_high() => Some(4),
-                Detail::High => Some(12),
-                Detail::Native => Some(32),
-                Detail::Performance => None,
-            };
+            let count = (preset == Detail::High).then_some(32);
             assert_eq!(
                 haze.single(world).ok().copied(),
                 count.map(|n| FogVolumeSteps::Uniform(NonZeroU32::new(n).unwrap()))
@@ -327,31 +315,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_keeps_bright_shafts_at_full_quality() {
-        let glow = |time| {
-            let a = Atmosphere::new(
-                None,
-                Environment {
-                    time,
-                    weather: Weather::Default,
-                    sun: None,
-                },
-            );
-            let h = haze(&a).unwrap();
-            a.sun_illuminance * h.light * h.density
-        };
-        let day = glow(TimeOfDay::Default);
-        assert_eq!(
-            steps(Shafts::Auto, Detail::High, day),
-            Some(if Detail::High.apple_high() { 4 } else { 12 })
-        );
-        for time in [TimeOfDay::Dawn, TimeOfDay::Sunset] {
-            assert_eq!(steps(Shafts::Auto, Detail::High, glow(time)), Some(32));
-        }
-        assert_eq!(steps(Shafts::Auto, Detail::Native, day), Some(32));
-        assert_eq!(steps(Shafts::Auto, Detail::Performance, day), None);
-        assert_eq!(steps(Shafts::High, Detail::High, day), Some(32));
-        assert_eq!(steps(Shafts::Low, Detail::Performance, day), Some(16));
-        assert_eq!(steps(Shafts::Off, Detail::High, day), None);
+    fn auto_draws_shafts_only_on_high() {
+        assert_eq!(steps(Shafts::Auto, Detail::High), Some(32));
+        assert_eq!(steps(Shafts::Auto, Detail::Balanced), None);
+        assert_eq!(steps(Shafts::Auto, Detail::Performance), None);
+        assert_eq!(steps(Shafts::High, Detail::Performance), Some(32));
+        assert_eq!(steps(Shafts::Low, Detail::Performance), Some(16));
+        assert_eq!(steps(Shafts::Off, Detail::High), None);
     }
 }

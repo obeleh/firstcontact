@@ -43,13 +43,13 @@ pointer settings stay unchanged.
 
 Anti-aliasing is MSAA 4× by default. If foliage, railings or distant walls shimmer as you move, set `anti_aliasing = taa` in `settings.cfg` and restart. Temporal anti-aliasing calms the shimmer but softens the image a little and can leave faint trails behind fast movement.
 
-Sun shadows use a fixed filter by default. To try variable shadow softness, set `pcss = true` in `settings.cfg` and restart. PCSS requires full shadow resolution and can introduce grain along shadow edges with MSAA.
+Sun shadows use a fixed filter by default. To try variable shadow softness, set `pcss = true` in `settings.cfg` and restart. PCSS works only on the High preset, which has full shadow resolution, and can introduce grain along shadow edges with MSAA.
 
 In built-up areas, `occlusion_culling = true` in `settings.cfg` makes the graphics card skip scenery hidden behind walls, buildings and terrain. It is off by default because Bevy still calls it experimental. If an object goes missing while it should be visible, set it back to `false` and report where it happened.
 
-For softer, more natural light, set `lighting = enhanced` in `settings.cfg` and restart. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. It is off by default because it lowers the frame rate, by about a fifth on an M5 Pro at 1440p.
+The High preset adds HDR colour and bloom. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. HDR takes effect after a restart and lowers the frame rate by about a fifth on an M5 Pro at 1440p.
 
-[docs/graphics.md](docs/graphics.md) lists what each graphics preset (Performance, High and Native) turns on, and what enhanced lighting costs.
+[docs/graphics.md](docs/graphics.md) lists what each graphics preset (Performance, Balanced and High) turns on, and what each costs.
 
 ## Screenshots
 

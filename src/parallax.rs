@@ -1,6 +1,6 @@
 //! Parallax occlusion mapping on masonry, paving, timber, metal, roof
 //! ballast and soil: mortar joints, plank seams and the gaps between stones
-//! hide parts of the surface next to them as the view angle changes. High and Native only; the Performance preset keeps flat
+//! hide parts of the surface next to them as the view angle changes. Balanced and High only; the Performance preset keeps flat
 //! texture lookups. `FC_PARALLAX=0` turns it off on every preset, for
 //! matched benchmark runs.
 //!
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(surfaces[&planks], ("wood_plank_wall.jpg", 4.0));
     }
 
-    /// Performance pays nothing; High and Native get the depth maps, also
+    /// Performance pays nothing; Balanced and High get the depth maps, also
     /// after a switch in the settings during a match.
     #[test]
     fn depth_maps_follow_the_graphics_preset() {
@@ -371,7 +371,7 @@ mod tests {
         app.update();
         assert_eq!(depth(&app, cobbles), None, "Performance pays nothing");
 
-        *app.world_mut().resource_mut::<Detail>() = Detail::Native;
+        *app.world_mut().resource_mut::<Detail>() = Detail::Balanced;
         app.update();
         assert!(depth(&app, cobbles).is_some());
 
