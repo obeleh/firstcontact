@@ -136,7 +136,14 @@ pub(super) fn pose(
     parents: Query<&ChildOf>,
     mut bones: Query<&mut Transform, (Without<kit::Joint>, Without<kit::ArmJoint>)>,
     wardrobe: Res<garment::Wardrobe>,
+    (cameras, places, mut frame): (
+        Query<&GlobalTransform, With<Camera3d>>,
+        Query<&GlobalTransform>,
+        Local<u32>,
+    ),
 ) {
+    *frame = frame.wrapping_add(1);
+    let eyes: Vec<Vec3> = cameras.iter().map(GlobalTransform::translation).collect();
     for (entity, mut body, parent) in &mut bodies {
         if body.bones.is_empty() {
             let mut found = vec![None; BONES.len()];
@@ -174,6 +181,15 @@ pub(super) fn pose(
         let Ok(soldier) = soldiers.get(parent.parent()) else {
             continue;
         };
+        if let Ok(at) = places.get(parent.parent()) {
+            let near = eyes
+                .iter()
+                .map(|eye| eye.distance(at.translation()))
+                .fold(f32::INFINITY, f32::min);
+            if !lod_due(near, *frame, entity.index_u32()) {
+                continue;
+            }
+        }
         let Some(d) = drivers(soldier, &joints, &arm_joints) else {
             continue;
         };
@@ -183,5 +199,36 @@ pub(super) fn pose(
                 *transform = at;
             }
         }
+    }
+}
+
+/// Whether a body this far from the nearest camera re-solves its skeleton on
+/// this frame: every frame within 25 m, every second to 50 m and every fourth
+/// beyond, each body on its own frame so the work spreads out.
+fn lod_due(distance: f32, frame: u32, body: u32) -> bool {
+    let every = if distance < 25. {
+        1
+    } else if distance < 50. {
+        2
+    } else {
+        4
+    };
+    frame.wrapping_add(body).is_multiple_of(every)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lod_due;
+
+    #[test]
+    fn far_bodies_share_the_skeleton_work_across_frames() {
+        let solved = |distance: f32| {
+            (0..400u32)
+                .map(|frame| (0..16).filter(|&b| lod_due(distance, frame, b)).count())
+                .collect::<Vec<_>>()
+        };
+        assert!(solved(10.).iter().all(|&n| n == 16));
+        assert!(solved(40.).iter().all(|&n| n == 8));
+        assert!(solved(80.).iter().all(|&n| n == 4));
     }
 }
