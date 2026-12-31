@@ -11,6 +11,7 @@ pub(super) fn pin(c: &mut Controls) {
     let mut click = Sound::distant("reload-out.ogg", c.elapsed, 0., 0.42);
     click.speed = 2.4;
     c.sounds.push(click);
+    c.pin = true;
 }
 
 pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {

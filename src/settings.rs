@@ -38,6 +38,7 @@ fn reserved(k: KeyCode) -> bool {
         k,
         KeyCode::F3
             | KeyCode::F8
+            | KeyCode::F10
             | KeyCode::F11
             | KeyCode::Escape
             | KeyCode::Enter
@@ -1437,6 +1438,18 @@ impl Settings {
                 .bindings
                 .iter()
                 .any(|b| b.primary == key || b.alt == Some(key))
+    }
+    /// The key that shows the scoreboard, unless another action took it.
+    pub(super) fn scoreboard_key(&self) -> Option<KeyCode> {
+        let binding = self.bindings[self.index_of(KeyCode::Tab)?];
+        [Some(binding.primary), binding.alt]
+            .into_iter()
+            .flatten()
+            .find(|&key| {
+                let mut keys = ButtonInput::default();
+                keys.press(key);
+                self.scoreboard_held(&keys)
+            })
     }
     pub(super) fn scoreboard_held(&self, keys: &ButtonInput<KeyCode>) -> bool {
         let index = self.index_of(KeyCode::Tab).unwrap();

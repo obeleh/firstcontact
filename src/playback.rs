@@ -113,6 +113,11 @@ impl Default for Playback {
 }
 
 impl Playback {
+    /// A playback whose arrivals are timed from `epoch`.
+    pub fn since(epoch: std::time::Instant) -> Self {
+        Self { epoch, ..default() }
+    }
+
     /// A playback that never adapts, for comparisons.
     pub fn fixed(delay: f64) -> Self {
         Self {
@@ -123,8 +128,13 @@ impl Playback {
     }
 
     pub fn push(&mut self, tick: u64, poses: Vec<Pose>) {
-        let now = self.epoch.elapsed().as_secs_f64();
-        self.push_at(tick, poses, now);
+        self.push_on(tick, poses, std::time::Instant::now());
+    }
+
+    /// Store a snapshot that arrived at `now`, which a demo sets itself.
+    pub fn push_on(&mut self, tick: u64, poses: Vec<Pose>, now: std::time::Instant) {
+        let arrival = now.saturating_duration_since(self.epoch).as_secs_f64();
+        self.push_at(tick, poses, arrival);
     }
 
     /// Store a snapshot that arrived `arrival` seconds after this playback started.

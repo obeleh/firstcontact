@@ -123,6 +123,8 @@ pub enum ReplayError {
     Format(u16),
     /// The file is damaged.
     Broken(&'static str),
+    /// A demo plays only on the version that recorded it.
+    OtherVersion,
 }
 
 impl fmt::Display for ReplayError {
@@ -139,6 +141,10 @@ impl fmt::Display for ReplayError {
                 "recorded by a newer game (replay format {found}); update to play it"
             ),
             Self::Broken(why) => write!(f, "damaged replay: {why}"),
+            Self::OtherVersion => write!(
+                f,
+                "another version of the game recorded this demo, and only that version can play it"
+            ),
         }
     }
 }
@@ -807,19 +813,24 @@ pub fn summary(path: &Path) -> Result<Summary, ReplayError> {
     })
 }
 
-/// Every `.replay` file in `dir`, newest first, with its summary or why it
-/// cannot be played.
-pub fn list(dir: &Path) -> Vec<(PathBuf, Result<Summary, ReplayError>)> {
+/// The files in `dir` with this extension, newest first.
+pub fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return vec![];
     };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == EXTENSION))
+        .filter(|p| p.extension().is_some_and(|x| x == extension))
         .collect();
     // Names start with the time recorded, so they sort by age.
     paths.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     paths
+}
+
+/// Every `.replay` file in `dir`, newest first, with its summary or why it
+/// cannot be played.
+pub fn list(dir: &Path) -> Vec<(PathBuf, Result<Summary, ReplayError>)> {
+    files(dir, EXTENSION)
         .into_iter()
         .map(|p| {
             let summary = summary(&p);

@@ -6,6 +6,8 @@ First Contact can record the online matches you play. A recording holds what you
 - kills, grenades, smoke and doors;
 - the match state and the scoreboard.
 
+To record your own view exactly as you saw it, make a [demo](demos.md) instead.
+
 ## Record a match
 
 - Press **F9** during an online match to start recording. Press it again to stop. The chat confirms each step.

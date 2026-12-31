@@ -6609,6 +6609,9 @@ fn serve_hosted(
     }
 }
 
+#[cfg(feature = "client")]
+#[path = "demo.rs"]
+pub mod demo;
 #[path = "net_trace.rs"]
 mod net_trace;
 #[cfg(feature = "client")]
@@ -6717,7 +6720,53 @@ mod prediction {
         recorder: Option<crate::replay::Recorder>,
         /// When the newest kill already recorded arrived.
         recorded_kill: Option<Instant>,
+        /// The demo being recorded, if any.
+        demo: Option<demo::Recorder>,
+        /// The demo this session plays instead of a connection.
+        play: Option<Play>,
     }
+
+    /// An encoded snapshot and messages that set up a session.
+    type Standing = (Option<Vec<u8>>, Vec<Vec<u8>>);
+
+    struct Play {
+        demo: demo::Demo,
+        /// Ticks played so far.
+        next: u64,
+        /// When the demo's first tick is taken to have been.
+        epoch: Instant,
+        /// A chunk's opening snapshot and messages, for its first tick.
+        opening: Option<Standing>,
+        error: Option<String>,
+    }
+
+    impl Play {
+        fn now(&self) -> Instant {
+            self.epoch + Duration::from_secs_f64(self.next as f64 * f64::from(DT))
+        }
+
+        /// The next tick, or `None` at the end or where the file is damaged.
+        fn step(&mut self) -> Option<demo::Tick> {
+            let mut tick = match self.demo.tick(self.next) {
+                Ok(tick) => tick?,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return None;
+                }
+            };
+            if let Some((frame, replies)) = self.opening.take() {
+                tick.frames.splice(0..0, frame);
+                tick.replies.splice(0..0, replies);
+            }
+            self.next += 1;
+            Some(tick)
+        }
+    }
+
+    /// Chunks played unseen before the moment skipped to, so that the
+    /// killcam and the kill feed know what just happened.
+    const LEAD_CHUNKS: usize = 2;
+
     impl Client {
         pub fn world(&self) -> (Range, Player) {
             let mut world = self
@@ -6768,16 +6817,32 @@ mod prediction {
             let (level, slot, server_revision) = channel.welcome(&mut wire, secret.as_deref())?;
             let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
             Ok(Self {
-                file,
-                revision: server_revision,
-                level,
-                slot,
                 latency_ms,
                 secret,
-                channel,
-                authoritative_tick: 0,
                 wire: Some(wire),
                 address: address.into(),
+                trace: net_trace::Trace::open(level, latency_ms),
+                ..Self::fresh(file, (level, slot, server_revision), channel)
+            })
+        }
+
+        /// A session on `file` that has heard nothing yet.
+        fn fresh(
+            file: maps::MapFile,
+            (level, slot, revision): (Level, usize, [u8; 32]),
+            channel: transport::Channel,
+        ) -> Self {
+            Self {
+                file,
+                revision,
+                level,
+                slot,
+                latency_ms: 0,
+                secret: None,
+                channel,
+                authoritative_tick: 0,
+                wire: None,
+                address: String::new(),
                 retry: None,
                 retry_progress: default(),
                 switch_failures: 0,
@@ -6788,7 +6853,7 @@ mod prediction {
                 others: vec![],
                 tick: 0,
                 last_event: 0,
-                trace: net_trace::Trace::open(level, latency_ms),
+                trace: None,
                 correction: 0.,
                 shift: Vec3::ZERO,
                 playback: default(),
@@ -6813,16 +6878,176 @@ mod prediction {
                 error: None,
                 recorder: None,
                 recorded_kill: None,
-            })
+                demo: None,
+                play: None,
+            }
         }
-        /// Starts recording what this client sees to a new replay file in
-        /// `dir` (#255). Kills already in the feed are left out.
-        pub fn record_to(
+
+        /// Now, or the time in the demo being played: what the HUD ages by.
+        pub fn clock(&self) -> Instant {
+            self.channel.now()
+        }
+
+        /// Starts recording a demo of this player's own game to `dir`.
+        pub fn start_demo(
             &mut self,
             dir: &std::path::Path,
             game_version: &str,
         ) -> io::Result<std::path::PathBuf> {
-            let header = crate::replay::Header {
+            let header = demo::Header {
+                about: self.about(game_version),
+                level: self.level,
+                slot: self.slot as u8,
+                revision: self.revision,
+            };
+            let map = serde_json::to_vec(&self.file).map_err(io::Error::other)?;
+            let recorder = demo::Recorder::create(dir, header, map)?;
+            let path = recorder.path().to_path_buf();
+            self.demo = Some(recorder);
+            Ok(path)
+        }
+        /// Stops recording the demo and returns where it is.
+        pub fn stop_demo(&mut self) -> Option<io::Result<std::path::PathBuf>> {
+            self.channel.kept = None;
+            self.demo.take().map(demo::Recorder::finish)
+        }
+        pub fn recording_demo(&self) -> bool {
+            self.demo.is_some()
+        }
+        /// The player's own state for the coming tick of the demo.
+        pub fn sit(&mut self, seat: demo::Seat) {
+            if let Some(demo) = &mut self.demo {
+                demo.sit(seat);
+            }
+        }
+        /// The aim on this drawn frame, for the demo.
+        pub fn note_look(&mut self, overstep: f32, aim: Vec2) {
+            if let Some(demo) = &mut self.demo
+                && let Err(e) = demo.look(overstep, aim)
+            {
+                self.end_demo(&format!("Demo stopped: {e}"));
+            }
+        }
+        /// Closes the demo file early and says why.
+        fn end_demo(&mut self, why: &str) {
+            if let Some(result) = self.stop_demo() {
+                let why = match result {
+                    Ok(_) => why.to_owned(),
+                    Err(e) => format!("{why} The demo could not be saved: {e}"),
+                };
+                self.channel.log.notice(why);
+            }
+        }
+        /// Everything a new session needs to carry on from here.
+        fn opening(&self, p: &Player, map: &Range, seat: demo::Seat) -> demo::Opening {
+            demo::Opening {
+                player: p.clone(),
+                steps: p.steps,
+                seat,
+                seq: self.seq,
+                pending: self.pending.iter().map(|(input, _)| *input).collect(),
+                noclip: self.acked_noclip,
+                last_event: self.last_event,
+                last_blast: self.last_blast,
+                frame: self.channel.newest(),
+                replies: self.channel.standing(map),
+            }
+        }
+
+        /// Opens a demo at its start, with its map and the player.
+        pub fn play_demo(mut demo: demo::Demo) -> io::Result<(Self, Range, Player, demo::Seat)> {
+            let file = demo.map().map_err(io::Error::other)?;
+            let header = &demo.header;
+            let place = (header.level, header.slot as usize, header.revision);
+            let mut session = Self::fresh(file, place, Default::default());
+            session.play = Some(Play {
+                demo,
+                next: 0,
+                epoch: Instant::now(),
+                opening: None,
+                error: None,
+            });
+            if session.file.spawns.is_empty() {
+                return Err(io::Error::other("the demo's map has no spawns"));
+            }
+            let mut map = session
+                .file
+                .to_range(session.level)
+                .map_err(io::Error::other)?;
+            map.4 = Some(session.revision);
+            let mut p = Player::default();
+            let seat = session.seek_demo(0, &mut p, &mut map)?;
+            Ok((session, map, p, seat))
+        }
+        /// Carries on from `tick` of the demo. Starts from an earlier chunk
+        /// and plays the ticks between without showing them. Returns the
+        /// player's own state there.
+        pub fn seek_demo(
+            &mut self,
+            tick: u64,
+            p: &mut Player,
+            map: &mut Range,
+        ) -> io::Result<demo::Seat> {
+            let Some(mut play) = self.play.take() else {
+                return Err(io::Error::other("no demo is playing"));
+            };
+            let tick = tick.min(play.demo.len());
+            let index = play.demo.index(tick).saturating_sub(LEAD_CHUNKS);
+            let (first, chunk) = play.demo.chunk(index).map_err(io::Error::other)?;
+            let opening = chunk.opening.clone();
+            play.next = first;
+            play.error = None;
+            play.opening = Some((opening.frame, opening.replies));
+            let place = (self.level, self.slot, self.revision);
+            *self = Self::fresh(
+                std::mem::take(&mut self.file),
+                place,
+                transport::Channel::default(),
+            );
+            self.playback = crate::playback::Playback::since(play.epoch);
+            self.channel.set_clock(play.now());
+            let now = self.channel.now();
+            self.pending = opening.pending.into_iter().map(|i| (i, now)).collect();
+            self.seq = opening.seq;
+            self.acked_noclip = opening.noclip;
+            self.last_event = opening.last_event;
+            self.last_blast = opening.last_blast;
+            self.play = Some(play);
+            *p = opening.player;
+            p.steps = opening.steps;
+            let mut seat = opening.seat;
+            while self.demo_ticks().is_some_and(|(next, _)| next < tick) {
+                seat = self.demo_seat().unwrap_or(seat);
+                self.update(Input::default(), p, map)?;
+                if self.demo_error().is_some() {
+                    break;
+                }
+            }
+            Ok(seat)
+        }
+        /// Ticks played and ticks in all, while this session plays a demo.
+        pub fn demo_ticks(&self) -> Option<(u64, u64)> {
+            self.play.as_ref().map(|p| (p.next, p.demo.len()))
+        }
+        pub fn demo_about(&self) -> Option<&crate::replay::Header> {
+            self.play.as_ref().map(|p| &p.demo.header.about)
+        }
+        /// Why the demo cannot be played further.
+        pub fn demo_error(&self) -> Option<&str> {
+            self.play.as_ref()?.error.as_deref()
+        }
+        /// The player's own state for the coming tick, if it changes there.
+        pub fn demo_seat(&mut self) -> Option<demo::Seat> {
+            let play = self.play.as_mut()?;
+            play.demo.seat(play.next)
+        }
+        /// Where the player aimed, `overstep` of a tick past the last one.
+        pub fn demo_look(&mut self, overstep: f32) -> Option<Vec2> {
+            let play = self.play.as_mut()?;
+            play.demo.look(play.next as f64 + f64::from(overstep))
+        }
+        fn about(&self, game_version: &str) -> crate::replay::Header {
+            crate::replay::Header {
                 game_version: game_version.into(),
                 // The map's own name: a custom map shares Castle's slot (#746).
                 map: crate::replay::map_name(&self.file.id),
@@ -6831,7 +7056,16 @@ mod prediction {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
                 me: self.id,
-            };
+            }
+        }
+        /// Starts recording what this client sees to a new replay file in
+        /// `dir` (#255). Kills already in the feed are left out.
+        pub fn record_to(
+            &mut self,
+            dir: &std::path::Path,
+            game_version: &str,
+        ) -> io::Result<std::path::PathBuf> {
+            let header = self.about(game_version);
             let recorder = crate::replay::Recorder::create(dir, header)?;
             let path = recorder.path().to_path_buf();
             // Players never get Castle-slot maps with the game, and the map
@@ -7214,7 +7448,21 @@ mod prediction {
             p: &mut Player,
             map: &mut Range,
         ) -> io::Result<Vec<Event>> {
-            if self.wire.is_none() {
+            let mut played = None;
+            if let Some(play) = &mut self.play {
+                let Some(tick) = play.step() else {
+                    // Nothing more happens: the last shot must not repeat.
+                    self.predicted_fire = false;
+                    self.predicted_shot = None;
+                    self.blasts.clear();
+                    self.channel.cues.clear();
+                    self.shift = Vec3::ZERO;
+                    return Ok(vec![]);
+                };
+                self.channel.set_clock(play.now());
+                cmd = tick.input;
+                played = Some(tick);
+            } else if self.wire.is_none() {
                 self.reconnect(false);
                 if self.wire.is_none() {
                     return Ok(vec![]);
@@ -7236,8 +7484,47 @@ mod prediction {
             let mut latest = None;
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
-            let wire = self.wire.as_mut().expect("active connection");
-            let frames = self.channel.frames(wire)?;
+            let given = cmd;
+            if let Some(seat) = (self.demo.as_ref())
+                .filter(|d| d.wants_opening())
+                .map(|d| d.seat())
+            {
+                let opening = self.opening(p, map, seat);
+                if let Some(Err(e)) = self.demo.as_mut().map(|d| d.open(opening)) {
+                    self.end_demo(&format!("Demo stopped: {e}"));
+                }
+            }
+            self.channel.kept = self.demo.is_some().then(Vec::new);
+            let mut frames = match played {
+                Some(tick) => self.channel.play(tick)?,
+                None => {
+                    let wire = self.wire.as_mut().expect("active connection");
+                    self.channel.frames(wire)?
+                }
+            };
+            if self.channel.map_switching.is_some() || !self.channel.edits.is_empty() {
+                self.end_demo("The map changed, so the demo ended and was saved.");
+            }
+            if let Some(demo) = &mut self.demo {
+                let mut kept = vec![];
+                for state in &mut frames {
+                    // The key belongs to the connection, not to the game.
+                    state.key = Default::default();
+                    if state.tick > self.authoritative_tick
+                        || !state.events.is_empty()
+                        || !state.blasts.is_empty()
+                    {
+                        kept.push(postcard::to_stdvec(state).map_err(io::Error::other)?);
+                    }
+                }
+                demo.tick(demo::Tick {
+                    input: given,
+                    seat: None,
+                    frames: kept,
+                    replies: self.channel.kept.take().unwrap_or_default(),
+                });
+            }
+            let mut wire = self.wire.as_mut();
             if self.channel.map_switching.is_some() {
                 let mut wire = self.wire.take().unwrap();
                 let address = self.address.clone();
@@ -7310,7 +7597,9 @@ mod prediction {
                             .fire_times
                             .iter()
                             .find(|(seq, _)| *seq == event.seq)
-                            .map(|(_, sent)| (event.id, sent.elapsed().as_secs_f32() * 1000.));
+                            .map(|(_, sent)| {
+                                (event.id, self.channel.since(*sent).as_secs_f32() * 1000.)
+                            });
                         self.fire_times.retain(|(seq, _)| *seq > event.seq);
                     }
                     self.recording.event(event);
@@ -7323,7 +7612,8 @@ mod prediction {
                     continue;
                 }
                 self.authoritative_tick = state.tick;
-                self.playback.push(state.tick, state.others.clone());
+                let now = self.channel.now();
+                self.playback.push_on(state.tick, state.others.clone(), now);
                 let mut everyone = state.others.clone();
                 everyone.push(Pose::of(state.id, &state.player));
                 self.recording.push(state.tick, everyone);
@@ -7356,7 +7646,7 @@ mod prediction {
                     .iter()
                     .rev()
                     .find(|(cmd, _)| cmd.seq == state.ack)
-                    .map(|(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
+                    .map(|(_, sent)| self.channel.since(*sent).as_secs_f32() * 1000.);
                 if let Some(ms) = ack_ms {
                     self.rtt.push(ms);
                 }
@@ -7367,6 +7657,7 @@ mod prediction {
                 }
                 // Report the ping the HUD shows to the scoreboard every two seconds.
                 if let Some(rtt) = self.rtt.mean()
+                    && let Some(wire) = wire.as_deref_mut()
                     && self
                         .ping_sent
                         .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
@@ -7424,7 +7715,7 @@ mod prediction {
             if cmd.fire && cmd.shown.is_none() {
                 cmd.shown = self.playback.view();
             }
-            let sent = Instant::now();
+            let sent = self.channel.now();
             if cmd.fire {
                 if self.fire_times.len() >= 256 {
                     self.fire_times.pop_front();
@@ -7432,7 +7723,9 @@ mod prediction {
                 self.fire_times.push_back((cmd.seq, sent));
             }
             self.pending.push_back((cmd, sent));
-            self.channel.send(wire, &self.pending)?;
+            if let Some(wire) = wire.as_deref_mut() {
+                self.channel.send(wire, &self.pending)?;
+            }
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
@@ -7443,7 +7736,9 @@ mod prediction {
             for (id, clip) in self.channel.movements.drain(..) {
                 self.recording.track.append(id, clip);
             }
-            if let Some(clip) = self.channel.recorder.next(self.authoritative_tick) {
+            if let Some(clip) = self.channel.recorder.next(self.authoritative_tick)
+                && let Some(wire) = wire
+            {
                 self.channel
                     .reliable(wire, transport::Request::Movement(clip))?;
             }
@@ -13918,6 +14213,155 @@ mod tests {
                 .any(|m| m.kind == crate::replay::MarkerKind::Death),
             "the /kill is marked"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_demo_plays_back_exactly_what_the_player_had_on_every_tick() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 40).unwrap();
+        let mut other = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut other_map, mut other_p) = other.world();
+        let dir = std::env::temp_dir().join(format!("fc-demo-{}", getrandom::u64().unwrap()));
+
+        /// All that a tick leaves for the game to draw and sound.
+        #[derive(PartialEq, Debug)]
+        struct Seen {
+            player: Vec<u8>,
+            steps: f32,
+            others: Vec<u8>,
+            events: Vec<u8>,
+            fired: Option<u64>,
+            shift: Vec3,
+            kills: usize,
+            scores: Vec<u8>,
+            game: Vec<u8>,
+        }
+        fn seen(c: &Client, p: &Player, events: &[Event]) -> Seen {
+            Seen {
+                player: postcard::to_stdvec(p).unwrap(),
+                steps: p.steps,
+                others: postcard::to_stdvec(&c.others).unwrap(),
+                events: postcard::to_stdvec(events).unwrap(),
+                fired: c.predicted_shot.map(|(seq, _)| seq),
+                shift: c.shift,
+                kills: c.kills().len(),
+                scores: postcard::to_stdvec(c.scores()).unwrap(),
+                game: postcard::to_stdvec(&c.game()).unwrap(),
+            }
+        }
+        let seat = |tick: usize| demo::Seat {
+            active: true,
+            goggles: (300..420).contains(&tick),
+            ..default()
+        };
+        let mut live = vec![];
+        let mut looks = vec![];
+        for tick in 0..900_usize {
+            if tick == 40 {
+                client.start_demo(&dir, "9.9.9").unwrap();
+            }
+            if tick == 100 {
+                other.say("hello".into());
+            }
+            if tick == 500 {
+                client.say("/kill".into());
+            }
+            let cmd = Input {
+                yaw: player.yaw + 0.02,
+                pitch: (tick as f32 * 0.05).sin() * 0.3,
+                movement: vec2((tick as f32 * 0.03).sin(), -1.),
+                jump: tick % 90 == 0,
+                fire: tick % 60 < 12,
+                respawn: tick > 740,
+                ..default()
+            };
+            client.sit(seat(tick));
+            let events = client.update(cmd, &mut player, &mut map).unwrap();
+            if client.recording_demo() {
+                live.push(seen(&client, &player, &events));
+                // Three drawn frames a tick, turning on between ticks.
+                for part in 0..3 {
+                    let aim = vec2(tick as f32 * 0.02 + part as f32 * 0.005, 0.1);
+                    client.note_look(part as f32 / 3., aim);
+                    looks.push(aim);
+                }
+            }
+            let idle = Input {
+                yaw: other_p.yaw + 0.01,
+                movement: Vec2::NEG_Y,
+                ..default()
+            };
+            other.update(idle, &mut other_p, &mut other_map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT * 0.6));
+        }
+        let path = client.stop_demo().unwrap().unwrap();
+        assert!(
+            path.to_str()
+                .unwrap()
+                .ends_with("_9.9.9_Deathmatch_Range.demo")
+        );
+        assert!(live.iter().any(|s| s.fired.is_some()), "shots were fired");
+        assert!(live.iter().any(|s| s.kills > 0), "the player went down");
+
+        let summary = demo::summary(&path).unwrap();
+        assert!((summary.duration - live.len() as f32 * DT).abs() < 0.001);
+        assert_eq!(summary.scores.len(), 2);
+
+        let open = || Client::play_demo(demo::Demo::open(&path).unwrap()).unwrap();
+        let (mut played, mut map, mut p, _) = open();
+        assert_eq!(played.demo_ticks(), Some((0, live.len() as u64)));
+        for (i, want) in live.iter().enumerate() {
+            let now = played.demo_seat();
+            if i + 40 == 300 || i + 40 == 420 {
+                assert_eq!(now, Some(seat(i + 40)), "the goggles change on their tick");
+            }
+            let events = played.update(default(), &mut p, &mut map).unwrap();
+            assert_eq!(&seen(&played, &p, &events), want, "tick {i}");
+            for part in 0..3 {
+                let aim = played.demo_look(part as f32 / 3.).unwrap();
+                let want = looks[i * 3 + part];
+                assert!(aim.distance(want) < 1e-3, "tick {i}.{part}: {aim} {want}");
+            }
+        }
+        assert!(played.messages(true).any(|l| l.text == "hello"));
+        // Past the end nothing more happens, and no shot repeats.
+        assert!(
+            played
+                .update(default(), &mut p, &mut map)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(played.predicted_shot.is_none() && played.demo_error().is_none());
+
+        // Skipping back and forth lands on the same state.
+        for target in [700_usize, 333, 1, 321, 640] {
+            played.seek_demo(target as u64, &mut p, &mut map).unwrap();
+            assert_eq!(played.demo_ticks().unwrap().0, target as u64);
+            for (i, want) in live.iter().enumerate().skip(target).take(20) {
+                let events = played.update(default(), &mut p, &mut map).unwrap();
+                let got = seen(&played, &p, &events);
+                assert_eq!(got.player, want.player, "tick {i} after skipping");
+                assert_eq!(
+                    (got.others, got.events),
+                    (want.others.clone(), want.events.clone())
+                );
+            }
+        }
+
+        // A file cut off by a crash plays up to its last whole chunk.
+        let bytes = std::fs::read(&path).unwrap();
+        let cut = dir.join("cut.demo");
+        std::fs::write(&cut, &bytes[..bytes.len() - 20]).unwrap();
+        assert_eq!(demo::Demo::open(&cut).unwrap().len(), 640);
+        std::fs::write(&cut, b"FCRP and more").unwrap();
+        assert!(demo::Demo::open(&cut).is_err());
+        println!("{} ticks in {} bytes", live.len(), bytes.len());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

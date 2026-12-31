@@ -367,11 +367,10 @@ pub fn update(
             return;
         }
         let since = *down + KILL_WAIT;
-        let kill = link
-            .kills()
-            .iter()
-            .rev()
-            .find(|(at, k)| k.victim.id == link.id && at.elapsed().as_secs_f32() < since);
+        let kill = link.kills().iter().rev().find(|(at, k)| {
+            let age = link.clock().saturating_duration_since(*at);
+            k.victim.id == link.id && age.as_secs_f32() < since
+        });
         match kill {
             Some((_, kill)) => {
                 let carried = kill.killer.as_ref().and_then(|k| {

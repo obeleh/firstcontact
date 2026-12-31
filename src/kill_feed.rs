@@ -473,7 +473,7 @@ pub(super) fn update(
         (None, Some(link)) => (
             std::borrow::Cow::Borrowed(link.kills()),
             link.id,
-            Instant::now(),
+            link.clock(),
         ),
         (None, None) => {
             node.display = Display::None;

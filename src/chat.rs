@@ -52,10 +52,15 @@ pub struct Log {
     lines: std::collections::VecDeque<(Instant, Line)>,
     /// How many lines the open view sits above the newest one.
     scroll: usize,
+    /// The time in the demo being played, which lines fade by.
+    pub clock: Option<Instant>,
 }
 
 #[cfg(feature = "client")]
 impl Log {
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
     pub fn push(&mut self, sender: String, text: String) {
         self.add(Some(sender), text);
     }
@@ -66,8 +71,7 @@ impl Log {
         if self.lines.len() == HISTORY {
             self.lines.pop_front();
         }
-        self.lines
-            .push_back((Instant::now(), Line { sender, text }));
+        self.lines.push_back((self.now(), Line { sender, text }));
         // Keep a scrolled-back view on the same lines.
         if self.scroll > 0 {
             self.scroll = (self.scroll + 1).min(self.max_scroll());
@@ -92,9 +96,12 @@ impl Log {
         } else {
             (len, RECENT)
         };
+        let now = self.now();
         self.lines
             .range(end.saturating_sub(count)..end)
-            .filter(move |(t, _)| open || t.elapsed() < Duration::from_secs(12))
+            .filter(move |(t, _)| {
+                open || now.saturating_duration_since(*t) < Duration::from_secs(12)
+            })
             .map(|(_, line)| line)
     }
 }
