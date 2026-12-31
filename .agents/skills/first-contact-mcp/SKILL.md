@@ -29,14 +29,14 @@ For a new setup use a stable checkout on the same machine and OS account as the 
    uv run --script scripts/scene_mcp.py --serve --map range
    ```
 
-   Wait for “Design session ready” and leave the terminal open. Run only one bridge per OS user. Offline map choices are `range`, `embassy` and `temple`.
+   Wait for “Design session ready” and leave the terminal open. Run only one bridge per OS user. For offline play, unset `FC_DESIGN_SERVER` before launch because it overrides `--map`. Offline map choices are `range`, `embassy` and `temple`.
 
-3. Open a fresh agent session after registration. Call `start_design` once for a new connection. With `--attach` this reads the existing session. Check the returned view or headless status against the intended map before editing. If tools are missing, check `codex mcp list` or `claude mcp list` and the registered checkout path. “No active local bridge” means the adapter needs a running bridge under the same account.
+3. Open a fresh agent session after registration. Call `start_design` once for a new connection. With `--attach` this reads the existing session. Check the returned view or headless status against the intended map before editing. If tools are missing, check `codex mcp list` or `claude mcp list` and the registered checkout path. If you see “No active local bridge”, check that the serve terminal is still running under the same account. A ready bridge can precede map loading. Wait for the game to load and retry the read-only check.
 
 ## Choose a different launch mode when needed
 
 - **Agent-owned offline game.** Omit `--attach` when registering and skip the serve command. Build first. Call `start_design(map_name="range")` to launch once. The default map is Embassy.
-- **Multiplayer.** Replace the offline serve command with `FC_DESIGN_SERVER=host:port uv run --script scripts/scene_mcp.py --serve`. Use matching builds. Sign in as an admin and enable `/edit on` for edits. Keep the bridge session file private. Supply credentials privately to the bridge as described in [multiplayer setup](../../../docs/scene-mcp.md#terminal-editing-without-a-game-window).
+- **Multiplayer.** Replace the offline serve command with `FC_DESIGN_SERVER=host:port uv run --script scripts/scene_mcp.py --serve`. Use matching builds. Sign in as an admin in the game and enable `/edit on` for edits. Keep the bridge session file private. For headless credentials see [headless setup](../../../docs/scene-mcp.md#terminal-editing-without-a-game-window).
 - **Headless multiplayer.** Append `--headless` to that serve command. Keep the adapter on `--attach` alone. Take instructions from the terminal, skip F7 and request `editing_session(action="on")` when authorized. Use `design_view(eye=…, look_at=…)` to select. CPU captures approximate geometry only. Verify materials in a graphical client.
 
 ## Work with the designer
