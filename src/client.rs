@@ -1422,6 +1422,7 @@ fn launch(
                 dev_shot::goggles.before(dev_shot::update),
                 dev_shot::rustle.before(dev_shot::update),
                 dev_shot::launch.before(dev_shot::update),
+                dev_shot::flinch.before(kit::remotes),
                 fullscreen::toggle,
             ),
         )

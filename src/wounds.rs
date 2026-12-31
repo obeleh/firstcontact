@@ -1,4 +1,4 @@
-//! Confirmed opponent wound marks and subtle, non-stacking hit flinch (Issue #52).
+//! Confirmed opponent wound marks and directional, non-stacking hit flinches (Issue #52).
 //!
 //! Each confirmed bullet strike (`shot.strike.is_some()`) attaches a small dark
 //! crimson mark as a child of the hit `kit::Joint` in joint-local coordinates so
@@ -10,7 +10,7 @@ use crate::injury::Region;
 use std::collections::HashMap;
 
 pub const MAX_WOUNDS_PER_ACTOR: usize = 16;
-pub const FLINCH_DURATION: f32 = 0.16;
+pub const FLINCH_DURATION: f32 = 0.42;
 pub const FLINCH_COOLDOWN: f32 = 0.14;
 pub const BODY_IMPACT_COOLDOWN: f32 = 0.11;
 /// Seconds a blood stain takes to soak out to its full size.
@@ -63,17 +63,60 @@ pub struct FlinchState {
     pub region: Region,
     pub elapsed: f32,
     pub last_trigger: f32,
+    /// Where the bullet struck and which way it travelled, in the world.
+    pub point: Vec3,
+    pub dir: Vec3,
 }
 
 impl FlinchState {
-    /// Subtle damped pitch/roll reaction (`<= 0.075 rad`) that never stacks into
-    /// continuous twitching during bursts.
+    /// How far through the reaction the body is, from 0 to 1 and back: a
+    /// quick jolt that settles without overshoot, so bursts never stack into
+    /// continuous twitching.
     pub fn angle(&self) -> f32 {
         if self.elapsed >= FLINCH_DURATION {
             return 0.;
         }
         let u = (self.elapsed / FLINCH_DURATION).clamp(0., 1.);
-        0.075 * (u * std::f32::consts::PI).sin() * (-u * 2.2).exp()
+        // Peaks at about a fifth of the way, then eases back.
+        let rise = (u / 0.18).min(1.);
+        let x = ((u - 0.18) / 0.82).clamp(0., 1.);
+        let fall = 1. - x * x * (3. - 2. * x);
+        rise * (2. - rise) * fall
+    }
+
+    /// Turns the drawn upper body of a soldier standing at `root` away from
+    /// the bullet: torso hits tip the chest the way the bullet travelled and
+    /// twist it towards the struck side, arm hits jolt the arms back on that
+    /// side, leg hits fold the chest forward over the buckling leg and head
+    /// hits snap the head (see [`WoundQueue::flinch_for`]). Only the drawn
+    /// pose moves; the server's hit volumes do not.
+    pub fn apply(&self, root: &Transform, figure: &mut crate::injury::Figure) {
+        let e = self.angle();
+        if e <= 1e-4 {
+            return;
+        }
+        let inverse = root.rotation.inverse();
+        let dir = (inverse * self.dir).with_y(0.).normalize_or_zero();
+        let local = inverse * (self.point - root.translation) - figure.chest.translation;
+        let tip = Vec3::Y.cross(dir).normalize_or_zero();
+        // A bullet from the front pushes the struck shoulder back, one from
+        // behind pushes it forward.
+        let twist = -local.x.signum() * dir.z;
+        let (lean, turn) = match self.region {
+            Region::Chest | Region::Abdomen | Region::Pelvis => (0.16, 0.2),
+            Region::Head => (0.07, 0.06),
+            Region::UpperArm | Region::Forearm => (0.04, 0.28),
+            // The leg gives: the chest folds forward over it.
+            Region::Thigh | Region::Shin => (0., 0.08),
+        };
+        let mut q = Quat::from_axis_angle(tip, lean * e) * Quat::from_rotation_y(turn * twist * e);
+        if matches!(self.region, Region::Thigh | Region::Shin) {
+            q *= Quat::from_rotation_x(-0.2 * e);
+        }
+        let pelvis = figure.chest.translation;
+        figure.chest.rotation = q * figure.chest.rotation;
+        figure.arms.translation = pelvis + q * (figure.arms.translation - pelvis);
+        figure.arms.rotation = q * figure.arms.rotation;
     }
 }
 
@@ -118,6 +161,8 @@ impl WoundQueue {
                             region: strike.region,
                             elapsed: 0.,
                             last_trigger: now,
+                            point: shot.end,
+                            dir: shot_dir,
                         },
                     );
                 }
@@ -148,17 +193,9 @@ impl WoundQueue {
         if a <= 1e-4 {
             return Quat::IDENTITY;
         }
+        // The head snaps back on its own; `FlinchState::apply` moves the rest.
         match (f.region, joint) {
-            (
-                Region::Head | Region::Chest | Region::Abdomen | Region::Pelvis,
-                kit::Joint::Chest | kit::Joint::Head,
-            ) => Quat::from_rotation_x(a),
-            (Region::UpperArm | Region::Forearm, kit::Joint::Arms) => {
-                Quat::from_rotation_z(a * 0.9)
-            }
-            (Region::Thigh | Region::Shin, kit::Joint::Chest | kit::Joint::Head) => {
-                Quat::from_rotation_x(a * 0.6)
-            }
+            (Region::Head, kit::Joint::Head) => Quat::from_rotation_x(0.3 * a),
             _ => Quat::IDENTITY,
         }
     }
@@ -594,10 +631,68 @@ mod tests {
         assert_eq!(queue.pending.len(), 2);
         assert!(!queue.allow_body_audio(1.05));
         assert!((queue.flinches[&2].last_trigger - 1.0).abs() < 1e-5);
-        assert!(queue.flinches[&2].angle() <= 0.08);
+        assert!(queue.flinches[&2].angle() <= 1.);
 
         // After cooldown expires, audio and flinch are allowed again cleanly.
         assert!(queue.allow_body_audio(1.20));
+    }
+
+    #[test]
+    fn a_hit_turns_the_upper_body_away_from_the_bullet() {
+        use crate::injury::{Figure, Rig};
+        let root = Transform::default();
+        let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let flinched = |region, point: Vec3, dir: Vec3| {
+            let mut figure = rest;
+            let flinch = FlinchState {
+                region,
+                elapsed: 0.18 * FLINCH_DURATION,
+                last_trigger: 0.,
+                point,
+                dir,
+            };
+            assert!(
+                (flinch.angle() - 1.).abs() < 1e-3,
+                "the peak of the reaction"
+            );
+            flinch.apply(&root, &mut figure);
+            figure
+        };
+        let top = |f: &Figure| f.chest.transform_point(vec3(0., 0.45, 0.));
+        let right = |f: &Figure| f.arms.transform_point(crate::injury::shoulder(1.));
+        // Shot in the chest from the front: the chest rocks back.
+        let front = flinched(Region::Chest, vec3(0.08, 1.3, -0.15), Vec3::Z);
+        assert!(
+            top(&front).z > top(&rest).z + 0.05,
+            "{} vs {}",
+            top(&front),
+            top(&rest)
+        );
+        // ... and the struck right shoulder goes back.
+        assert!(right(&front).z > right(&rest).z + 0.02);
+        // From behind, the chest pitches forward and the shoulder goes forward.
+        let back = flinched(Region::Chest, vec3(0.08, 1.3, 0.12), Vec3::NEG_Z);
+        assert!(top(&back).z < top(&rest).z - 0.05);
+        assert!(right(&back).z < right(&rest).z - 0.02);
+        // From the left, the chest leans right.
+        let side = flinched(Region::Abdomen, vec3(-0.15, 1.1, 0.), Vec3::X);
+        assert!(top(&side).x > top(&rest).x + 0.05);
+        // A leg hit folds the chest forward.
+        let leg = flinched(Region::Thigh, vec3(0.1, 0.6, -0.1), Vec3::Z);
+        assert!(top(&leg).z < top(&rest).z - 0.04);
+        // It settles completely.
+        let mut done = FlinchState {
+            region: Region::Chest,
+            elapsed: FLINCH_DURATION,
+            last_trigger: 0.,
+            point: Vec3::ZERO,
+            dir: Vec3::Z,
+        };
+        let mut figure = rest;
+        done.apply(&root, &mut figure);
+        assert_eq!(figure.chest, rest.chest);
+        done.elapsed = 0.;
+        assert_eq!(done.angle(), 0.);
     }
 
     #[test]

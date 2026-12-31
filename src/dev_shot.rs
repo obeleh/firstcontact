@@ -37,7 +37,8 @@
 //! and `FC_PARADE_X` set how many stand, which kit they start from and how
 //! far right they move. `FC_PARADE_ADS` (0 to 1), `FC_PARADE_RELOAD`
 //! (seconds left) and `FC_PARADE_PITCH` (degrees up) pose them, and
-//! `FC_SHOT_HITBOXES` draws the server's hit volumes over them.
+//! `FC_SHOT_HITBOXES` draws the server's hit volumes over them, and
+//! `FC_PARADE_FLINCH` holds them at the peak of a hit reaction (see `flinch`).
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -296,6 +297,51 @@ impl Shots {
                 })
                 .collect(),
         )
+    }
+}
+
+/// Holds every paraded soldier at the peak of a flinch, for
+/// `FC_PARADE_FLINCH`: a region (`chest`, `head`, `arm`, `leg`) and
+/// optionally the side the bullet comes from in degrees left of the camera's
+/// line, as in `chest,0` or `arm,90`.
+pub(super) fn flinch(shots: Option<Res<Shots>>, mut queue: ResMut<super::wounds::WoundQueue>) {
+    use crate::injury::Region;
+    let (Some(shots), Some(spec)) = (shots, std::env::var("FC_PARADE_FLINCH").ok()) else {
+        return;
+    };
+    let Some(parade) = shots.parade() else {
+        return;
+    };
+    let view = shots.poses.get(shots.shot).or(shots.poses.last());
+    let Some(view) = view else {
+        return;
+    };
+    let mut parts = spec.split(',');
+    let (region, height, across) = match parts.next().unwrap_or("chest").trim() {
+        "head" => (Region::Head, 1.62, 0.03),
+        "arm" => (Region::UpperArm, 1.3, 0.2),
+        "leg" => (Region::Thigh, 0.6, 0.1),
+        _ => (Region::Chest, 1.3, 0.08),
+    };
+    let from: f32 = parts
+        .next()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0.);
+    for pose in &parade {
+        let line = (pose.feet - view.feet).with_y(0.).normalize_or(Vec3::NEG_Z);
+        let dir = Quat::from_rotation_y(from.to_radians()) * line;
+        // Strike the side of the body facing the shooter's right.
+        let point = pose.feet + Vec3::Y * height + dir.cross(Vec3::Y) * -across;
+        queue.flinches.insert(
+            pose.id,
+            super::wounds::FlinchState {
+                region,
+                elapsed: 0.18 * super::wounds::FLINCH_DURATION,
+                last_trigger: 0.,
+                point,
+                dir,
+            },
+        );
     }
 }
 

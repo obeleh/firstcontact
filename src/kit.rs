@@ -922,6 +922,9 @@ pub fn remotes(
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
             }
+            if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
+                flinch.apply(&root, &mut figure);
+            }
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&figure);
