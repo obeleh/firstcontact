@@ -308,7 +308,7 @@ pub(super) fn install(app: &mut App) {
             apply.after(scene::scenery),
             paint_clock_sky.after(apply),
             tint_sky.after(paint_clock_sky),
-            low_sun.after(apply),
+            low_sun.after(apply).after(super::Eye),
             tint_painted_art.after(apply),
             lightning,
             precipitation.after(apply),

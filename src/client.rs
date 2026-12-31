@@ -1106,6 +1106,13 @@ pub fn practice(link: net::Client, level: Level) {
     launch(Some(link), false, 0, level, false, true, None);
 }
 
+/// The systems that place the camera for a frame. `display` puts it at the
+/// player's eyes. The killcam, spectating, replays and the menu may then move
+/// it. Whatever reads the camera runs after all of them: in between, it would
+/// pick shadows and detail for the wrong place, and flicker.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+struct Eye;
+
 fn launch(
     link: Option<net::Client>,
     lobby: bool,
@@ -1444,7 +1451,7 @@ fn launch(
         .add_systems(
             Update,
             (
-                display,
+                display.in_set(Eye),
                 kit::animate.after(watch::update),
                 kit::local_shadow,
                 kit::shadow_casters,
@@ -1465,9 +1472,7 @@ fn launch(
                         flashlight::mount,
                         flashlight::light_body,
                         dev_shot::torch,
-                        flashlight::update
-                            .after(killcam::camera)
-                            .after(watch::update),
+                        flashlight::update.after(Eye),
                     )
                         .chain()
                         .after(rifle_models::show),
@@ -1492,13 +1497,16 @@ fn launch(
                     ),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
-                    killcam::camera.after(display),
-                    main_menu::backdrop.after(display),
-                    spectate::update.after(display).after(kit::remotes),
+                    killcam::camera.after(display).in_set(Eye),
+                    main_menu::backdrop.after(display).in_set(Eye),
+                    spectate::update
+                        .after(display)
+                        .after(kit::remotes)
+                        .in_set(Eye),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 (scene::fps, callout::update, scene::diagnostics),
-                scene::reticle.after(killcam::camera).after(watch::update),
+                scene::reticle.after(Eye),
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,
@@ -1529,7 +1537,10 @@ fn launch(
                     kit_menu::update,
                     theater::update,
                     (
-                        watch::update.after(display).before(kit::remotes),
+                        watch::update
+                            .after(display)
+                            .before(kit::remotes)
+                            .in_set(Eye),
                         watch::effects,
                         watch::hud,
                         watch::overlay,
@@ -1546,8 +1557,8 @@ fn launch(
                         (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
-                        frag::smoke.after(display),
-                        frag::zone_haze.after(display),
+                        frag::smoke.after(Eye),
+                        frag::zone_haze.after(Eye),
                         frag::sensors,
                     ),
                     iff::update.after(kit::remotes),
@@ -1561,12 +1572,12 @@ fn launch(
                 pale_stone::apply.before(foliage::enhance_foliage),
                 foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::find_oats,
-                foliage::sway.after(display),
-                (rustle::rustle, rustle::drift, flag::wave).after(display),
-                (fountain::animate, plume::animate).after(display),
-                security_gate::watch.after(kit::remotes).after(display),
-                scene::tree_lods.after(display),
-                scene::mesh_details.after(display),
+                foliage::sway.after(Eye),
+                (rustle::rustle, rustle::drift, flag::wave).after(Eye),
+                (fountain::animate, plume::animate).after(Eye),
+                security_gate::watch.after(kit::remotes).after(Eye),
+                scene::tree_lods.after(Eye),
+                scene::mesh_details.after(Eye),
                 (
                     (
                         far_shadow::fit,
@@ -1575,10 +1586,10 @@ fn launch(
                     ),
                     (auto_lod::build, auto_lod::select)
                         .chain()
-                        .after(display)
+                        .after(Eye)
                         .run_if(auto_lod::enabled),
                 ),
-                meadow::stream.after(scene::scenery).after(display),
+                meadow::stream.after(scene::scenery).after(Eye),
                 scene::mark_scenery_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
