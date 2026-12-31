@@ -472,6 +472,31 @@ def commit_preview(selection: int) -> dict:
 
 
 @app.tool()
+def design_layer(
+    action: Literal["list", "create", "switch", "duplicate", "promote"] = "list",
+    selection: int | None = None,
+    name: str | None = None,
+) -> dict:
+    """List shared layers or change the live layer for everyone using a fresh selection.
+    Create starts from base. Duplicate starts from the active view. Switch to base
+    for global edits. Promote makes the active design global. Re-pin after changes.
+    """
+    if action == "list":
+        return rpc("inspect")
+    if selection is None:
+        raise ValueError("Inspect the current selection first")
+    if action == "promote":
+        if name is not None:
+            raise ValueError("Promote applies to the active layer")
+        layer = action
+    else:
+        if not name or not name.strip():
+            raise ValueError("Supply a layer name")
+        layer = {action: name.strip()}
+    return rpc("edit", selection=selection, patch={"layer": layer})
+
+
+@app.tool()
 def step_history(selection: int, direction: Literal["undo", "redo"]) -> dict:
     """Step across pins in this editing session. Read timeline.cursor and timeline.steps on the returned selection."""
     return rpc(

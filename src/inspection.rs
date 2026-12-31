@@ -11,6 +11,51 @@ use std::fs;
 #[path = "area_design.rs"]
 mod area_design;
 pub use area_design::survey;
+/// Mirror the server's per-layer undo labels. A shared change can invalidate
+/// the slot indices that an alternative's earlier edits addressed.
+#[derive(Default)]
+pub struct LayerLogs {
+    saved: std::collections::BTreeMap<String, ([u8; 32], Vec<String>, usize)>,
+}
+
+pub struct DepartingLayer(String, [u8; 32]);
+
+impl LayerLogs {
+    pub fn leaving(file: &mut MapFile) -> Option<DepartingLayer> {
+        Some(DepartingLayer(
+            super::active_layer(file).to_owned(),
+            super::view_hash(file).ok()?,
+        ))
+    }
+
+    pub fn switch(
+        &mut self,
+        DepartingLayer(from, previous): DepartingLayer,
+        to: &mut MapFile,
+        log: &mut Vec<String>,
+        cursor: &mut usize,
+    ) {
+        let name = super::active_layer(to).to_owned();
+        if from == name {
+            return;
+        }
+        if !super::layer_names(to).contains(&from) {
+            // Promotion keeps the active timeline and replaces the old base.
+            self.saved.remove(&name);
+            return;
+        }
+        self.saved
+            .insert(from, (previous, std::mem::take(log), *cursor));
+        *cursor = 0;
+        if let Some((hash, labels, pos)) = self.saved.remove(&name)
+            && super::view_hash(to).ok() == Some(hash)
+        {
+            *log = labels;
+            *cursor = pos;
+        }
+    }
+}
+
 /// A camera for one screenshot. Without `eye` or orbit fields the capture
 /// shows the player's own view. Angles in degrees, distances in metres.
 #[derive(Deserialize, Default)]

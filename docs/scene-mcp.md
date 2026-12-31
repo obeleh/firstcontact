@@ -114,6 +114,40 @@ branches”, “different grass” or “ferns”. Pin the trunk to reshape a cr
 Foliage and decorative props stay passable. Wall edits change both visuals
 and collision. Heights are absolute, anchored at the base, from 0.25 to 12 m.
 
+## Compare design alternatives
+
+In F7, type a command and press Enter. Everyone on the server sees the same
+active layer. Start by making shared changes on `base`.
+
+| Command | Result |
+| --- | --- |
+| `/layer new Dense woods` | Start an alternative from the shared base and select it. |
+| `/layer new Clearing` | Try a second idea from the same base. |
+| `/layer use base` | Edit the shared layout again. |
+| `/layer list` | Show available names. |
+| `/layer use Dense woods` | Return to the first alternative. |
+| `/layer copy Autumn` | Copy the active design into an independent alternative. |
+| `/layer promote` | Make the active design the shared base. |
+
+Press Ctrl+L (Cmd+L on Mac) to cycle from the same viewpoint. Finish or discard
+a preview before switching. Pin again before targeting geometry. Save the map
+to persist the active view and its alternatives together. Dedicated servers need
+`FC_EDIT_SAVES` configured. Use F7 for layered maps. The offline F6 tools can
+still save, reload and playtest them.
+
+A map can hold up to eight named alternatives within the usual map size limit.
+Base additions appear in every alternative. An alternative that edits an existing
+solid or detail keeps its own version of that item. Undo and redo follow each
+layer during the session. If a shared edit changes an alternative, its old undo
+steps are cleared because object indices may have moved. Its edits remain.
+Promotion removes the selected alternative from the list and makes its contents
+global. Check other designs for overlapping additions after promoting a copy.
+
+In MCP, call `design_layer()` for `layers.active`, `layers.names` and a selection.
+Use `design_layer(action="create", selection=…, name="Dense woods")` or
+`switch`, `duplicate` and `promote` with a fresh selection. Omit the name for
+promotion. Promote only when the designer wants the change to apply globally.
+
 ## Edit the vicinity
 
 Try “Somewhere in this vicinity, add a new building.” You don't have to hit

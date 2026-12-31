@@ -8,8 +8,8 @@ use crate::net::editing::inspection::*;
 use crate::net::{
     Client,
     editing::{
-        Action, DELETE_STEP, Live, Patch, Plan, counts, editable, keeps_ids, movable,
-        removal_target,
+        Action, DELETE_STEP, LAYER_STEP, LayerAction, Live, Patch, Plan, active_layer, counts,
+        editable, keeps_ids, layer_names, movable, removal_target,
     },
 };
 use crate::sim::{Hit, maps::MapFile};
@@ -346,6 +346,7 @@ pub(in super::super) struct Studio {
     detached: bool,
     offline: Live,
     preview: Option<(Patch, Option<Plan>)>,
+    logs: LayerLogs,
     log: Vec<String>,
     cursor: usize,
     recording: Option<(i8, String)>,
@@ -391,6 +392,7 @@ impl Default for Studio {
             detached: false,
             offline: default(),
             preview: None,
+            logs: default(),
             log: vec![],
             cursor: 0,
             recording: None,
@@ -551,7 +553,12 @@ impl Studio {
         let surface = self.hit.map_or(usize::MAX, |h| h.surface);
         let mut label = format!("Wall #{}", surface);
         if let Some(patch) = edit.as_mut() {
-            if patch.operation.is_some() {
+            if patch.layer.is_some() {
+                if self.preview.is_some() || self.saving.is_some() {
+                    return Err("Finish or discard pending work before changing layers".into());
+                }
+                label = "Layer change".into();
+            } else if patch.operation.is_some() {
                 label = "Object edit".into();
             } else if let Some(action) = &patch.action {
                 label = match action {
@@ -596,13 +603,19 @@ impl Studio {
             }
         }
         self.preview = None;
-        let step = edit.as_ref().map_or(-1, |p| p.step.unwrap_or(0));
+        let step = edit.as_ref().map_or(-1, |p| {
+            if p.layer.is_some() {
+                LAYER_STEP
+            } else {
+                p.step.unwrap_or(0)
+            }
+        });
         if let Some(client) = client {
             if self.pending.is_some() {
                 return Err("Waiting for the server".into());
             }
             if let Some(patch) = edit.as_mut() {
-                patch.independent = self.pose["independent"] == true;
+                patch.independent = patch.layer.is_some() || self.pose["independent"] == true;
             }
             client.propose(
                 self.revision.ok_or("Missing server revision")?,
@@ -615,8 +628,15 @@ impl Studio {
             self.recording = Some((step, label));
             self.status = "Waiting for server confirmation...".into();
         } else {
+            let from = (step == LAYER_STEP)
+                .then(|| LayerLogs::leaving(&mut s.file))
+                .flatten();
             self.offline
                 .offline(s, map, player, eye, dir, surface, edit)?;
+            if let Some(from) = from {
+                self.logs
+                    .switch(from, &mut s.file, &mut self.log, &mut self.cursor);
+            }
             self.record(step, label);
             self.finish(map, s);
             self.status = "Unsaved changes".into();
@@ -628,6 +648,14 @@ impl Studio {
     /// Move the history like the shared timeline: a new step, undo, redo or delete.
     fn record(&mut self, step: i8, label: String) {
         match step {
+            LAYER_STEP => {
+                // Slots can be reused by an alternative even with identical counts.
+                self.hit = None;
+                self.target = None;
+                self.aimed = None;
+                self.baseline = None;
+                self.preview = None;
+            }
             DELETE_STEP => {
                 if self.cursor > 0 {
                     self.cursor -= 1;
@@ -650,8 +678,15 @@ impl Studio {
     /// Returns false when existing IDs may now name different objects.
     fn refresh(&mut self, editor: &mut LevelEditor, client: Option<&Client>, map: &Range) -> bool {
         let before = editor.session.as_ref().map(|s| counts(&s.file));
-        editor.session = client.and_then(|c| c.editor_session().ok());
-        let Some(s) = editor.session.as_ref() else {
+        let next = client.and_then(|c| c.editor_session().ok());
+        let from = editor
+            .session
+            .as_mut()
+            .zip(next.as_ref())
+            .filter(|(old, new)| active_layer(&old.file) != active_layer(&new.file))
+            .and_then(|(old, _)| LayerLogs::leaving(&mut old.file));
+        editor.session = next;
+        let Some(s) = editor.session.as_mut() else {
             self.revision = map.4;
             self.detached = false;
             self.target = None;
@@ -660,8 +695,13 @@ impl Studio {
             editor.open = false;
             return false;
         };
+        let stable_layer = from.is_none();
+        if let Some(from) = from {
+            self.logs
+                .switch(from, &mut s.file, &mut self.log, &mut self.cursor);
+        }
         self.finish(map, s);
-        before.is_none_or(|b| keeps_ids(b, counts(&s.file)))
+        stable_layer && before.is_none_or(|b| keeps_ids(b, counts(&s.file)))
     }
     fn finish(&mut self, map: &Range, s: &EditorSession) {
         self.revision = map.4;
@@ -702,6 +742,7 @@ impl Studio {
         self.detached = false;
         self.brief.clear();
         self.conversation.clear();
+        self.logs = default();
         self.log.clear();
         self.cursor = 0;
         self.recording = None;
@@ -801,6 +842,18 @@ pub(in super::super) fn restore_keyboard(
     }
 }
 
+fn layer_command(line: &str) -> Result<LayerAction, String> {
+    let (verb, name) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+    let name = name.trim();
+    match verb {
+        "new" if !name.is_empty() => Ok(LayerAction::Create(name.into())),
+        "use" if !name.is_empty() => Ok(LayerAction::Switch(name.into())),
+        "copy" if !name.is_empty() => Ok(LayerAction::Duplicate(name.into())),
+        "promote" if name.is_empty() => Ok(LayerAction::Promote),
+        _ => Err("/layer new NAME, use NAME, copy NAME, list or promote".into()),
+    }
+}
+
 fn history_text(log: &[String], cursor: usize) -> String {
     let mut text = format!(
         "HISTORY {cursor}/{}   Shift+Up/Down   Del remove",
@@ -880,6 +933,7 @@ pub(in super::super) fn setup(mut commands: Commands) {
         .with_children(|ui| {
             for (i, size, color) in [
                 (0, 14., 0xffae53),
+                (8, 13., 0x9fe5cd),
                 (1, 13., 0xc3e6d6),
                 (2, 16., 0xffffff),
                 (3, 13., 0xbacdc1),
@@ -1606,7 +1660,55 @@ pub(in super::super) fn update(
                 append_text(&mut studio.line, t);
             }
         }
-        if server_pressed
+        let layer_input = studio
+            .line
+            .trim()
+            .strip_prefix("/layer")
+            .filter(|tail| tail.is_empty() || tail.starts_with(' '))
+            .map(|tail| tail.trim().to_owned());
+        let cycle = shortcut && keys.just_pressed(KeyL);
+        if cycle || (keys.just_pressed(Enter) && layer_input.is_some()) {
+            let input = layer_input.unwrap_or_default();
+            if !can_save {
+                studio.status = "Finish pending work before changing layers".into();
+            } else if !cycle && input == "list" {
+                studio.status = layer_names(&s.file).join(" / ");
+                studio.line.clear();
+            } else {
+                let action = if cycle {
+                    let names = layer_names(&s.file);
+                    let pos = names
+                        .iter()
+                        .position(|name| name == active_layer(&s.file))
+                        .unwrap_or(0);
+                    if names.len() < 2 {
+                        Err("Create an alternative with /layer new NAME".into())
+                    } else {
+                        Ok(LayerAction::Switch(names[(pos + 1) % names.len()].clone()))
+                    }
+                } else {
+                    layer_command(&input)
+                };
+                match action.and_then(|layer| {
+                    studio.submit(
+                        link.as_deref_mut(),
+                        s,
+                        &mut map,
+                        &player,
+                        Some(Patch {
+                            layer: Some(layer),
+                            independent: true,
+                            ..default()
+                        }),
+                        None,
+                    )
+                }) {
+                    Ok(()) if !cycle => studio.line.clear(),
+                    Ok(()) => (),
+                    Err(e) => studio.status = e,
+                }
+            }
+        } else if server_pressed
             && can_save
             && let Some(client) = link.as_deref_mut()
         {
@@ -2017,6 +2119,7 @@ pub(in super::super) fn update(
                 let scene_object = pinned_object(&s.file.scene_objects, studio.hit)
                     .map(|(id, object)| json!({"id":id,"label":object.label}));
                 let mut result = json!({
+                   "layers":{"active":active_layer(&s.file),"names":layer_names(&s.file)},
                    "status":studio.status,"selection":studio.ticket, "scene_object":scene_object, "conversation":studio.conversation, "timeline":{"steps":studio.log,"cursor":studio.cursor},
                    "preview":preview, "pose":studio.pose, "profile":studio.profile,"auto_apply":!agent.review,
                    "index":studio.target, "solid":studio.target.and_then(|i|s.file.solids.get(i)), "brief":studio.brief,
@@ -2199,6 +2302,10 @@ pub(in super::super) fn update(
                     "Ctrl+S"
                 }
             ),
+            8 => format!(
+                "Layer  /  {}   ·   Ctrl/Cmd+L cycle   ·   /layer",
+                active_layer(&s.file)
+            ),
             7 => "Save on server".into(),
             5 => history_text(&studio.log, studio.cursor),
             _ if !studio.profiles.is_empty() => {
@@ -2217,6 +2324,44 @@ pub(in super::super) fn update(
 mod tests {
     use super::*;
     use crate::sim::Level;
+
+    #[test]
+    fn switching_designs_invalidates_pins_even_with_equal_geometry_counts() {
+        let level = Level::Range;
+        let mut s = EditorSession::open(level, crate::sim::maps::path(level)).unwrap();
+        let mut map = s.file.to_range(level).unwrap();
+        let player = Player::default();
+        let mut studio = Studio {
+            pose: view(
+                &map,
+                &player,
+                player.feet + Vec3::Y * 1.55,
+                Vec3::NEG_Z,
+                None,
+            ),
+            target: Some(0),
+            aimed: Some(0),
+            ..default()
+        };
+        for (command, name) in [
+            ("new Dense woods", "Dense woods"),
+            ("use base", "base"),
+            ("use Dense woods", "Dense woods"),
+        ] {
+            let patch = Patch {
+                layer: Some(layer_command(command).unwrap()),
+                independent: true,
+                ..default()
+            };
+            studio
+                .submit(None, &mut s, &mut map, &player, Some(patch), None)
+                .unwrap();
+            assert_eq!(active_layer(&s.file), name);
+            assert!(studio.target.is_none() && studio.aimed.is_none());
+            assert!(studio.log.is_empty());
+        }
+        assert!(layer_command("promote Dense woods").is_err());
+    }
 
     #[test]
     fn screenshots_keep_the_player_view_or_orbit_the_pin_within_reach() {

@@ -263,6 +263,51 @@ pub struct Patch {
     pub parts: Vec<Detail>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decorations: Vec<Appearance>,
+    /// Change design layers. Sent on its own; broadcast as `LAYER_STEP`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<LayerAction>,
+}
+
+/// Commands on a map's named design alternatives. Edits apply to the layer
+/// being shown, and each layer keeps its own undo history.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerAction {
+    /// Add an alternative equal to the shared base and show it.
+    Create(String),
+    /// Show another alternative, or "base".
+    Switch(String),
+    /// Add an alternative equal to the shown layer and show it.
+    Duplicate(String),
+    /// Make the shown alternative the shared base.
+    Promote,
+}
+
+impl LayerAction {
+    /// Apply deterministically, so the server and every client reach the same bytes.
+    pub fn apply(&self, file: &mut MapFile, level: Level) -> io::Result<()> {
+        use crate::sim::maps::design_layers as layers;
+        let mut work = file.clone();
+        match self {
+            Self::Create(name) => layers::create(&mut work, name, false),
+            Self::Duplicate(name) => layers::create(&mut work, name, true),
+            Self::Switch(name) => layers::switch(&mut work, name),
+            Self::Promote => layers::promote(&mut work),
+        }?;
+        work.validate(level)?;
+        *file = work;
+        Ok(())
+    }
+}
+
+/// "base" first, then every alternative by name.
+pub fn layer_names(file: &MapFile) -> Vec<String> {
+    crate::sim::maps::design_layers::names(file)
+}
+
+/// The layer the map shows: "base" unless an alternative is active.
+pub fn active_layer(file: &MapFile) -> &str {
+    crate::sim::maps::design_layers::active(file)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -863,11 +908,21 @@ struct Change {
     rename: Vec<(usize, String)>,
     grow: Vec<SceneryData>,
     add: Vec<Decoration>,
+    /// Peers replay the layer command itself rather than receive its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layer: Option<LayerAction>,
 }
 
 impl Change {
-    fn capture(file: &MapFile, entry: &UndoEntry, reverse: bool) -> Result<Self, String> {
-        let mut out = Self {
+    fn layer(file: &MapFile, action: LayerAction) -> Self {
+        Self {
+            layer: Some(action),
+            ..Self::blank(file)
+        }
+    }
+
+    fn blank(file: &MapFile) -> Self {
+        Self {
             assembly: None,
             decorations: vec![],
             updates: vec![],
@@ -880,7 +935,12 @@ impl Change {
             rename: vec![],
             grow: vec![],
             add: vec![],
-        };
+            layer: None,
+        }
+    }
+
+    fn capture(file: &MapFile, entry: &UndoEntry, reverse: bool) -> Result<Self, String> {
+        let mut out = Self::blank(file);
         match entry {
             UndoEntry::Assembly(pair) => {
                 out.assembly = Some(if reverse {
@@ -1049,7 +1109,16 @@ pub(super) fn receive(
 
 impl Change {
     fn install(self, file: &mut MapFile, level: Level) -> io::Result<Range> {
-        self.apply_to(file)?;
+        if let Some(action) = &self.layer {
+            action.apply(file, level)?;
+        } else {
+            // An edit to a shown alternative leaves the shared base as it was.
+            let base = crate::sim::maps::design_layers::base(file)?;
+            self.apply_to(file)?;
+            if let Some(base) = base {
+                crate::sim::maps::design_layers::rebind(file, &base)?;
+            }
+        }
         let mut world = file.to_range(level)?;
         stamp(&mut world, file);
         Ok(world)
@@ -1128,6 +1197,9 @@ impl Timeline {
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| e.to_string())?;
+        if patch.as_ref().is_some_and(|p| p.layer.is_some()) {
+            return Err("Layer changes cannot be previewed".into());
+        }
         let step = patch.as_ref().and_then(|p| p.step);
         if step == Some(1) {
             let next = self.future.last().ok_or("Nothing to redo")?.clone();
@@ -1381,6 +1453,8 @@ impl Timeline {
 
 /// How an accepted edit moved the shared timeline, as sent to every client.
 pub const NEW_STEP: i8 = 0;
+/// A design layer command: the shown layer, its pins and its history changed.
+pub const LAYER_STEP: i8 = 2;
 
 /// Revisions an edit may still be based on: older ones are kept only while
 /// every later change left existing solid, detail and plant IDs in place.
@@ -1394,7 +1468,52 @@ pub struct Live {
     timeline: Timeline,
     last: std::collections::HashMap<u64, std::time::Instant>,
     stable: std::collections::VecDeque<[u8; 32]>,
+    /// History of each layer not shown, with the hash of the map it was left
+    /// on. It returns only if the layer comes back unchanged, because a
+    /// shared edit in between can move the layer's own slots.
+    shelved: std::collections::BTreeMap<String, ([u8; 32], Timeline)>,
 }
+
+/// Hash the shown map without its layers.
+fn view_hash(file: &mut MapFile) -> Result<[u8; 32], String> {
+    use sha2::Digest;
+    let layers = file.layers.take();
+    let bytes = serde_json::to_vec(file).map_err(|e| e.to_string());
+    file.layers = layers;
+    Ok(sha2::Sha256::digest(bytes?).into())
+}
+
+/// The undo history to carry across a layer command.
+struct Turn {
+    from: String,
+    left: [u8; 32],
+    to: String,
+    arrived: [u8; 32],
+    /// A promotion keeps the same map, so its history carries over.
+    promote: bool,
+}
+
+enum Pending {
+    Timeline(Box<Step>, Transition),
+    Layer(Turn),
+}
+
+impl Live {
+    fn turn(&mut self, t: Turn) {
+        if t.promote {
+            self.shelved.remove(&t.to);
+            return;
+        }
+        let past = std::mem::take(&mut self.timeline);
+        self.shelved.insert(t.from, (t.left, past));
+        if let Some((hash, timeline)) = self.shelved.remove(&t.to)
+            && hash == t.arrived
+        {
+            self.timeline = timeline;
+        }
+    }
+}
+
 impl Live {
     pub fn editing(&self, id: u64) -> bool {
         self.editors.contains(&id)
@@ -1467,12 +1586,26 @@ impl Live {
             .map(serde_json::from_str::<Patch>)
             .transpose()
             .map_err(|e| e.to_string())?;
-        let stepping = parsed.as_ref().is_none_or(|p| p.step.is_some());
+        let layer = match &parsed {
+            Some(p) if p.layer.is_some() => {
+                let mut rest = serde_json::to_value(p).map_err(|e| e.to_string())?;
+                if let Some(fields) = rest.as_object_mut() {
+                    fields.remove("layer");
+                    fields.remove("independent");
+                }
+                if rest != serde_json::to_value(Patch::default()).map_err(|e| e.to_string())? {
+                    return Err("Change layers on their own".into());
+                }
+                p.layer.clone()
+            }
+            _ => None,
+        };
+        let stepping = layer.is_some() || parsed.as_ref().is_none_or(|p| p.step.is_some());
         // The network dispatcher requires an active admin grant. Only an
         // explicit designer camera may supply an eye away from that player.
         let independent = self.editing(editor) && parsed.as_ref().is_some_and(|p| p.independent);
         if req.base != *revision {
-            // Undo and redo act on the newest shared step, so they must see it.
+            // Undo, redo and layer changes act on the newest map, so they must see it.
             if stepping || independent || parsed.as_ref().is_some_and(|p| p.operation.is_some()) {
                 return Err("Another admin changed the map. Check the history and retry.".into());
             }
@@ -1491,26 +1624,60 @@ impl Live {
         if !req.eye.is_finite()
             || !req.forward.is_normalized()
             || req.eye.abs().max_element() > crate::sim::maps::MAX_COORD
-            || (self.active() && !independent && req.eye.distance(player.feet) > 4.)
+            || (self.active()
+                && !independent
+                && layer.is_none()
+                && req.eye.distance(player.feet) > 4.)
         {
             return Err("Stand near the pin's original viewpoint.".into());
         }
 
-        let file: MapFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let mut file: MapFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         let before = counts(&file);
-        let mut s = EditorSession::from_map_file(world.3, PathBuf::new(), file)
-            .map_err(|e| e.to_string())?;
-        let (mut built, step, transition) = self.timeline.stage(&mut s, world, player, &req)?;
-        let moved = match transition {
-            Transition::New => NEW_STEP,
-            Transition::Forward => 1,
-            Transition::Back => -1,
-            Transition::Delete(_) => DELETE_STEP,
-        };
-        let change = if matches!(transition, Transition::Back | Transition::Delete(_)) {
-            Change::capture(&s.file, &step.entry, true)?
+        let (mut built, file, change, moved, pending) = if let Some(action) = layer {
+            let from = active_layer(&file).to_owned();
+            let left = view_hash(&mut file)?;
+            action
+                .apply(&mut file, world.3)
+                .map_err(|e| e.to_string())?;
+            let built = file.to_range(world.3).map_err(|e| e.to_string())?;
+            let turn = Turn {
+                from,
+                left,
+                to: active_layer(&file).to_owned(),
+                arrived: view_hash(&mut file)?,
+                promote: matches!(action, LayerAction::Promote),
+            };
+            let change = Change::layer(&file, action);
+            (built, file, change, LAYER_STEP, Pending::Layer(turn))
         } else {
-            step.after.clone()
+            let base = crate::sim::maps::design_layers::base(&file).map_err(|e| e.to_string())?;
+            let mut s = EditorSession::from_map_file(world.3, PathBuf::new(), file)
+                .map_err(|e| e.to_string())?;
+            let (built, step, transition) = self.timeline.stage(&mut s, world, player, &req)?;
+            // Keep the shared base as it was under the edited alternative.
+            if let Some(base) = base {
+                crate::sim::maps::design_layers::rebind(&mut s.file, &base)
+                    .map_err(|e| e.to_string())?;
+            }
+            let moved = match transition {
+                Transition::New => NEW_STEP,
+                Transition::Forward => 1,
+                Transition::Back => -1,
+                Transition::Delete(_) => DELETE_STEP,
+            };
+            let change = if matches!(transition, Transition::Back | Transition::Delete(_)) {
+                Change::capture(&s.file, &step.entry, true)?
+            } else {
+                step.after.clone()
+            };
+            (
+                built,
+                s.file,
+                change,
+                moved,
+                Pending::Timeline(Box::new(step), transition),
+            )
         };
         let affected = if let Some((i, _, parts)) = &change.group {
             *i..*i + parts.len()
@@ -1522,11 +1689,13 @@ impl Live {
         let restored = change
             .scene_object
             .as_ref()
-            .and_then(|(id, removed)| (!removed).then(|| s.file.scene_objects[id].solid));
+            .and_then(|(id, removed)| (!removed).then(|| file.scene_objects[id].solid));
         let compound = change.assembly.as_ref();
+        // A layer change can rebuild anything, like a compound edit.
+        let rebuilt = compound.is_some() || change.layer.is_some();
         // Check every moved/re-enabled collider. A floor that is already
         // under a player must neither mask an overlap nor veto a distant edit.
-        let changed: Vec<_> = if compound.is_some() {
+        let changed: Vec<_> = if rebuilt {
             built
                 .0
                 .iter()
@@ -1544,10 +1713,7 @@ impl Live {
         } else {
             vec![]
         };
-        if (compound.is_some()
-            || !affected.is_empty()
-            || !change.updates.is_empty()
-            || restored.is_some())
+        if (rebuilt || !affected.is_empty() || !change.updates.is_empty() || restored.is_some())
             && occupants.chain(std::iter::once(player.feet)).any(|p| {
                 (world.5.terrain != built.5.terrain
                     && built
@@ -1569,7 +1735,7 @@ impl Live {
             return Err("That would block a player.".into());
         }
         let data = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
-        let layout = serde_json::to_vec(&s.file).map_err(|e| e.to_string())?;
+        let layout = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
         if (self.active() && data.len() > 30000) || layout.len() > super::map_join::MAX_BYTES {
             return Err("Edit exceeds map transfer limit".into());
         }
@@ -1578,7 +1744,8 @@ impl Live {
         if next == *revision {
             return Err("No change".into());
         }
-        if compound.is_none() && keeps_ids(before, counts(&s.file)) {
+        // Pins taken on another layer may name other objects, even with equal counts.
+        if !rebuilt && keeps_ids(before, counts(&file)) {
             if self.stable.len() == STABLE_BASES {
                 self.stable.pop_front();
             }
@@ -1586,7 +1753,10 @@ impl Live {
         } else {
             self.stable.clear();
         }
-        self.timeline.commit(step, transition);
+        match pending {
+            Pending::Timeline(step, transition) => self.timeline.commit(*step, transition),
+            Pending::Layer(turn) => self.turn(turn),
+        }
         *revision = next;
         *bytes = layout.into();
         built.4 = Some(*revision);
@@ -1980,6 +2150,151 @@ mod tests {
             flat_face: None,
             size: None,
         }
+    }
+
+    /// Two alternatives each add an object, then the shared base adds one
+    /// after both. Every switch reaches peers and late joiners byte for byte.
+    #[test]
+    fn design_layers_keep_local_slots_apart_from_later_shared_additions() {
+        use serde_json::json;
+        let level = Level::Range;
+        let mut peer = crate::sim::maps::fixture(level);
+        let original = serde_json::to_vec(&peer).unwrap();
+        let mut world = peer.to_range(level).unwrap();
+        stamp(&mut world, &peer);
+        let mut revision = world.4.unwrap();
+        let mut bytes: std::sync::Arc<[u8]> = original.clone().into();
+        let mut live = Live::default();
+        live.toggle(true, 7, "/edit on").unwrap();
+        let mut steps = vec![];
+        let mut apply = |peer: &mut MapFile, patch: serde_json::Value| {
+            let mut patch = patch;
+            patch["independent"] = json!(true);
+            live.last.clear();
+            let req = Request {
+                base: revision,
+                eye: Vec3::Y,
+                forward: Vec3::NEG_Z,
+                surface: usize::MAX,
+                patch: Some(patch.to_string()),
+            };
+            let (delta, step) = live.apply(
+                7,
+                req,
+                &mut world,
+                &mut revision,
+                &mut bytes,
+                &Player::default(),
+                std::iter::empty(),
+            )?;
+            let observed = serde_json::from_slice::<Change>(&delta)
+                .unwrap()
+                .install(peer, level)
+                .unwrap();
+            assert_eq!(observed.4, Some(revision));
+            assert_eq!(serde_json::to_vec(peer).unwrap(), &bytes[..]);
+            let late: MapFile = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(serde_json::to_vec(&late).unwrap(), &bytes[..]);
+            late.validate(level).unwrap();
+            steps.push(step);
+            Ok::<_, String>(step)
+        };
+        let layer = |action: LayerAction| json!({ "layer": action });
+        let solid = |x: f32| json!({"name":"wood","pos":[x,0.5,-9.],"rot":[0,0,0,1],"size":[0.5,1,0.5],"color":0x6a4a32});
+        let detail = |x: f32| {
+            json!({"shape":"box","pos":[x,1.2,-9.],"rot":[0,0,0,1],"size":[0.3,0.3,0.3],
+                "material":{"color":123,"roughness":0.8,"metallic":0}})
+        };
+        let create = |id: &str, x: f32| json!({"operation":{"kind":"create","id":id,"solids":[solid(x)],"decorations":[detail(x)]}});
+        let n = peer.solids.len();
+        let d = peer.decorations.len();
+        // The object's members, as the solid and detail positions they hold.
+        let at = |f: &MapFile, id: &str| {
+            f.design.objects.get(id).map(|o| {
+                let s: Vec<_> = o.solids.iter().map(|&i| f.solids[i].pos[0]).collect();
+                let t: Vec<_> = o
+                    .decorations
+                    .iter()
+                    .map(|&i| f.decorations[i].pos[0])
+                    .collect();
+                (s, t)
+            })
+        };
+        let placed = |x: f32| Some((vec![x], vec![x]));
+
+        apply(&mut peer, layer(LayerAction::Create("Shed A".into()))).unwrap();
+        apply(&mut peer, create("a", 1.)).unwrap();
+        apply(&mut peer, layer(LayerAction::Create("Shed B".into()))).unwrap();
+        assert_eq!(
+            at(&peer, "a"),
+            None,
+            "a new alternative starts from the base"
+        );
+        apply(&mut peer, create("b", 2.)).unwrap();
+        assert_eq!((peer.solids.len(), peer.decorations.len()), (n + 1, d + 1));
+        // Each alternative keeps its own history while the base is unchanged.
+        apply(&mut peer, layer(LayerAction::Switch("Shed A".into()))).unwrap();
+        assert_eq!(at(&peer, "a"), placed(1.));
+        apply(&mut peer, json!({"step":-1})).unwrap();
+        assert_eq!(at(&peer, "a"), None);
+        apply(&mut peer, json!({"step":1})).unwrap();
+        assert_eq!(at(&peer, "a"), placed(1.));
+        assert_eq!(at(&peer, "b"), None);
+        // A shared addition after both alternatives takes the slots they used.
+        apply(&mut peer, layer(LayerAction::Switch("base".into()))).unwrap();
+        assert_eq!((peer.solids.len(), peer.decorations.len()), (n, d));
+        assert!(
+            apply(&mut peer, json!({"step":-1})).is_err(),
+            "the base has no history"
+        );
+        apply(&mut peer, create("shared", 3.)).unwrap();
+        assert_eq!(layer_names(&peer), ["base", "Shed A", "Shed B"]);
+        for (name, own, other) in [("Shed A", "a", "b"), ("Shed B", "b", "a")] {
+            apply(&mut peer, layer(LayerAction::Switch(name.into()))).unwrap();
+            assert_eq!(active_layer(&peer), name);
+            assert_eq!(at(&peer, "shared"), placed(3.));
+            assert_eq!(at(&peer, own), placed(if own == "a" { 1. } else { 2. }));
+            assert_eq!(peer.solids[n].pos[0], 3., "shared slot stays put");
+            assert_eq!(at(&peer, other), None);
+            assert_eq!((peer.solids.len(), peer.decorations.len()), (n + 2, d + 2));
+            // The base moved under this layer, so its old steps no longer apply.
+            assert!(apply(&mut peer, json!({"step":-1})).is_err());
+        }
+        // Local edits stay local: a change to a shared object in B leaves the base alone.
+        apply(
+            &mut peer,
+            json!({"operation":{"kind":"transform","id":"shared","translation":[0,0,1],
+            "yaw_deg":0,"scale":1}}),
+        )
+        .unwrap();
+        apply(&mut peer, layer(LayerAction::Switch("base".into()))).unwrap();
+        assert_eq!(peer.solids[n].pos[2], -9.);
+        apply(&mut peer, layer(LayerAction::Switch("Shed B".into()))).unwrap();
+        assert_eq!(peer.solids[n].pos[2], -8.);
+        // Undo and redo follow B's own history after an unchanged return.
+        apply(&mut peer, json!({"step":-1})).unwrap();
+        assert_eq!(peer.solids[n].pos[2], -9.);
+        apply(&mut peer, json!({"step":1})).unwrap();
+        // Promote B: its object joins the base and A rebuilds on top of it.
+        apply(&mut peer, layer(LayerAction::Promote)).unwrap();
+        assert_eq!(active_layer(&peer), "base");
+        assert_eq!(at(&peer, "b"), placed(2.));
+        apply(&mut peer, layer(LayerAction::Switch("Shed A".into()))).unwrap();
+        assert_eq!(at(&peer, "a"), placed(1.));
+        assert_eq!(at(&peer, "b"), placed(2.));
+        assert_eq!(peer.solids[n].pos[2], -8.);
+        assert!(apply(&mut peer, layer(LayerAction::Switch("Shed A".into()))).is_err());
+        assert!(apply(&mut peer, layer(LayerAction::Switch("Shed B".into()))).is_err());
+        assert!(apply(&mut peer, json!({"layer":{"create":"x"},"step":1})).is_err());
+        // Duplicate copies the shown alternative.
+        apply(&mut peer, layer(LayerAction::Duplicate("Shed C".into()))).unwrap();
+        assert_eq!(at(&peer, "a"), placed(1.));
+        apply(&mut peer, layer(LayerAction::Switch("base".into()))).unwrap();
+        assert_eq!(at(&peer, "a"), None);
+        assert_eq!(steps.iter().filter(|&&s| s == LAYER_STEP).count(), 12);
+        let layered: MapFile = serde_json::from_slice(&bytes).unwrap();
+        assert!(layered.layers.is_some());
+        assert_eq!(layer_names(&layered), ["base", "Shed A", "Shed C"]);
     }
 
     #[test]
