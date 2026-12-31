@@ -100,7 +100,16 @@ Drawing freezes your view while the round continues. Drag with **Pen** to
 sketch, or drag from the center with **Circle**. Right-click or use **Undo**
 to remove one stroke. The bin clears all marks. The camera saves the marked
 image at full resolution in `screenshots/` beside the game. Share the BMP
-with other editors yourself. Drawing stays local and leaves the map untouched.
+with other editors yourself. Drawing leaves the map untouched.
+
+To show the connected design agent an unsaved drawing, leave the drawing
+open and ask it to call `capture_drawing`. This explicit request returns
+the frozen canvas and its marks without the toolbar, including any circle
+being dragged. It keeps the drawing open and preserves undo. No F7 pin
+or manual save is needed. The graphical client requires `/edit on` online.
+The tool never falls back to regular F8 feedback, a saved screenshot or a
+new camera view. Use `max_size` to change the default 1280-pixel long edge.
+
 **Close** or Esc discards the drawing and returns to the game. F8 alone still
 opens feedback.
 

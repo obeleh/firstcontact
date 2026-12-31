@@ -175,6 +175,9 @@ impl Designer {
         if r.op == "editing" {
             return self.access(msg);
         }
+        if r.op == "capture_drawing" {
+            return Err("Drawing capture needs a graphical game client.".into());
+        }
         if r.op == "look" {
             return Ok(self.inspect(false)["pose"].take());
         }
