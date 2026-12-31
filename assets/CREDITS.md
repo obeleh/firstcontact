@@ -109,6 +109,12 @@ MakeHuman's bundled assets are [CC0](https://creativecommons.org/publicdomain/ze
 redistribution without attribution. The cloth shaping, folds and fit to First
 Contact's proportions are original.
 
+The heel strike and toe-off of the walking and running soldiers are tuned
+against measurements of the CMU Graphics Lab Motion Capture Database
+(mocap.cs.cmu.edu, subject 16), taken by `scripts/cmu-gait-reference.py`. The
+database was created with funding from NSF EIA-0196217 and may be used freely;
+no capture data ships with the game.
+
 The weighted jacket and trouser meshes (near and far), twill and brushed-metal
 maps are original procedural assets. Rebuild them with the command in
 `scripts/bake_uniform.py`. Hair cards and loose webbing are generated in

@@ -322,7 +322,9 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
     let front = planted * 0.5 - trail;
     let back = front - planted;
     let push = (0.35 + 0.12 * pace) * (1. - 0.6 * crouch) * forward;
-    let strike = -0.2 * forward;
+    // Heel strike and toe-off as in the CMU walks and runs (subject 16): a
+    // walk lands on the heel with the toes up 20 degrees, a run flatter.
+    let strike = -(0.4 - 0.05 * pace).max(0.2) * forward;
 
     let (along, lift, pitch) = if t < duty {
         let s = t / duty;
@@ -343,10 +345,17 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
             + 0.055 * (pace / 3.).min(1.)
             + 0.075 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
         let arc = (PI * s.powf(1. - 0.25 * forward)).sin().powi(2);
+        // The toes keep pointing down through the early swing (about 50
+        // degrees in the captured walk) and come up for the next strike.
+        let early = (PI * (s / 0.6).min(1.)).sin().powi(2);
+        let pitch = push.lerp(strike, smoothstep(s / 0.85))
+            + early * (0.65 - 0.08 * pace).max(0.) * (1. - crouch) * forward;
+        let up = off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high;
+        // Toes down, the ankle rides at least high enough to clear the ball.
         (
             from.lerp(to, ease) + follow,
-            off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high,
-            push.lerp(strike, smoothstep(s / 0.85)) + arc * 0.13 * pace * forward,
+            up.max(foot_roll(pitch.max(0.)).1),
+            pitch,
         )
     };
     // Limit only the airborne sweep, after the boot has lifted.
@@ -672,7 +681,9 @@ impl Figure {
             let spring = 0.004 + 0.028 * stride.cos().powi(2);
             let shift = vec3(
                 -0.031 * stride.cos() * (1. - 0.4 * run),
-                -vault.lerp(spring, run) - 0.035 * drive,
+                // A walk carries the hips nearly as high as standing, so the
+                // planted knee is almost straight; a run sinks lower.
+                -vault.lerp(spring, run) - (0.012 + 0.023 * run) * drive,
                 0.085 * drive,
             ) * weight;
             rig.hips = shift.z;
@@ -2357,6 +2368,27 @@ mod tests {
         for (height, speed) in [(1.75, vec3(0., 0., -0.6)), (0.68, Vec3::ZERO)] {
             let rig = Rig::new(height, 0., 0.);
             assert_eq!(ready_stance(speed, rig.prone), 0., "{height} {speed}");
+        }
+    }
+
+    /// Heel strike and toe-off within the range of the CMU captures
+    /// (`scripts/cmu-gait-reference.py`): a walk lands toes up by about 20
+    /// degrees and swings the toes down by about 50; a run lands flatter.
+    #[test]
+    fn boots_strike_and_toe_off_like_the_captured_walk_and_run() {
+        for (speed, strike, toe_off) in [(1.06, -0.3, 0.75), (3.0, -0.2, 0.75)] {
+            let v = vec3(0., 0., -speed);
+            let pitches: Vec<f32> = (0..64)
+                .map(|i| walking_step(i as f32 / 64. * std::f32::consts::TAU, 1., v, 0., 0.).1)
+                .collect();
+            let (low, high) = pitches
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), &p| (l.min(p), h.max(p)));
+            assert!(
+                low < strike && low > strike - 0.2,
+                "{speed} m/s strike {low}"
+            );
+            assert!(high > toe_off && high < 1.1, "{speed} m/s toe-off {high}");
         }
     }
 
