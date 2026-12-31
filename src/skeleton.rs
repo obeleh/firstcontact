@@ -157,14 +157,18 @@ fn grasp(i: usize) -> Vec3 {
 /// frame: the firing hand wrapped round the pistol grip, the support hand
 /// under the handguard.
 pub fn grip_rotation(side: f32) -> Quat {
-    let i = usize::from(side > 0.);
-    let (palm, knuckles) = hand_axes(i);
-    let (to_palm, to_knuckles) = if side > 0. {
-        (vec3(-0.92, 0.05, 0.38), vec3(-0.18, -0.42, -0.89))
+    if side > 0. {
+        hand_turn(side, vec3(-0.92, 0.05, 0.38), vec3(-0.18, -0.42, -0.89))
     } else {
-        (vec3(0.42, 0.9, 0.08), vec3(0.32, 0.1, -0.94))
-    };
-    aim(knuckles, palm, to_knuckles, to_palm)
+        hand_turn(side, vec3(0.42, 0.9, 0.08), vec3(0.32, 0.1, -0.94))
+    }
+}
+
+/// The turn from rest that faces a hand's palm along `palm` with its
+/// knuckles, seen from the wrist, along `knuckles`.
+pub fn hand_turn(side: f32, palm: Vec3, knuckles: Vec3) -> Quat {
+    let (rest_palm, rest_knuckles) = hand_axes(usize::from(side > 0.));
+    aim(rest_knuckles, rest_palm, knuckles, palm)
 }
 
 /// The wrist of a hand turned by `rotation` that holds an object at `held`.

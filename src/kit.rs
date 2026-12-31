@@ -423,15 +423,6 @@ pub fn shadow_casters(
     }
 }
 
-/// Both hands on the binoculars, at the eyes when `raised` (#723).
-fn hold_glasses(figure: &mut Figure, raised: bool) {
-    let at = super::binoculars::in_arms(raised);
-    for (i, side) in [(0, -1.), (1, 1.)] {
-        figure.hands[i] = at + vec3(side * 0.045, -0.012, -0.07);
-        figure.elbows[i] = at + vec3(side * 0.19, -0.2, 0.1);
-    }
-}
-
 fn held_item(p: &Player) -> Option<frag::Held> {
     if p.health.hp == 0 || !p.carries(p.slot) {
         return None;
@@ -491,7 +482,7 @@ pub fn local_shadow(
         if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
             super::rocket_launcher::hold(&mut figure, carry);
         } else if p.slot == WeaponSlot::Binoculars {
-            hold_glasses(&mut figure, p.ads >= 0.5);
+            super::binoculars::hold(&mut figure, p.ads >= 0.5);
         } else if !rifle_in_hand(p.slot) {
             // Only the local shadow changes pose. Keep the elbow motion
             // from crawling and draw the throwing hand back as it charges.
@@ -934,7 +925,7 @@ pub fn remotes(
                 super::rocket_launcher::hold(&mut figure, super::rocket_launcher::Carry::of(pose));
             }
             if pose.glasses {
-                hold_glasses(&mut figure, pose.aiming);
+                super::binoculars::hold(&mut figure, pose.aiming);
             }
             // Prone and on ladders the feet do not step round.
             let settled = figure.prone > 0. || figure.climbing;
@@ -1087,6 +1078,15 @@ impl ArmJoint {
                 ..t
             }
         };
+        // Off the rifle the skin adds the grip turn back onto each hand.
+        if let (Self::SupportHand | Self::GripHand, Some(hold)) = (self, figure.hold) {
+            let (i, side) = match self {
+                Self::SupportHand => (0, -1.),
+                _ => (1, 1.),
+            };
+            return Transform::from_translation(figure.hands[i])
+                .with_rotation(hold[i] * crate::skeleton::grip_rotation(side).inverse());
+        }
         match *self {
             Self::Upper(side) => segment(shoulder(side), figure.elbows[side_index(side)]),
             Self::Magazine => cant(

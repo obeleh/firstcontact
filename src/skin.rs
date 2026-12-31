@@ -99,9 +99,15 @@ type KitJoints<'w, 's> = Query<
     ),
 >;
 type KitArms<'w, 's> = Query<'w, 's, (&'static kit::ArmJoint, &'static Transform)>;
+type HeldGlasses<'w, 's> = Query<'w, 's, &'static Visibility, With<super::binoculars::InHand>>;
 
 /// The skeleton's drivers from a soldier's posed kit joints.
-fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Option<Drivers> {
+fn drivers(
+    soldier: &Children,
+    joints: &KitJoints,
+    arm_joints: &KitArms,
+    glasses: &HeldGlasses,
+) -> Option<Drivers> {
     let mut d = skeleton::rest_drivers();
     d.fingers = skeleton::RIFLE_FINGERS;
     let mut arms = None;
@@ -128,7 +134,9 @@ fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Opti
             }
         }
     }
+    let mut on_glasses = false;
     for child in arms?.iter() {
+        on_glasses |= glasses.get(child).is_ok_and(|v| *v != Visibility::Hidden);
         let Ok((part, at)) = arm_joints.get(child) else {
             continue;
         };
@@ -152,6 +160,9 @@ fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Opti
             rifle,
         );
     }
+    if on_glasses {
+        d.fingers = super::binoculars::FINGERS;
+    }
     for (i, side) in [-1., 1.].into_iter().enumerate() {
         let (shoulder, elbow) = uppers[i]?;
         d.shoulders[i] = d.arms.transform_point(shoulder);
@@ -162,7 +173,7 @@ fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Opti
     Some(d)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn pose(
     mut commands: Commands,
     mut bodies: Query<(Entity, &mut SkinnedBody, &ChildOf)>,
@@ -174,10 +185,11 @@ pub(super) fn pose(
     parents: Query<&ChildOf>,
     mut bones: Query<&mut Transform, (Without<kit::Joint>, Without<kit::ArmJoint>)>,
     wardrobe: Res<garment::Wardrobe>,
-    (cameras, places, mut frame): (
+    (cameras, places, mut frame, glasses): (
         Query<&GlobalTransform, With<Camera3d>>,
         Query<&GlobalTransform>,
         Local<u32>,
+        HeldGlasses,
     ),
 ) {
     *frame = frame.wrapping_add(1);
@@ -228,7 +240,7 @@ pub(super) fn pose(
                 continue;
             }
         }
-        let Some(d) = drivers(soldier, &joints, &arm_joints) else {
+        let Some(d) = drivers(soldier, &joints, &arm_joints, &glasses) else {
             continue;
         };
         let posed = skeleton::local(&skeleton::solve(&d));
@@ -414,7 +426,7 @@ mod tests {
     #[test]
     fn both_hands_close_round_binoculars_and_keep_the_rifle_grip_otherwise() {
         use crate::injury::{Figure, Rig};
-        use bevy::math::{Vec3, vec3};
+        use bevy::math::Vec3;
         let rig = Rig::new(1.75, 0., 0.);
         let on_rifle = |left: f32| {
             let f = Figure::new(&rig, 0., Vec3::ZERO, left);
@@ -427,11 +439,11 @@ mod tests {
             assert_eq!(f[1], crate::skeleton::RIFLE_FINGERS[1], "{left}");
         }
         assert_eq!(on_rifle(0.)[0], crate::skeleton::RIFLE_FINGERS[0]);
-        // Hands up at the eyes, as `hold_glasses` puts them.
-        let at = super::super::binoculars::in_arms(true);
-        let glasses = [-1., 1.].map(|s: f32| at + vec3(s * 0.045, -0.012, -0.07));
+        // Hands up at the eyes, as `binoculars::hold` puts them.
+        let mut glasses = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+        super::super::binoculars::hold(&mut glasses, true);
         let f = super::hand_fingers(
-            glasses,
+            glasses.hands,
             crate::injury::RIFLE + crate::injury::MAG,
             Vec3::ZERO,
         );

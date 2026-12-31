@@ -769,6 +769,9 @@ pub struct Figure {
     /// Left then right boot, how far it is turned about the vertical from
     /// facing the soldier's way, left positive: feet planted through a turn.
     pub foot_yaw: [f32; 2],
+    /// Each hand's turn from rest in the arms frame while it holds something
+    /// other than the rifle, such as binoculars; `None` on the rifle.
+    pub hold: Option<[Quat; 2]>,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -929,6 +932,7 @@ impl Figure {
             glance: 0.,
             pelvis,
             foot_yaw: [0.; 2],
+            hold: None,
         };
         let cant = reload_cant(reload);
         figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
@@ -940,8 +944,11 @@ impl Figure {
 
     /// Each hand's turn from the skinned skeleton's rest, in the arms frame:
     /// round the pistol grip, and under the handguard or reaching for the
-    /// magazine.
+    /// magazine, or as [`Figure::hold`] sets them off the rifle.
     pub fn hand_rotations(&self) -> [Quat; 2] {
+        if let Some(hold) = self.hold {
+            return hold;
+        }
         let tilt = reload_pose(self.reload).3;
         let cant = reload_cant(self.reload);
         [

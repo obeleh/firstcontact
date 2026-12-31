@@ -86,6 +86,38 @@ pub fn in_arms(raised: bool) -> Vec3 {
     }
 }
 
+/// Where each hand closes round its barrel, in the pair's frame, left then
+/// right: the left hand a little further forward than the right.
+const GRASP: [Vec3; 2] = [vec3(-0.048, 0., -0.092), vec3(0.048, 0., -0.07)];
+
+/// How far each finger of a hand on a barrel closes, thumb first: the
+/// thumb lies along the underside, the index finger stays straightest and
+/// the others close further over the top.
+pub const FINGERS: [[f32; 5]; 2] = [[0.3, 0.4, 0.46, 0.5, 0.5], [0.28, 0.38, 0.46, 0.5, 0.48]];
+
+/// Each hand's turn from rest on its barrel: the palm against the outside,
+/// the wrist below, the fingers over the top and the thumb beneath, its tip
+/// back towards the eyepiece.
+fn barrel_turn(side: f32) -> Quat {
+    let palm = vec3(-side * 0.982, -0.098, -0.163);
+    let knuckles = vec3(-side * 0.163, 0.873, 0.459);
+    crate::skeleton::hand_turn(side, palm, knuckles)
+}
+
+/// Puts a third-person soldier's hands on the binoculars, at the eyes when
+/// `raised` (#723). The elbows drop and spread below the hands, so the
+/// forearms rise to the barrels in a V.
+pub fn hold(figure: &mut crate::injury::Figure, raised: bool) {
+    let at = in_arms(raised);
+    figure.raise = Vec3::ZERO;
+    figure.hold = Some([-1., 1.].map(barrel_turn));
+    for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+        figure.hands[i] = at + GRASP[i];
+        figure.elbows[i] = crate::injury::shoulder(side) + vec3(side * 0.2, -0.3, -0.1);
+    }
+    figure.settle_arms();
+}
+
 /// What a binocular part is made of.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Finish {
@@ -500,6 +532,81 @@ pub fn draw_marks(state: Res<Binoculars>, mut gizmos: Gizmos) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soldier_glasses_with_dropped_spread_elbows_and_thumbs_under_the_barrels() {
+        use crate::injury::{Figure, Rig};
+        use crate::skeleton::*;
+        let tips = [
+            [
+                FINGER1_3_L,
+                FINGER2_3_L,
+                FINGER3_3_L,
+                FINGER4_3_L,
+                FINGER5_3_L,
+            ],
+            [
+                FINGER1_3_R,
+                FINGER2_3_R,
+                FINGER3_3_R,
+                FINGER4_3_R,
+                FINGER5_3_R,
+            ],
+        ];
+        for raised in [true, false] {
+            let mut f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+            hold(&mut f, raised);
+            let mut d = f.drivers();
+            d.fingers = FINGERS;
+            let posed = solve(&d);
+            // Everything in the binoculars' own frame: barrels along -Z.
+            let pair = (f.arms * Transform::from_translation(in_arms(raised))).to_matrix();
+            let local = |v: Vec3| pair.inverse().transform_point3(v);
+            for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+                let hand = local(d.held[i]);
+                let wrist = local(posed[[WRIST_L, WRIST_R][i]].translation);
+                let elbow = local(posed[[LOWERARM01_L, LOWERARM01_R][i]].translation);
+                assert!(
+                    elbow.y < hand.y - 0.12,
+                    "{raised} {side}: elbow drops {elbow}"
+                );
+                assert!(
+                    elbow.x * side > hand.x * side + 0.1,
+                    "{raised} {side}: elbow spreads {elbow}"
+                );
+                assert!(
+                    (wrist - elbow).x * side < -0.05,
+                    "{raised} {side}: forearm rises inwards"
+                );
+                assert!(wrist.y < -0.03, "{raised} {side}: wrist under the barrel");
+                let barrel = vec2(side * 0.034, 0.);
+                for (finger, &bone) in tips[i].iter().enumerate() {
+                    let t = posed[bone];
+                    let tip =
+                        local(t.translation + t.rotation * (BONES[bone].tail - BONES[bone].head));
+                    let off_axis = tip.xy().distance(barrel);
+                    assert!(
+                        off_axis > 0.028,
+                        "{raised} {side} {finger}: in the barrel {tip}"
+                    );
+                    assert!(
+                        tip.z > -0.12,
+                        "{raised} {side} {finger}: over the lens {tip}"
+                    );
+                    if finger == 0 {
+                        assert!(tip.y < -0.005, "{raised} {side}: thumb beneath {tip}");
+                    } else {
+                        assert!(tip.y > 0.01, "{raised} {side} {finger}: over the top {tip}");
+                    }
+                }
+            }
+            // One hand a little ahead of the other.
+            assert!(
+                f.hands[0].z < f.hands[1].z - 0.015,
+                "{raised}: left hand leads"
+            );
+        }
+    }
 
     #[test]
     fn zoom_steps_narrow_the_view_by_their_magnification() {
