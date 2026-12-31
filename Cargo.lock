@@ -1437,7 +1437,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2882,7 +2882,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gltf",
  "image",
- "meshopt",
+ "meshopt-pure",
  "serde",
  "serde_json",
  "sha2",
@@ -2980,15 +2980,6 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
-]
-
-[[package]]
-name = "float-cmp"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b09cf3155332e944990140d967ff5eceb70df778b34f77d8075db46e4704e6d8"
-dependencies = [
- "num-traits",
 ]
 
 [[package]]
@@ -4062,16 +4053,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "meshopt"
-version = "0.6.2"
+name = "meshopt-pure"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e01e77ead21976b3a9f01ec1724f766923da74f0726364e2b0f425658935d71a"
-dependencies = [
- "bitflags 2.13.2",
- "cc",
- "float-cmp",
- "thiserror 2.0.21",
-]
+checksum = "442047e34b8a2b5bde280628982846bb867daafd034257a8bf12f83d3f64bacb"
 
 [[package]]
 name = "miniz_oxide"
