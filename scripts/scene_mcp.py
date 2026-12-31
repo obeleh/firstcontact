@@ -609,9 +609,19 @@ def preview_mesh_edit(
     filename: str | None = None,
     reset: bool = False,
     roughness: float | None = None,
+    hidden_triangles: list[list[int]] | None = None,
 ) -> dict:
-    """Use target_id to replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply roughness (0 glossy to 1 matte), RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
+    """Use target_id to replace one placement's entire primitive override. Inspect first. To hide faces use sorted disjoint hidden_triangles ranges [start, end) with zero-based triangle IDs. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply roughness (0 glossy to 1 matte), RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
     edit = {"target": target.model_dump()}
+    if hidden_triangles:
+        previous = 0
+        if len(hidden_triangles) > 256:
+            return {"error": "Use at most 256 hidden triangle ranges"}
+        for pair in hidden_triangles:
+            if len(pair) != 2 or not previous <= pair[0] < pair[1] <= 1_000_000:
+                return {"error": "Use disjoint sorted triangle ranges [start, end)"}
+            previous = pair[1]
+        edit["hidden_triangles"] = hidden_triangles
     for key, values, width in (("positions", positions, 3), ("uvs", uvs, 2)):
         if values:
             if any(not k.isascii() or not k.isdecimal() or len(k) > 6

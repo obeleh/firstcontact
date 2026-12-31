@@ -37,6 +37,9 @@ pub struct MeshTarget {
 #[serde(deny_unknown_fields)]
 pub struct MeshEdit {
     pub target: MeshTarget,
+    /// Half-open source triangle intervals. Keep source numbering stable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_triangles: Vec<[usize; 2]>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -79,6 +82,7 @@ fn vertices<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 impl MeshEdit {
     pub fn empty(&self) -> bool {
         self.positions.is_empty()
+            && self.hidden_triangles.is_empty()
             && self.uvs.is_empty()
             && self.roughness.is_none()
             && self.color.is_none()
@@ -111,6 +115,12 @@ impl MeshEdit {
             || self.roughness.is_some_and(|r| !(0.0..=1.0).contains(&r))
             || self.color.is_some_and(|c| c > 0xffffff)
             || (self.texture.is_some() && self.jpeg.is_some())
+            || self.hidden_triangles.len() > 256
+            || self
+                .hidden_triangles
+                .iter()
+                .any(|&[start, end]| start >= end || end > 1_000_000)
+            || self.hidden_triangles.windows(2).any(|w| w[0][1] > w[1][0])
             || self.positions.len() + self.uvs.len() > 1024
             || self
                 .positions
