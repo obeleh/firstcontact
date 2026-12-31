@@ -1,5 +1,5 @@
 //! Screen-space ambient occlusion (#172). With the Graphics setting on, or on
-//! Auto in the High and Native presets, the world camera darkens the ambient light where surfaces meet: under
+//! Auto in the Balanced and High presets, the world camera darkens the ambient light where surfaces meet: under
 //! boots, round planter bases and vehicles, and in wall junctions. Direct
 //! sunlight and its shadow maps are unchanged.
 //!
@@ -24,7 +24,7 @@ const THICKNESS: f32 = 0.2;
 /// presets compute it at low quality and half resolution.
 fn occlusion(choice: Occlusion, detail: Detail) -> Option<ScreenSpaceAmbientOcclusion> {
     let lighter =
-        detail == Detail::Performance || (choice == Occlusion::Auto && detail.apple_high());
+        detail == Detail::Performance || (choice == Occlusion::Auto && detail == Detail::Balanced);
     choice
         .enabled(detail)
         .then_some(ScreenSpaceAmbientOcclusion {
@@ -45,7 +45,7 @@ pub fn smaa(detail: Detail, aa: AntiAliasing) -> Option<Smaa> {
     (aa == AntiAliasing::Msaa).then_some(Smaa {
         preset: match detail {
             Detail::Performance => SmaaPreset::Medium,
-            Detail::High | Detail::Native => SmaaPreset::High,
+            Detail::Balanced | Detail::High => SmaaPreset::High,
         },
     })
 }
@@ -123,14 +123,11 @@ mod tests {
         let high = occlusion(Occlusion::On, Detail::High).unwrap();
         let low = occlusion(Occlusion::On, Detail::Performance).unwrap();
         let auto = occlusion(Occlusion::Auto, Detail::High).unwrap();
-        assert_eq!(
-            auto.quality_level,
-            if Detail::High.apple_high() {
-                low.quality_level
-            } else {
-                high.quality_level
-            }
-        );
+        let balanced = occlusion(Occlusion::Auto, Detail::Balanced).unwrap();
+        assert_eq!(auto.quality_level, high.quality_level);
+        assert_eq!(balanced.quality_level, low.quality_level);
+        assert!(balanced.half_resolution);
+        assert!(occlusion(Occlusion::Auto, Detail::Performance).is_none());
         assert_eq!(
             high.quality_level,
             ScreenSpaceAmbientOcclusionQualityLevel::Medium
@@ -140,7 +137,7 @@ mod tests {
             ScreenSpaceAmbientOcclusionQualityLevel::Low
         );
         assert!(low.half_resolution && !high.half_resolution);
-        assert_eq!(auto.half_resolution, Detail::High.apple_high());
+        assert!(!auto.half_resolution);
 
         let mut app = App::new();
         let mut settings = super::super::settings::Settings::fresh();
@@ -198,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_occlusion_is_on_in_high_and_native_and_off_in_performance() {
+    fn auto_occlusion_is_on_in_balanced_and_high_and_off_in_performance() {
         let mut app = App::new();
         app.insert_resource(super::super::settings::Settings::fresh())
             .insert_resource(Detail::High)
@@ -222,7 +219,7 @@ mod tests {
         assert!(world.get::<Smaa>(camera).is_none());
         assert_eq!(*world.get::<Msaa>(camera).unwrap(), WORLD_MSAA);
 
-        *app.world_mut().resource_mut::<Detail>() = Detail::Native;
+        *app.world_mut().resource_mut::<Detail>() = Detail::Balanced;
         app.update();
         assert!(
             app.world()

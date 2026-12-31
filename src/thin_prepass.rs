@@ -47,7 +47,7 @@ pub(super) fn select(
     mut limit: Local<Option<f32>>,
 ) {
     let limit = *limit.get_or_insert_with(pixels);
-    let active = preset.apple_high()
+    let active = *preset != Detail::High
         && *aa == AntiAliasing::Msaa
         && !hidden.cull
         && settings.ambient_occlusion() == Occlusion::Auto;

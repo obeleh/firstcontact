@@ -131,12 +131,13 @@ pub(super) fn apply_occlusion_culling(
     }
 }
 
-/// Apple silicon High keeps the normal shadow range with a smaller atlas.
+/// Only High draws the full atlas. The lighter presets keep the same shadow
+/// range with half the resolution, so every preset shows the same shadows.
 pub(super) fn shadow_map_size(detail: Detail) -> usize {
-    if detail == Detail::Performance || detail.apple_high() {
-        SHADOW_MAP_SIZE / 2
-    } else {
+    if detail == Detail::High {
         SHADOW_MAP_SIZE
+    } else {
+        SHADOW_MAP_SIZE / 2
     }
 }
 
@@ -179,10 +180,10 @@ impl ShadowBudget {
 }
 
 fn shadow_filter(detail: Detail) -> bevy::light::ShadowFilteringMethod {
-    if detail.apple_high() {
-        bevy::light::ShadowFilteringMethod::Gaussian3x3
-    } else {
+    if detail == Detail::High {
         default()
+    } else {
+        bevy::light::ShadowFilteringMethod::Gaussian3x3
     }
 }
 
@@ -200,7 +201,7 @@ pub(super) fn shadow_quality(
             filter.set_if_neq(shadow_filter(*detail));
         }
     }
-    let target = if matches!(*detail, Detail::Native) {
+    let target = if *detail == Detail::High {
         None
     } else {
         settings.dynamic().fps
@@ -210,9 +211,9 @@ pub(super) fn shadow_quality(
         target,
         (time.delta_secs() - cap.waited.as_secs_f32()).max(0.),
     );
-    // On Apple High the dynamic budget shortens the range without
-    // reducing the contact shadows to a 1024 px map.
-    let size = shadow_map_size(*detail) >> usize::from(budget.reduced && !detail.apple_high());
+    // The budget shortens the range and keeps the map's resolution, so the
+    // contact shadows never drop to a 1024 px map.
+    let size = shadow_map_size(*detail);
     if map.size != size {
         map.size = size;
     }
@@ -230,8 +231,9 @@ pub(super) fn shadow_quality(
 #[test]
 fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
     let mut budget = ShadowBudget::default();
-    assert_eq!(budget.sun_soft_shadow_size(Detail::Native, false), None);
-    assert!(budget.sun_soft_shadow_size(Detail::Native, true).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::High, false), None);
+    assert!(budget.sun_soft_shadow_size(Detail::High, true).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::Balanced, true), None);
     assert_eq!(budget.sun_soft_shadow_size(Detail::Performance, true), None);
     budget.update(Some(60), 3.);
     assert!(!budget.reduced);
@@ -248,10 +250,7 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
         budget.update(Some(60), 0.01);
     }
     assert!(!budget.reduced);
-    assert_eq!(
-        budget.sun_soft_shadow_size(Detail::High, true).is_some(),
-        !Detail::High.apple_high()
-    );
+    assert!(budget.sun_soft_shadow_size(Detail::High, true).is_some());
     assert_eq!(
         cascade_config(Detail::High, true).bounds[0],
         cascade_config(Detail::High, false).bounds[0]
@@ -597,7 +596,11 @@ pub(super) fn tree_lods(
 
 fn cascade_config(detail: Detail, reduced: bool) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: if reduced || detail.apple_high() { 3 } else { 4 },
+        num_cascades: if reduced || detail != Detail::High {
+            3
+        } else {
+            4
+        },
         minimum_distance: 0.1,
         first_cascade_far_bound: 8.5,
         maximum_distance: if reduced { 90. } else { 140. },
@@ -877,17 +880,16 @@ pub(super) struct WorldImage(pub(super) Handle<Image>);
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Detail {
-    #[default]
-    High,
-    Native,
+    /// The fewest effects that still show every player the same cover.
     Performance,
+    /// Classic lighting with the effects that cost little; the default.
+    #[default]
+    Balanced,
+    /// Every effect, HDR lighting included.
+    High,
 }
 impl Detail {
-    pub const ALL: [Self; 3] = [Self::High, Self::Native, Self::Performance];
-
-    pub(super) fn apple_high(self) -> bool {
-        cfg!(all(target_os = "macos", target_arch = "aarch64")) && self == Self::High
-    }
+    pub const ALL: [Self; 3] = [Self::Performance, Self::Balanced, Self::High];
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
@@ -895,18 +897,29 @@ impl Detail {
             .find(|preset| name.eq_ignore_ascii_case(preset.label()))
     }
 
+    /// Reads a `graphics` value saved before Balanced existed, when the
+    /// presets were Performance, High and Native.
+    pub fn parse_legacy(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "performance" => Some(Self::Performance),
+            "high" => Some(Self::Balanced),
+            "native" => Some(Self::High),
+            _ => None,
+        }
+    }
+
     pub fn cycle(&mut self) {
         *self = match self {
-            Self::High => Self::Native,
-            Self::Native => Self::Performance,
-            Self::Performance => Self::High,
+            Self::Performance => Self::Balanced,
+            Self::Balanced => Self::High,
+            Self::High => Self::Performance,
         };
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::High => "High",
-            Self::Native => "Native",
             Self::Performance => "Performance",
+            Self::Balanced => "Balanced",
+            Self::High => "High",
         }
     }
 }
@@ -915,8 +928,8 @@ impl Detail {
 fn world_size(size: UVec2, detail: Detail, scale: f32) -> UVec2 {
     let size = size.max(UVec2::ONE).as_vec2();
     let budget = match detail {
-        Detail::Native => f32::INFINITY,
-        Detail::High => 4_608_000.,
+        Detail::High => f32::INFINITY,
+        Detail::Balanced => 4_608_000.,
         Detail::Performance => 2_304_000.,
     };
     let ratio = (budget / (size.x * size.y)).sqrt().min(1.) * scale.clamp(0.05, 1.);
@@ -3358,13 +3371,13 @@ pub(super) fn mesh_details(
 ) {
     let scale = distance_scale(camera.1).powi(2);
     // Temporal AA and GPU occlusion need the complete depth prepass.
-    let single_pass = preset.apple_high()
+    let single_pass = *preset != Detail::High
         && *aa == AntiAliasing::Msaa
         && !hidden.cull
         && settings.ambient_occlusion() == settings::Occlusion::Auto;
     for (entity, pose, detail, mut mesh, plant, single, children, no_shadow) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
-        let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
+        let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| *preset != Detail::High));
         if &mesh.0 != wanted && meshes.contains(wanted) {
             mesh.0 = wanted.clone();
         }
@@ -3913,12 +3926,10 @@ fn spawn_map_visuals(
                 (
                     mesh(asset),
                     mesh("privet-far.glb"),
-                    Detail::High.apple_high().then(|| {
-                        (
-                            mesh("privet-distant.glb"),
-                            assets.add(foliage::far_hedge_material()),
-                        )
-                    }),
+                    Some((
+                        mesh("privet-distant.glb"),
+                        assets.add(foliage::far_hedge_material()),
+                    )),
                     assets.add(super::foliage::hedge_material()),
                 )
             });
@@ -5977,14 +5988,14 @@ fn shared_faces_preserve_uncovered_area() {
 #[test]
 fn retina_modes_preserve_aspect_and_small_windows() {
     let size = uvec2(3456, 2234);
-    assert_eq!(world_size(size, Detail::Native, 1.), size);
-    for mode in [Detail::High, Detail::Performance] {
+    assert_eq!(world_size(size, Detail::High, 1.), size);
+    for mode in [Detail::Balanced, Detail::Performance] {
         let small = uvec2(1280, 720);
         assert_eq!(world_size(small, mode, 1.), small);
         let reduced = world_size(size, mode, 1.);
         assert!((reduced.x as f32 / reduced.y as f32 - 3456. / 2234.).abs() < 0.001);
     }
-    assert!(world_size(size, Detail::High, 1.).x > world_size(size, Detail::Performance, 1.).x);
+    assert!(world_size(size, Detail::Balanced, 1.).x > world_size(size, Detail::Performance, 1.).x);
 }
 
 #[test]
@@ -5997,7 +6008,7 @@ fn dynamic_resolution_scales_each_preset_on_both_sides() {
         assert!((scaled.y / full.y - 0.7).abs() < 0.002, "{mode:?} {scaled}");
     }
     assert!(
-        world_size(size, Detail::Native, 0.).min_element() > 0,
+        world_size(size, Detail::High, 0.).min_element() > 0,
         "never empty"
     );
 }
@@ -6767,23 +6778,23 @@ fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
 }
 
 #[test]
-fn high_keeps_full_shadow_range_even_with_a_smaller_atlas() {
-    let high = cascade_config(Detail::High, false);
-    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    assert_eq!(high.bounds.len(), if apple { 3 } else { 4 });
-    assert!((high.bounds.last().unwrap() - 140.).abs() < 0.01);
-    assert!((cascade_config(Detail::High, true).bounds.last().unwrap() - 90.).abs() < 0.01);
-    assert_eq!(
-        shadow_map_size(Detail::High),
-        if apple { 2048 } else { 4096 }
-    );
-    assert_eq!(shadow_map_size(Detail::Native), SHADOW_MAP_SIZE);
+fn every_preset_keeps_the_full_shadow_range() {
+    for preset in Detail::ALL {
+        let config = cascade_config(preset, false);
+        let cascades = if preset == Detail::High { 4 } else { 3 };
+        assert_eq!(config.bounds.len(), cascades, "{preset:?}");
+        assert!((config.bounds.last().unwrap() - 140.).abs() < 0.01);
+        let reduced = cascade_config(preset, true);
+        assert!((reduced.bounds.last().unwrap() - 90.).abs() < 0.01);
+    }
+    assert_eq!(shadow_map_size(Detail::High), SHADOW_MAP_SIZE);
+    assert_eq!(shadow_map_size(Detail::Balanced), SHADOW_MAP_SIZE / 2);
     assert_eq!(shadow_map_size(Detail::Performance), SHADOW_MAP_SIZE / 2);
 }
 
 #[test]
 fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping() {
-    let cfg = cascade_config(Detail::Native, false);
+    let cfg = cascade_config(Detail::High, false);
     assert_eq!(cfg.bounds.len(), 4);
     assert!(
         cfg.bounds[0] <= 9.0,
@@ -7323,7 +7334,7 @@ mod tests {
             single_pass: default(),
         };
         app.insert_resource(meshes)
-            .insert_resource(Detail::High)
+            .insert_resource(Detail::Balanced)
             .insert_resource(settings::Settings::fresh())
             .init_resource::<AntiAliasing>()
             .init_resource::<HiddenScenery>()
@@ -7351,7 +7362,7 @@ mod tests {
                 single_pass
             );
         };
-        check(&mut app, Detail::High.apple_high());
+        check(&mut app, true);
         app.world_mut()
             .entity_mut(camera)
             .insert(Projection::Perspective(PerspectiveProjection {
@@ -7362,12 +7373,15 @@ mod tests {
         app.world_mut()
             .entity_mut(camera)
             .insert(Projection::default());
-        check(&mut app, Detail::High.apple_high());
+        check(&mut app, true);
         app.insert_resource(AntiAliasing::Taa);
         check(&mut app, false);
         app.insert_resource(AntiAliasing::Msaa);
-        check(&mut app, Detail::High.apple_high());
+        check(&mut app, true);
         app.insert_resource(HiddenScenery { cull: true });
+        check(&mut app, false);
+        app.insert_resource(HiddenScenery { cull: false });
+        app.insert_resource(Detail::High);
         check(&mut app, false);
     }
 

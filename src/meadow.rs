@@ -46,7 +46,7 @@ pub(super) struct Meadow {
 
 pub(super) fn stream(
     mut commands: Commands,
-    (map, detail): (Res<Range>, Res<scene::Detail>),
+    map: Res<Range>,
     root: Single<Entity, With<scene::Scenery>>,
     camera: Single<(Entity, &Transform), With<Camera3d>>,
     mut state: Local<Meadow>,
@@ -72,7 +72,7 @@ pub(super) fn stream(
         }
         state.ground = Ground::new(&map);
         state.material = Some(materials.add(blade_material(images.add(blades()))));
-        if cfg!(target_os = "macos") && *detail != scene::Detail::Performance {
+        if cfg!(target_os = "macos") {
             // The first close grass patch can arrive long after the map
             // loads. Compile its wind shader with the same vertex layout.
             let sample = Mesh::from(Rectangle::new(0.01, 0.01))
@@ -115,8 +115,7 @@ pub(super) fn stream(
     }
     // Build at most one close patch per frame. The wind shader sinks the
     // ribbons before the nearest missing patch (5 m), leaving filtered tufts.
-    let near = (*detail != scene::Detail::Performance)
-        .then(|| (camera.translation.xz() / CLOSE_TILE).floor().as_ivec2());
+    let near = Some((camera.translation.xz() / CLOSE_TILE).floor().as_ivec2());
     if state.close_center != near {
         state.close_center = near;
         state.close.retain(|p, e| {

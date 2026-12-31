@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Benchmark the graphics presets with scripts/fps-bench.py from one binary.
 
-Package the same binary as performance, high, native and enhanced, then:
-    scripts/preset-bench.py --views street run presets performance high native enhanced \
+Package the same binary as performance, balanced and high, then:
+    scripts/preset-bench.py --views street run presets performance balanced high \
         --lap=-26,0,6.8,-61.9,-8 --rounds 4
     scripts/fps-bench.py --views street compare presets
 Each launch rewrites settings.cfg in the game root, which is restored at exit.
@@ -31,19 +31,14 @@ def restore():
 
 atexit.register(restore)
 BASE = "max_fps = unlimited\nanti_aliasing = msaa\ndynamic_resolution = off\nvolume = 0\n"
-MODES = {
-    "performance": ("Performance", "classic"),
-    "high": ("High", "classic"),
-    "native": ("Native", "classic"),
-    "enhanced": ("High", "enhanced"),
-}
+MODES = {"performance": "Performance", "balanced": "Balanced", "high": "High"}
 
 
 def launch(game, log, env, map_name):
     name = Path(game).parents[2].parent.name
-    preset, lighting = MODES[name]
-    cfg.write_text(f"graphics = {preset}\nlighting = {lighting}\n{BASE}")
-    return original(game, log, dict(env, FC_LIGHTING=lighting), map_name)
+    cfg.write_text(f"preset = {MODES[name]}\n{BASE}")
+    env = {k: v for k, v in env.items() if k != "FC_LIGHTING"}
+    return original(game, log, env, map_name)
 
 
 glb["launch"] = launch

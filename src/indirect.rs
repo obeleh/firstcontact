@@ -158,8 +158,8 @@ fn sky_share(nvg: &night_vision::NightVision) -> f32 {
     }
 }
 
-// On High, use one trilinear lookup at the eye for the existing ambient
-// term. Lightmapped surfaces still use their own texels. Native and Enhanced
+// On Balanced, use one trilinear lookup at the eye for the existing ambient
+// term. Lightmapped surfaces still use their own texels. High and Enhanced
 // sample the full directional volume per fragment.
 #[derive(Resource, Default)]
 struct LocalLight(Option<Baked>);
@@ -302,7 +302,7 @@ fn relight(
         return;
     }
     let sun = sun_now(&sky.now);
-    let per_pixel = enhanced.0 || *detail == scene::Detail::Native;
+    let per_pixel = enhanced.0 || *detail == scene::Detail::High;
     let key = (map.3, map.4, sun, per_pixel);
     if baking.key != Some(key) {
         atlas.0 = None;
@@ -1129,7 +1129,7 @@ mod tests {
         app.update();
         assert_eq!(lit(&mut app), (false, false), "Performance pays nothing");
 
-        *app.world_mut().resource_mut::<scene::Detail>() = scene::Detail::Native;
+        *app.world_mut().resource_mut::<scene::Detail>() = scene::Detail::Balanced;
         settle(&mut app);
         assert_eq!(lit(&mut app), (true, true));
     }
