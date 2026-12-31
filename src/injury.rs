@@ -654,6 +654,22 @@ impl Figure {
         self.arms.rotation = q * self.arms.rotation;
     }
 
+    /// A drawn-only way of standing that differs from soldier to soldier:
+    /// the hips cocked to one side, the trunk turned a little and the muzzle
+    /// carried higher or lower. `phase` is the soldier's own; `idle` fades it
+    /// out as they aim or move.
+    pub fn habit(&mut self, phase: f32, idle: f32) {
+        let idle = idle.clamp(0., 1.) * (1. - self.prone);
+        let draw = |k: f32| ((phase * k).sin() * 43758.547).fract() * 2. - 1.;
+        let q = Quat::from_rotation_z(0.03 * draw(1.3) * idle)
+            * Quat::from_rotation_y(0.04 * draw(2.1) * idle);
+        let pelvis = self.chest.translation;
+        self.chest.rotation = q * self.chest.rotation;
+        self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
+        self.arms.rotation =
+            q * self.arms.rotation * Quat::from_rotation_x(-0.06 * (draw(3.7) + 0.3) * idle);
+    }
+
     pub fn with_aim(rig: &Rig, stride: f32, speed: Vec3, reload: f32, aim: f32) -> Self {
         let movement = speed.clamp_length_max(3.) / 3.;
         // On a ladder the arms reach for the rungs and the knees lift in
@@ -2150,6 +2166,28 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn soldiers_at_rest_each_stand_their_own_way_and_line_up_when_aiming() {
+        let base = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 1., 0.);
+        let muzzles: Vec<Vec3> = (0..6)
+            .map(|id| {
+                let mut f = base;
+                f.habit((id % 97) as f32 * 0.618, 1.);
+                f.arms.transform_point(RIFLE)
+            })
+            .collect();
+        let spread = muzzles
+            .iter()
+            .map(|m| m.distance(muzzles[0]))
+            .fold(0f32, f32::max);
+        assert!(spread > 0.02, "rest muzzles all within {spread} m");
+        assert!(spread < 0.12, "rest muzzles spread {spread} m");
+        let mut aiming = base;
+        aiming.habit(3.1, 0.);
+        assert_eq!(aiming.arms, base.arms);
+        assert_eq!(aiming.chest, base.chest);
+    }
+
     #[test]
     fn the_head_capsule_stays_upright_with_the_drawn_head_when_the_chest_tips() {
         for height in [1.75, 1.25] {

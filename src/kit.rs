@@ -932,6 +932,7 @@ pub fn remotes(
             }
             let phase = (actor.id % 97) as f32 * 0.618;
             figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
+            figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
             figure.brace(root.rotation.inverse() * actor.accel);
             figure.look_around(
                 time.elapsed_secs(),
