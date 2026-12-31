@@ -17,6 +17,8 @@ pub(super) struct Wardrobe {
     hair: Handle<Mesh>,
     strips: Handle<Mesh>,
     strap: Handle<Mesh>,
+    whip: Handle<Mesh>,
+    black: Handle<StandardMaterial>,
     brown: Handle<StandardMaterial>,
     faded: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
@@ -28,6 +30,14 @@ impl FromWorld for Wardrobe {
         let hair = meshes.add(hair_cards());
         let strips = meshes.add(ghillie_strips());
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
+        let whip = meshes.add(Cylinder::new(0.0035, 0.44));
+        let black = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::srgb(0.03, 0.03, 0.028),
+                perceptual_roughness: 0.55,
+                ..default()
+            });
         let brown = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
@@ -73,6 +83,8 @@ impl FromWorld for Wardrobe {
             hair,
             strips,
             strap,
+            whip,
+            black,
             brown,
             faded,
             cloth,
@@ -257,12 +269,86 @@ fn hair_cards() -> Mesh {
         .with_computed_flat_normals()
 }
 
-#[derive(Component, Default)]
-struct Webbing {
-    last: Option<Vec3>,
-    angle: f32,
-    speed: f32,
+/// Something hung from a soldier that swings from its own origin: a strap,
+/// the antenna whip, the ghillie hood. It lags behind the body's
+/// acceleration, springs back and stirs in the wind.
+#[derive(Component, Clone, Copy)]
+struct Dangle {
+    /// How far one m/s² tilts it, radians.
+    gain: f32,
+    /// How far it can tilt either way, radians.
+    reach: f32,
+    /// Spring stiffness and damping, per second squared and per second.
+    stiffness: f32,
+    damping: f32,
+    /// How far a full breeze tilts it, radians.
+    breeze: f32,
+    /// 1 when it stands up from its pivot, -1 when it hangs.
+    up: f32,
+    state: Swing,
 }
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Swing {
+    last: Option<(Vec3, Vec3)>,
+    /// Tilt about the local X then Z axis, and its rate.
+    angle: Vec2,
+    speed: Vec2,
+}
+
+impl Dangle {
+    const fn new(
+        gain: f32,
+        reach: f32,
+        stiffness: f32,
+        damping: f32,
+        breeze: f32,
+        up: f32,
+    ) -> Self {
+        Self {
+            gain,
+            reach,
+            stiffness,
+            damping,
+            breeze,
+            up,
+            state: Swing {
+                last: None,
+                angle: Vec2::ZERO,
+                speed: Vec2::ZERO,
+            },
+        }
+    }
+
+    /// One step: `at` is the pivot in the world, `turn` the parent's world
+    /// rotation and `wind` the world wind, 0 to about 1.
+    fn step(&mut self, at: Vec3, turn: Quat, wind: Vec3, dt: f32) {
+        let s = &mut self.state;
+        let (velocity, accel) = match s.last {
+            Some((old, old_velocity)) if old.distance_squared(at) < 0.25 => {
+                let v = (at - old) / dt;
+                (v, (v - old_velocity) / dt)
+            }
+            _ => (Vec3::ZERO, Vec3::ZERO),
+        };
+        s.last = Some((at, velocity));
+        // It tilts against the acceleration and with the wind, in its
+        // parent's frame. A turn about X carries an upright tip back (+Z),
+        // a turn about Z carries it to -X; a hanging tip goes the other way.
+        let push = turn.inverse() * (-accel.clamp_length_max(40.) * self.gain + wind * self.breeze);
+        let target = (vec2(push.z, -push.x) * self.up).clamp_length_max(self.reach);
+        s.speed += ((target - s.angle) * self.stiffness - s.speed * self.damping) * dt;
+        s.angle = (s.angle + s.speed * dt).clamp_length_max(self.reach * 1.5);
+    }
+
+    fn rotation(&self) -> Quat {
+        Quat::from_rotation_x(self.state.angle.x) * Quat::from_rotation_z(self.state.angle.y)
+    }
+}
+
+/// Where a pose sets the dangle's resting transform.
+#[derive(Component, Clone, Copy)]
+struct Hang(Quat);
 
 type NewUniformJoint = (Added<kit::Joint>, Without<Bareheaded>);
 
@@ -276,12 +362,21 @@ fn detail(
         match joint {
             kit::Joint::Head => {
                 if ghillie {
-                    commands.spawn((
-                        ChildOf(parent),
-                        Mesh3d(kit.strips.clone()),
-                        MeshMaterial3d(kit.brown.clone()),
-                        range.clone(),
-                    ));
+                    // The strips hang from the crown of the hood.
+                    commands
+                        .spawn((
+                            ChildOf(parent),
+                            Dangle::new(0.004, 0.035, 60., 8., 0.03, -1.),
+                            Hang(Quat::IDENTITY),
+                            Transform::from_xyz(0., 0.7, 0.),
+                            Visibility::default(),
+                        ))
+                        .with_child((
+                            Mesh3d(kit.strips.clone()),
+                            MeshMaterial3d(kit.brown.clone()),
+                            Transform::from_xyz(0., -0.7, 0.),
+                            range.clone(),
+                        ));
                 }
                 commands.spawn((
                     ChildOf(parent),
@@ -291,10 +386,27 @@ fn detail(
                 ));
             }
             kit::Joint::Chest => {
+                // The radio's whip antenna, up from the back of the carrier.
+                let lean = Quat::from_rotation_x(0.22) * Quat::from_rotation_z(0.08);
                 commands
                     .spawn((
                         ChildOf(parent),
-                        Webbing::default(),
+                        Dangle::new(0.02, 0.45, 90., 5., 0.12, 1.),
+                        Hang(lean),
+                        Transform::from_xyz(-0.11, 0.33, 0.15).with_rotation(lean),
+                        Visibility::default(),
+                    ))
+                    .with_child((
+                        Mesh3d(kit.whip.clone()),
+                        MeshMaterial3d(kit.black.clone()),
+                        Transform::from_xyz(0., 0.22, 0.),
+                        range.clone(),
+                    ));
+                commands
+                    .spawn((
+                        ChildOf(parent),
+                        Dangle::new(0.012, 0.4, 120., 14., 0.08, -1.),
+                        Hang(Quat::IDENTITY),
                         Transform::from_xyz(0.146, 0.225, -0.177),
                         Visibility::default(),
                     ))
@@ -313,36 +425,35 @@ fn detail(
 fn swing(
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
-    mut straps: Query<(&mut Webbing, &mut Transform, &GlobalTransform)>,
+    mut hung: Query<(&mut Dangle, &Hang, &mut Transform, &GlobalTransform)>,
 ) {
     let dt = time.delta_secs().min(0.05);
     if dt <= 0. {
         return;
     }
-    for (mut state, mut local, world) in &mut straps {
-        let now = world.translation();
-        // The strap mesh already fades out at ten metres. Drop accumulated
-        // motion outside that range so a return cannot kick the strap.
-        if now.distance_squared(camera.translation()) > 10. * 10. {
-            if state.last.is_some() {
-                *state = Webbing::default();
-                local.rotation = Quat::IDENTITY;
+    let t = time.elapsed_secs();
+    for (mut dangle, hang, mut local, world) in &mut hung {
+        let at = world.translation();
+        // Hung parts fade out at ten metres. Drop accumulated motion
+        // outside that range so a return cannot kick them.
+        if at.distance_squared(camera.translation()) > 10. * 10. {
+            if dangle.state != Swing::default() {
+                dangle.state = Swing::default();
+                local.rotation = hang.0;
             }
             continue;
         }
-        let Some(old) = state.last.replace(now) else {
-            continue;
-        };
-        let delta = now - old;
-        let target = if delta.length_squared() < 0.25 {
-            (delta.dot(*world.right()) / dt * 0.08).clamp(-0.4, 0.4)
-        } else {
-            0.
-        };
-        state.speed += ((target - state.angle) * 120. - state.speed * 14.) * dt;
-        state.angle += state.speed * dt;
-        local.rotation = Quat::from_rotation_z(-state.angle);
+        let parent = world.rotation() * local.rotation.inverse();
+        dangle.step(at, parent, breeze(t, at), dt);
+        local.rotation = hang.0 * dangle.rotation();
     }
+}
+
+/// A steady breeze across the map with gusts that roll through it.
+fn breeze(seconds: f32, at: Vec3) -> Vec3 {
+    let roll = seconds * 1.3 - (at.x + at.z) * 0.15;
+    let gust = 0.55 + 0.3 * roll.sin() * (seconds * 0.37).sin() + 0.15 * (roll * 3.1).sin();
+    vec3(0.92, 0., 0.39) * gust
 }
 
 fn skin(
@@ -364,5 +475,65 @@ fn skin(
                 mat.reflectance = 0.32;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dangle_tests {
+    use super::*;
+
+    fn settle(d: &mut Dangle, path: impl Fn(f32) -> Vec3, wind: Vec3, seconds: f32) -> Vec<Vec2> {
+        let dt = 1. / 120.;
+        (0..(seconds / dt) as usize)
+            .map(|i| {
+                d.step(path(i as f32 * dt), Quat::IDENTITY, wind, dt);
+                d.state.angle
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_whip_swings_back_when_the_soldier_starts_then_settles() {
+        let mut whip = Dangle::new(0.02, 0.45, 90., 5., 0.12, 1.);
+        // Standing, then speeding up forward (-Z) to 5 m/s over 0.6 s.
+        let run = |t: f32| {
+            let t = (t - 0.5).max(0.);
+            let ramp = t.min(0.6);
+            Vec3::NEG_Z * (5. / 1.2 * ramp * ramp + 5. * (t - ramp))
+        };
+        let angles = settle(&mut whip, run, Vec3::ZERO, 4.);
+        let start = &angles[60..180];
+        // Pushed forward, the tip lags behind: it tilts back (+X turn).
+        assert!(start.iter().any(|a| a.x > 0.1), "{:?}", &start[..8]);
+        assert!(angles.last().unwrap().length() < 0.02);
+    }
+
+    #[test]
+    fn wind_leans_it_downwind_and_nothing_moves_in_still_air() {
+        let mut strips = Dangle::new(0.004, 0.035, 60., 8., 0.03, -1.);
+        let still = settle(&mut strips, |_| Vec3::ZERO, Vec3::ZERO, 2.);
+        assert!(still.iter().all(|a| *a == Vec2::ZERO));
+        let blown = settle(&mut strips, |_| Vec3::ZERO, Vec3::X, 3.);
+        // Wind along +X turns it about Z towards +X: a positive Z turn
+        // carries a hanging tip (below the pivot) towards +X.
+        let a = *blown.last().unwrap();
+        assert!(a.y > 0.02 && a.y <= 0.035 * 1.5, "{a}");
+    }
+
+    #[test]
+    fn a_teleport_does_not_kick_it() {
+        let mut whip = Dangle::new(0.02, 0.45, 90., 5., 0.12, 1.);
+        let jump = |t: f32| {
+            if t < 1. {
+                Vec3::ZERO
+            } else {
+                vec3(30., 0., 0.)
+            }
+        };
+        assert!(
+            settle(&mut whip, jump, Vec3::ZERO, 2.)
+                .iter()
+                .all(|a| a.length() < 1e-6)
+        );
     }
 }
