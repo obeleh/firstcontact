@@ -83,6 +83,7 @@ fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Opti
     let mut arms = None;
     let mut hands = [Transform::IDENTITY; 2];
     let mut uppers = [None; 2];
+    let (mut magazine, mut rifle) = (None, None);
     for child in soldier.iter() {
         let Ok((joint, at, children)) = joints.get(child) else {
             continue;
@@ -110,9 +111,14 @@ fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Opti
         match *part {
             kit::ArmJoint::Upper(s) => uppers[usize::from(s > 0.)] = Some(ends(at)),
             kit::ArmJoint::SupportHand => hands[0] = *at,
+            kit::ArmJoint::Magazine => magazine = Some(at.translation),
+            kit::ArmJoint::Rifle => rifle = Some(at.translation),
             kit::ArmJoint::GripHand => hands[1] = *at,
             _ => {}
         }
+    }
+    if let (Some(magazine), Some(rifle)) = (magazine, rifle) {
+        d.fingers[0] = support_fingers(hands[0].translation, magazine, rifle);
     }
     for (i, side) in [-1., 1.].into_iter().enumerate() {
         let (shoulder, elbow) = uppers[i]?;
@@ -200,6 +206,22 @@ pub(super) fn pose(
             }
         }
     }
+}
+
+/// The support hand's fingers, thumb first, from where it is in the
+/// `Joint::Arms` frame: wrapped round the handguard at rest, cupping the
+/// magazine when it holds it through a reload, half open between.
+fn support_fingers(hand: Vec3, magazine: Vec3, rifle: Vec3) -> [f32; 5] {
+    use crate::injury::{RIFLE, SUPPORT};
+    const OPEN: [f32; 5] = [0.3, 0.35, 0.4, 0.45, 0.5];
+    const CUP: [f32; 5] = [0.5, 0.7, 0.75, 0.8, 0.85];
+    let near = |at: Vec3| 1. - ((hand.distance(at) - 0.015) / 0.06).clamp(0., 1.);
+    let guard = near(rifle + RIFLE + SUPPORT);
+    let cup = near(magazine - Vec3::Y * 0.055);
+    std::array::from_fn(|f| {
+        let at_rest = OPEN[f] + (skeleton::RIFLE_FINGERS[0][f] - OPEN[f]) * guard;
+        at_rest + (CUP[f] - at_rest) * cup
+    })
 }
 
 /// A scanned face whose `blink` and `wince` shapes (from
@@ -313,6 +335,29 @@ mod tests {
             assert!(closed < 6000 / 15, "{closed}");
         }
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn the_support_hand_grips_the_handguard_then_cups_the_magazine_through_a_reload() {
+        use crate::injury::{Figure, Rig, reload_pose};
+        use bevy::math::Vec3;
+        let rig = Rig::new(1.75, 0., 0.);
+        let fingers = |t: f32| {
+            // The seconds left on the timer for progress t.
+            let left = crate::sim::RELOAD_SECONDS * (1. - t);
+            let f = Figure::new(&rig, 0., Vec3::ZERO, left.max(1e-3));
+            let (mag, ..) = reload_pose(f.reload);
+            super::support_fingers(f.hands[0], crate::injury::RIFLE + f.raise + mag, f.raise)
+        };
+        let rest = fingers(1.);
+        assert_eq!(rest, crate::skeleton::RIFLE_FINGERS[0]);
+        let mid = fingers(0.5);
+        assert!(mid[2] < 0.8 && mid[2] > 0.7, "{mid:?}");
+        // Somewhere in the reach the hand is between the two and opens.
+        let least = (1..20)
+            .map(|i| fingers(i as f32 / 20.)[4])
+            .fold(1., f32::min);
+        assert!(least < 0.7, "{least}");
     }
 
     #[test]
