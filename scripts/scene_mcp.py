@@ -583,8 +583,9 @@ def preview_mesh_edit(
     texture: DetailTexture | None = None,
     filename: str | None = None,
     reset: bool = False,
+    roughness: float | None = None,
 ) -> dict:
-    """Use target_id to replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
+    """Use target_id to replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply roughness (0 glossy to 1 matte), RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
     edit = {"target": target.model_dump()}
     for key, values, width in (("positions", positions, 3), ("uvs", uvs, 2)):
         if values:
@@ -594,6 +595,10 @@ def preview_mesh_edit(
             edit[key] = values
     if color is not None:
         edit["color"] = color
+    if roughness is not None:
+        if not 0 <= roughness <= 1:
+            return {"error": "Use roughness between 0 and 1"}
+        edit["roughness"] = roughness
     if texture is not None:
         edit["texture"] = texture
     if filename is not None:

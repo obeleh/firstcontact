@@ -587,6 +587,7 @@ mod tests {
         };
         for edit in [
             json!({"target":target,"positions":{"2":[0.25,0.5,0.75]},"texture":"soil"}),
+            json!({"target":target,"roughness":0.5}),
             json!({"target":target,"uvs":{"1":[0.25,0.5]}}),
             json!({"target":target}),
         ] {
@@ -598,6 +599,10 @@ mod tests {
                 .apply(&mut peer)
                 .unwrap();
             assert!(peer == file);
+            assert_eq!(
+                file.design.mesh_edits.is_empty(),
+                edit == json!({"target":target})
+            );
             if let Some(actual) = file.design.mesh_edits.first() {
                 assert_eq!(serde_json::to_value(actual).unwrap(), edit);
             }

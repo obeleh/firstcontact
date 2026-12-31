@@ -50,6 +50,8 @@ pub struct MeshEdit {
     )]
     pub uvs: BTreeMap<usize, [f32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture: Option<Texture>,
@@ -78,6 +80,7 @@ impl MeshEdit {
     pub fn empty(&self) -> bool {
         self.positions.is_empty()
             && self.uvs.is_empty()
+            && self.roughness.is_none()
             && self.color.is_none()
             && self.texture.is_none()
             && self.jpeg.is_none()
@@ -105,6 +108,7 @@ impl MeshEdit {
     fn validate(&self, file: &MapFile) -> std::io::Result<()> {
         self.validate_target(file)?;
         if self.empty()
+            || self.roughness.is_some_and(|r| !(0.0..=1.0).contains(&r))
             || self.color.is_some_and(|c| c > 0xffffff)
             || (self.texture.is_some() && self.jpeg.is_some())
             || self.positions.len() + self.uvs.len() > 1024

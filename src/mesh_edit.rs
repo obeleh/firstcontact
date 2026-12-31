@@ -194,12 +194,16 @@ pub(super) fn finish(
     plain: bool,
 ) -> Handle<StandardMaterial> {
     let color = edit.color.filter(|_| plain);
-    if color.is_none() && edit.texture.is_none() && edit.jpeg.is_none() {
+    if color.is_none() && edit.roughness.is_none() && edit.texture.is_none() && edit.jpeg.is_none()
+    {
         return source.clone();
     }
     let Some(mut material) = materials.get(source).cloned() else {
         return source.clone();
     };
+    if let Some(roughness) = edit.roughness {
+        material.perceptual_roughness = roughness;
+    }
     if let Some(rgb) = color {
         material.base_color = scene::color(rgb).with_alpha(material.base_color.alpha());
     }
