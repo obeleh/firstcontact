@@ -196,8 +196,7 @@ pub struct Drivers {
 }
 
 /// A rifle hold: the firing index finger lies along the trigger guard.
-pub const RIFLE_FINGERS: [[f32; 5]; 2] =
-    [[0.55, 0.85, 0.9, 0.95, 1.0], [0.6, 0.25, 0.95, 1.0, 1.0]];
+pub const RIFLE_FINGERS: [[f32; 5]; 2] = [[1.0, 0.85, 0.9, 0.95, 1.0], [0.9, 0.25, 0.95, 1.0, 1.0]];
 
 /// Each bone's pose in the soldier frame.
 pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
@@ -277,11 +276,20 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         let wrist_pose = elbow_at + fore * rest_fore;
         out[arm.wrist] = Transform::from_translation(wrist_pose).with_rotation(d.hands[i]);
 
-        let (palm, _) = hand_axes(i);
+        let (palm, knuckles) = hand_axes(i);
         for (f, joints) in arm.fingers.iter().enumerate() {
             let curl = d.fingers[i][f];
             let dir = BONES[joints[2]].tail - head(joints[0]);
-            let axis = dir.cross(palm).normalize();
+            let mut axis = dir.cross(palm).normalize();
+            if f == 0 {
+                // The thumb opposes: it swings across the palm as it closes.
+                let roll = if axis.dot(knuckles) > 0. {
+                    knuckles
+                } else {
+                    -knuckles
+                };
+                axis = (axis + roll * 1.4).normalize();
+            }
             // The thumb closes less and mostly at its base.
             let bends = if f == 0 {
                 [0.35, 0.45, 0.5]
