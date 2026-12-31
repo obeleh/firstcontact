@@ -6,6 +6,8 @@ mod ambient_occlusion;
 mod ammo_hud;
 #[path = "atmosphere.rs"]
 mod atmosphere;
+#[path = "auto_lod.rs"]
+mod auto_lod;
 #[path = "binoculars.rs"]
 mod binoculars;
 #[path = "callout.rs"]
@@ -22,6 +24,8 @@ mod dev_shot;
 mod door_art;
 #[path = "dynamic_res.rs"]
 mod dynamic_res;
+#[path = "far_shadow.rs"]
+mod far_shadow;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "flag.rs"]
@@ -109,10 +113,14 @@ mod geranium;
 #[path = "indirect.rs"]
 mod indirect;
 pub use indirect::bake_map;
+#[path = "gpu_mesh.rs"]
+mod gpu_mesh;
 #[path = "instances.rs"]
 mod instances;
 #[path = "lagoon.rs"]
 mod lagoon;
+#[path = "lamps.rs"]
+mod lamps;
 #[path = "level_editor.rs"]
 mod level_editor;
 #[path = "match_hud.rs"]
@@ -152,6 +160,8 @@ mod surface_pick;
 mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
+#[path = "thin_prepass.rs"]
+mod thin_prepass;
 #[path = "variation.rs"]
 mod variation;
 #[path = "wall_visibility.rs"]
@@ -1169,7 +1179,8 @@ fn launch(
     );
     app.add_systems(Update, scene::finish_warmup);
     app.add_systems(Last, decals::resolve_imported);
-    app.init_resource::<escape_menu::EscapeMenu>()
+    app.init_resource::<auto_lod::LodCache>()
+        .init_resource::<escape_menu::EscapeMenu>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
         .add_systems(First, level_editor::design::release_capture)
@@ -1322,6 +1333,7 @@ fn launch(
             lagoon::plugin,
             creek::plugin,
             mist::install,
+            gpu_mesh::install,
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
@@ -1515,6 +1527,17 @@ fn launch(
                 fountain::animate.after(display),
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
+                (
+                    (
+                        far_shadow::fit,
+                        lamps::daylight,
+                        thin_prepass::select.run_if(thin_prepass::enabled),
+                    ),
+                    (auto_lod::build, auto_lod::select)
+                        .chain()
+                        .after(display)
+                        .run_if(auto_lod::enabled),
+                ),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::mark_scenery_meshes,
                 scene::shadow_quality,

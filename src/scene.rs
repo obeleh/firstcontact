@@ -1137,20 +1137,27 @@ pub fn setup(
         .with_children(|pair| binoculars::model(pair, &assets, true));
     });
     commands.insert_resource(wounds);
-    commands.spawn((
-        cascade_config(*detail, false),
-        bevy::light::VolumetricLight,
-        DirectionalLight {
-            illuminance: 76500.,
-            color: color(0xffefd9),
-            shadow_maps_enabled: true,
-            soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
-            shadow_depth_bias: SHADOW_DEPTH_BIAS,
-            shadow_normal_bias: SHADOW_NORMAL_BIAS,
-            ..default()
-        },
-        Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    commands
+        .spawn((
+            cascade_config(*detail, false),
+            bevy::light::VolumetricLight,
+            DirectionalLight {
+                illuminance: 76500.,
+                color: color(0xffefd9),
+                shadow_maps_enabled: true,
+                soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
+                shadow_depth_bias: SHADOW_DEPTH_BIAS,
+                shadow_normal_bias: SHADOW_NORMAL_BIAS,
+                ..default()
+            },
+            Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        .insert_if(
+            // `far_shadow::fit` sizes the region once the scenery loads.
+            // With fewer cascades the last one would also hold near shadows.
+            bevy::light::FixedFarCascade::new(Vec3::ZERO, 1., super::far_shadow::refresh_frames()),
+            || super::far_shadow::enabled() && cascade_config(*detail, false).bounds.len() >= 3,
+        );
     commands
         .spawn((
             kit::LocalShadowBody::default(),
@@ -3246,6 +3253,11 @@ impl MeshDetail {
     }
 }
 
+/// The coarse hedge that casts the shadow of a close one. Seen only by
+/// lights, it has a ninth of the triangles of the plant it stands in for.
+#[derive(Component)]
+pub(super) struct HedgeShadow;
+
 #[derive(Component)]
 pub(super) struct DistantPrivet {
     mesh: Handle<Mesh>,
@@ -3261,6 +3273,8 @@ type DetailMesh = (
     &'static mut Mesh3d,
     Option<&'static DistantPrivet>,
     Has<MeshMaterial3d<foliage::FarHedge>>,
+    Option<&'static Children>,
+    Has<bevy::light::NotShadowCaster>,
 );
 
 pub(super) fn mesh_details(
@@ -3273,6 +3287,7 @@ pub(super) fn mesh_details(
     ),
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
     mut parts: Query<DetailMesh>,
+    mut shadows: Query<&mut Visibility, With<HedgeShadow>>,
     mut commands: Commands,
 ) {
     let scale = distance_scale(camera.1).powi(2);
@@ -3281,11 +3296,31 @@ pub(super) fn mesh_details(
         && *aa == AntiAliasing::Msaa
         && !hidden.cull
         && settings.ambient_occlusion() == settings::Occlusion::Auto;
-    for (entity, pose, detail, mut mesh, plant, single) in &mut parts {
+    for (entity, pose, detail, mut mesh, plant, single, children, no_shadow) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
         let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
         if &mesh.0 != wanted && meshes.contains(wanted) {
             mesh.0 = wanted.clone();
+        }
+        let near = mesh.0 == detail.near && meshes.contains(&detail.far);
+        for child in children.into_iter().flatten() {
+            if let Ok(mut shown) = shadows.get_mut(*child) {
+                let want = if near {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                shown.set_if_neq(want);
+                if near != no_shadow {
+                    if near {
+                        commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                    } else {
+                        commands
+                            .entity(entity)
+                            .remove::<bevy::light::NotShadowCaster>();
+                    }
+                }
+            }
         }
         if let Some(plant) = plant {
             let use_single = single_pass && mesh.0 != detail.near;
@@ -3850,6 +3885,13 @@ fn spawn_map_visuals(
                 ));
             } else {
                 entity.insert(MeshMaterial3d(material.clone()));
+                entity.with_child((
+                    HedgeShadow,
+                    Mesh3d(far.clone()),
+                    MeshMaterial3d(material.clone()),
+                    super::flashlight::own_body(),
+                    Visibility::Hidden,
+                ));
                 entity.insert(MeshDetail {
                     near: near.clone(),
                     far: far.clone(),
@@ -3912,6 +3954,7 @@ fn spawn_map_visuals(
     for light in &visuals.lights {
         let [r, g, b] = light.color;
         commands.spawn((
+            super::lamps::MapLamp { range: light.range },
             PointLight {
                 color: Color::srgb(r, g, b),
                 intensity: light.intensity,

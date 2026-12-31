@@ -1,0 +1,283 @@
+//! Simplified meshes for heavy models that cover few pixels.
+//!
+//! Each mesh with at least [`MIN_TRIANGLES`] triangles gets up to three
+//! reduced index buffers. A level is chosen only while the model is small
+//! enough on screen that its geometric error stays under about one pixel,
+//! so the switch is not visible. The sun's cascades draw the same level, so
+//! distant shadows get cheaper too. Results are cached per mesh asset and
+//! built on the async compute pool.
+use bevy::camera::primitives::Aabb;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+use std::collections::HashMap;
+
+const MIN_TRIANGLES: usize = 1500;
+/// Screen heights in pixels below which each level is used.
+/// Large models close by keep most of their detail, so even the finest
+/// level removes many triangles from buildings that fill the screen.
+const LEVEL_PIXELS: [f32; LEVELS] = [1536., 384., 96.];
+const LEVELS: usize = 3;
+/// Maximum error, in pixels, at the switch height.
+const ERROR_PIXELS: f32 = 1.;
+/// A level is kept only if it removes at least this share of triangles.
+const MIN_SAVING: f32 = 0.3;
+
+type Levels = [Option<Handle<Mesh>>; LEVELS];
+type Reduced = [Option<Vec<u32>>; LEVELS];
+
+#[derive(Resource, Default)]
+pub(super) struct LodCache {
+    done: HashMap<AssetId<Mesh>, Levels>,
+    pending: HashMap<AssetId<Mesh>, Task<Reduced>>,
+    waiting: std::collections::HashSet<AssetId<Mesh>>,
+}
+
+#[derive(Component)]
+pub(super) struct AutoLod {
+    base: Handle<Mesh>,
+    level: usize,
+}
+
+pub(super) fn enabled() -> bool {
+    std::env::var("FC_AUTO_LOD").map_or(true, |v| v != "0")
+}
+
+fn simplify(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Reduced {
+    let mut last = indices.len();
+    LEVEL_PIXELS.map(|pixels| {
+        let reduced = meshopt::simplify_decoder(
+            &indices,
+            &positions,
+            indices.len() / 100 * 3,
+            ERROR_PIXELS / pixels,
+            meshopt::SimplifyOptions::None,
+            None,
+        );
+        if (reduced.len() as f32) > (1. - MIN_SAVING) * last as f32 || reduced.is_empty() {
+            return None;
+        }
+        last = reduced.len();
+        Some(reduced)
+    })
+}
+
+fn source(mesh: &Mesh) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+        return None;
+    }
+    let Ok(Some(VertexAttributeValues::Float32x3(positions))) =
+        mesh.try_attribute_option(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return None;
+    };
+    let indices: Vec<u32> = match mesh.try_indices_option() {
+        Ok(Some(Indices::U32(i))) => i.clone(),
+        Ok(Some(Indices::U16(i))) => i.iter().map(|&i| u32::from(i)).collect(),
+        _ => return None,
+    };
+    (indices.len() / 3 >= MIN_TRIANGLES).then(|| (positions.clone(), indices))
+}
+
+/// Starts simplification for newly seen meshes and collects finished ones.
+#[allow(clippy::type_complexity)]
+pub(super) fn build(
+    mut commands: Commands,
+    mut cache: ResMut<LodCache>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    changed: Query<
+        (Entity, &Mesh3d),
+        (
+            Changed<Mesh3d>,
+            Without<AutoLod>,
+            Without<super::scene::MeshDetail>,
+        ),
+    >,
+    all: Query<(Entity, &Mesh3d), (Without<AutoLod>, Without<super::scene::MeshDetail>)>,
+) {
+    let pool = AsyncComputeTaskPool::get();
+    let cache = &mut *cache;
+    let mut seen: Vec<AssetId<Mesh>> = changed.iter().map(|(_, m)| m.id()).collect();
+    seen.extend(cache.waiting.drain());
+    for id in seen {
+        if cache.done.contains_key(&id) || cache.pending.contains_key(&id) {
+            continue;
+        }
+        let Some(mesh) = meshes.get(id) else {
+            cache.waiting.insert(id);
+            continue;
+        };
+        match source(mesh) {
+            Some((positions, indices)) => {
+                cache
+                    .pending
+                    .insert(id, pool.spawn(async move { simplify(positions, indices) }));
+            }
+            None => {
+                cache.done.insert(id, Default::default());
+            }
+        }
+    }
+    let ready: Vec<_> = cache
+        .pending
+        .iter_mut()
+        .filter_map(|(id, task)| check_ready(task).map(|r| (*id, r)))
+        .collect();
+    let rescan = !ready.is_empty();
+    for (id, result) in ready {
+        cache.pending.remove(&id);
+        let levels = match meshes.get(id).cloned() {
+            Some(base) => result.map(|indices| {
+                indices.map(|indices| {
+                    let mut mesh = base.clone();
+                    mesh.insert_indices(Indices::U32(indices));
+                    meshes.add(mesh)
+                })
+            }),
+            None => Default::default(),
+        };
+        cache.done.insert(id, levels);
+    }
+    let mut tag = |entity: Entity, mesh: &Mesh3d| {
+        if cache
+            .done
+            .get(&mesh.id())
+            .is_some_and(|l| l.iter().any(Option::is_some))
+        {
+            commands.entity(entity).insert(AutoLod {
+                base: mesh.0.clone(),
+                level: 0,
+            });
+        }
+    };
+    if rescan {
+        for (entity, mesh) in &all {
+            tag(entity, mesh);
+        }
+    } else {
+        for (entity, mesh) in &changed {
+            tag(entity, mesh);
+        }
+    }
+}
+
+/// Picks each heavy model's level from its height on screen.
+#[allow(clippy::type_complexity)]
+pub(super) fn select(
+    mut commands: Commands,
+    cache: Res<LodCache>,
+    camera: Single<(&GlobalTransform, &Projection, &Camera), With<Camera3d>>,
+    mut parts: Query<
+        (Entity, &mut Mesh3d, &Aabb, &GlobalTransform, &mut AutoLod),
+        Without<super::scene::MeshDetail>,
+    >,
+) {
+    let (eye, projection, camera) = *camera;
+    let Projection::Perspective(lens) = projection else {
+        return;
+    };
+    let height = camera
+        .physical_viewport_size()
+        .map_or(1440., |s| s.y as f32);
+    let pixels_per_radian = height / lens.fov;
+    let eye = eye.translation();
+    for (entity, mut mesh, aabb, xf, lod) in &mut parts {
+        let mut lod = lod;
+        let Some(levels) = cache.done.get(&lod.base.id()) else {
+            continue;
+        };
+        // Another system replaced the mesh, such as a garment or an edit.
+        let current = if lod.level == 0 {
+            Some(&lod.base)
+        } else {
+            levels[lod.level - 1].as_ref()
+        };
+        if current != Some(&mesh.0) {
+            commands.entity(entity).remove::<AutoLod>();
+            continue;
+        }
+        let (scale, _, _) = xf.to_scale_rotation_translation();
+        let diameter = 2. * (Vec3::from(aabb.half_extents) * scale.abs()).length();
+        let distance = xf
+            .transform_point(Vec3::from(aabb.center))
+            .distance(eye)
+            .max(0.01);
+        let pixels = diameter / distance * pixels_per_radian;
+        // Return to more detail only 15% past each threshold.
+        let wanted = LEVEL_PIXELS
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, _)| levels[i].is_some())
+            .filter(|&(i, limit)| pixels < limit * if lod.level > i { 1.15 } else { 1. })
+            .map(|(i, _)| i + 1)
+            .next_back()
+            .unwrap_or(0);
+        if wanted != lod.level {
+            lod.level = wanted;
+            mesh.0 = if wanted == 0 {
+                lod.base.clone()
+            } else {
+                levels[wanted - 1].clone().unwrap()
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(cells: u32, mut height: impl FnMut(f32, f32) -> f32) -> (Vec<[f32; 3]>, Vec<u32>) {
+        let side = cells + 1;
+        let positions = (0..side * side)
+            .map(|i| {
+                let (x, z) = (
+                    (i % side) as f32 / cells as f32,
+                    (i / side) as f32 / cells as f32,
+                );
+                [x, height(x, z), z]
+            })
+            .collect();
+        let indices = (0..cells * cells)
+            .flat_map(|c| {
+                let i = c % cells + c / cells * side;
+                [i, i + side, i + 1, i + 1, i + side, i + side + 1]
+            })
+            .collect();
+        (positions, indices)
+    }
+
+    #[test]
+    fn a_smooth_mesh_gets_smaller_levels_that_reuse_its_vertices() {
+        let (positions, indices) = grid(60, |x, z| 0.05 * (x * 25.).sin() * (z * 20.).cos());
+        let count = positions.len() as u32;
+        let levels = simplify(positions, indices.clone());
+        let kept: Vec<Vec<u32>> = levels.into_iter().flatten().collect();
+        assert!(kept.len() >= 2, "{} levels", kept.len());
+        let mut last = indices.len();
+        for level in &kept {
+            assert!(level.len() as f32 <= (1. - MIN_SAVING) * last as f32);
+            assert!(level.iter().all(|&i| i < count));
+            last = level.len();
+        }
+    }
+
+    #[test]
+    fn a_mesh_that_cannot_lose_detail_unseen_keeps_its_own() {
+        // Random spikes: every vertex matters at one pixel of error.
+        let mut seed = 7u32;
+        let (positions, indices) = grid(40, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as f32 / 65_536.
+        });
+        assert!(simplify(positions, indices).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn only_heavy_indexed_triangle_meshes_are_simplified() {
+        let heavy = Sphere::new(1.).mesh().ico(20).unwrap();
+        assert!(source(&heavy).is_some());
+        let light = Mesh::from(Cuboid::default());
+        assert!(source(&light).is_none());
+    }
+}
