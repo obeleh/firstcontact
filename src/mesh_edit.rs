@@ -222,7 +222,7 @@ fn edit_geometry(
         for &[start, end] in &edit.hidden_triangles {
             if let Some(range) = indices.get_mut(start * 3..end * 3) {
                 for face in range.as_chunks_mut::<3>().0 {
-                    face.fill(face[0]);
+                    *face = [face[0]; 3];
                 }
             }
         }
