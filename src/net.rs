@@ -64,6 +64,7 @@ struct Wire {
     input: Vec<u8>,
     output: Vec<u8>,
     last_read: Instant,
+    last_edit: Option<Instant>,
 }
 impl Wire {
     fn new(socket: TcpStream) -> io::Result<Self> {
@@ -74,8 +75,19 @@ impl Wire {
             input: vec![],
             output: vec![],
             last_read: Instant::now(),
+            last_edit: None,
         })
     }
+    // A client rebuilding a large imported scene can miss several input
+    // ticks. Bound the grace period even if other admins continue editing.
+    fn send_live_edit(&mut self, update: &transport::Reply) -> io::Result<()> {
+        self.send(update)?;
+        if self.last_edit.is_none_or(|sent| self.last_read > sent) {
+            self.last_edit = Some(Instant::now());
+        }
+        Ok(())
+    }
+
     fn receive<T: DeserializeOwned>(&mut self, max: usize) -> io::Result<Option<T>> {
         let mut buf = [0; 8192];
         loop {
@@ -104,7 +116,11 @@ impl Wire {
                 // waits in the socket while this side is busy (a client
                 // loading a map) is read above, not taken for a stall.
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.last_read.elapsed() > Duration::from_secs(8) {
+                    if self.last_read.elapsed() > Duration::from_secs(8)
+                        && self
+                            .last_edit
+                            .is_none_or(|sent| sent.elapsed() > Duration::from_secs(30))
+                    {
                         return Err(io::Error::other("invalid or stalled connection"));
                     }
                     return Ok(None);
@@ -4439,7 +4455,7 @@ fn serve_hosted(
                 Ok((change, step)) => {
                     nav = crate::nav::Nav::default();
                     let update = transport::Reply::Edited(revision, change, id, step);
-                    peers.retain_mut(|peer| peer.wire.send(&update).is_ok());
+                    peers.retain_mut(|peer| peer.wire.send_live_edit(&update).is_ok());
                 }
                 Err(reason) => {
                     if let Some(peer) = peers.iter_mut().find(|p| p.id == id) {
@@ -7284,6 +7300,22 @@ mod prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redraw_grace_is_limited_to_live_edits_and_cannot_extend_a_silent_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut wire = Wire::new(listener.accept().unwrap().0).unwrap();
+        wire.last_read = Instant::now() - Duration::from_secs(32);
+        assert!(wire.receive::<transport::Request>(2048).is_err());
+        let change = transport::Reply::Edited([0; 32], vec![], 1, 0);
+        wire.send_live_edit(&change).unwrap();
+        wire.last_edit = Some(Instant::now() - Duration::from_secs(10));
+        assert!(wire.receive::<transport::Request>(2048).unwrap().is_none());
+        wire.last_edit = Some(Instant::now() - Duration::from_secs(31));
+        wire.send_live_edit(&change).unwrap();
+        assert!(wire.receive::<transport::Request>(2048).is_err());
+    }
+
     #[test]
     fn movement_noise_follows_stride_and_jump_landing_once() {
         let mut p = Player {
