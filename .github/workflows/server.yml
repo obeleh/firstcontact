@@ -148,7 +148,8 @@ jobs:
           assert len(data) == 39, f"short welcome prefix {data!r}"
           expected_tag = pathlib.Path("linux-amd64/protocol-tag").read_bytes()
           assert data[:4] == expected_tag, f"expected protocol {expected_tag!r}, got {data[:4]!r}"
-          assert data[4:7] == bytes([3, 0, 0]), "expected Range Welcome in slot zero"
+          # Welcome is Reply variant 4; transport.rs has a test that pins it.
+          assert data[4:7] == bytes([4, 0, 0]), f"expected Range Welcome in slot zero, got {data[4:7]!r}"
           assert data[7:] == hashlib.sha256(pathlib.Path("linux-amd64/assets/maps/range.map.json").read_bytes()).digest()
           PY
           docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \

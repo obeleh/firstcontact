@@ -704,6 +704,16 @@ mod tests {
     use crate::net::Pose;
     use bevy::math::Vec3;
 
+    #[test]
+    fn a_range_welcome_in_slot_zero_has_the_bytes_the_publish_smoke_test_reads() {
+        // .github/workflows/server.yml reads these bytes from a fresh server
+        // container. Update it with any change to the order of Reply.
+        let bytes = encode(&Reply::Welcome(super::super::Level::Range, 0, [7; 32])).unwrap();
+        assert_eq!(&bytes[..VERSION.len()], VERSION);
+        assert_eq!(bytes[VERSION.len()..VERSION.len() + 3], [4, 0, 0]);
+        assert_eq!(bytes.len(), 39);
+    }
+
     #[cfg(feature = "client")]
     #[test]
     fn a_lobby_name_survives_a_rename_for_the_next_join_but_a_guests_choice_sticks() {
