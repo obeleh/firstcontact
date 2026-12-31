@@ -23,7 +23,10 @@ fn nearest(mesh: &Mesh, eye: Vec3, dir: Vec3, plant: Option<Culm>, leaves: bool)
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return None;
     }
-    let pos = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+    let pos = mesh
+        .try_attribute(Mesh::ATTRIBUTE_POSITION)
+        .ok()?
+        .as_float3()?;
     // Follow the vertex shader on the CPU only for candidate instances.
     // The second UV set records stalk centres or two-record twig addresses.
     let mut placed = Vec::new();
@@ -92,7 +95,7 @@ pub(super) fn hits(
 ) -> Vec<Value> {
     let mut found = Vec::new();
     let mut boxes = HashMap::new();
-    for (address, current, receiver, lod, global) in parts {
+    for (address, tile, current, receiver, lod, global) in parts {
         let target = &address.0;
         if receiver
             .and_then(|r| r.object.as_ref())
@@ -111,7 +114,7 @@ pub(super) fn hits(
         } else {
             None
         };
-        let handle = source(current, receiver, lod);
+        let handle = source(current, tile, receiver, lod);
         let Some(mesh) = meshes.get(handle) else {
             continue;
         };
