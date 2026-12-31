@@ -1092,13 +1092,10 @@ impl Joint {
                 // Keep the eyes forward as the chest tips into crouch and
                 // prone, then turn them most of the way to where the rifle
                 // aims. Pivot about the centre of the server's head capsule.
-                let pivot = vec3(0., 0.6595, -0.0325);
+                let pivot = crate::injury::HEAD_PIVOT;
                 let mut head = figure.chest;
-                let down = -(head.rotation * Vec3::NEG_Z).y;
-                let pitch =
-                    (down.clamp(-1., 1.).asin() - 0.08 + 0.9 * figure.look).clamp(-0.7, 1.3);
-                head.rotation *=
-                    Quat::from_rotation_y(figure.glance) * Quat::from_rotation_x(pitch);
+                head.rotation *= Quat::from_rotation_y(figure.glance)
+                    * Quat::from_rotation_x(figure.head_pitch());
                 head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
                 head
             }

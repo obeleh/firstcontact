@@ -574,6 +574,9 @@ impl Limb {
     }
 }
 
+/// The centre of the head capsule in the chest frame: the head turns about it.
+pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
+
 /// A soldier's posed joints, relative to their feet. The model is drawn from
 /// it and the damage volumes are built from it, so a bullet meets the limbs
 /// the shooter sees: crawling elbows, a reloading hand and limbs on a ladder
@@ -752,6 +755,14 @@ impl Figure {
             Quat::from_rotation_x(tilt) * crate::skeleton::grip_rotation(-1.),
             crate::skeleton::grip_rotation(1.),
         ]
+    }
+
+    /// How far the head pitches up from the chest about [`HEAD_PIVOT`]:
+    /// it keeps the eyes forward as the chest tips into crouch and prone,
+    /// then turns most of the way to where the rifle aims.
+    pub fn head_pitch(&self) -> f32 {
+        let down = -(self.chest.rotation * Vec3::NEG_Z).y;
+        (down.clamp(-1., 1.).asin() - 0.08 + 0.9 * self.look).clamp(-0.7, 1.3)
     }
 
     /// What the skinned skeleton follows for this figure, in the soldier
@@ -1065,11 +1076,18 @@ impl Body {
         };
         let chest = |x, y, z| self.figure.chest.transform_point(vec3(x, y, z));
         let arm = |p| self.figure.arms.transform_point(p);
+        // The head capsule pitches with the drawn head about its centre.
+        let nod = Quat::from_rotation_x(self.figure.head_pitch());
+        let head = |p: Vec3| {
+            self.figure
+                .chest
+                .transform_point(HEAD_PIVOT + nod * (p - HEAD_PIVOT))
+        };
         test(
             Region::Head,
             false,
-            chest(0., 0.60, -0.035),
-            chest(0., 0.719, -0.03),
+            head(vec3(0., 0.60, -0.035)),
+            head(vec3(0., 0.719, -0.03)),
             0.105,
         );
         test(
@@ -2132,6 +2150,30 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn the_head_capsule_stays_upright_with_the_drawn_head_when_the_chest_tips() {
+        for height in [1.75, 1.25] {
+            let player = Player {
+                height,
+                ..default()
+            };
+            let body = Body::player(&player);
+            let mut head = None;
+            body.visit_volumes(|v| {
+                if v.region == Region::Head {
+                    head = Some(v);
+                }
+            });
+            let head = head.unwrap();
+            let up = (head.b - head.a).normalize();
+            let chest_up = body.root.rotation * body.figure.chest.rotation * Vec3::Y;
+            // The level-eyed head stands within 15 degrees of vertical even
+            // where the chest leans further over.
+            assert!(up.y > 15f32.to_radians().cos(), "{height}: head axis {up}");
+            assert!(up.y >= chest_up.y - 1e-4, "{height}: {up} vs chest {chest_up}");
+        }
+    }
+
     #[test]
     fn world_debug_capsules_match_head_boundary_in_all_stances() {
         for (height, lean, speed) in [
