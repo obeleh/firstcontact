@@ -3253,6 +3253,11 @@ impl MeshDetail {
     }
 }
 
+/// The coarse hedge that casts the shadow of a close one. Seen only by
+/// lights, it has a ninth of the triangles of the plant it stands in for.
+#[derive(Component)]
+pub(super) struct HedgeShadow;
+
 #[derive(Component)]
 pub(super) struct DistantPrivet {
     mesh: Handle<Mesh>,
@@ -3268,6 +3273,8 @@ type DetailMesh = (
     &'static mut Mesh3d,
     Option<&'static DistantPrivet>,
     Has<MeshMaterial3d<foliage::FarHedge>>,
+    Option<&'static Children>,
+    Has<bevy::light::NotShadowCaster>,
 );
 
 pub(super) fn mesh_details(
@@ -3280,6 +3287,7 @@ pub(super) fn mesh_details(
     ),
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
     mut parts: Query<DetailMesh>,
+    mut shadows: Query<&mut Visibility, With<HedgeShadow>>,
     mut commands: Commands,
 ) {
     let scale = distance_scale(camera.1).powi(2);
@@ -3288,11 +3296,31 @@ pub(super) fn mesh_details(
         && *aa == AntiAliasing::Msaa
         && !hidden.cull
         && settings.ambient_occlusion() == settings::Occlusion::Auto;
-    for (entity, pose, detail, mut mesh, plant, single) in &mut parts {
+    for (entity, pose, detail, mut mesh, plant, single, children, no_shadow) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
         let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
         if &mesh.0 != wanted && meshes.contains(wanted) {
             mesh.0 = wanted.clone();
+        }
+        let near = mesh.0 == detail.near && meshes.contains(&detail.far);
+        for child in children.into_iter().flatten() {
+            if let Ok(mut shown) = shadows.get_mut(*child) {
+                let want = if near {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                shown.set_if_neq(want);
+                if near != no_shadow {
+                    if near {
+                        commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                    } else {
+                        commands
+                            .entity(entity)
+                            .remove::<bevy::light::NotShadowCaster>();
+                    }
+                }
+            }
         }
         if let Some(plant) = plant {
             let use_single = single_pass && mesh.0 != detail.near;
@@ -3857,6 +3885,13 @@ fn spawn_map_visuals(
                 ));
             } else {
                 entity.insert(MeshMaterial3d(material.clone()));
+                entity.with_child((
+                    HedgeShadow,
+                    Mesh3d(far.clone()),
+                    MeshMaterial3d(material.clone()),
+                    super::flashlight::own_body(),
+                    Visibility::Hidden,
+                ));
                 entity.insert(MeshDetail {
                     near: near.clone(),
                     far: far.clone(),
