@@ -81,6 +81,7 @@ pub enum Icon {
     Headshot,
     Wallbang,
     Grenade,
+    Rocket,
     Smoke,
     Sensor,
     Fall,
@@ -92,12 +93,13 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 11] = [
+    pub const ALL: [Icon; 12] = [
         Icon::Rifle,
         Icon::Sniper,
         Icon::Headshot,
         Icon::Wallbang,
         Icon::Grenade,
+        Icon::Rocket,
         Icon::Smoke,
         Icon::Sensor,
         Icon::Fall,
@@ -109,7 +111,7 @@ impl Icon {
     /// Logical pixel size `(width, height)` in the HUD row.
     pub fn hud_size(self) -> (f32, f32) {
         match self {
-            Icon::Rifle | Icon::Sniper => (30., 14.),
+            Icon::Rifle | Icon::Sniper | Icon::Rocket => (30., 14.),
             Icon::Flame => (10., 14.),
             _ => (15., 15.),
         }
@@ -118,7 +120,7 @@ impl Icon {
     /// Texture pixel dimensions `(width, height)` at 2x resolution for crisp scaling.
     pub fn tex_size(self) -> (u32, u32) {
         match self {
-            Icon::Rifle | Icon::Sniper => (60, 28),
+            Icon::Rifle | Icon::Sniper | Icon::Rocket => (60, 28),
             Icon::Flame => (20, 28),
             _ => (30, 30),
         }
@@ -154,7 +156,7 @@ pub fn row_icons(cause: &Cause) -> (Option<Icon>, Option<&str>, Vec<Icon>) {
             (primary, fallback, mods)
         }
         Cause::Grenade => (Some(Icon::Grenade), None, vec![]),
-        Cause::Rocket => (None, Some("ROCKET"), vec![]),
+        Cause::Rocket => (Some(Icon::Rocket), None, vec![]),
         Cause::Fall => (Some(Icon::Fall), None, vec![]),
         Cause::TeamSwitch => (Some(Icon::TeamSwitch), None, vec![]),
         Cause::Suicide => (Some(Icon::Suicide), None, vec![]),
@@ -238,6 +240,30 @@ pub fn rasterize_icon(icon: Icon) -> Vec<u8> {
             rect(&mut data, 12, 6, 17, 10);
             rect(&mut data, 18, 6, 22, 13);
             circle(&mut data, 10.0, 8.0, 2.8, false);
+        }
+        Icon::Rocket => {
+            // In flight to the right: a pointed nose behind a gap, swept
+            // tail fins and the motor's trail.
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let (px, off) = (x as f32 + 0.5, (y as f32 + 0.5 - 14.).abs());
+                    let half = match px {
+                        18.0..42.0 => 4.,
+                        44.0..58.0 => 5. * (1. - ((px - 44.) / 14.).powi(2)),
+                        _ => 0.,
+                    };
+                    // Each fin leans back from the body to its tip.
+                    let fin = (4. ..12.).contains(&off)
+                        && (15. - (off - 4.) * 0.3..27. - (off - 4.) * 1.3).contains(&px);
+                    if off < half || fin {
+                        set(&mut data, x, y);
+                    }
+                }
+            }
+            rect(&mut data, 14, 12, 17, 15);
+            rect(&mut data, 2, 13, 11, 14);
+            rect(&mut data, 5, 9, 10, 10);
+            rect(&mut data, 5, 17, 10, 18);
         }
         Icon::Smoke => {
             rect(&mut data, 10, 12, 20, 27);
@@ -629,6 +655,10 @@ mod tests {
         assert_eq!(
             row_icons(&Cause::Grenade),
             (Some(Icon::Grenade), None, vec![])
+        );
+        assert_eq!(
+            row_icons(&Cause::Rocket),
+            (Some(Icon::Rocket), None, vec![])
         );
         assert_eq!(row_icons(&Cause::Fall), (Some(Icon::Fall), None, vec![]));
         assert_eq!(
