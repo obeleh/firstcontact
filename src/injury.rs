@@ -2170,7 +2170,10 @@ mod tests {
             // The level-eyed head stands within 15 degrees of vertical even
             // where the chest leans further over.
             assert!(up.y > 15f32.to_radians().cos(), "{height}: head axis {up}");
-            assert!(up.y >= chest_up.y - 1e-4, "{height}: {up} vs chest {chest_up}");
+            assert!(
+                up.y >= chest_up.y - 1e-4,
+                "{height}: {up} vs chest {chest_up}"
+            );
         }
     }
 
