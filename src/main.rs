@@ -41,8 +41,8 @@ fn startup_map(
 }
 
 #[test]
-fn offline_and_practice_use_the_named_map_even_in_the_shared_slot() {
-    for slug in ["waldau", "oasis"] {
+fn offline_practice_and_server_load_named_maps_in_the_shared_slot() {
+    for slug in ["kestrel-pass", "the-country", "waldau", "oasis"] {
         let (level, _) = startup_map(None, slug).unwrap();
         assert_eq!(sim::maps::active_slug(level), slug);
         let path = format!("assets/maps/{slug}.map.json");
@@ -52,6 +52,16 @@ fn offline_and_practice_use_the_named_map_even_in_the_shared_slot() {
     let error = startup_map(None, "missing-map").unwrap_err();
     assert!(error.to_string().contains("missing-map"));
     assert_eq!(sim::maps::active_slug(sim::Level::Castle), "oasis");
+
+    for slug in ["kestrel-pass", "the-country"] {
+        assert!(sim::maps::bundled_maps().contains(slug));
+        let (level, scene) = startup_map(Some("--server"), slug).unwrap();
+        assert_eq!(sim::maps::active_slug(level), slug);
+        assert!(
+            scene.is_some(),
+            "{slug} must serve its scene to joining clients"
+        );
+    }
 }
 
 #[cfg(feature = "designer")]

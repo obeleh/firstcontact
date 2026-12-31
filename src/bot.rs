@@ -5795,8 +5795,8 @@ mod tests {
             "assets/maps/oasis.map.json",
             "assets/maps/temple.map.json",
             "assets/maps/waldau.map.json",
-            "server-maps/kestrel-pass/assets/maps/kestrel-pass.map.json",
-            "server-maps/the-country/assets/maps/the-country.map.json",
+            "assets/maps/kestrel-pass.map.json",
+            "assets/maps/the-country.map.json",
         ];
         std::thread::scope(|scope| {
             for path in maps

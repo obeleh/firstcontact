@@ -273,7 +273,7 @@ fn debris(gizmos: &mut Gizmos, kind: Surface, pos: Vec3, rotation: Quat, age: f3
 #[test]
 fn country_bridge_roof_stops_shots_on_both_slopes() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../server-maps/the-country/assets/maps/the-country.map.json");
+        .join("../../assets/maps/the-country.map.json");
     let file: crate::sim::maps::MapFile =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let map = file.to_range(crate::sim::Level::Castle).unwrap();

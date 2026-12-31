@@ -470,7 +470,10 @@ pub(super) fn prepare(
             let cache = dir
                 .as_ref()
                 .map(|root| root.join(crate::sim::maps::id(level)));
-            let bytes = if let Some(bytes) = cache
+            let bytes = if let Ok(bytes) = map_art::read_scene(std::path::Path::new("assets"), name)
+            {
+                bytes
+            } else if let Some(bytes) = cache
                 .as_ref()
                 .and_then(|d| map_art::read_scene(d, name).ok())
             {

@@ -3044,7 +3044,7 @@ fn persist(base: &Cached, level: Level, bytes: &[u8]) -> io::Result<()> {
 /// dynamic registry atomically (#129).
 pub fn load_slug(
     slug: &str,
-    read_scene: impl FnOnce(&Path, &str) -> io::Result<Vec<u8>>,
+    read_scene: impl Fn(&Path, &str) -> io::Result<Vec<u8>>,
 ) -> io::Result<LoadedMap> {
     let slug = slug.trim().to_ascii_lowercase();
     if !valid_slug(&slug) {
@@ -3056,7 +3056,7 @@ pub fn load_slug(
     //    same name. A package that fails validation is reported and never
     //    replaced by the bundled map, so `/map` keeps the current map (#181).
     if let Some(root) = packages_root() {
-        match read_package(&root.join(&slug).join("current"), &slug, level, read_scene) {
+        match read_package(&root.join(&slug).join("current"), &slug, level, &read_scene) {
             Ok((package, scene)) => {
                 let package = restore_edits(package, level)?;
                 let rev: [u8; 32] = Sha256::digest(&package.bytes).into();
@@ -3077,6 +3077,13 @@ pub fn load_slug(
     }
 
     let cached = restore_edits(read_bundled(&slug, level)?, level)?;
+    // Joining clients acknowledge a scene even when they have it locally.
+    let scene = cached
+        .map
+        .visual_scene
+        .as_deref()
+        .map(|name| read_scene(&bundled("assets"), name))
+        .transpose()?;
     let rev = Sha256::digest(&cached.bytes).into();
     let mut guard = registry().write().unwrap();
     if let Some(existing) = &guard.slots[slot_index(level)]
@@ -3084,11 +3091,11 @@ pub fn load_slug(
         && existing.save_path == cached.save_path
         && existing.bytes == cached.bytes
     {
-        return Ok((level, rev, existing.bytes.clone(), None));
+        return Ok((level, rev, existing.bytes.clone(), scene));
     }
     let bytes = cached.bytes.clone();
     guard.slots[slot_index(level)] = Some(Arc::new(cached));
-    Ok((level, rev, bytes, None))
+    Ok((level, rev, bytes, scene))
 }
 
 /// Select a local layout before either solo play or a practice server starts.
