@@ -952,6 +952,7 @@ pub fn effects(
         Res<super::RangeAudio>,
         Res<Assets<AudioSource>>,
         ResMut<Assets<super::directional::Voice>>,
+        ResMut<super::directional::Routes>,
     ),
     p: Res<Player>,
     time: Res<Time>,
@@ -1042,7 +1043,7 @@ pub fn effects(
     grenades.clock = now;
     map.set_door_states(&watch.doors);
     map.set_pane_states(&watch.panes);
-    let (audio, clips, mut voices) = sound;
+    let (audio, clips, mut voices, mut routes) = sound;
     super::play_sounds(
         &mut c,
         &p,
@@ -1051,6 +1052,7 @@ pub fn effects(
         &audio,
         &clips,
         &mut voices,
+        &mut routes,
         &mut commands,
     );
 }

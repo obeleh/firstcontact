@@ -1340,6 +1340,7 @@ fn launch(
                 }),
         )
         .add_audio_source::<directional::Voice>()
+        .init_resource::<directional::Routes>()
         .add_plugins(kit::shadow_only_plugin)
         .add_plugins((
             view_finish::plugin,
@@ -2376,10 +2377,11 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
-    (mut glasses, torch, sky): (
+    (mut glasses, torch, sky, mut routes): (
         ResMut<binoculars::Binoculars>,
         Res<flashlight::Flashlight>,
         Res<atmosphere::Sky>,
+        ResMut<directional::Routes>,
     ),
 ) {
     c.previous_ads = p.ads;
@@ -2889,6 +2891,7 @@ fn simulate(
         &audio,
         &clips,
         &mut voices,
+        &mut routes,
         &mut commands,
     );
     c.fire = false;
@@ -2906,6 +2909,7 @@ fn play_sounds(
     audio: &RangeAudio,
     clips: &Assets<AudioSource>,
     voices: &mut Assets<directional::Voice>,
+    routes: &mut directional::Routes,
     commands: &mut Commands,
 ) {
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
@@ -2921,10 +2925,11 @@ fn play_sounds(
             let Some(data) = clips.get(clip) else {
                 return now - sound.at < 0.25;
             };
-            // Walls between you and the sound muffle it (#176).
-            let occlusion = directional::occlusion(map, listener.eye(), source);
+            // Walls between you and the sound muffle it (#176), and the
+            // sharper part arrives through the nearest opening.
+            let route = routes.get(map, listener.eye(), source);
             let (mut voice, emitter) =
-                directional::Voice::new(data.clone(), source, &listener, occlusion);
+                directional::Voice::routed(data.clone(), source, &listener, route);
             voice.damp_metal = sound.damp_metal;
             if sound.path == MASONRY_IMPACT {
                 voice.masonry_distance = listener.eye().distance(source);
