@@ -1,11 +1,9 @@
-//! Two-bone cloth driven directly by the same joints as the hit volumes.
-//! The Blender export places the origin at the bend, along +Y for arms
-//! and -Y for legs. The existing kit pieces keep the hard pads and boots.
+//! The soldier's uniform material, hair, ghillie strips and swinging webbing.
+//! The skinned body in `skin.rs` wears the uniform.
 use super::*;
 use bevy::image::{
     ImageAddressMode::Repeat, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
 };
-use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 
 /// The bareheaded model includes its own scalp and nape.
 #[derive(Component)]
@@ -14,33 +12,15 @@ pub(super) struct Bareheaded;
 #[derive(Component)]
 pub(super) struct Ghillie;
 
-#[derive(Component)]
-pub(super) struct Garment {
-    pub joints: [Entity; 2],
-    pub leg: bool,
-    pub veteran: bool,
-}
-
-struct Cut {
-    near: Handle<Mesh>,
-    far: Handle<Mesh>,
-    bind: Handle<SkinnedMeshInverseBindposes>,
-}
-
 #[derive(Resource)]
 pub(super) struct Wardrobe {
     hair: Handle<Mesh>,
     strips: Handle<Mesh>,
     strap: Handle<Mesh>,
     brown: Handle<StandardMaterial>,
-    sleeve: Cut,
-    trouser: Cut,
     faded: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
 }
-
-const ARM_BIND: [f32; 2] = [0.34 * 0.47, -0.34 * 0.53];
-const LEG_BIND: [f32; 2] = [-0.4, 0.];
 
 impl FromWorld for Wardrobe {
     fn from_world(world: &mut World) -> Self {
@@ -62,23 +42,6 @@ impl FromWorld for Wardrobe {
             include_bytes!("../assets/kit/twill-orm.png"),
         );
         let assets = world.resource::<AssetServer>();
-        let cut = |near: &'static str, far: &'static str, offsets: [f32; 2]| {
-            let mesh = |path: &'static str| {
-                assets.load(
-                    GltfAssetLabel::Primitive {
-                        mesh: 0,
-                        primitive: 0,
-                    }
-                    .from_asset(path),
-                )
-            };
-            let matrices = offsets.map(|y| Mat4::from_translation(Vec3::Y * y));
-            (mesh(near), mesh(far), matrices)
-        };
-        // segment() puts the pivot 53% along a 34 cm arm segment.
-        let arms = cut("kit/jacket-near.glb", "kit/jacket-far.glb", ARM_BIND);
-        // Limb::between puts the pivot at the start of each leg segment.
-        let legs = cut("kit/trouser-near.glb", "kit/trouser-far.glb", LEG_BIND);
         let cloth = StandardMaterial {
             base_color: Color::srgb(0.86, 0.86, 0.84),
             base_color_texture: Some(
@@ -106,19 +69,11 @@ impl FromWorld for Wardrobe {
                 ..cloth.clone()
             });
         let cloth = world.resource_mut::<Assets<StandardMaterial>>().add(cloth);
-        let mut binds = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
-        let mut make = |(near, far, matrices): (_, _, [Mat4; 2])| Cut {
-            near,
-            far,
-            bind: binds.add(matrices.to_vec()),
-        };
         Self {
             hair,
             strips,
             strap,
             brown,
-            sleeve: make(arms),
-            trouser: make(legs),
             faded,
             cloth,
         }
@@ -127,11 +82,20 @@ impl FromWorld for Wardrobe {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Wardrobe>()
-        .add_systems(Update, (dress, detail, swing, skin));
+        .add_systems(Update, (detail, swing, skin));
 }
 
 // A close opponent adds the dithered variant of each uniform material.
 impl Wardrobe {
+    /// The field uniform, sun-faded for the veteran.
+    pub(super) fn uniform(&self, veteran: bool) -> Handle<StandardMaterial> {
+        if veteran {
+            self.faded.clone()
+        } else {
+            self.cloth.clone()
+        }
+    }
+
     pub(super) fn prewarm(&self, camera: &mut ChildSpawnerCommands) {
         for (mesh, material) in [(&self.hair, &self.brown), (&self.strap, &self.cloth)] {
             camera.spawn((
@@ -147,74 +111,6 @@ fn uniform_range() -> bevy::camera::visibility::VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: 8.0..10.0,
         use_aabb: false,
-    }
-}
-
-fn far_lod(distance_squared: f32, was_far: bool) -> bool {
-    distance_squared > 18. * 18. || was_far && distance_squared >= 15. * 15.
-}
-
-fn dress(
-    mut commands: Commands,
-    wardrobe: Res<Wardrobe>,
-    meshes: Res<Assets<Mesh>>,
-    camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
-    mut pieces: Query<(Entity, &Garment, &GlobalTransform, Option<&mut Mesh3d>)>,
-    children: Query<&Children>,
-    names: Query<&Name>,
-) {
-    let scale = scene::distance_scale(camera.1).powi(2);
-    for (entity, piece, at, mesh) in &mut pieces {
-        let cut = if piece.leg {
-            &wardrobe.trouser
-        } else {
-            &wardrobe.sleeve
-        };
-        let distance = at.translation().distance_squared(camera.0.translation()) * scale;
-        if let Some(mut mesh) = mesh {
-            let target = if far_lod(distance, mesh.0 == cut.far) {
-                &cut.far
-            } else {
-                &cut.near
-            };
-            if mesh.0 != *target && meshes.contains(target) {
-                mesh.0 = target.clone();
-            }
-            continue;
-        }
-        // Keep the original rigid cloth until both the skin and the kit have streamed.
-        if !meshes.contains(&cut.near) {
-            continue;
-        }
-        let panels = piece.joints.map(|bone| {
-            children
-                .iter_descendants(bone)
-                .find(|&e| names.get(e).is_ok_and(|name| name.ends_with("_camo")))
-        });
-        let [Some(a), Some(b)] = panels else { continue };
-        for panel in [a, b] {
-            commands.entity(panel).insert(Visibility::Hidden);
-        }
-        commands.entity(entity).insert((
-            Mesh3d(if far_lod(distance, false) && meshes.contains(&cut.far) {
-                cut.far.clone()
-            } else {
-                cut.near.clone()
-            }),
-            MeshMaterial3d(if piece.veteran {
-                wardrobe.faded.clone()
-            } else {
-                wardrobe.cloth.clone()
-            }),
-            SkinnedMesh {
-                inverse_bindposes: cut.bind.clone(),
-                joints: piece.joints.to_vec(),
-            },
-            // The bind pose box is centred on the elbow or knee. Cover the
-            // complete animated reach relative to the body, even when prone.
-            bevy::camera::visibility::NoAutoAabb,
-            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-2.), Vec3::splat(2.)),
-        ));
     }
 }
 
@@ -467,19 +363,6 @@ fn skin(
                 mat.perceptual_roughness = 0.63;
                 mat.reflectance = 0.32;
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cloth_keeps_its_detail_between_thresholds() {
-        let mut far = false;
-        for (metres, expected) in [(19., true), (16., true), (14., false), (17., false)] {
-            far = far_lod(metres * metres, far);
-            assert_eq!(far, expected);
         }
     }
 }

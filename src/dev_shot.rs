@@ -240,13 +240,33 @@ impl Shots {
         let [speed, height, heading, distance] = self.gait?;
         let view = self.poses.get(self.shot).or(self.poses.last())?;
         let look = Quat::from_rotation_y(view.yaw);
-        let yaw = view.yaw + std::f32::consts::FRAC_PI_2;
+        let env = |name: &str| std::env::var(name).ok();
+        // Facing per shot, e.g. "180;135;90;0".
+        let turns: Vec<f32> = env("FC_PARADE_TURN")
+            .map(|t| t.split(';').filter_map(|v| v.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        let turn = turns
+            .get(self.shot % turns.len().max(1))
+            .copied()
+            .unwrap_or(90.);
+        let count: usize = env("FC_PARADE_COUNT")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
+        let first: u64 = env("FC_PARADE_FIRST")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let shift: f32 = env("FC_PARADE_X")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.);
+        let yaw = view.yaw + turn.to_radians();
         let moving = Quat::from_rotation_y(yaw + heading.to_radians()) * Vec3::NEG_Z;
+        let middle = (count as f32 - 1.) / 2.;
         Some(
-            (0..8)
+            (0..count as u64)
                 .map(|i| {
                     let mut soldier = Player {
-                        feet: view.feet + look * vec3((3.5 - i as f32) * 1.3, 0., -distance),
+                        feet: view.feet
+                            + look * vec3(shift + (middle - i as f32) * 1.3, 0., -distance),
                         yaw,
                         height,
                         speed: moving * speed,
@@ -254,9 +274,15 @@ impl Shots {
                         ..default()
                     };
                     soldier.health.hp = 100;
+                    soldier.ads = env("FC_PARADE_ADS")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0.);
+                    soldier.reload = env("FC_PARADE_RELOAD")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0.);
                     self.arm(&mut soldier);
                     soldier.torch = self.lights.iter().any(|&l| l > 0.);
-                    crate::net::Pose::of(1 + 3 * i, &soldier)
+                    crate::net::Pose::of(1 + first + i, &soldier)
                 })
                 .collect(),
         )

@@ -1,0 +1,187 @@
+//! Each soldier's continuous skinned body, posed every frame from the same
+//! kit joints that place the boots, carrier and head (#164). The joints are
+//! posed by the live, collapse, dummy and shadow systems as before; this
+//! reads them and solves the skeleton in `crate::skeleton`, which keeps the
+//! bone lengths fixed.
+use super::*;
+use crate::skeleton::{self, BONES, Drivers};
+
+const MODEL: &str = "kit/soldier.glb";
+
+#[derive(Component)]
+pub(super) struct SkinnedBody {
+    veteran: bool,
+    bones: Vec<Entity>,
+}
+
+/// A kit model whose cloth shell the skinned body replaces. Its hard parts
+/// stay: pockets, straps and knee protectors.
+#[derive(Component)]
+pub(super) struct Bare;
+
+/// Hides the cloth shells of newly spawned `Bare` kit models.
+pub(super) fn bare(
+    mut commands: Commands,
+    parts: Query<Entity, With<Bare>>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+) {
+    for part in &parts {
+        let mut spawned = false;
+        for e in children.iter_descendants(part) {
+            spawned = true;
+            if let Ok(name) = names.get(e)
+                && (name.ends_with("_camo") || name.as_str() == "gusset")
+            {
+                commands.entity(e).insert(Visibility::Hidden);
+            }
+        }
+        if spawned {
+            commands.entity(part).remove::<Bare>();
+        }
+    }
+}
+
+/// Adds the skinned body to a soldier spawned by `kit::soldier`.
+pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, veteran: bool) {
+    body.spawn((
+        SkinnedBody {
+            veteran,
+            bones: Vec::new(),
+        },
+        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL))),
+        Transform::default(),
+        Visibility::default(),
+    ));
+}
+
+/// Where a `kit::segment` starts and ends.
+fn ends(segment: &Transform) -> (Vec3, Vec3) {
+    let length = segment.scale.y * 0.34;
+    let along = segment.rotation * Vec3::Y * length;
+    (
+        segment.translation - along * 0.53,
+        segment.translation + along * 0.47,
+    )
+}
+
+type KitJoints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static kit::Joint,
+        &'static Transform,
+        Option<&'static Children>,
+    ),
+>;
+type KitArms<'w, 's> = Query<'w, 's, (&'static kit::ArmJoint, &'static Transform)>;
+
+/// The skeleton's drivers from a soldier's posed kit joints.
+fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Option<Drivers> {
+    let mut d = skeleton::rest_drivers();
+    d.fingers = skeleton::RIFLE_FINGERS;
+    let mut arms = None;
+    let mut hands = [Transform::IDENTITY; 2];
+    let mut uppers = [None; 2];
+    for child in soldier.iter() {
+        let Ok((joint, at, children)) = joints.get(child) else {
+            continue;
+        };
+        let side = |s: f32| usize::from(s > 0.);
+        match *joint {
+            kit::Joint::Head => d.head = *at,
+            kit::Joint::Chest => d.chest = *at,
+            kit::Joint::Arms => {
+                d.arms = *at;
+                arms = children;
+            }
+            kit::Joint::Thigh(s) => d.hips[side(s)] = at.translation,
+            kit::Joint::Shin(s) => d.knees[side(s)] = at.translation,
+            kit::Joint::Boot(s) => {
+                d.ankles[side(s)] = at.translation;
+                d.feet[side(s)] = at.rotation * Quat::from_rotation_y(s * 0.08);
+            }
+        }
+    }
+    for child in arms?.iter() {
+        let Ok((part, at)) = arm_joints.get(child) else {
+            continue;
+        };
+        match *part {
+            kit::ArmJoint::Upper(s) => uppers[usize::from(s > 0.)] = Some(ends(at)),
+            kit::ArmJoint::SupportHand => hands[0] = *at,
+            kit::ArmJoint::GripHand => hands[1] = *at,
+            _ => {}
+        }
+    }
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let (shoulder, elbow) = uppers[i]?;
+        d.shoulders[i] = d.arms.transform_point(shoulder);
+        d.elbows[i] = d.arms.transform_point(elbow);
+        d.held[i] = d.arms.transform_point(hands[i].translation);
+        d.hands[i] = d.arms.rotation * hands[i].rotation * skeleton::grip_rotation(side);
+    }
+    Some(d)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pose(
+    mut commands: Commands,
+    mut bodies: Query<(Entity, &mut SkinnedBody, &ChildOf)>,
+    soldiers: Query<&Children>,
+    joints: KitJoints,
+    arm_joints: KitArms,
+    names: Query<&Name>,
+    meshes: Query<(), With<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    mut bones: Query<&mut Transform, (Without<kit::Joint>, Without<kit::ArmJoint>)>,
+    wardrobe: Res<garment::Wardrobe>,
+) {
+    for (entity, mut body, parent) in &mut bodies {
+        if body.bones.is_empty() {
+            let mut found = vec![None; BONES.len()];
+            for e in soldiers.iter_descendants(entity) {
+                if let Ok(name) = names.get(e)
+                    && let Some(i) = BONES.iter().position(|b| b.name == name.as_str())
+                {
+                    found[i] = Some(e);
+                }
+                if meshes.contains(e) {
+                    let region = parents
+                        .get(e)
+                        .ok()
+                        .and_then(|p| names.get(p.parent()).ok())
+                        .map(|n| n.as_str().to_owned())
+                        .unwrap_or_default();
+                    let mut piece = commands.entity(e);
+                    piece.insert((
+                        bevy::camera::visibility::NoAutoAabb,
+                        bevy::camera::primitives::Aabb::from_min_max(
+                            Vec3::splat(-2.),
+                            Vec3::splat(2.),
+                        ),
+                    ));
+                    if matches!(region.as_str(), "jacket" | "trousers") {
+                        piece.insert(MeshMaterial3d(wardrobe.uniform(body.veteran)));
+                    }
+                }
+            }
+            if found.iter().any(Option::is_none) {
+                continue;
+            }
+            body.bones = found.into_iter().flatten().collect();
+        }
+        let Ok(soldier) = soldiers.get(parent.parent()) else {
+            continue;
+        };
+        let Some(d) = drivers(soldier, &joints, &arm_joints) else {
+            continue;
+        };
+        let posed = skeleton::local(&skeleton::solve(&d));
+        for (bone, at) in body.bones.iter().zip(posed) {
+            if let Ok(mut transform) = bones.get_mut(*bone) {
+                *transform = at;
+            }
+        }
+    }
+}

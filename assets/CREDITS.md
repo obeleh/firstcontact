@@ -100,6 +100,15 @@ The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](h
 - `privet-distant.glb` — First Contact's own `privet-far.glb` with eight larger folded leaf clusters per branch for distant shrubs.
 - `bamboo.png` and `bamboo-leaf.png` — Original First Contact procedural bamboo culm and leaf-spray textures for Temple (#767), drawn by `scripts/make-bamboo-textures.py`. No third-party source art.
 
+The skinned soldier body `kit/soldier.glb` (jacket, trousers, gloves and neck
+on one 58-bone skeleton) is fitted by `scripts/make-skinned-soldier.py` from the
+[MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, its
+default skeleton, weights and macro targets, at the commit pinned in the script.
+MakeHuman's bundled assets are [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+(`LICENSE.ASSETS.md` in that repository), which permits modification and
+redistribution without attribution. The cloth shaping, folds and fit to First
+Contact's proportions are original.
+
 The weighted jacket and trouser meshes (near and far), twill and brushed-metal
 maps are original procedural assets. Rebuild them with the command in
 `scripts/bake_uniform.py`. Hair cards and loose webbing are generated in

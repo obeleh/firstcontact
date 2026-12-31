@@ -73,6 +73,8 @@ mod security_gate;
 mod shards;
 #[path = "sign.rs"]
 mod sign;
+#[path = "skin.rs"]
+mod skin;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]
@@ -1462,7 +1464,14 @@ fn launch(
                     (binoculars::update, rocket_launcher::hud),
                     binoculars::draw_marks.after(binoculars::update),
                 ),
-                kit::react,
+                (
+                    kit::react,
+                    skin::bare,
+                    skin::pose
+                        .after(kit::remotes)
+                        .after(kit::local_shadow)
+                        .after(kit::react),
+                ),
                 (
                     respawn_message,
                     doors,

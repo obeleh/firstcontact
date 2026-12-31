@@ -623,6 +623,8 @@ impl Figure {
                 let lift = (phase * side).max(0.);
                 thigh.at.rotation *= Quat::from_rotation_x(-0.65 * lift);
                 shin.at.rotation *= Quat::from_rotation_x(0.85 * lift);
+                // The shin hangs from the lifted knee, so the leg stays whole.
+                shin.at.translation = thigh.end();
             }
             (thigh, shin, pitch)
         });
@@ -640,7 +642,53 @@ impl Figure {
             raise: Vec3::ZERO,
         };
         figure.carry(stride, speed, aim, rig.crouch);
-        figure.aimed(aim)
+        let mut figure = figure.aimed(aim);
+        figure.settle_arms();
+        figure
+    }
+
+    /// Each hand's turn from the skinned skeleton's rest, in the arms frame:
+    /// round the pistol grip, and under the handguard or reaching for the
+    /// magazine.
+    pub fn hand_rotations(&self) -> [Quat; 2] {
+        let tilt = reload_pose(self.reload).3;
+        [
+            Quat::from_rotation_x(tilt) * crate::skeleton::grip_rotation(-1.),
+            crate::skeleton::grip_rotation(1.),
+        ]
+    }
+
+    /// What the skinned skeleton follows for this figure, in the soldier
+    /// frame. The client reads the same joints from the posed kit, which
+    /// adds the head's level gaze and the boots' roll.
+    pub fn drivers(&self) -> crate::skeleton::Drivers {
+        let turns = self.hand_rotations();
+        let arm = |p| self.arms.transform_point(p);
+        crate::skeleton::Drivers {
+            chest: self.chest,
+            head: self.chest,
+            arms: self.arms,
+            hips: self.thighs.map(|t| t.at.translation),
+            knees: self.shins.map(|s| s.at.translation),
+            ankles: self.shins.map(|s| s.end()),
+            feet: [Quat::IDENTITY; 2],
+            shoulders: [arm(shoulder(-1.)), arm(shoulder(1.))],
+            elbows: [arm(self.elbows[0]), arm(self.elbows[1])],
+            held: [arm(self.hands[0]), arm(self.hands[1])],
+            hands: turns.map(|t| self.arms.rotation * t),
+            fingers: crate::skeleton::RIFLE_FINGERS,
+        }
+    }
+
+    /// Solves the elbows onto the skeleton's fixed upper arm and forearm,
+    /// bent the way they already point, so the arm capsules match the drawn
+    /// arms.
+    pub fn settle_arms(&mut self) {
+        let turns = self.hand_rotations();
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let wrist = crate::skeleton::wrist(side, self.hands[i], turns[i]);
+            self.elbows[i] = crate::skeleton::elbow(shoulder(side), wrist, self.elbows[i]);
+        }
     }
 
     // Keep both hands on the weapon. Pitch about the shoulder line so
@@ -1970,7 +2018,7 @@ mod tests {
         let root = station(map.5.stations[0]);
         let origin = root.transform_point(vec3(0., 1.4, -3.));
         for (i, (point, region, hp)) in [
-            (vec3(-0.233, 1.19, -0.15), Region::UpperArm, 70),
+            (vec3(-0.2, 1.29, -0.08), Region::UpperArm, 70),
             (vec3(0.115, 0.64, -0.03), Region::Thigh, 30),
             (vec3(0., 1.10, -0.30), Region::Head, 0),
         ]
@@ -2365,7 +2413,7 @@ mod tests {
         let figure = Figure::new(&rig, stride, speed, 0.);
         let rest = crawl_elbow(1., rig.prone, 0., Vec3::ZERO);
         assert!(
-            figure.elbows[1].distance(rest) > 0.06,
+            figure.elbows[1].distance(rest) > 0.04,
             "the elbow must have moved: {} vs {rest}",
             figure.elbows[1]
         );
@@ -2430,13 +2478,14 @@ mod tests {
             for (j, side) in [-1., 1.].into_iter().enumerate() {
                 let pivot = shoulder(side);
                 assert!(on_arms(&run, pivot).abs_diff_eq(on_arms(&aimed, pivot), 1e-5));
+                // The skeleton's arm bones keep their lengths through the stride.
                 let lengths = |f: &Figure| {
-                    vec2(
-                        pivot.distance(f.elbows[j]),
-                        f.elbows[j].distance(f.hands[j]),
-                    )
+                    let wrist = crate::skeleton::wrist(side, f.hands[j], f.hand_rotations()[j]);
+                    vec2(pivot.distance(f.elbows[j]), f.elbows[j].distance(wrist))
                 };
-                assert!(lengths(&run).abs_diff_eq(lengths(&rest), 1e-5));
+                let bones = vec2(crate::skeleton::UPPER_ARM, crate::skeleton::FOREARM);
+                assert!(lengths(&run).abs_diff_eq(bones, 1e-4));
+                assert!(lengths(&rest).abs_diff_eq(bones, 1e-4));
                 assert_eq!(run.hands[j], rest.hands[j]);
             }
         }
@@ -2460,12 +2509,16 @@ mod tests {
             stock.x > 0. && stock.x < on_arms(&r, RIFLE).x - 0.05,
             "{stock}"
         );
-        // Both hands go with the rifle and the firing elbow lifts out.
-        for i in 0..2 {
+        // Both hands go with the rifle and the elbows lift, the firing elbow
+        // out to the side. The support arm reaches far along the handguard,
+        // so its elbow has less room to rise.
+        for (i, lift) in [(0, 0.03), (1, 0.08)] {
             assert!(a.hands[i].distance(r.hands[i] + AIM_RAISE) < 1e-5);
-            assert!(a.elbows[i].y > r.elbows[i].y + 0.08);
+            assert!(a.elbows[i].y > r.elbows[i].y + lift);
         }
-        assert!(a.elbows[1].x > r.elbows[1].x + 0.03);
+        // The firing elbow comes up beside the stock, outside the shoulder.
+        assert!(a.elbows[1].y > r.elbows[1].y + 0.15);
+        assert!(a.elbows[1].x > shoulder(1.).x);
         // The damage volumes are built from the same figure: a shot that
         // passes over the forearms at the ready meets them on the sights.
         let grip = on_arms(&a, a.hands[1]);
@@ -2520,5 +2573,77 @@ mod tests {
             struck_at(&climbing, knee, Vec3::NEG_X),
             Some((Region::Thigh, true))
         );
+    }
+
+    /// The skinned body is posed from the joints the damage volumes are
+    /// built from, so in every stance its limbs meet the capsules within a
+    /// centimetre and keep their bone lengths.
+    #[test]
+    fn the_skinned_skeleton_matches_the_damage_volumes_in_every_stance() {
+        use crate::skeleton::*;
+        let mut checked = 0;
+        for height in [1.75, 1.5, 1.25, 1.0, 0.68] {
+            for lean in [-1., 0., 1.] {
+                for step in 0..12 {
+                    let stride = step as f32 * std::f32::consts::TAU / 12.;
+                    for speed in [
+                        Vec3::ZERO,
+                        vec3(0., 0., -1.5),
+                        vec3(0., 0., -4.5),
+                        vec3(2., 0., 0.),
+                        vec3(0., 0., 2.),
+                        vec3(0., 1., 0.),
+                    ] {
+                        for reload in [0., 0.4, 0.8, 1.2] {
+                            for aim in [0., 0.5, 1.] {
+                                let f = Figure::with_aim(
+                                    &Rig::new(height, lean, 0.),
+                                    stride,
+                                    speed,
+                                    reload,
+                                    aim,
+                                );
+                                let d = f.drivers();
+                                let bones = solve(&d);
+                                let at = |b: usize| bones[b].translation;
+                                let near = |a: Vec3, b: Vec3, what: &str| {
+                                    assert!(
+                                        a.distance(b) < 0.01,
+                                        "{what}: {a} vs {b} at height {height}, lean {lean}, stride {stride}, speed {speed}, reload {reload}, aim {aim}"
+                                    )
+                                };
+                                for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+                                    let (hip, knee, ankle) = if side < 0. {
+                                        (UPPERLEG01_L, LOWERLEG01_L, FOOT_L)
+                                    } else {
+                                        (UPPERLEG01_R, LOWERLEG01_R, FOOT_R)
+                                    };
+                                    near(at(hip), f.thighs[i].at.translation, "hip");
+                                    near(at(knee), f.thighs[i].end(), "knee");
+                                    near(at(ankle), f.shins[i].end(), "ankle");
+                                    let (sh, el, wr) = if side < 0. {
+                                        (UPPERARM01_L, LOWERARM01_L, WRIST_L)
+                                    } else {
+                                        (UPPERARM01_R, LOWERARM01_R, WRIST_R)
+                                    };
+                                    near(
+                                        at(sh),
+                                        f.arms.transform_point(shoulder(side)),
+                                        "shoulder",
+                                    );
+                                    near(at(el), f.arms.transform_point(f.elbows[i]), "elbow");
+                                    let hand = f.arms.transform_point(f.hands[i]);
+                                    near(at(wr), wrist(side, hand, d.hands[i]), "wrist");
+                                    assert!((at(sh).distance(at(el)) - UPPER_ARM).abs() < 1e-3);
+                                    assert!((at(el).distance(at(wr)) - FOREARM).abs() < 1e-3);
+                                }
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 5 * 3 * 12 * 6 * 4 * 3);
     }
 }

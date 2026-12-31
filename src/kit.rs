@@ -599,7 +599,7 @@ pub fn setup_bands(
         ..default()
     };
     commands.insert_resource(Bands {
-        mesh: meshes.add(Cylinder::new(0.092, 0.05)),
+        mesh: meshes.add(Cylinder::new(0.074, 0.045)),
         gold: materials.add(cloth(super::match_hud::GOLD)),
         blue: materials.add(cloth(super::match_hud::BLUE)),
     });
@@ -644,43 +644,36 @@ pub fn soldier(
 ) {
     let variant = appearance % 3;
     let veteran = variant == 2;
+    // The skinned body draws the legs and arms, posed from the joints below.
+    // The pockets, straps and knee protectors ride on the leg joints, and the
+    // boots stay rigid on the ankles.
     for sign in [-1., 1.] {
-        let thigh = body
-            .spawn((
-                Joint::Thigh(sign),
-                model(
-                    assets,
-                    if sign < 0. {
-                        "thigh-left"
-                    } else {
-                        "thigh-right"
-                    },
-                ),
-                Transform::from_xyz(sign * 0.115, 0.855, 0.),
-            ))
-            .id();
-        let shin = body
-            .spawn((
-                Joint::Shin(sign),
-                model(assets, "shin"),
-                Transform::from_xyz(sign * 0.115, 0.46, 0.),
-            ))
-            .id();
+        body.spawn((
+            Joint::Thigh(sign),
+            model(
+                assets,
+                if sign < 0. {
+                    "thigh-left"
+                } else {
+                    "thigh-right"
+                },
+            ),
+            super::skin::Bare,
+            Transform::from_xyz(sign * 0.115, 0.855, 0.),
+        ));
+        body.spawn((
+            Joint::Shin(sign),
+            model(assets, "shin"),
+            super::skin::Bare,
+            Transform::from_xyz(sign * 0.115, 0.46, 0.),
+        ));
         body.spawn((
             Joint::Boot(sign),
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/shin.glb"))),
             Transform::from_xyz(sign * 0.14, 0.066, 0.),
         ));
-        body.spawn((
-            garment::Garment {
-                joints: [thigh, shin],
-                leg: true,
-                veteran,
-            },
-            Transform::default(),
-            Visibility::default(),
-        ));
     }
+    super::skin::spawn(body, assets, veteran);
     // Paired glTF scenes share the same chest and neck pivots. Choose once at
     // spawn so equipment changes and interpolation cannot change a silhouette.
     let chest = variant * 2;
@@ -752,11 +745,11 @@ pub fn soldier(
             .with_children(|pair| super::binoculars::model(pair, assets, false));
         let holder = super::rocket_launcher::Holder::Soldier(owner);
         super::rocket_launcher::model(upper, assets, holder);
-        for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
+        for (side, grasp) in [(-1., SUPPORT), (1., GRIP)] {
             let shoulder = shoulder(side);
             let elbow = injury::crawl_elbow(side, 0., 0., Vec3::ZERO);
             let hand = rifle + grasp;
-            let mut grip = upper.spawn((model(assets, name), Transform::from_translation(hand)));
+            let mut grip = upper.spawn((Transform::from_translation(hand), Visibility::default()));
             if side < 0. {
                 grip.insert(ArmJoint::SupportHand);
             } else {
@@ -769,8 +762,8 @@ pub fn soldier(
             }
             let mut arm = upper.spawn((
                 ArmJoint::Upper(side),
-                model(assets, "upper-arm"),
                 segment(shoulder, elbow),
+                Visibility::default(),
             ));
             if let Some((id, _, bands)) = remote {
                 // Round the sleeve below the shoulder pad, on both sides.
@@ -782,21 +775,9 @@ pub fn soldier(
                     Visibility::Hidden,
                 ));
             }
-            let proximal = arm.id();
-            let distal = upper
-                .spawn((
-                    ArmJoint::Forearm(side),
-                    model(assets, "sleeve"),
-                    segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
-                ))
-                .id();
             upper.spawn((
-                garment::Garment {
-                    joints: [proximal, distal],
-                    leg: false,
-                    veteran,
-                },
-                Transform::default(),
+                ArmJoint::Forearm(side),
+                segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
                 Visibility::default(),
             ));
         }

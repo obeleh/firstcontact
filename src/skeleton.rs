@@ -1,0 +1,386 @@
+//! The skinned soldier's skeleton, posed from the joints the damage volumes
+//! are built from (#164). Bones keep their lengths: the arms are solved with
+//! two-bone IK onto fixed upper arm and forearm lengths, and [`Figure`] uses
+//! the same solver so the drawn arms and the server's capsules agree.
+//!
+//! The rest skeleton comes from `scripts/make-skinned-soldier.py`, which fits
+//! the MakeHuman CC0 body to Figure's proportions. Joint nodes are unrotated
+//! at rest, so every bone's pose rotation is a turn away from its rest pose.
+//!
+//! [`Figure`]: crate::injury::Figure
+
+use bevy::math::{Mat3, Quat, Vec3, vec3};
+use bevy::transform::components::Transform;
+
+#[path = "skeleton_rest.rs"]
+#[rustfmt::skip]
+#[allow(clippy::approx_constant)]
+mod rest;
+pub use rest::*;
+
+/// Shoulder to elbow, in metres.
+pub const UPPER_ARM: f32 = 0.32;
+/// Elbow to wrist, in metres.
+pub const FOREARM: f32 = 0.26;
+/// The origin of the chest, head and arms frames at rest.
+pub const PELVIS: Vec3 = Vec3::new(0., 0.855, 0.);
+
+/// Left then right.
+const SIDES: [f32; 2] = [-1., 1.];
+
+struct Arm {
+    clavicle: usize,
+    upper: [usize; 2],
+    lower: [usize; 2],
+    wrist: usize,
+    /// Thumb first; three joints each.
+    fingers: [[usize; 3]; 5],
+}
+
+struct Leg {
+    upper: [usize; 2],
+    lower: [usize; 2],
+    foot: usize,
+}
+
+const ARMS: [Arm; 2] = [
+    Arm {
+        clavicle: CLAVICLE_L,
+        upper: [UPPERARM01_L, UPPERARM02_L],
+        lower: [LOWERARM01_L, LOWERARM02_L],
+        wrist: WRIST_L,
+        fingers: [
+            [FINGER1_1_L, FINGER1_2_L, FINGER1_3_L],
+            [FINGER2_1_L, FINGER2_2_L, FINGER2_3_L],
+            [FINGER3_1_L, FINGER3_2_L, FINGER3_3_L],
+            [FINGER4_1_L, FINGER4_2_L, FINGER4_3_L],
+            [FINGER5_1_L, FINGER5_2_L, FINGER5_3_L],
+        ],
+    },
+    Arm {
+        clavicle: CLAVICLE_R,
+        upper: [UPPERARM01_R, UPPERARM02_R],
+        lower: [LOWERARM01_R, LOWERARM02_R],
+        wrist: WRIST_R,
+        fingers: [
+            [FINGER1_1_R, FINGER1_2_R, FINGER1_3_R],
+            [FINGER2_1_R, FINGER2_2_R, FINGER2_3_R],
+            [FINGER3_1_R, FINGER3_2_R, FINGER3_3_R],
+            [FINGER4_1_R, FINGER4_2_R, FINGER4_3_R],
+            [FINGER5_1_R, FINGER5_2_R, FINGER5_3_R],
+        ],
+    },
+];
+
+const LEGS: [Leg; 2] = [
+    Leg {
+        upper: [UPPERLEG01_L, UPPERLEG02_L],
+        lower: [LOWERLEG01_L, LOWERLEG02_L],
+        foot: FOOT_L,
+    },
+    Leg {
+        upper: [UPPERLEG01_R, UPPERLEG02_R],
+        lower: [LOWERLEG01_R, LOWERLEG02_R],
+        foot: FOOT_R,
+    },
+];
+
+fn head(bone: usize) -> Vec3 {
+    BONES[bone].head
+}
+
+/// A rotation whose Y axis runs along `dir` and whose X axis is `hinge`,
+/// made square to `dir`.
+fn frame(dir: Vec3, hinge: Vec3) -> Quat {
+    let y = dir.normalize();
+    let x = hinge.reject_from_normalized(y).normalize();
+    Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y)))
+}
+
+/// Turns a bone from its rest direction and hinge onto a posed pair.
+fn aim(rest_dir: Vec3, rest_hinge: Vec3, dir: Vec3, hinge: Vec3) -> Quat {
+    frame(dir, hinge) * frame(rest_dir, rest_hinge).inverse()
+}
+
+/// The part of `q` that turns about `axis`.
+fn twist(q: Quat, axis: Vec3) -> Quat {
+    let along = axis * Vec3::new(q.x, q.y, q.z).dot(axis);
+    let t = Quat::from_xyzw(along.x, along.y, along.z, q.w);
+    if t.length_squared() < 1e-9 {
+        Quat::IDENTITY
+    } else {
+        t.normalize()
+    }
+}
+
+/// The elbow of an arm of fixed length reaching from `shoulder` to `wrist`,
+/// bent towards `hint`. Beyond reach the arm straightens towards the wrist.
+pub fn elbow(shoulder: Vec3, wrist: Vec3, hint: Vec3) -> Vec3 {
+    let (a, b) = (UPPER_ARM, FOREARM);
+    let to = wrist - shoulder;
+    let dir = to.normalize_or(Vec3::NEG_Y);
+    let d = to.length().clamp((a - b).abs() + 1e-4, a + b - 1e-4);
+    let along = (a * a - b * b + d * d) / (2. * d);
+    let out = (a * a - along * along).max(0.).sqrt();
+    let pole = (hint - shoulder)
+        .reject_from_normalized(dir)
+        .normalize_or(dir.any_orthonormal_vector());
+    shoulder + dir * along + pole * out
+}
+
+/// The back of the hand to the palm, and wrist to knuckles, at rest.
+fn hand_axes(i: usize) -> (Vec3, Vec3) {
+    let arm = &ARMS[i];
+    let wrist = head(arm.wrist);
+    let index = head(arm.fingers[1][0]);
+    let pinky = head(arm.fingers[4][0]);
+    let knuckles = (index + pinky) * 0.5 - wrist;
+    // The rest fingers curl slightly towards the palm.
+    let tip = BONES[arm.fingers[2][2]].tail - head(arm.fingers[2][0]);
+    let mut palm = (index - wrist).cross(pinky - wrist).normalize();
+    if palm.dot(tip.reject_from(knuckles)) < 0. {
+        palm = -palm;
+    }
+    (palm, knuckles.normalize())
+}
+
+/// Where the held object sits in the closed hand, from the wrist at rest.
+fn grasp(i: usize) -> Vec3 {
+    let arm = &ARMS[i];
+    let wrist = head(arm.wrist);
+    let knuckles = arm.fingers[1..].iter().map(|f| head(f[0])).sum::<Vec3>() / 4.;
+    let (palm, _) = hand_axes(i);
+    wrist.lerp(knuckles, 0.62) + palm * 0.028 - wrist
+}
+
+/// How each hand holds the rifle, as a turn from rest in the `Joint::Arms`
+/// frame: the firing hand wrapped round the pistol grip, the support hand
+/// under the handguard.
+pub fn grip_rotation(side: f32) -> Quat {
+    let i = usize::from(side > 0.);
+    let (palm, knuckles) = hand_axes(i);
+    let (to_palm, to_knuckles) = if side > 0. {
+        (vec3(-0.92, 0.05, 0.38), vec3(-0.18, -0.42, -0.89))
+    } else {
+        (vec3(0.42, 0.9, 0.08), vec3(0.32, 0.1, -0.94))
+    };
+    aim(knuckles, palm, to_knuckles, to_palm)
+}
+
+/// The wrist of a hand turned by `rotation` that holds an object at `held`.
+pub fn wrist(side: f32, held: Vec3, rotation: Quat) -> Vec3 {
+    held - rotation * grasp(usize::from(side > 0.))
+}
+
+/// What the skeleton follows, in the soldier frame: metres from the feet,
+/// facing -Z.
+#[derive(Clone, Copy, Debug)]
+pub struct Drivers {
+    pub chest: Transform,
+    pub head: Transform,
+    pub arms: Transform,
+    /// Left then right.
+    pub hips: [Vec3; 2],
+    pub knees: [Vec3; 2],
+    pub ankles: [Vec3; 2],
+    /// Each boot's turn from its rest.
+    pub feet: [Quat; 2],
+    pub shoulders: [Vec3; 2],
+    /// Which way each elbow points; the solver keeps the arm's length.
+    pub elbows: [Vec3; 2],
+    /// The centre of each grasp and each hand's turn from rest.
+    pub held: [Vec3; 2],
+    pub hands: [Quat; 2],
+    /// How far each finger closes, thumb first, from 0 open to 1.
+    pub fingers: [[f32; 5]; 2],
+}
+
+/// A rifle hold: the firing index finger lies along the trigger guard.
+pub const RIFLE_FINGERS: [[f32; 5]; 2] =
+    [[0.55, 0.85, 0.9, 0.95, 1.0], [0.6, 0.25, 0.95, 1.0, 1.0]];
+
+/// Each bone's pose in the soldier frame.
+pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
+    let mut out = [Transform::IDENTITY; BONES.len()];
+    let on = |frame: &Transform, bone: usize| {
+        Transform::from_translation(frame.transform_point(head(bone) - PELVIS))
+            .with_rotation(frame.rotation)
+    };
+    for bone in [ROOT, SPINE05, SPINE03, SPINE01] {
+        out[bone] = on(&d.chest, bone);
+    }
+    out[NECK01] = on(&d.chest, NECK01).with_rotation(d.chest.rotation.slerp(d.head.rotation, 0.5));
+    out[HEAD] = on(&d.head, HEAD);
+
+    for (i, side) in SIDES.into_iter().enumerate() {
+        let leg = &LEGS[i];
+        let (hip, knee, ankle) = (d.hips[i], d.knees[i], d.ankles[i]);
+        let rest_thigh = head(leg.lower[0]) - head(leg.upper[0]);
+        let rest_shin = head(leg.foot) - head(leg.lower[0]);
+        let knee_hinge = |thigh: Vec3, shin: Vec3, side: Vec3| {
+            let bend = thigh
+                .normalize_or(Vec3::NEG_Y)
+                .cross(shin.normalize_or(Vec3::NEG_Y));
+            (bend + side * 0.05).normalize()
+        };
+        let rest_hinge = knee_hinge(rest_thigh, rest_shin, Vec3::NEG_X);
+        let hinge = knee_hinge(knee - hip, ankle - knee, d.chest.rotation * Vec3::NEG_X);
+        let thigh = aim(rest_thigh, rest_hinge, knee - hip, hinge);
+        let shin = aim(rest_shin, rest_hinge, ankle - knee, hinge);
+        out[leg.upper[0]] = Transform::from_translation(hip).with_rotation(thigh);
+        out[leg.upper[1]] =
+            Transform::from_translation(hip + thigh * (head(leg.upper[1]) - head(leg.upper[0])))
+                .with_rotation(thigh);
+        out[leg.lower[0]] = Transform::from_translation(knee).with_rotation(shin);
+        out[leg.lower[1]] =
+            Transform::from_translation(knee + shin * (head(leg.lower[1]) - head(leg.lower[0])))
+                .with_rotation(shin);
+        out[leg.foot] = Transform::from_translation(ankle).with_rotation(d.feet[i]);
+
+        let arm = &ARMS[i];
+        let shoulder = d.shoulders[i];
+        let clavicle = on(&d.chest, arm.clavicle);
+        let rest_reach = head(arm.upper[0]) - head(arm.clavicle);
+        let reach = d.chest.rotation.inverse() * (shoulder - clavicle.translation);
+        out[arm.clavicle] = clavicle.with_rotation(
+            d.chest.rotation
+                * Quat::from_rotation_arc(
+                    rest_reach.normalize(),
+                    reach.normalize_or(rest_reach.normalize()),
+                ),
+        );
+
+        let wrist_at = wrist(side, d.held[i], d.hands[i]);
+        let elbow_at = elbow(shoulder, wrist_at, d.elbows[i]);
+        let rest_upper = head(arm.lower[0]) - head(arm.upper[0]);
+        let rest_fore = head(arm.wrist) - head(arm.lower[0]);
+        let rest_hinge = rest_upper.cross(rest_fore).normalize();
+        let fallback = d.arms.rotation * rest_hinge;
+        let (u, f) = (
+            elbow_at - shoulder,
+            (wrist_at - elbow_at).normalize_or(fallback),
+        );
+        let hinge = (u.normalize().cross(f) + fallback * 0.05).normalize();
+        let upper = aim(rest_upper, rest_hinge, u, hinge);
+        let fore = aim(rest_fore, rest_hinge, f, hinge);
+        out[arm.upper[0]] = Transform::from_translation(shoulder).with_rotation(upper);
+        out[arm.upper[1]] = Transform::from_translation(
+            shoulder + upper * (head(arm.upper[1]) - head(arm.upper[0])),
+        )
+        .with_rotation(upper);
+        out[arm.lower[0]] = Transform::from_translation(elbow_at).with_rotation(fore);
+        let turn = twist(fore.inverse() * d.hands[i], rest_fore.normalize());
+        out[arm.lower[1]] = Transform::from_translation(
+            elbow_at + fore * (head(arm.lower[1]) - head(arm.lower[0])),
+        )
+        .with_rotation(fore * Quat::IDENTITY.slerp(turn, 0.5));
+        let wrist_pose = elbow_at + fore * rest_fore;
+        out[arm.wrist] = Transform::from_translation(wrist_pose).with_rotation(d.hands[i]);
+
+        let (palm, _) = hand_axes(i);
+        for (f, joints) in arm.fingers.iter().enumerate() {
+            let curl = d.fingers[i][f];
+            let dir = BONES[joints[2]].tail - head(joints[0]);
+            let axis = dir.cross(palm).normalize();
+            // The thumb closes less and mostly at its base.
+            let bends = if f == 0 {
+                [0.35, 0.45, 0.5]
+            } else {
+                [1.25, 1.45, 0.95]
+            };
+            let mut rot = d.hands[i];
+            let mut at = wrist_pose + d.hands[i] * (head(joints[0]) - head(arm.wrist));
+            for (j, &bone) in joints.iter().enumerate() {
+                rot *= Quat::from_axis_angle(axis, bends[j] * curl);
+                out[bone] = Transform::from_translation(at).with_rotation(rot);
+                let next = if j < 2 {
+                    head(joints[j + 1])
+                } else {
+                    BONES[bone].tail
+                };
+                at += rot * (next - head(bone));
+            }
+        }
+    }
+    out
+}
+
+/// Each bone's transform relative to its parent, for a scene that keeps the
+/// skeleton's hierarchy under an unposed root.
+pub fn local(global: &[Transform; BONES.len()]) -> [Transform; BONES.len()] {
+    let mut out = *global;
+    for (i, bone) in BONES.iter().enumerate() {
+        if let Some(p) = bone.parent {
+            let parent = global[p];
+            let inv = parent.rotation.inverse();
+            out[i] =
+                Transform::from_translation(inv * (global[i].translation - parent.translation))
+                    .with_rotation(inv * global[i].rotation);
+        }
+    }
+    out
+}
+
+/// The skeleton at rest, for checks.
+pub fn rest_drivers() -> Drivers {
+    let at = |bone: usize| head(bone);
+    Drivers {
+        chest: Transform::from_translation(PELVIS),
+        head: Transform::from_translation(PELVIS),
+        arms: Transform::from_translation(PELVIS),
+        hips: [at(UPPERLEG01_L), at(UPPERLEG01_R)],
+        knees: [at(LOWERLEG01_L), at(LOWERLEG01_R)],
+        ankles: [at(FOOT_L), at(FOOT_R)],
+        feet: [Quat::IDENTITY; 2],
+        shoulders: [at(UPPERARM01_L), at(UPPERARM01_R)],
+        elbows: [at(LOWERARM01_L), at(LOWERARM01_R)],
+        held: [0, 1].map(|i| head(ARMS[i].wrist) + grasp(i)),
+        hands: [Quat::IDENTITY; 2],
+        fingers: [[0.; 5]; 2],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rest_pose_solves_to_the_rest_skeleton() {
+        let posed = solve(&rest_drivers());
+        for (i, bone) in BONES.iter().enumerate() {
+            assert!(
+                posed[i].translation.distance(bone.head) < 2e-3,
+                "{} at {:?}, rest {:?}",
+                bone.name,
+                posed[i].translation,
+                bone.head
+            );
+            assert!(
+                posed[i].rotation.angle_between(Quat::IDENTITY) < 0.02,
+                "{} turned {}",
+                bone.name,
+                posed[i].rotation.angle_between(Quat::IDENTITY)
+            );
+        }
+    }
+
+    #[test]
+    fn the_arm_bones_keep_their_lengths() {
+        let rest = rest_drivers();
+        for (i, side) in SIDES.into_iter().enumerate() {
+            for reach in [0.2, 0.35, 0.5, 0.7] {
+                let mut d = rest;
+                d.held[i] = rest.shoulders[i] + vec3(side * 0.1, -0.2, -reach);
+                let posed = solve(&d);
+                let arm = &ARMS[i];
+                let (s, e, w) = (
+                    posed[arm.upper[0]].translation,
+                    posed[arm.lower[0]].translation,
+                    posed[arm.wrist].translation,
+                );
+                assert!((s.distance(e) - UPPER_ARM).abs() < 1e-4);
+                assert!((e.distance(w) - FOREARM).abs() < 1e-4);
+            }
+        }
+    }
+}

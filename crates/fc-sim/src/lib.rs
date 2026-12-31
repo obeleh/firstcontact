@@ -8,6 +8,8 @@
 pub mod injury;
 #[path = "../../../src/sim.rs"]
 pub mod sim;
+#[path = "../../../src/skeleton.rs"]
+pub mod skeleton;
 
 /// The shared files' tests name the step `crate::net::DT`, as the game does.
 #[cfg(test)]
