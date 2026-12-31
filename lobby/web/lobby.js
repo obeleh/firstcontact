@@ -1,7 +1,9 @@
 'use strict';
-const verifying = location.pathname === '/verify-email';
-let verificationToken = verifying ? location.hash.slice(1) : '';
-if (verifying) history.replaceState(null, '', '/');
+const resetting = location.pathname === '/reset-password';
+const hasLink = resetting || location.pathname === '/verify-email';
+const forgot = document.querySelector('#forgot');
+let linkToken = hasLink ? location.hash.slice(1) : '';
+if (hasLink) history.replaceState(null, '', '/');
 
 const dialog = document.querySelector('#auth');
 const form = document.querySelector('#credentials');
@@ -166,12 +168,16 @@ function showSession(address, name, permissions = {}, packages = {}) {
 
 function openAccount(next) {
   mode = next;
-  if (next !== 'verify') verificationToken = '';
-  const titles = {nickname: profile.textContent, signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
+  const choosing = next === 'verify' || next === 'reset';
+  const address = email.value;
+  if (!choosing) linkToken = '';
+  const titles = {forgot: 'Forgot password?', reset: 'Reset password', nickname: profile.textContent, signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
   const help = {
     nickname: 'Use 3–20 letters or numbers, with optional underscores and hyphens. Use Join here to show your nickname in the HUD, chat and scoreboard. Terminal and in-game connections play as guests.',
     signup: 'Enter your email to receive a verification link. You’ll choose a password after verification.',
     login: 'Sign in to your lobby account. You can also download and play without signing in.',
+    forgot: 'Enter the email address you use to sign in. The reset link expires in 30 minutes.',
+    reset: 'Choose a new password of 12 to 128 characters. This will sign you out on all devices.',
     verify: 'Use 12 to 128 characters to finish setting up your account.'
   };
   document.querySelector('#form-title').textContent = titles[next];
@@ -179,17 +185,20 @@ function openAccount(next) {
   message.textContent = '';
   form.reset();
   form.hidden = false;
-  email.parentElement.hidden = email.disabled = next === 'verify' || next === 'nickname';
+  email.parentElement.hidden = email.disabled = choosing || next === 'nickname';
+  if (next === 'forgot') email.value = address;
+  forgot.hidden = next !== 'login';
   nickname.parentElement.hidden = nickname.disabled = next !== 'nickname';
   if (!nickname.disabled) nickname.value = playerName;
   alternate.hidden = next === 'nickname';
-  password.parentElement.hidden = password.disabled = next === 'signup' || next === 'nickname';
-  password.autocomplete = next === 'verify' ? 'new-password' : 'current-password';
-  submit.textContent = next === 'nickname' ? 'Save nickname' : next === 'signup' ? 'Send verification link' :
+  password.parentElement.hidden = password.disabled = next === 'forgot' || next === 'signup' || next === 'nickname';
+  password.autocomplete = choosing ? 'new-password' : 'current-password';
+  submit.textContent = next === 'forgot' ? 'Send reset link' : next === 'reset' ? 'Reset password' :
+    next === 'nickname' ? 'Save nickname' : next === 'signup' ? 'Send verification link' :
     next === 'verify' ? 'Finish registration' : 'Sign in';
-  alternate.textContent = next === 'signup' ? 'Sign in instead' :
-    next === 'verify' ? 'Request a new link' : 'Create account';
-  alternate.disabled = submit.disabled = false;
+  alternate.textContent = next === 'signup' || next === 'forgot' ? 'Sign in instead' :
+    choosing ? 'Request a new link' : 'Create account';
+  forgot.disabled = alternate.disabled = submit.disabled = false;
   if (!dialog.open) dialog.showModal();
   (!nickname.disabled ? nickname : email.disabled ? password : email).focus();
 }
@@ -197,35 +206,45 @@ function openAccount(next) {
 profile.onclick = () => openAccount('nickname');
 signin.onclick = () => openAccount('login');
 signup.onclick = () => openAccount('signup');
-alternate.onclick = () => openAccount(mode === 'signup' ? 'login' : 'signup');
+forgot.onclick = () => openAccount('forgot');
+alternate.onclick = () => openAccount({signup: 'login', forgot: 'login', reset: 'forgot'}[mode] || 'signup');
 document.querySelector('#close').onclick = () => dialog.close();
 dialog.onclose = () => {
   pending?.abort();
   pending = null;
   form.reset();
-  verificationToken = '';
+  linkToken = '';
 };
 
 form.onsubmit = async event => {
   event.preventDefault();
   if (pending) return;
-  if (mode === 'verify') {
+  const choosing = mode === 'verify' || mode === 'reset';
+  if (choosing) {
     const length = Array.from(password.value).length;
     if (length < 12 || length > 128) {
       message.textContent = 'Your password must be 12 to 128 characters long.';
       return;
     }
   }
-  const body = mode === 'nickname' ? {nickname: nickname.value.trim()} : mode === 'verify' ? {token: verificationToken} : {email: email.value.trim()};
+  const body = mode === 'nickname' ? {nickname: nickname.value.trim()} : choosing ? {token: linkToken} : {email: email.value.trim()};
   if (!password.disabled) body.password = password.value;
   message.textContent = 'Please wait…';
-  alternate.disabled = submit.disabled = true;
+  forgot.disabled = alternate.disabled = submit.disabled = true;
   const controller = new AbortController();
   pending = controller;
   try {
     const data = await accountRequest(mode, body, controller.signal);
     if (controller.signal.aborted) return;
-    if (mode === 'signup') {
+    if (mode === 'reset') {
+      showSession(null, null);
+      showClan({});
+      openAccount('login');
+      message.textContent = 'Password changed. Sign in with your new password.';
+    } else if (mode === 'forgot') {
+      form.hidden = true;
+      message.textContent = 'If an account exists for this address, check your inbox and spam folder for a reset link.';
+    } else if (mode === 'signup') {
       form.hidden = true;
       message.textContent = 'If this address can be registered, a verification link will arrive by email. Check your spam folder too.';
     } else {
@@ -247,7 +266,7 @@ form.onsubmit = async event => {
     if (pending === controller) {
       pending = null;
       password.value = '';
-      alternate.disabled = submit.disabled = false;
+      forgot.disabled = alternate.disabled = submit.disabled = false;
     }
   }
 };
@@ -265,9 +284,10 @@ logout.onclick = async () => {
   }
 };
 
-if (verifying) {
-  openAccount(verificationToken ? 'verify' : 'signup');
-  if (!verificationToken) message.textContent = 'Missing verification link. Request a new one.';
+if (hasLink) {
+  if (resetting) openAccount(linkToken ? 'reset' : 'forgot');
+  else openAccount(linkToken ? 'verify' : 'signup');
+  if (!linkToken) message.textContent = 'Missing link. Request a new one.';
 }
 const sessionReady = accountRequest('me').then(data => {
   if (!sessionVersion) {

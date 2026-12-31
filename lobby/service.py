@@ -79,6 +79,7 @@ downloads = {}
 WEB = Path(__file__).parent / "web"
 FILES = {
     "/": ("index.html", "text/html"),
+    "/reset-password": ("index.html", "text/html"),
     "/verify-email": ("index.html", "text/html"),
     "/web/style.css": ("style.css", "text/css"),
     "/web/lobby.js": ("lobby.js", "text/javascript"),
@@ -219,7 +220,7 @@ class Directory(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path in ("/v1/map-package", "/v1/feedback", "/v1/feedback-code", "/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join", "/v1/clan", "/v1/fixture"):
+        if self.path in ("/v1/map-package", "/v1/feedback", "/v1/feedback-code", "/v1/forgot", "/v1/reset", "/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join", "/v1/clan", "/v1/fixture"):
             return accounts.handle(self, registry, admin_servers, staged_for)
         if self.path != "/v1/announce":
             return self.send_error(404)
