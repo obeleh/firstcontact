@@ -696,11 +696,15 @@ pub fn soldier(
     } else if variant == 1 {
         head.insert(garment::Ghillie);
     }
-    body.spawn((
+    let mut vest = body.spawn((
         Joint::Chest,
         part(chest),
         Transform::from_xyz(0., 0.855, 0.),
     ));
+    // The observer's cape drapes the shoulders and upper back.
+    if variant == 1 {
+        vest.insert(garment::Ghillie);
+    }
     body.spawn((
         Joint::Arms,
         Transform::from_xyz(0., 0.855, 0.),
