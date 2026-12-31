@@ -78,7 +78,8 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 | Click the timeline | Jump to that moment. Green marks are your kills, red your deaths, orange round starts. Yellow marks a bomb plant, blue a defuse, deep orange a detonation and violet a zone capture. |
 | Left / right click in the view | First person: look through the next or previous living player. Chase: a left click moves to the next player. |
 | **C** | Change the camera: first person, chase, free. |
-| Right drag | Chase: turn around the player. Free: look around. |
+| Mouse | Free: look around. Hold the right button to show the pointer. |
+| Right drag | Chase: turn around the player. |
 | Mouse wheel | Chase: move closer or further away. |
 | **W A S D**, **Q** / **E**, **Shift** | Free camera: fly forward, left, back and right, down and up; Shift flies faster. |
 | **K** | Turn the killcam on or off. |

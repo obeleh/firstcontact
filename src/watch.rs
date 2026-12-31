@@ -8,7 +8,7 @@
 //! grenades, smoke and doors follow the recording.
 //!
 //! C changes the camera: through the eyes, chasing the player (right drag
-//! orbits, the wheel zooms) or flying free (right drag looks, WASD moves,
+//! orbits, the wheel zooms) or flying free (the mouse looks, WASD moves,
 //! Q/E go down and up, Shift is faster). H hides every panel for clean
 //! footage. I cycles teammate names for recordings. O shows each soldier's
 //! name, health and weapon over their head, and an outline in their team
@@ -33,7 +33,24 @@ use std::path::{Path, PathBuf};
 /// Seconds the arrow keys skip.
 const SKIP: f32 = 5.;
 /// Radians the camera turns per pixel of mouse travel.
-pub(super) const LOOK: f32 = 0.004;
+const LOOK: f32 = 0.004;
+
+const KEYS: &str = "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  K killcam  \
+                    O overlay  H hide  Click next  RMB turn  ESC";
+const FLY_KEYS: &str = "MOUSE look  W A S D fly  Q/E down/up  SHIFT faster  HOLD RMB pointer  \
+                        SPACE pause  C camera  ESC";
+
+/// The keys, which differ while the camera flies.
+#[derive(Component)]
+pub struct Help;
+
+/// Where a free camera looks after the mouse moved by `motion`, which turns
+/// it as far as it turns a soldier who is not aiming.
+pub(super) fn turned(look: Vec2, motion: Vec2, prefs: &super::settings::Settings) -> Vec2 {
+    let turn = motion * prefs.sensitivity * 0.002;
+    let up = if prefs.invert { turn.y } else { -turn.y };
+    vec2(look.x - turn.x, (look.y + up).clamp(-1.5, 1.5))
+}
 /// Metres per second the free camera flies, and the factor Shift adds.
 pub(super) const FLY: f32 = 6.;
 pub(super) const FAST: f32 = 4.;
@@ -158,6 +175,8 @@ pub struct Watch {
     seen: Option<u64>,
     /// Shots fired or landed since the last frame, with their tick.
     fresh: Vec<(u64, Event)>,
+    /// The free camera leaves the mouse to the pointer for now.
+    pointer: bool,
     /// The playhead jumped, so effects from before must go.
     jumped: bool,
     /// Kills recent enough for the kill feed, with their tick, oldest first.
@@ -482,6 +501,11 @@ impl Watch {
         if let Some(next) = spectate::pick(&squad, self.eyes, step) {
             self.eyes = Some(next);
         }
+    }
+
+    /// The free camera has the mouse, so there is no pointer.
+    pub fn steering(&self) -> bool {
+        self.open && self.view == View::Free && !self.pointer
     }
 
     /// Display already put the live camera back at the local player's eyes.
@@ -837,11 +861,8 @@ pub fn setup(mut commands: Commands) {
                 },
                 BackgroundColor(Color::srgba(0.49, 0.77, 0.63, 0.55)),
             ));
-            card.spawn(text(11., hud_style::TEXT_MUTED))
-                .insert(Text::new(
-                    "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  K killcam  \
-                 O overlay  H hide  Click next  RMB turn  ESC",
-                ));
+            card.spawn((Help, text(11., hud_style::TEXT_MUTED)))
+                .insert(Text::new(KEYS));
         });
     commands
         .spawn((
@@ -949,7 +970,11 @@ pub fn update(
         watch.clean = false;
     }
     let dt = time.delta_secs();
-    if !(theater.open || theater.just_closed || prefs.open) {
+    let busy = theater.open || theater.just_closed || prefs.open;
+    watch.pointer = busy || mouse.pressed(MouseButton::Right);
+    // The hidden pointer may still lie over a button.
+    let steering = watch.steering();
+    if !busy {
         if keys.just_pressed(KeyCode::Escape) {
             watch.stop();
             c.listener = None;
@@ -973,6 +998,7 @@ pub fn update(
                 playback.seek(now + SKIP);
             }
             if timeline.0
+                && !steering
                 && let Some(at) = timeline.1.normalized
             {
                 playback.seek((at.x + 0.5) * playback.duration());
@@ -985,7 +1011,10 @@ pub fn update(
             watch.clean = !watch.clean;
         }
         if keys.just_pressed(KeyCode::KeyI)
-            || (!watch.clean && interaction.just_pressed() && mouse.just_pressed(MouseButton::Left))
+            || (!watch.clean
+                && !steering
+                && interaction.just_pressed()
+                && mouse.just_pressed(MouseButton::Left))
         {
             prefs.cycle_replay_iff();
         }
@@ -1021,8 +1050,9 @@ pub fn update(
             }
             View::Free => {
                 let (at, mut look) = watch.free;
-                look.x += drag.x;
-                look.y = (look.y + drag.y).clamp(-1.5, 1.5);
+                if steering {
+                    look = turned(look, motion.delta, &prefs);
+                }
                 let axis = |minus, plus| {
                     f32::from(u8::from(keys.pressed(plus)))
                         - f32::from(u8::from(keys.pressed(minus)))
@@ -1111,6 +1141,7 @@ pub fn effects(
         grenades.live.clear();
         grenades.sensors.clear();
         grenades.smokes.clear();
+        commands.queue(super::frag::forget);
         return;
     }
     let Some(playback) = watch.playback.as_ref().filter(|_| watch.open) else {
@@ -1125,6 +1156,11 @@ pub fn effects(
         c.marks.clear();
         c.tracers.clear();
         c.walkers.clear();
+        c.rocket_cues.clear();
+        c.jolt = 0.;
+        flashes.clear_all_remotes();
+        flashes.clear_local();
+        commands.queue(super::frag::forget);
         watch.fresh.clear();
         watch.cues.clear();
         watch.blasts.clear();
@@ -1237,8 +1273,12 @@ pub fn hud(
     mut commands: Commands,
     mut watch: ResMut<Watch>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Played>)>,
-    mut status: Single<&mut Text, (With<Status>, Without<Caption>)>,
-    mut caption: Single<(&mut Text, &mut TextColor), (With<Caption>, Without<Status>)>,
+    mut status: Single<&mut Text, (With<Status>, Without<Caption>, Without<Help>)>,
+    mut help: Single<&mut Text, With<Help>>,
+    mut caption: Single<
+        (&mut Text, &mut TextColor),
+        (With<Caption>, Without<Status>, Without<Help>),
+    >,
     mut played: Single<&mut Node, (With<Played>, Without<Panel>)>,
     timeline: Single<Entity, With<Timeline>>,
     markers: Query<Entity, With<Marker>>,
@@ -1255,6 +1295,14 @@ pub fn hud(
     >,
     mut stash: Local<Vec<(Entity, Visibility)>>,
 ) {
+    let keys = if watch.view == View::Free {
+        FLY_KEYS
+    } else {
+        KEYS
+    };
+    if help.0 != keys {
+        help.0 = keys.into();
+    }
     panel.display = if watch.open {
         Display::Flex
     } else {
@@ -2174,5 +2222,33 @@ mod tests {
         let broken = super::world(&replay, &path).err().unwrap();
         assert!(broken.starts_with("Cannot read the map Aurora"), "{broken}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_mouse_turns_a_free_camera_like_a_soldier_unless_it_shows_the_pointer() {
+        let mut prefs = super::super::settings::Settings::default();
+        (prefs.sensitivity, prefs.invert) = (0.5, false);
+        let look = turned(Vec2::ZERO, vec2(100., 50.), &prefs);
+        assert!(
+            look.distance(vec2(-0.1, -0.05)) < 1e-6,
+            "right and down: {look}"
+        );
+        prefs.invert = true;
+        assert!(turned(Vec2::ZERO, vec2(0., 50.), &prefs).y > 0.);
+        assert_eq!(
+            turned(Vec2::ZERO, vec2(0., 1e6), &prefs).y,
+            1.5,
+            "not over the top"
+        );
+
+        let mut watch = Watch {
+            open: true,
+            ..default()
+        };
+        assert!(!watch.steering(), "only the free camera takes the mouse");
+        watch.view = View::Free;
+        assert!(watch.steering());
+        watch.pointer = true;
+        assert!(!watch.steering());
     }
 }

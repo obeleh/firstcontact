@@ -376,6 +376,37 @@ pub struct SmokeVolume(Vec3);
 
 const FIRE_LUMENS: f32 = 5_000_000.;
 
+/// Takes away everything a blast, a shot or a rocket left in the scene. A
+/// recording jumped to another moment, where it may not have happened yet.
+pub fn forget(world: &mut World) {
+    use super::{rocket_launcher, shards, wounds};
+    type Left = Or<(
+        With<Burst>,
+        With<BlastCloud>,
+        With<shards::Shard>,
+        With<rocket_launcher::Body>,
+    )>;
+    let mut left: Vec<Entity> = world.query_filtered::<Entity, Left>().iter(world).collect();
+    // The range's target dummies keep theirs: no recording has them.
+    left.extend(
+        world
+            .query::<(Entity, &wounds::WoundMark)>()
+            .iter(world)
+            .filter(|(_, mark)| matches!(mark.owner, wounds::WoundOwner::Remote(_)))
+            .map(|(entity, _)| entity),
+    );
+    for entity in left {
+        world.despawn(entity);
+    }
+    *world.resource_mut::<rocket_launcher::Flying>() = default();
+    *world.resource_mut::<wounds::WoundQueue>() = default();
+    let mut grenades = world.resource_mut::<Grenades>();
+    grenades.blasts.clear();
+    grenades.launches.clear();
+    grenades.trail.clear();
+    grenades.warheads.clear();
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Surface {
     Earth,
@@ -1852,4 +1883,54 @@ mod model_tests {
         };
         assert!(top(&smoke) > top(&frag) + 0.01);
     }
+}
+
+/// Rewinding a recording to before a blast must not show its marks.
+#[test]
+fn a_jump_forgets_what_blasts_and_shots_left_behind() {
+    use super::rocket_launcher::Flying;
+    use super::wounds::{WoundMark, WoundOwner, WoundQueue};
+    let mut world = World::new();
+    world.init_resource::<Flying>();
+    world.init_resource::<WoundQueue>();
+    let live = vec![Vec3::X];
+    world.insert_resource(Grenades {
+        live: live.clone(),
+        blasts: live.clone(),
+        warheads: live.clone(),
+        trail: live.clone(),
+        ..default()
+    });
+    world.spawn(Burst {
+        age: 1.,
+        life: 12.,
+        motion: Motion::Scorch,
+    });
+    world.spawn(BlastCloud {
+        origin: Vec3::ZERO,
+        age: 1.,
+        life: 5.,
+        size: 1.,
+    });
+    let soldier = world.spawn_empty().id();
+    let owner = WoundOwner::Remote(3);
+    world.spawn((WoundMark { owner }, ChildOf(soldier)));
+    let owner = WoundOwner::Dummy(0);
+    let dummy = world.spawn(WoundMark { owner }).id();
+
+    world.commands().queue(forget);
+    world.flush();
+
+    assert!(world.query::<&Burst>().iter(&world).next().is_none());
+    assert!(world.query::<&BlastCloud>().iter(&world).next().is_none());
+    let marks: Vec<_> = world
+        .query_filtered::<Entity, With<WoundMark>>()
+        .iter(&world)
+        .collect();
+    assert_eq!(marks, [dummy], "a target dummy keeps its marks");
+    assert!(world.get_entity(soldier).is_ok());
+    let grenades = world.resource::<Grenades>();
+    assert!(grenades.blasts.is_empty() && grenades.warheads.is_empty());
+    assert!(grenades.trail.is_empty());
+    assert_eq!(grenades.live, live, "grenades follow the recording");
 }

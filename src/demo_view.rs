@@ -6,8 +6,8 @@
 //! session does not know: the player's aim on every drawn frame, their
 //! goggles, light and scoreboard, and the viewer's own controls.
 use super::{
-    Controls, Stance, binoculars, flashlight, frag, grenade_audio, hud_style, killcam, kit,
-    main_menu, muzzle_flash, night_vision, release_cursor, scene, settings, theater, watch,
+    Controls, Stance, binoculars, capture_cursor, flashlight, frag, grenade_audio, hud_style,
+    killcam, kit, main_menu, muzzle_flash, night_vision, scene, settings, theater, watch,
 };
 use crate::client::hud_style::Button;
 use crate::net::{self, demo::Seat};
@@ -114,7 +114,8 @@ type Scene<'w> = (
     ResMut<'w, killcam::Killcam>,
 );
 
-fn forget(scene: &mut Scene) {
+fn forget(scene: &mut Scene, commands: &mut Commands) {
+    commands.queue(frag::forget);
     let elapsed = scene.0.elapsed;
     *scene.0 = Controls {
         active: true,
@@ -146,7 +147,7 @@ pub fn control(
     motion: Res<AccumulatedMouseMotion>,
     mut menu: ResMut<main_menu::MainMenu>,
     timeline: Single<(hud_style::PointerState, &RelativeCursorPosition), With<Timeline>>,
-    mut cursor: Single<&mut CursorOptions>,
+    mut cursor: Single<(&Window, &mut CursorOptions)>,
 ) {
     let view = &mut *view;
     if let Some(loaded) = view.request.take() {
@@ -160,7 +161,7 @@ pub fn control(
         (view.open, view.paused, view.speed) = (true, false, NORMAL);
         (view.seat, view.clean) = (seat, false);
         (view.free, view.place) = (false, None);
-        forget(&mut scene);
+        forget(&mut scene, &mut commands);
         menu.open = false;
         time.unpause();
         time.set_relative_speed(SPEEDS[NORMAL]);
@@ -171,16 +172,16 @@ pub fn control(
     if !view.open {
         return;
     }
-    release_cursor(&mut cursor);
     let real = std::mem::take(&mut *keys);
     let buttons = std::mem::take(&mut *mouse);
     let playing = link.filter(|l| l.demo_ticks().is_some() && l.error.is_none());
     let Some(mut link) = playing.filter(|_| !real.just_pressed(KeyCode::Escape)) else {
         // Put the offline game back as it was.
+        capture_cursor(&mut cursor.1, false);
         view.open = false;
         (view.free, view.place) = (false, None);
         commands.remove_resource::<net::Client>();
-        forget(&mut scene);
+        forget(&mut scene, &mut commands);
         *scene.0 = default();
         if let Some((world, player, was_menu)) = view.restore.take() {
             (*map, *p, menu.open) = (world, player, was_menu);
@@ -233,18 +234,20 @@ pub fn control(
         axis(KeyCode::KeyS, KeyCode::KeyW),
     );
     view.fast = real.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    view.turn = if buttons.pressed(MouseButton::Right) {
-        -motion.delta * watch::LOOK
-    } else {
-        Vec2::ZERO
-    };
-    if timeline.0.just_pressed()
+    // The free camera has the mouse, except while the right button asks for
+    // the pointer.
+    let steering = view.free && cursor.0.focused && !buttons.pressed(MouseButton::Right);
+    capture_cursor(&mut cursor.1, steering);
+    view.turn = if steering { motion.delta } else { Vec2::ZERO };
+    // The hidden pointer may still lie over the timeline.
+    if !steering
+        && timeline.0.just_pressed()
         && let Some(at) = timeline.1.normalized
     {
         jump = Some(((at.x + 0.5).clamp(0., 1.) * end as f32) as u64);
     }
     if let Some(tick) = jump {
-        forget(&mut scene);
+        forget(&mut scene, &mut commands);
         match link.seek_demo(tick, &mut p, &mut map) {
             Ok(seat) => view.seat = seat,
             Err(e) => link.error = Some(e.to_string()),
@@ -412,6 +415,7 @@ pub fn fly(
     link: Option<Res<net::Client>>,
     p: Res<Player>,
     c: Res<Controls>,
+    prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
     time: Res<Time<Real>>,
     mut watch: ResMut<watch::Watch>,
@@ -432,12 +436,11 @@ pub fn fly(
         }
         return;
     };
-    let (at, mut look) = view.place.unwrap_or_else(|| {
+    let (at, look) = view.place.unwrap_or_else(|| {
         let (yaw, pitch, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
         (camera.0.translation, vec2(yaw, pitch))
     });
-    look.x += view.turn.x;
-    look.y = (look.y + view.turn.y).clamp(-1.5, 1.5);
+    let look = watch::turned(look, view.turn, &prefs);
     let speed = watch::FLY * if view.fast { watch::FAST } else { 1. };
     let dt = time.delta_secs().min(0.1);
     let at = watch::fly(at, look, view.steer, speed, dt);
@@ -526,8 +529,8 @@ pub struct Keys;
 
 const KEYS: &str = "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C free camera  K killcam  \
                     H hide  ESC leave";
-const FLY_KEYS: &str = "W A S D fly  Q/E down/up  SHIFT faster  RIGHT DRAG look  \
-                        C back to the player  ESC leave";
+const FLY_KEYS: &str = "MOUSE look  W A S D fly  Q/E down/up  SHIFT faster  HOLD RMB pointer  \
+                        C back  ESC leave";
 
 pub fn setup(mut commands: Commands) {
     let text = |size, color| {

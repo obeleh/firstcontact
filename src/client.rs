@@ -1814,6 +1814,16 @@ fn release_cursor(cursor: &mut Mut<CursorOptions>) {
     }
 }
 
+/// Gives the mouse to a free camera, or the pointer back.
+fn capture_cursor(cursor: &mut Mut<CursorOptions>, capture: bool) {
+    if !capture {
+        release_cursor(cursor);
+    } else if cursor.visible || cursor.grab_mode != CursorGrabMode::Locked {
+        cursor.visible = false;
+        cursor.grab_mode = CursorGrabMode::Locked;
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn input(
     mut detail: ResMut<scene::Detail>,
@@ -2050,7 +2060,7 @@ fn input(
         || overlays.5.just_closed
         || overlays.7.open
     {
-        release_cursor(&mut cursor);
+        capture_cursor(&mut cursor, window.focused && overlays.5.steering());
         c.active = false;
         c.fire = false;
         c.held = false;

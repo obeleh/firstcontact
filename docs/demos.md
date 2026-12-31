@@ -29,7 +29,8 @@ Demos are saved in the `replays/` folder beside the game, named like replays but
 | Click the timeline | Jump to that moment. |
 | Scoreboard key | Show the scoreboard. It also shows when you had it open. |
 | **C** | Fly free of the player, and return to their view. |
-| **W A S D**, **Q** / **E**, **Shift**, right drag | Free camera: fly, go down and up, fly faster, look around. It also flies while paused. |
+| Mouse, **W A S D**, **Q** / **E**, **Shift** | Free camera: look around, fly, go down and up, fly faster. It also flies while paused. |
+| Hold the right button | Free camera: show the pointer, to click the timeline. |
 | **K** | Turn the killcam on or off. |
 | **H** | Hide or show the panel. |
 | **Esc** | Leave. |
