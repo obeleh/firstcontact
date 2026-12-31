@@ -40,6 +40,8 @@ available until you explicitly choose a visual.
    `{"selection":124,"target":"model-12:0","positions":{"5":[0,0.2,0]},"uvs":{"5":[0,1]},"texture":"wood"}`.
    Coordinates are absolute and local. Use a bundled texture or a filename
    from `~/FirstContactTextures`. Custom images become opaque JPEG tiles.
+   Set `roughness` from 0 (glossy) to 1 (matte). Include the existing tint
+   and any other overrides from `inspect_mesh` to keep them.
    Omitted fields return to source values. Use `reset=true` alone to clear.
 4. Review with `capture_view`, then use `commit_preview` or `discard_preview`.
    Re-pin after changes for fresh intersections. Use `step_history` for undo.
