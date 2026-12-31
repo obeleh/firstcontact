@@ -528,7 +528,8 @@ pub fn local_shadow(
         **root = collapse.advance(&map, base, dt);
         let rig = collapse::collapsed_rig(p.health, collapse);
         let blend = collapse.blend(dt);
-        let figure = collapse.figure(&rig);
+        let mut figure = collapse.figure(&rig);
+        collapse.limp(&mut figure, dt);
         for child in children.iter() {
             if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
                 let goal = collapse.pose(joint, &figure);
@@ -970,7 +971,8 @@ pub fn remotes(
             *root = collapse.advance(&map, base, dt);
             let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
             let blend = collapse.blend(dt);
-            let figure = collapse.figure(&rig);
+            let mut figure = collapse.figure(&rig);
+            collapse.limp(&mut figure, dt);
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
                     let goal = collapse.pose(joint, &figure);
@@ -1211,10 +1213,14 @@ pub fn react(
             },
             |c| c.blend(dt),
         );
-        let figure = dummy
-            .collapse
-            .as_ref()
-            .map_or_else(|| Figure::new(&rig, 0., Vec3::ZERO, 0.), |c| c.figure(&rig));
+        let figure = dummy.collapse.as_mut().map_or_else(
+            || Figure::new(&rig, 0., Vec3::ZERO, 0.),
+            |c| {
+                let mut figure = c.figure(&rig);
+                c.limp(&mut figure, dt);
+                figure
+            },
+        );
         for child in children.iter() {
             if let Ok((joint, mut pose, children)) = joints.get_mut(child) {
                 if matches!(joint, Joint::Arms)
