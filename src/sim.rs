@@ -331,8 +331,7 @@ impl Puncture {
         }
     }
     /// How wide and how clear the hole is `age` seconds after, or `None`
-    /// once the smoke has closed over it. The timing and the tunnel's width
-    /// are Smokescreen's.
+    /// once the smoke has closed over it. The timing is Smokescreen's.
     fn hole(self, age: f32) -> Option<(f32, f32)> {
         let ease = |from: f32, to: f32| {
             let t = ((age - from) / (to - from)).clamp(0., 1.);
@@ -387,8 +386,9 @@ impl Opening {
     }
 }
 
-/// Radius of the tunnel a bullet leaves in smoke.
-const BULLET_HOLE: f32 = 0.38;
+/// Radius of the tunnel a bullet leaves in smoke: Smokescreen's 0.38 m, 30%
+/// wider.
+const BULLET_HOLE: f32 = 0.494;
 /// Radius an explosion clears of smoke: one in the middle of a cloud opens
 /// it from side to side.
 const BLAST_HOLE: f32 = SMOKE_RADIUS;

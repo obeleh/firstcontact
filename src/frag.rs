@@ -1097,7 +1097,7 @@ fn smoke_volume() -> Image {
 }
 
 /// Cells along each side of the shared cloud, and of one with holes: under
-/// 0.2 m each in a full cloud, for tunnels three quarters of a metre wide.
+/// 0.2 m each in a full cloud, for tunnels a metre wide.
 const VOLUME: u32 = 32;
 const FINE: u32 = 2 * VOLUME;
 
