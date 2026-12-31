@@ -7292,6 +7292,7 @@ mod prediction {
                     .flatten()
                 {
                     h.name = map.surface_name(h.surface).unwrap_or("?");
+                    h.material = map.surface_material(h.surface).unwrap_or_default();
                 }
             }
             if let Some(t) = &mut self.trace {
@@ -7320,6 +7321,7 @@ mod prediction {
                         h.name = map
                             .surface_name(h.surface)
                             .ok_or_else(|| io::Error::other("range version mismatch"))?;
+                        h.material = map.surface_material(h.surface).unwrap_or_default();
                     }
                     if event.shooter == self.id {
                         self.confirmation = self
@@ -8079,6 +8081,7 @@ mod tests {
         let wall = Hit {
             surface: 0,
             name: "wall",
+            material: crate::sim::material::Material::named("wall"),
             point: Vec3::ZERO,
             normal: Vec3::Z,
         };
@@ -10637,6 +10640,7 @@ mod tests {
             size: [20., 10., 20.],
             color: 0x808080,
             collision_only: false,
+            material: None,
         };
         let map = four_zone_map(vec![block]);
         let watcher = [(vec3(-240., 5., 0.), Some(Team::Blue))];

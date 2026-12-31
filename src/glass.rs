@@ -111,6 +111,7 @@ impl Range {
         };
         self.0.push(Solid {
             name: NAME,
+            material: super::material::Material::named(NAME),
             pose,
             size,
             color: w.color,

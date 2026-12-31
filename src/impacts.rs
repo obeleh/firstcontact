@@ -13,24 +13,24 @@ pub(super) enum Surface {
     Earth,
 }
 
+/// The mark, debris and sound of a strike, from the face of the material
+/// the round met: the same material that decided whether it passed.
 pub(super) fn surface(h: &Hit) -> (Surface, f32) {
+    use crate::sim::material::Base;
     use Surface::*;
-    match h.name {
-        "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => (Metal, 0.8),
-        "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
-        | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
-        | "partition" | "stair" | "platform" => (Stone, 0.68),
+    if h.name == "ground" && super::on_gravel(h.point) {
+        return (Gravel, 0.60);
+    }
+    match h.material.face() {
+        Base::Steel => (Metal, 0.8),
+        Base::Masonry => (Stone, 0.68),
         // A pane that holds rings out; one that breaks is heard shattering.
-        "glass" | crate::sim::glass::NAME => (Glass, 0.3),
-        "siding" if h.point.x > 0. => (Stone, 0.68),
-        "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
-        | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => (Wood, 0.64),
-        "water" => (Water, 0.58),
-        "asphalt" | "gravel" => (Gravel, 0.60),
-        "ground" if super::on_gravel(h.point) => (Gravel, 0.60),
-        "grass" | "lawn" => (Earth, 0.44),
-        // Unlisted names, such as `ground` and `bank`, are earth.
-        _ => (Earth, 0.56),
+        Base::Glass => (Glass, 0.3),
+        Base::Wood => (Wood, 0.64),
+        Base::Water => (Water, 0.58),
+        Base::Gravel => (Gravel, 0.60),
+        Base::Turf => (Earth, 0.44),
+        Base::Earth => (Earth, 0.56),
     }
 }
 
@@ -48,12 +48,23 @@ impl Surface {
         }
     }
 
-    // One jagged, shaded crater per material. Only the transform varies per hit.
-    fn scar(self) -> Mesh {
+    // One jagged, shaded crater per material and look. Only the transform
+    // varies per hit.
+    fn scar(self, look: Look) -> Mesh {
         use bevy::mesh::PrimitiveTopology;
         let (core, rim, _, radius) = self.finish();
         let dark = scene::color(core).to_linear();
-        let light = scene::color(rim).to_linear();
+        let mut light = scene::color(rim).to_linear();
+        // Paint flakes off round the hole and bares a ring of clean base
+        // material, brighter and wider than an unpainted graze.
+        let (flake, tear) = match (look.painted, look.exit) {
+            (true, _) => (1.45, if look.exit { 1.5 } else { 1. }),
+            (false, true) => (1., 1.5),
+            (false, false) => (1., 1.),
+        };
+        if look.painted {
+            light = light.mix(&LinearRgba::WHITE, 0.3);
+        }
         let mut points = Vec::new();
         let mut colors = Vec::new();
         let mut vertex = |xy: Vec2, brightness: f32| {
@@ -64,13 +75,20 @@ impl Surface {
             let i = i % 24;
             let ray = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 24.);
             let chip = ((i * 17 + i * i * 3) % 23) as f32 / 23.;
+            // An exit tears outward: splinters, spalled masonry or petals.
+            let chip = if look.exit { chip * tear } else { chip };
             let outer = match self {
                 Self::Wood => ray * vec2(0.7, 1. + chip * 1.35),
                 Self::Metal => ray * (0.89 + chip * 0.18),
                 Self::Glass if i.is_multiple_of(4) => ray * (2. + chip * 2.7),
                 _ => ray * (0.65 + chip * 0.52),
+            } * flake;
+            let bore = match (self, look.exit) {
+                (Self::Metal, false) => 0.64,
+                (Self::Metal, true) => 0.8,
+                (_, true) => 0.45,
+                _ => 0.32,
             };
-            let bore = if self == Self::Metal { 0.64 } else { 0.32 };
             (ray * (bore + chip * 0.09), outer, 0.32 + 0.67 * chip)
         };
         for i in 0..24 {
@@ -103,6 +121,15 @@ impl Surface {
     }
 }
 
+/// How a mark looks beyond its material.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(super) struct Look {
+    /// The face is painted: the strike chips it.
+    pub painted: bool,
+    /// Where the round came out of the cover, torn outward.
+    pub exit: bool,
+}
+
 /// The diagnostic mark, wide enough to find across a room.
 const RED: Color = Color::srgb(1., 0.05, 0.03);
 const RED_RADIUS: f32 = 0.03;
@@ -112,7 +139,7 @@ pub(super) struct Scars {
     material: Option<Handle<StandardMaterial>>,
     /// The diagnostic look, lit the same in shade and at night.
     red: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
-    meshes: std::collections::HashMap<Surface, Handle<Mesh>>,
+    meshes: std::collections::HashMap<(Surface, Look), Handle<Mesh>>,
     slots: Vec<Entity>,
 }
 
@@ -131,7 +158,7 @@ pub(super) fn prewarm(
 ) {
     // All surfaces share this vertex layout and depth bias.
     camera.spawn(scene::warmup(
-        meshes.add(Surface::Stone.scar()),
+        meshes.add(Surface::Stone.scar(Look::default())),
         materials.add(scar_material()),
     ));
 }
@@ -156,8 +183,23 @@ pub(super) fn draw(
         };
         let pos = mark.position(&map);
         let (kind, _) = surface(&mark.hit);
+        let look = Look {
+            painted: mark.hit.material.is_painted(),
+            exit: mark.exit.is_some(),
+        };
         let seed = mark.hit.point.dot(vec3(73., 53., 97.));
-        let rotation = Quat::from_rotation_arc(Vec3::Z, normal) * Quat::from_rotation_z(seed);
+        let face = Quat::from_rotation_arc(Vec3::Z, normal);
+        // An exit lines up with the round's path across the face and
+        // stretches the more obliquely it came out.
+        let (rotation, stretch) = match mark.exit.map(|path| path - normal * path.dot(normal)) {
+            Some(across) if across.length() > 0.05 => {
+                let local = face.inverse() * across;
+                let turn =
+                    Quat::from_rotation_z(local.y.atan2(local.x) - std::f32::consts::FRAC_PI_2);
+                (face * turn, 1. + across.length().min(0.9))
+            }
+            _ => (face * Quat::from_rotation_z(seed), 1.),
+        };
         let age = c.elapsed - mark.confirmed;
         if (0.0..0.18).contains(&age) {
             debris(&mut gizmos, kind, pos, rotation, age);
@@ -183,8 +225,8 @@ pub(super) fn draw(
         } else {
             let mesh = scars
                 .meshes
-                .entry(kind)
-                .or_insert_with(|| meshes.add(kind.scar()))
+                .entry((kind, look))
+                .or_insert_with(|| meshes.add(kind.scar(look)))
                 .clone();
             let material = scars
                 .material
@@ -210,7 +252,7 @@ pub(super) fn draw(
         };
         let pose = Transform::from_translation(pos + normal * lift)
             .with_rotation(rotation)
-            .with_scale(Vec3::splat(size));
+            .with_scale(vec3(size, size * stretch, size));
         if let Some(&id) = scars.slots.get(used)
             && let Ok((mut geometry, mut finish, mut transform)) = existing.get_mut(id)
         {

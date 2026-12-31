@@ -532,6 +532,11 @@ pub struct DoorData {
     /// Whether the door stays as it starts, whoever tries it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// What a round striking the leaf meets, such as `steel`: see
+    /// [`super::material::Material::parse`]. Wood, painted when `painted`
+    /// is set, when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::material::Material>,
 }
 
 /// How a door leaf is made up (#814).
@@ -652,6 +657,11 @@ pub struct SolidData {
     /// a smooth `terrain` mesh or separate visual `decorations`/`models`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub collision_only: bool,
+    /// What a round striking it meets when its name says otherwise, such as
+    /// `masonry` for brick siding or `painted wood`: see
+    /// [`super::material::Material::parse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::material::Material>,
 }
 
 impl SolidData {
@@ -2593,6 +2603,9 @@ impl MapFile {
             let size = Vec3::from_array(s.size);
             range.0.push(Solid {
                 name,
+                material: s
+                    .material
+                    .unwrap_or_else(|| super::material::Material::named(name)),
                 pose,
                 size,
                 color: s.color,
@@ -2626,6 +2639,7 @@ impl MapFile {
                         t.translation + t.rotation * (Vec3::from_array(local_pos) * t.scale);
                     range.0.push(Solid {
                         name: "metal",
+                        material: super::material::Material::named("metal"),
                         pose: Transform {
                             translation: world_pos,
                             rotation: t.rotation,
@@ -2665,6 +2679,7 @@ impl MapFile {
                     };
                     range.0.push(Solid {
                         name: "trunk",
+                        material: super::material::Material::named("trunk"),
                         pose,
                         size,
                         color: 0x574231,
@@ -4164,6 +4179,7 @@ mod tests {
                     size: [30., 0.5, 30.],
                     color: 0x5c6b4d,
                     collision_only: true,
+                    material: None,
                 },
                 SolidData {
                     name: "stone".into(),
@@ -4172,6 +4188,7 @@ mod tests {
                     size: [4., 2.0, 0.5],
                     color: 0x8a7e6d,
                     collision_only: true,
+                    material: None,
                 },
             ],
             scenery: vec![],
@@ -4665,6 +4682,7 @@ mod tests {
             size: [40., 1., 40.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4729,6 +4747,7 @@ mod tests {
             size: [60., 1., 60.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4773,6 +4792,7 @@ mod tests {
             size: [80., 1., 80.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4885,6 +4905,7 @@ mod tests {
             size: [2.0, 2.0, 0.5],
             color: 0xaaaaaa,
             collision_only: false,
+            material: None,
         })
         .collect();
         map.collision_mesh = None;
@@ -4907,6 +4928,7 @@ mod tests {
                 size: [1.0, 1.0, 1.0],
                 color: 0,
                 collision_only: false,
+                material: None,
             })
             .collect();
         assert!(rust.validate(Level::Range).is_err());
@@ -6642,6 +6664,7 @@ mod package_tests {
             size: [0.4, 3., 2.],
             color: 0x808080,
             collision_only: false,
+            material: None,
         });
         let current = package("blocked", "docks", &{
             let mut m = map;
