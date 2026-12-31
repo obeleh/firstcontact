@@ -439,6 +439,8 @@ pub(super) fn edit(
     keys: Res<ButtonInput<KeyCode>>,
     mut design: ResMut<super::level_editor::LevelEditor>,
     mut shots: ResMut<super::screenshot::Screenshots>,
+    // Linux clipboard contents need a live owner after the drawing closes.
+    mut clipboard: Local<Option<arboard::Clipboard>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: MessageReader<KeyboardInput>,
     window: Single<&Window>,
@@ -540,8 +542,13 @@ pub(super) fn edit(
                 &keys,
                 &mouse,
                 &window,
-                orig_size,
                 &mut shots,
+                |image| {
+                    if clipboard.is_none() {
+                        *clipboard = Some(arboard::Clipboard::new()?);
+                    }
+                    clipboard.as_mut().unwrap().set_image(image)
+                },
             );
         }
         return;

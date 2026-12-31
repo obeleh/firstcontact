@@ -17,23 +17,25 @@ enum Action {
     Undo,
     Clear,
     Save,
+    Copy,
     Close,
 }
 
-fn buttons(width: f32) -> [(Action, &'static str, Rect); 6] {
+fn buttons(width: f32) -> [(Action, &'static str, Rect); 7] {
     use Action::*;
-    let step = (width / 6.).min(108.);
-    let left = (width - step * 6.) * 0.5;
-    let mut x = left;
-    [
+    let actions = [
         (Pen, "Pen"),
         (Circle, "Circle"),
         (Undo, "Undo"),
         (Clear, "Clear"),
         (Save, "Save"),
+        (Copy, "Copy"),
         (Close, "Close"),
-    ]
-    .map(|(action, label)| {
+    ];
+    let count = actions.len() as f32;
+    let step = (width / count).min(108.);
+    let mut x = (width - step * count) * 0.5;
+    actions.map(|(action, label)| {
         let rect = Rect::from_corners(Vec2::new(x + 2., 12.), Vec2::new(x + step - 2., 48.));
         x += step;
         (action, label, rect)
@@ -66,10 +68,14 @@ pub(super) fn edit(
     keys: &ButtonInput<KeyCode>,
     mouse: &ButtonInput<MouseButton>,
     window: &Window,
-    size: Vec2,
     shots: &mut Screenshots,
+    copy: impl FnOnce(arboard::ImageData<'_>) -> Result<(), arboard::Error>,
 ) {
     use Action::*;
+    let Some(canvas) = editor.canvas.as_ref().and_then(|h| images.get(h)) else {
+        return;
+    };
+    let size = canvas.size().as_vec2();
     let drawing = editor.annotation.as_mut().unwrap();
     let left = MouseButton::Left;
     let pos = window.cursor_position();
@@ -90,6 +96,9 @@ pub(super) fn edit(
     } else {
         None
     };
+    if action.is_some() || mouse.just_pressed(left) {
+        editor.status.clear();
+    }
     if let Some(action) = action {
         editor.drawing = false;
         drawing.drag = None;
@@ -103,10 +112,25 @@ pub(super) fn edit(
                 }
                 rebuild_canvas(editor, images);
             }
-            Save => {
-                if let Some(canvas) = editor.canvas.as_ref().and_then(|h| images.get(h)) {
-                    shots.write(canvas.clone(), "Drawing", &editor.map);
+            Save => shots.write(canvas.clone(), "Drawing", &editor.map),
+            Copy => {
+                // Use the full-resolution marked pixels, independent of UI scale.
+                editor.status = match canvas.clone().try_into_dynamic() {
+                    Ok(image) => {
+                        let rgba = image.into_rgba8();
+                        let data = arboard::ImageData {
+                            width: rgba.width() as usize,
+                            height: rgba.height() as usize,
+                            bytes: rgba.into_raw().into(),
+                        };
+                        match copy(data) {
+                            Ok(()) => "Drawing copied to clipboard.",
+                            Err(_) => "Could not copy drawing. Try Save instead.",
+                        }
+                    }
+                    Err(_) => "Could not convert the drawing for the clipboard.",
                 }
+                .into();
             }
             // Let the modal consume this press before returning to mouse-look.
             Close => drawing.close = true,
@@ -242,6 +266,9 @@ pub(super) fn draw(
                 BorderColor::all(Color::srgb_u8(232, 36, 36)),
             ));
     }
+    if !editor.status.is_empty() {
+        return;
+    }
     let hint = if drawing.circle {
         "Drag from the center to the edge"
     } else {
@@ -345,6 +372,7 @@ mod tests {
             ..default()
         };
         let mut window = Window::default();
+        window.resolution.set(2146., 1200.);
         let mut mouse = ButtonInput::default();
         let size = original.size().as_vec2();
         let frame = frame(window.size(), size);
@@ -357,11 +385,13 @@ mod tests {
                 .2
                 .center()
         };
-        let (circle, undo, clear) = (
+        let (circle, undo, clear, copy) = (
             button(Action::Circle),
             button(Action::Undo),
             button(Action::Clear),
+            button(Action::Copy),
         );
+        let copied = std::cell::RefCell::new(None);
         let mut input = |editor: &mut Editor, images: &mut Assets<Image>, pos, pressed| {
             window.set_cursor_position(pos);
             mouse.clear();
@@ -376,8 +406,11 @@ mod tests {
                 &default(),
                 &mouse,
                 &window,
-                size,
                 &mut Screenshots::default(),
+                |image| {
+                    copied.replace(Some(image.to_owned_img()));
+                    Ok(())
+                },
             );
         };
         input(&mut editor, &mut images, Some(center), true);
@@ -386,6 +419,14 @@ mod tests {
         assert!(!editor.drawing);
         let pen = images.get(&canvas).unwrap().data.clone();
         assert!(pen != original.data);
+        input(&mut editor, &mut images, Some(copy), true);
+        input(&mut editor, &mut images, None, false);
+        let image = copied.take().unwrap();
+        assert_eq!((image.width, image.height), (320, 160));
+        assert_eq!(image.bytes.as_ref(), pen.as_deref().unwrap());
+        assert_eq!(editor.strokes.len(), 1);
+        assert!(editor.status.contains("copied"));
+        assert!(!editor.annotation.as_ref().unwrap().close);
         input(&mut editor, &mut images, Some(circle), true);
         input(&mut editor, &mut images, None, false);
         input(&mut editor, &mut images, Some(center), true);
