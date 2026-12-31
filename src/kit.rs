@@ -559,6 +559,8 @@ pub struct Remote {
     ads: f32,
     /// Smoothed change of speed, for the drawn lean into starts and stops.
     accel: Vec3,
+    /// The feet through turns on the spot.
+    footing: injury::Footing,
 }
 impl Remote {
     pub fn id(&self) -> u64 {
@@ -930,6 +932,11 @@ pub fn remotes(
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
             }
+            // Prone and on ladders the feet do not step round.
+            let settled = figure.prone > 0. || figure.climbing;
+            let pace = if settled { 9. } else { actor.speed.length() };
+            let (turn, lift) = actor.footing.follow(pose.yaw, pace, dt);
+            figure.plant(turn, lift);
             let phase = (actor.id % 97) as f32 * 0.618;
             figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
             figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
@@ -1022,6 +1029,7 @@ pub fn remotes(
                     rest_yaw: pose.yaw,
                     ads: 0.,
                     accel: Vec3::ZERO,
+                    footing: default(),
                 },
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
@@ -1134,7 +1142,9 @@ impl Joint {
                 let lift = ((ankle.y - 0.067) / 0.149).clamp(0., 1.);
                 let follow = if figure.climbing { lift } else { figure.prone };
                 let pitch = figure.boots[usize::from(side > 0.)];
-                let rest = Quat::from_rotation_y(-side * 0.08) * Quat::from_rotation_x(-pitch);
+                let turn = figure.foot_yaw[usize::from(side > 0.)];
+                let rest =
+                    Quat::from_rotation_y(turn - side * 0.08) * Quat::from_rotation_x(-pitch);
                 Transform::from_translation(ankle).with_rotation(
                     rest.slerp(shin.at.rotation, follow * follow * (3. - 2. * follow)),
                 )

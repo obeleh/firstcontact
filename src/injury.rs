@@ -638,6 +638,86 @@ impl Limb {
     }
 }
 
+/// Where a knee of two `reach`-long bones sits between `hip` and `ankle`,
+/// bent towards `forward`.
+pub fn knee(hip: Vec3, ankle: Vec3, reach: f32, forward: Vec3) -> Vec3 {
+    let line = ankle - hip;
+    let bend = forward
+        .reject_from_normalized(line.normalize_or_zero())
+        .normalize_or_zero();
+    hip.lerp(ankle, 0.5)
+        + bend
+            * (reach * reach - line.length_squared() * 0.25)
+                .max(0.)
+                .sqrt()
+}
+
+/// How long one foot takes to step round in a turn on the spot.
+pub const TURN_STEP_SECONDS: f32 = 0.3;
+
+/// A standing soldier's feet through turns on the spot: they stay planted
+/// while the body turns, and once it has turned past a step's worth the
+/// leading foot lifts and steps round, then the other follows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Footing {
+    /// Each foot's world yaw.
+    yaw: [f32; 2],
+    /// The stepping foot, its progress from 0 to 1 and the yaw it left.
+    step: Option<(usize, f32, f32)>,
+    planted: bool,
+}
+impl Footing {
+    /// How far the body turns before a foot steps.
+    pub const STEP: f32 = 0.35;
+    /// How far the feet trail the body at most; past it they are dragged.
+    pub const LIMIT: f32 = 1.1;
+
+    /// Advances by `dt` for a soldier facing `yaw` and moving at `speed`
+    /// m/s. Returns each foot's turn from the body (for [`Figure::plant`])
+    /// and how high it is lifted.
+    pub fn follow(&mut self, yaw: f32, speed: f32, dt: f32) -> ([f32; 2], [f32; 2]) {
+        let wrap = |a: f32| {
+            (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+        };
+        if !self.planted || speed > 0.3 {
+            *self = Self {
+                yaw: [yaw; 2],
+                step: None,
+                planted: true,
+            };
+            return ([0.; 2], [0.; 2]);
+        }
+        let mut lift = [0.; 2];
+        if let Some((foot, progress, from)) = self.step {
+            let progress = (progress + dt / TURN_STEP_SECONDS).min(1.);
+            let towards = from + wrap(yaw - from);
+            self.yaw[foot] = from + (towards - from) * smoothstep(progress);
+            lift[foot] = 0.06 * (progress * std::f32::consts::PI).sin();
+            self.step = (progress < 1.).then_some((foot, progress, from));
+            if progress >= 1. {
+                // The other foot closes up behind it.
+                let other = 1 - foot;
+                if wrap(yaw - self.yaw[other]).abs() > 0.1 {
+                    self.step = Some((other, 0., self.yaw[other]));
+                }
+            }
+        } else {
+            let twist = [0, 1].map(|i| wrap(yaw - self.yaw[i]));
+            let widest = twist[0].abs().max(twist[1].abs());
+            if widest > Self::STEP {
+                // Turning left the left foot leads.
+                let foot = if twist[0] + twist[1] > 0. { 0 } else { 1 };
+                self.step = Some((foot, 0., self.yaw[foot]));
+            }
+        }
+        for y in &mut self.yaw {
+            let twist = wrap(yaw - *y);
+            *y += twist - twist.clamp(-Self::LIMIT, Self::LIMIT);
+        }
+        ([0, 1].map(|i| wrap(self.yaw[i] - yaw)), lift)
+    }
+}
+
 /// The centre of the head capsule in the chest frame: the head turns about it.
 pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
 
@@ -674,6 +754,9 @@ pub struct Figure {
     /// The pelvis bone's turn and tilt through the stride, in the soldier
     /// frame on top of the chest's. The spine twists back up to the chest.
     pub pelvis: Quat,
+    /// Left then right boot, how far it is turned about the vertical from
+    /// facing the soldier's way, left positive: feet planted through a turn.
+    pub foot_yaw: [f32; 2],
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -833,6 +916,7 @@ impl Figure {
             look: rig.look,
             glance: 0.,
             pelvis,
+            foot_yaw: [0.; 2],
         };
         let cant = reload_cant(reload);
         figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
@@ -860,6 +944,28 @@ impl Figure {
     pub fn head_pitch(&self) -> f32 {
         let down = -(self.chest.rotation * Vec3::NEG_Z).y;
         (down.clamp(-1., 1.).asin() - 0.08 + 0.9 * self.look).clamp(-0.7, 1.3)
+    }
+
+    /// Plants the feet through a turn on the spot, drawn only: each leg turns
+    /// about the vertical under the chest by `turn` (left positive) and its
+    /// boot lifts by `lift` metres; the pelvis follows the feet and the
+    /// spine twists back up to the chest.
+    pub fn plant(&mut self, turn: [f32; 2], lift: [f32; 2]) {
+        if turn == [0.; 2] && lift == [0.; 2] {
+            return;
+        }
+        let pivot = vec3(self.chest.translation.x, 0., self.chest.translation.z);
+        let hips = Quat::from_rotation_y((turn[0] + turn[1]) * 0.5);
+        self.pelvis = hips * self.pelvis;
+        for i in 0..2 {
+            let foot = Quat::from_rotation_y(turn[i]);
+            let hip = pivot + hips * (self.thighs[i].at.translation - pivot);
+            let ankle = pivot + foot * (self.shins[i].end() - pivot) + Vec3::Y * lift[i];
+            let knee = knee(hip, ankle, self.thighs[i].length, foot * Vec3::NEG_Z);
+            self.thighs[i] = Limb::between(hip, knee);
+            self.shins[i] = Limb::between(knee, ankle);
+            self.foot_yaw[i] += turn[i];
+        }
     }
 
     /// What the skinned skeleton follows for this figure, in the soldier
@@ -2248,6 +2354,51 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn standing_soldiers_keep_their_feet_planted_and_step_round_through_a_turn() {
+        let dt = 1. / 30.;
+        let mut footing = Footing::default();
+        footing.follow(0., 0., dt);
+        // A small turn: both feet stay where they stood.
+        let (turn, lift) = footing.follow(0.2, 0., dt);
+        assert!((turn[0] + 0.2).abs() < 1e-5 && (turn[1] + 0.2).abs() < 1e-5);
+        assert_eq!(lift, [0.; 2]);
+        // Turning on to the left, the left foot lifts first, then the right.
+        let mut lifted = Vec::new();
+        let mut yaw = 0.2;
+        for _ in 0..60 {
+            yaw = (yaw + 0.03_f32).min(0.9);
+            let (_, lift) = footing.follow(yaw, 0., dt);
+            if let Some(i) = (0..2).find(|&i| lift[i] > 0.02)
+                && lifted.last() != Some(&i)
+            {
+                lifted.push(i);
+            }
+        }
+        assert_eq!(lifted[..2], [0, 1], "left leads, right follows");
+        // Once the body is still, the feet face it again.
+        let (turn, _) = footing.follow(0.9, 0., dt);
+        assert!(turn.iter().all(|t| t.abs() < 0.11), "{turn:?}");
+        // Walking resets them under the body.
+        assert_eq!(footing.follow(2., 1., dt).0, [0.; 2]);
+
+        // Planting keeps the leg lengths and lands the turned feet.
+        let mut figure = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let rest = figure.clone();
+        figure.plant([-0.4, -0.4], [0., 0.05]);
+        for i in 0..2 {
+            assert!((figure.thighs[i].length - rest.thighs[i].length).abs() < 0.01);
+            assert!(
+                figure.thighs[i]
+                    .end()
+                    .distance(figure.shins[i].at.translation)
+                    < 1e-4
+            );
+            assert!((figure.foot_yaw[i] + 0.4).abs() < 1e-6);
+        }
+        assert!((figure.shins[1].end().y - rest.shins[1].end().y - 0.05).abs() < 1e-4);
+    }
+
     #[test]
     fn the_pelvis_turns_and_tilts_through_a_walk_like_the_captured_one() {
         use std::f32::consts::PI;

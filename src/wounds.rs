@@ -148,16 +148,7 @@ fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
         let drop = if i == struck { -0.085 * e } else { 0.005 * e };
         let hip = figure.thighs[i].at.translation + shift + Vec3::Y * drop;
         let ankle = figure.shins[i].end();
-        let reach = figure.thighs[i].length;
-        let line = ankle - hip;
-        let bend = Vec3::NEG_Z
-            .reject_from_normalized(line.normalize_or_zero())
-            .normalize_or_zero();
-        let knee = hip.lerp(ankle, 0.5)
-            + bend
-                * (reach * reach - line.length_squared() * 0.25)
-                    .max(0.)
-                    .sqrt();
+        let knee = crate::injury::knee(hip, ankle, figure.thighs[i].length, Vec3::NEG_Z);
         figure.thighs[i] = crate::injury::Limb::between(hip, knee);
         figure.shins[i] = crate::injury::Limb::between(knee, ankle);
     }

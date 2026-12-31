@@ -45,6 +45,7 @@
 //! `FC_SHOT_HITBOXES` draws the server's hit volumes over them, and
 //! `FC_PARADE_FLINCH` holds them at the peak of a hit reaction (see `flinch`).
 //! `FC_PARADE_DEATH` kills them that many frames before each capture.
+//! `FC_PARADE_SPIN` turns them on the spot at that many degrees a second.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -312,7 +313,11 @@ impl Shots {
         let shift: f32 = env("FC_PARADE_X")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.);
-        let yaw = view.yaw + turn.to_radians();
+        let spin: f32 = env("FC_PARADE_SPIN")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.);
+        let spun = spin * (self.frame as f32 - self.settle as f32) / RECORDING_RATE;
+        let yaw = view.yaw + (turn + spun).to_radians();
         let moving = Quat::from_rotation_y(yaw + heading.to_radians()) * Vec3::NEG_Z;
         let middle = (count as f32 - 1.) / 2.;
         let walked = self.walked();
