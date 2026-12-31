@@ -276,12 +276,13 @@ fn a_launch_from_the_hip_strays_and_an_aimed_one_does_not() {
             .map(|i| {
                 let mut p = shouldered();
                 (p.ads, p.sway_time) = (ads, i as f32 * 0.37);
-                let launch = p.fire_rocket().unwrap();
-                launch.dir.angle_between(p.rot() * Vec3::NEG_Z)
+                // Before the recoil lifts the view.
+                let sights = p.rot() * Vec3::NEG_Z;
+                p.fire_rocket().unwrap().dir.angle_between(sights)
             })
             .fold(0., f32::max)
     };
     let (hip, aimed) = (stray(0.), stray(1.));
-    assert!((0.07..0.1).contains(&hip), "{hip}");
+    assert!((0.055..HIP_CONE + 0.001).contains(&hip), "{hip}");
     assert!(aimed < 0.002, "{aimed}");
 }

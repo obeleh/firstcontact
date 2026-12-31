@@ -36,9 +36,8 @@ pub const STOW_SECONDS: f32 = 0.9;
 pub const SWAY: f32 = 0.7;
 /// Magnification of the optical sight.
 pub const SIGHT_POWER: f32 = 3.8;
-/// How far a launch from the hip strays each way, in radians, on top of the
-/// spread every hip shot has: about 5 degrees at worst, 1.5 m where the round
-/// arms.
+/// Half-angle of a launch from the hip, in radians, before movement: a miss
+/// of up to 1 m where the round arms and 3 m at 50 m.
 const HIP_CONE: f32 = 0.06;
 
 /// Direct damage of the solid body of a rocket, armed or not.
