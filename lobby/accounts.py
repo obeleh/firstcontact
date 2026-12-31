@@ -186,8 +186,9 @@ def route(request, registry, admin_servers, staged_for=lambda servers: {}):
     if path in ("/v1/nickname", "/v1/join", "/v1/feedback-code", "/v1/clan", "/v1/fixture"):
         with db() as conn:
             row = conn.execute("""
-                SELECT email,nickname FROM sessions JOIN players USING(email)
-                WHERE digest=%s AND created>now()-interval '7 days' FOR UPDATE
+                -- Lock the player before the session, matching password reset.
+                SELECT email,nickname FROM players JOIN sessions USING(email)
+                WHERE digest=%s AND created>now()-interval '7 days' FOR UPDATE OF players, sessions
             """, (session,)).fetchone()
             if not row:
                 return respond(request, 401, {"error": "Sign in again to continue."})
