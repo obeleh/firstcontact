@@ -237,6 +237,38 @@ This edit requires a map package with named scene objects. Rebuild and upload
 the current Country package to enable it on a server that still uses an older
 package. See [Rebuilding from source](../server-maps/README.md#rebuilding-from-source).
 
+## Repeat decorative parts
+
+Use `preview_detail_grid` with the current selection. This example lays
+three sloping courses of four tiles with two cells left open in the middle.
+Replace the example selection with the ticket from `inspect_selection`.
+
+```json
+{
+  "selection": 123,
+  "parts": [
+    {"shape":"box","offset":[0,0,0],"size":[0.16,0.025,0.25],"pitch_deg":43,"color":12223333}
+  ],
+  "rows": 3,
+  "columns": 4,
+  "row_step": [0,-0.175,0.188],
+  "column_step": [0.168,0,0],
+  "openings": [{"row":1,"column":1,"rows":1,"columns":2}]
+}
+```
+
+All parts in the first cell repeat together. Each offset starts at the
+pin and gains row × row_step plus column × column_step in world metres.
+Rotations stay fixed. For blind slats use one column and a vertical row
+step. Openings use zero-based indices and omit whole cells. Existing
+geometry stays in place.
+
+Check remaining decorations before staging. Each expanded centre must
+stay within 8 m of the pin. The companion expands the grid before sending
+a normal detail preview, so request and live transfer limits still apply.
+Split large surfaces into sections. Inspect each preview before committing
+or discarding it. Each committed section takes one undo step.
+
 ## Modify existing visible parts
 
 A pin may hit an invisible collision box. Inspect the nearest 128 static

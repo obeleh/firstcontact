@@ -1114,6 +1114,66 @@ def preview_edit(
     return rpc("stage", selection=selection, patch=patch)
 
 
+class GridOpening(Edit):
+    row: int = Field(ge=0)
+    column: int = Field(ge=0)
+    rows: int = Field(ge=1)
+    columns: int = Field(ge=1)
+
+
+@app.tool()
+def preview_detail_grid(
+    selection: int,
+    parts: Annotated[list[Part], Field(min_length=1, max_length=14336)],
+    rows: Annotated[int, Field(ge=1, le=14336)],
+    columns: Annotated[int, Field(ge=1, le=14336)],
+    row_step: Annotated[list[float], Field(min_length=3, max_length=3)],
+    column_step: Annotated[list[float], Field(min_length=3, max_length=3)],
+    openings: Annotated[list[GridOpening], Field(max_length=64)] | None = None,
+) -> dict:
+    """Preview a repeating group of decorative parts, e.g. roof tiles or slats.
+    Supply first-cell offsets from the pin and world XYZ steps in metres.
+    Steps translate only. Set part rotations to match the slope. Use rows=1
+    for a strip. Openings skip rectangles starting at zero-based row,column.
+    Inspect nearby capacity first. Split large grids into smaller previews.
+    Use commit_preview or discard_preview with the returned selection.
+    """
+    if rows * columns > 14336:
+        return {"error": "Split the grid into sections of at most 14336 cells"}
+    for step, count in ((row_step, rows), (column_step, columns)):
+        if not all(map(math.isfinite, step)) or (count > 1 and not any(step)):
+            return {"error": "Use finite steps and nonzero spacing on repeated axes"}
+    if rows > 1 and columns > 1:
+        a = [v / math.hypot(*row_step) for v in row_step]
+        b = [v / math.hypot(*column_step) for v in column_step]
+        if all(abs(a[i] * b[j] - a[j] * b[i]) < 1e-9
+               for i, j in itertools.combinations(range(3), 2)):
+            return {"error": "Choose independent row and column directions"}
+
+    skipped = set()
+    for gap in openings or []:
+        bottom = gap.row + gap.rows
+        right = gap.column + gap.columns
+        if bottom > rows or right > columns:
+            return {"error": "Keep each opening inside the grid"}
+        skipped.update(itertools.product(range(gap.row, bottom), range(gap.column, right)))
+    total = (rows * columns - len(skipped)) * len(parts)
+    if not 1 <= total <= 14336:
+        return {"error": f"Grid produces {total} parts. Choose 1 to 14336 parts"}
+
+    expanded = []
+    for row, column in itertools.product(range(rows), range(columns)):
+        if (row, column) in skipped:
+            continue
+        delta = [row * a + column * b for a, b in zip(row_step, column_step)]
+        for part in parts:
+            offset = [x + d for x, d in zip(part.offset, delta)]
+            if not math.hypot(*offset) <= 8:
+                return {"error": f"Cell ({row}, {column}) exceeds 8 m from the pin"}
+            expanded.append(part.model_copy(update={"offset": offset}))
+    return preview_edit(selection, Details(kind="details", parts=expanded))
+
+
 class Proposal(BaseModel):
     decorations: list[Appearance] | None = Field(default=None, min_length=1, max_length=48)
     action: Create | Transform | None = None
