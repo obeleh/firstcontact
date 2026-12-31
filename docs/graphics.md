@@ -37,6 +37,31 @@ Some settings override a preset:
 
 Every preset uses the same far shadow cascade, which is drawn over several frames, as well as automatic levels of detail for meshes, the daylight cut-off for lamps and the packed mesh normals.
 
+## Frame rate by preset
+
+These runs all start from the same pose on the Embassy street, `-26,0,6.8,-61.9,-8` (x, y, z, yaw, pitch), measured on main at a258bba on an Apple M5 Pro. The setup is a 2560×1440 window, MSAA, unlimited FPS, dynamic resolution off, offline with six bots. There were four interleaved rounds, so each row pools 2,400 measured frames.
+
+| Preset | 3D resolution | Median FPS | Frame time | Change from High | 1% low FPS | Frames slower than 110 FPS |
+|---|---|---:|---:|---:|---:|---:|
+| Performance | 2024×1138 | 155 | 6.45 ms | +5% | 73 | 3% |
+| High | 2560×1440 | 147 | 6.78 ms | — | 86 | 3% |
+| Native | 2560×1440 | 104 | 9.63 ms | −30% | 75 | 90% |
+| High with `lighting = enhanced` | 2560×1440 | 127 | 7.87 ms | −14% | 88 | 16% |
+
+On Apple silicon, Performance gains little over High. High already uses 2048 px shadows, lighter ambient occlusion and fewer haze steps there, and with less GPU work left, the game, its bots and the CPU become the limit. Native pays for 4096 px shadows, full ambient occlusion, 32 haze steps, bounced light sampled per pixel and a shadow budget that never shrinks. At 1440p it renders the same number of pixels as High, so every frame of difference comes from those features.
+
+Other apps kept the GPU 4–50% busy during the runs. Single runs of one preset varied by up to 15%, so treat differences under about 10% as noise. Numbers for High on other machines have not been measured.
+
+To repeat the measurement, close other game clients and builds. Then package one release build under four names. [`scripts/preset-bench.py`](../scripts/preset-bench.py) writes the preset and lighting for each name to `settings.cfg` before every launch and restores the file afterwards:
+
+```sh
+cargo build --locked --release --bin first-contact
+for name in performance high native enhanced; do scripts/fps-bench.py package "$name"; done
+scripts/preset-bench.py --views street run presets performance high native enhanced \
+    --lap=-26,0,6.8,-61.9,-8 --rounds 4
+scripts/fps-bench.py --views street compare presets
+```
+
 ## Cost of enhanced lighting
 
 Measured on main at a258bba, Embassy, High on an M5 Pro, 2560×1440, with six bots and four interleaved rounds per mode:
