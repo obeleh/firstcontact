@@ -1093,7 +1093,9 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
                 && before.5.models == after.5.models
                 && before.5.lights == after.5.lights
                 && before.doors().iter().zip(after.doors()).all(|(a, b)| {
-                    a.painted == b.painted && before.0[a.solid].color == after.0[b.solid].color
+                    a.style == b.style
+                        && a.painted == b.painted
+                        && before.0[a.solid].color == after.0[b.solid].color
                 })
                 && before.5.texture_variations == after.5.texture_variations
                 && before.5.design.mesh_edits == after.5.design.mesh_edits
@@ -1896,6 +1898,7 @@ mod tests {
         let mut peer = crate::sim::maps::fixture(level);
         let original = peer.doors[0];
         let mut target = peer.clone();
+        target.doors[0].style = Some(crate::sim::maps::DoorStyle::Planked);
         target.doors[0].color = 0x905330;
         target.doors[0].painted = !original.painted;
         let finish = target.doors[0];
@@ -1949,6 +1952,7 @@ mod tests {
             assert_eq!(world.0[door.solid].pose, pose);
             assert_eq!(world.0[door.solid].color, peer.doors[0].color);
             assert_eq!(door.painted, peer.doors[0].painted);
+            assert_eq!(door.style, peer.doors[0].style);
             if old != peer.doors[0] {
                 assert!(world.5.live_edit.is_none(), "refresh the door renderer");
             }

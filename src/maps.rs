@@ -544,6 +544,8 @@ pub enum DoorStyle {
     /// Boards under a row of lights, ledged and braced: a coach-house or
     /// workshop door.
     Boarded,
+    /// Solid vertical boards with ledges and diagonal braces.
+    Planked,
     /// The fire station's modelled leaf, 1.8 m by 2.78 m, a little worn.
     Firehouse,
 }
