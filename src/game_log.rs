@@ -97,6 +97,7 @@ pub fn kill(kill: &Kill) -> String {
             parts.join(", ")
         }
         Cause::Grenade => "40MM".into(),
+        Cause::Rocket => "ROCKET".into(),
         Cause::Fall => "FALL".into(),
         Cause::TeamSwitch => "SWITCHED TEAM".into(),
         Cause::Suicide => "SUICIDE".into(),

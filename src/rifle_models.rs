@@ -38,7 +38,7 @@ impl Look {
     pub const SNIPERS: [Look; 2] = [Look::Bolt, Look::Heavy];
 
     pub fn equipped(player: &Player) -> Self {
-        if player.role == UnitRole::Grenadier {
+        if player.role == UnitRole::Grenadier && !player.rocketeer() {
             Self::Carbon
         } else {
             Self::of(player.rifle)
@@ -1238,7 +1238,10 @@ pub fn show(
     killcam: Option<Res<super::killcam::Killcam>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
-    held: Option<Res<super::binoculars::Held>>,
+    (held, launchers): (
+        Option<Res<super::binoculars::Held>>,
+        Option<Res<super::rocket_launcher::Held>>,
+    ),
     mut looks: Query<(&RifleLook, &mut Visibility)>,
     mut lamps: Query<(&super::flashlight::Lamp, &mut Visibility), Without<RifleLook>>,
 ) {
@@ -1268,8 +1271,11 @@ pub fn show(
             || killer.is_some()
             || match owner {
                 Owner::Local => rifle_in_hand(p.slot),
-                // Binoculars in hand put the rifle away (#723).
-                Owner::Remote(id) => held.as_ref().is_none_or(|h| h.get(id).is_none()),
+                // Binoculars or a launcher in hand put the rifle away (#723).
+                Owner::Remote(id) => {
+                    held.as_ref().is_none_or(|h| h.get(id).is_none())
+                        && launchers.as_ref().is_none_or(|h| h.get(id).is_none())
+                }
                 Owner::Fixed => true,
             }
     };

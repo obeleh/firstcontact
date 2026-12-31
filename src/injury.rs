@@ -815,6 +815,12 @@ impl Body {
             figure: Figure::new(&Rig::dummy(health), 0., Vec3::ZERO, 0.),
         }
     }
+    /// Distance along a ray to this body, for a projectile that strikes the
+    /// whole soldier rather than one part.
+    pub fn struck_at(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<f32> {
+        self.cast(origin, dir, limit)
+            .map(|(distance, _, _)| distance)
+    }
     fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region, bool)> {
         let inv = self.root.rotation.inverse();
         let start = inv * (origin - self.root.translation);

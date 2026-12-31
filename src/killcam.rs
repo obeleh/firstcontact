@@ -40,6 +40,8 @@ pub struct Replay {
     pub hits: u32,
     pub damage: u32,
     launcher: Option<(u64, crate::sim::GrenadeBlast)>,
+    /// The launcher threw a rocket, not a 40mm round.
+    rocket: bool,
     /// The rifle the killer last fired in the replay, which sets the
     /// magazine size the ammo HUD shows (#414). `None` when they fired none.
     rifle: Option<RifleVariant>,
@@ -127,6 +129,27 @@ impl Replay {
         };
         let duration = (blast.flight_seconds / DT).round().max(1.) as u64;
         let start = death.saturating_sub(duration).max(self.start + 1);
+        if self.rocket {
+            // It flies itself from its launch, as in live play.
+            let owner = self.killer;
+            let cue = if tick == death {
+                super::net::GrenadeCue::RocketHit {
+                    owner,
+                    at: blast.impact,
+                    armed: blast.armed,
+                }
+            } else if tick == start {
+                let launch = super::rocket_launcher::recalled(&blast);
+                super::net::GrenadeCue::Rocket { owner, launch }
+            } else {
+                return;
+            };
+            super::rocket_launcher::sounds(c, eye, cue);
+            if tick == death && blast.armed {
+                grenades.blasts.push(blast.impact);
+            }
+            return;
+        }
         if tick == death {
             grenades.blasts.push(blast.impact);
             c.sounds
@@ -159,7 +182,9 @@ impl Replay {
     /// The living killer in `poses` holding their gun as the replay has
     /// them: sights, kick, recoil and reload.
     fn holding(&self, poses: &[Pose]) -> Option<Player> {
-        let pose = poses.iter().find(|p| p.id == self.killer && p.alive())?;
+        let pose = poses
+            .iter()
+            .find(|p| p.id == self.killer && p.alive() && !p.rocket)?;
         let mut player = holding(pose, self.look, self.ads);
         player.flash = self.flash;
         player.recoil = pose.recoil;
@@ -199,6 +224,7 @@ pub fn replay(
     let (weapon, gun) = match &kill.cause {
         Cause::Rifle { weapon, .. } => (weapon.clone(), Some(weapon.as_str())),
         Cause::Grenade => ("Grenade".to_owned(), carried),
+        Cause::Rocket => ("Rocket launcher".to_owned(), carried),
         Cause::Fall | Cause::TeamSwitch | Cause::Suicide => return None,
     };
     let death = recording.death(me)?;
@@ -230,7 +256,8 @@ pub fn replay(
             ads = Some(ads.map_or(settled, |a| ease_sights(a, pose.aiming, look.rifle(), DT)));
         }
     }
-    let launcher = if matches!(kill.cause, Cause::Grenade) {
+    let rocket = kill.cause == Cause::Rocket;
+    let launcher = if rocket || kill.cause == Cause::Grenade {
         recording.launcher_at(death).map(|blast| (death, blast))
     } else {
         None
@@ -239,7 +266,8 @@ pub fn replay(
         launcher,
         killer: killer.id,
         name: killer.name.clone(),
-        weapon: if launcher.is_some() {
+        rocket,
+        weapon: if launcher.is_some() && !rocket {
             "40mm launcher".into()
         } else {
             weapon
@@ -699,6 +727,7 @@ mod tests {
             aiming: false,
             glasses: false,
             torch: false,
+            rocket: false,
         }
     }
 

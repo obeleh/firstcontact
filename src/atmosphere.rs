@@ -26,6 +26,14 @@ pub struct Sky {
     thunder: Handle<AudioSource>,
 }
 
+impl Sky {
+    /// The wind the weather in force blows.
+    pub fn wind(&self) -> Vec3 {
+        self.key
+            .map_or(Vec3::ZERO, |(_, _, env)| env.weather.wind())
+    }
+}
+
 impl Default for Sky {
     fn default() -> Self {
         Self {

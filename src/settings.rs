@@ -326,8 +326,8 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Weapons,
-            name: "40mm launcher",
-            detail: "Grenadier only. Hold the launcher; fire sends a 40mm round.",
+            name: "Launcher",
+            detail: "Grenadier only. Hold the kit's 40mm or rocket launcher; fire launches one round.",
             default_primary: Digit3,
             default_alt: None,
         },

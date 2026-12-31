@@ -154,6 +154,7 @@ pub fn row_icons(cause: &Cause) -> (Option<Icon>, Option<&str>, Vec<Icon>) {
             (primary, fallback, mods)
         }
         Cause::Grenade => (Some(Icon::Grenade), None, vec![]),
+        Cause::Rocket => (None, Some("ROCKET"), vec![]),
         Cause::Fall => (Some(Icon::Fall), None, vec![]),
         Cause::TeamSwitch => (Some(Icon::TeamSwitch), None, vec![]),
         Cause::Suicide => (Some(Icon::Suicide), None, vec![]),

@@ -25,6 +25,11 @@
 //! instead of 7, so haze and fog can be judged at a fighting distance.
 //! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point
 //! offline, so a change to fog or light can be checked against smoke.
+//! `FC_SHOT_ROCKET` puts the rocket launcher in hand, and in the hands of the
+//! `FC_SHOT_GAIT` soldiers: 0 holds it ready, and a share such as `0.35`
+//! holds it that far through the reload, by pose. `FC_SHOT_LAUNCH` fires it
+//! that many frames before each picture; without `FC_SHOT_ROCKET`, another
+//! soldier's launch crosses the view 9 m ahead, seen from the side.
 //! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
 //! unzoomed camera at each pose even through a death.
 use crate::sim::{Player, RifleVariant};
@@ -93,6 +98,10 @@ pub(super) struct Shots {
     lights: Vec<f32>,
     /// Where a smoke cloud hangs, fully poured.
     smoke: Option<Vec3>,
+    /// How far through its reload the rocket launcher is, by pose.
+    rocket: Vec<f32>,
+    /// Frames before each picture to launch a rocket.
+    launch: Option<u32>,
 }
 
 impl Shots {
@@ -169,6 +178,22 @@ impl Shots {
                 }
                 gait
             }),
+            rocket: std::env::var("FC_SHOT_ROCKET").map_or_else(
+                |_| vec![],
+                |list| {
+                    list.split(',')
+                        .map(|v| {
+                            v.trim()
+                                .parse()
+                                .unwrap_or_else(|_| panic!("FC_SHOT_ROCKET: not a number {v:?}"))
+                        })
+                        .collect()
+                },
+            ),
+            launch: std::env::var("FC_SHOT_LAUNCH").ok().map(|n| {
+                n.parse()
+                    .expect("FC_SHOT_LAUNCH: frames before the picture")
+            }),
             smoke: std::env::var("FC_SHOT_SMOKE").ok().map(|spec| {
                 let v: Vec<f32> = spec
                     .split(',')
@@ -191,6 +216,25 @@ impl Shots {
         (pose, self.frame, self.settle)
     }
 
+    /// Puts the rocket launcher in `p`'s hands as `FC_SHOT_ROCKET` asks.
+    fn arm(&self, p: &mut Player) {
+        use crate::sim::{UnitRole, WeaponSlot, rocket};
+        let Some(&share) = self.rocket.get(self.shot % self.rocket.len().max(1)) else {
+            return;
+        };
+        if !p.rocketeer() {
+            let _ = p.select_kit(UnitRole::Grenadier, RifleVariant::Carbine);
+        }
+        p.slot = WeaponSlot::Rocket;
+        p.equip = 0.;
+        p.rocket_loaded = share <= 0.;
+        p.rocket_reload = if share > 0. {
+            (1. - share) * rocket::RELOAD_SECONDS
+        } else {
+            0.
+        };
+    }
+
     /// Eight soldiers seen from the side, for `FC_SHOT_GAIT`.
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
         let [speed, height, heading, distance] = self.gait?;
@@ -210,6 +254,7 @@ impl Shots {
                         ..default()
                     };
                     soldier.health.hp = 100;
+                    self.arm(&mut soldier);
                     soldier.torch = self.lights.iter().any(|&l| l > 0.);
                     crate::net::Pose::of(1 + 3 * i, &soldier)
                 })
@@ -230,6 +275,7 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         p.slot = crate::sim::WeaponSlot::Binoculars;
         p.equip = 0.;
     }
+    shots.arm(&mut p);
     if let Some(pose) = shots.poses.get(shots.shot).copied() {
         if shots.ads {
             p.ads = 1.;
@@ -249,6 +295,35 @@ pub(super) fn smoke(shots: Option<Res<Shots>>, mut grenades: ResMut<super::frag:
         let mut cloud = crate::sim::Smoke::new(pos);
         cloud.age = 8.;
         grenades.smokes = vec![cloud];
+    }
+}
+
+/// Launches a rocket the frames before the picture `FC_SHOT_LAUNCH` asks.
+pub(super) fn launch(
+    shots: Option<Res<Shots>>,
+    mut p: ResMut<Player>,
+    mut c: ResMut<super::Controls>,
+    mut map: ResMut<crate::sim::Range>,
+    (sky, mut grenades): (Res<super::atmosphere::Sky>, ResMut<super::frag::Grenades>),
+) {
+    // The offline game is paused for pictures, so its rockets fly here.
+    if shots.is_some() && !c.active {
+        let struck = super::rocket_launcher::offline(&mut c, &mut p, &mut map, sky.wind());
+        grenades.blasts.extend(struck);
+    }
+    if shots.is_some_and(|s| s.launch.is_some_and(|n| s.frame + n == s.settle)) {
+        if p.slot == crate::sim::WeaponSlot::Rocket {
+            super::rocket_launcher::fire_offline(&mut c, &mut p, &mut map);
+        } else {
+            let look = Quat::from_rotation_y(p.yaw);
+            c.rocket_cues.push(crate::net::GrenadeCue::Rocket {
+                owner: 1,
+                launch: crate::sim::rocket::Launch {
+                    eye: p.eye() + look * Vec3::NEG_Z * 9.,
+                    dir: look * Vec3::X,
+                },
+            });
+        }
     }
 }
 
@@ -446,6 +521,8 @@ mod tests {
             rustle: None,
             gait: None,
             smoke: None,
+            rocket: vec![],
+            launch: None,
         });
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 0.4);
@@ -485,6 +562,8 @@ mod tests {
             rustle: None,
             gait: None,
             smoke: None,
+            rocket: vec![],
+            launch: None,
         });
         world.run_system_once(fixed_view).unwrap();
         let view = world.get::<Transform>(camera).unwrap();
