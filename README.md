@@ -53,6 +53,10 @@ For softer, more natural light, set `lighting = enhanced` in `settings.cfg` and 
 
 Press **F12** at any time to save a picture of the screen as you see it, HUD and menus included. Pictures go to the `screenshots/` folder beside the game as `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.bmp`, like [recordings](docs/replays.md). The time is in UTC. Without a server the game mode is `Offline`.
 
+## Design maps with an agent
+
+Use the [First Contact MCP quick start](.agents/skills/first-contact-mcp/SKILL.md) to connect Codex or Claude, inspect your view and preview an edit. See the [F7 controls](docs/scene-mcp.md#try-it-locally) for drawing, undo and saving.
+
 ## Hosting a Server
 
 Run the multi-arch (`amd64` / `arm64`) Linux container on TCP + UDP port `4762`:

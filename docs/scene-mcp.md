@@ -8,6 +8,8 @@ decorations do not stop the ray. The pin records the static decoration
 the ray passes through first as `aimed_detail`. Detail edits measure from
 that decoration, so a prop you added can be pinned and changed.
 
+New to the bridge? Follow the [First Contact MCP quick start](../.agents/skills/first-contact-mcp/SKILL.md) for setup and a read-only connection check.
+
 ## Target IDs
 
 Copy IDs from the current inspection. Use `solid-42` or `detail-103` for
