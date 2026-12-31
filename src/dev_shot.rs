@@ -32,6 +32,10 @@
 //! soldier's launch crosses the view 9 m ahead, seen from the side.
 //! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
 //! unzoomed camera at each pose even through a death.
+//! `FC_SHOT_FIRE`, as in `0.6,1.35,-35;1.4,1.35,-35`, fires one round from
+//! the first pose's eye at each point before the first picture, so the
+//! marks a material leaves, including exits from pierced cover, can be
+//! seen from the poses.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -324,6 +328,42 @@ pub(super) fn launch(
                 },
             });
         }
+    }
+}
+
+/// Fires the rounds `FC_SHOT_FIRE` aims from the first pose, once, and marks
+/// where they land as a live game does.
+pub(super) fn fire(
+    shots: Option<Res<Shots>>,
+    player: Res<Player>,
+    mut controls: ResMut<super::Controls>,
+    mut map: ResMut<crate::sim::Range>,
+    mut fired: Local<bool>,
+) {
+    if *fired || shots.is_none_or(|s| s.shot > 0 || s.frame < 2) {
+        return;
+    }
+    *fired = true;
+    let Ok(spec) = std::env::var("FC_SHOT_FIRE") else {
+        return;
+    };
+    let eye = player.eye();
+    for point in spec.split(';') {
+        let v: Vec<f32> = point
+            .split(',')
+            .map(|n| n.trim().parse().expect("FC_SHOT_FIRE: x,y,z points"))
+            .collect();
+        let [x, y, z] = v[..] else {
+            panic!("FC_SHOT_FIRE must be x,y,z points separated by ';', got {spec:?}")
+        };
+        let aim = (vec3(x, y, z) - eye).normalize();
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, aim);
+        let shot = map.shoot(eye, rot, crate::sim::MUZZLE);
+        let mut flight = crate::injury::launch(&map, shot, std::iter::empty());
+        while crate::injury::fly(&mut map, &mut flight, std::iter::empty(), crate::sim::DT)
+            .is_none()
+        {}
+        super::mark_shot(&mut controls, &map, &flight.shot, 0., None);
     }
 }
 

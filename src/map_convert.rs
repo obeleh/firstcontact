@@ -635,6 +635,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         size: [ground_w, 0.5, ground_d],
         color: 0x5c6b4d,
         collision_only: false,
+        material: None,
     }];
     let mut scenery = Vec::new();
 
@@ -709,6 +710,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     size: [sx, sy, sz],
                     color,
                     collision_only: false,
+                    material: None,
                 });
             }
             continue;
@@ -749,6 +751,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             size: [sx, sy, sz],
             color,
             collision_only: false,
+            material: None,
         });
     }
 
@@ -1321,6 +1324,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
             size: size.to_array(),
             color: b.color.unwrap_or(default_color),
             collision_only: false,
+            material: None,
         });
     }
 

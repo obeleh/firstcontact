@@ -89,8 +89,15 @@ impl Range {
             opening: d.open,
         };
         let size = door.size;
+        use super::material::{Base, Material};
+        let wood = if d.painted {
+            Material::painted(Base::Wood)
+        } else {
+            Material::bare(Base::Wood)
+        };
         self.0.push(Solid {
             name: NAME,
+            material: d.material.unwrap_or(wood),
             pose: door.pose(door.open),
             size,
             color: d.color,
@@ -164,6 +171,7 @@ impl Range {
             let solid = &self.0[door.solid];
             let leaf = Solid {
                 name: NAME,
+                material: solid.material,
                 pose,
                 size: solid.size,
                 color: solid.color,
@@ -245,6 +253,7 @@ mod tests {
             painted: false,
             style: None,
             locked: false,
+            material: None,
         });
         map
     }

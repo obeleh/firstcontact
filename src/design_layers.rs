@@ -637,6 +637,7 @@ mod tests {
             size: [1., 2., 0.2],
             color: 0x808080,
             collision_only: false,
+            material: None,
         }
     }
 
