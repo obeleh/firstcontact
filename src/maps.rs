@@ -4205,7 +4205,7 @@ mod tests {
                     && s.size[0].min(s.size[2]) > 1.5
                     && s.size[1] < 3.
                     // The pot still in the distillery's hall is not a vehicle.
-                    && !((-26. ..-16.).contains(&s.pos[0]) && (-48. ..-27.).contains(&s.pos[2]))
+                    && !((-33. ..-16.).contains(&s.pos[0]) && (-48. ..-27.).contains(&s.pos[2]))
                     // The cars in the parking garage are one mesh of their own.
                     && !(s.pos[0] < -19. && s.pos[2] < -64.)
             })

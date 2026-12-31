@@ -10498,7 +10498,8 @@ mod tests {
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
             let blue =
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
-            assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
+            // The halves of the Embassy meet at x 7, where the building stands.
+            assert!(red.x < 7. && blue.x >= 7., "{red} {blue}");
         }
     }
     #[test]
