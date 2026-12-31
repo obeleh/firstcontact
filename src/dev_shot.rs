@@ -7,7 +7,7 @@
 //! poses in turn, starting over after the last. Set `FC_SHOT_ADS=1` to hold
 //! the sights up for motion comparisons (#171), and `FC_SHOT_BINOCULARS=1`
 //! to hold the binoculars instead of the rifle, lowered unless
-//! `FC_SHOT_ADS` raises them (#795). `FC_SHOT_CYCLE` holds each
+//! `FC_SHOT_ADS` raises them (#795); `FC_SHOT_GAIT` soldiers hold them too. `FC_SHOT_CYCLE` holds each
 //! pose that far through the bolt cycle after a shot, as in `0.1,0.25,0.5`
 //! (#539). `FC_SHOT_NV` switches night vision on or off by pose, as in
 //! `0,1`, starting over after the last (#541). `FC_SHOT_LIGHT` does so with
@@ -298,6 +298,9 @@ impl Shots {
                         .and_then(|v| v.parse::<f32>().ok())
                         .unwrap_or(0.)
                         .to_radians();
+                    if self.binoculars {
+                        soldier.slot = crate::sim::WeaponSlot::Binoculars;
+                    }
                     self.arm(&mut soldier);
                     soldier.torch = self.lights.iter().any(|&l| l > 0.);
                     crate::net::Pose::of(1 + first + i, &soldier)
