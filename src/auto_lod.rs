@@ -78,7 +78,13 @@ fn simplify(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Reduced {
 }
 
 fn source(mesh: &Mesh) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
-    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+    // The soldiers' scanned faces blink and wince with morph targets. Their
+    // eyes are painted on the scan, so a reduction that weighs positions
+    // alone pulls lid skin across the iris in a jagged flap and smears the
+    // brows onto the lids.
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList
+        || matches!(mesh.try_has_morph_targets(), Ok(true))
+    {
         return None;
     }
     let Ok(Some(VertexAttributeValues::Float32x3(positions))) =
@@ -294,5 +300,12 @@ mod tests {
         assert!(source(&heavy).is_some());
         let light = Mesh::from(Cuboid::default());
         assert!(source(&light).is_none());
+    }
+
+    #[test]
+    fn a_face_that_blinks_keeps_every_triangle() {
+        let face = Sphere::new(1.).mesh().ico(20).unwrap();
+        let shapes = vec![bevy::mesh::morph::MorphAttributes::default(); face.count_vertices()];
+        assert!(source(&face.with_morph_targets(shapes)).is_none());
     }
 }
