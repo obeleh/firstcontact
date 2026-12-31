@@ -165,7 +165,7 @@ fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
         Look::Heavy => (vec3(0.012, -0.072, -0.475), -0.18),
     };
     let (mag, mag_tilt, hand, tilt) = injury::reload_pose_from(progress, rest);
-    let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt).max(0.));
+    let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt / injury::SUPPORT_TILT).max(0.));
     (
         mag,
         mag_tilt,
@@ -1065,16 +1065,28 @@ impl ArmJoint {
     fn pose(&self, figure: &Figure) -> Transform {
         let side_index = |side: f32| usize::from(side > 0.);
         let (mag, mag_tilt, _, support_tilt) = reload_pose(figure.reload);
+        // Turn the rifle and magazine about the pistol grip with the reload.
+        let cant = |t: Transform| {
+            let pivot = muzzle_flash::THIRD_PERSON_RIFLE + injury::GRIP + figure.raise;
+            let turn = injury::reload_cant(figure.reload);
+            Transform {
+                translation: pivot + turn * (t.translation - pivot),
+                rotation: turn * t.rotation,
+                ..t
+            }
+        };
         match *self {
             Self::Upper(side) => segment(shoulder(side), figure.elbows[side_index(side)]),
-            Self::Magazine => {
+            Self::Magazine => cant(
                 Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + figure.raise + mag)
-                    .with_rotation(Quat::from_rotation_x(mag_tilt))
-            }
-            Self::Rifle => Transform::from_translation(figure.raise),
-            Self::SupportHand => Transform::from_translation(figure.hands[0])
-                .with_rotation(Quat::from_rotation_x(support_tilt)),
-            Self::GripHand => Transform::from_translation(figure.hands[1]),
+                    .with_rotation(Quat::from_rotation_x(mag_tilt)),
+            ),
+            Self::Rifle => cant(Transform::from_translation(figure.raise)),
+            Self::SupportHand => Transform::from_translation(figure.hands[0]).with_rotation(
+                injury::reload_cant(figure.reload) * Quat::from_rotation_x(support_tilt),
+            ),
+            Self::GripHand => Transform::from_translation(figure.hands[1])
+                .with_rotation(injury::reload_cant(figure.reload)),
             Self::Forearm(side) => {
                 let i = side_index(side);
                 segment(

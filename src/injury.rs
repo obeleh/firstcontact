@@ -536,6 +536,16 @@ pub fn reload_phases(t: f32) -> (f32, f32) {
     (reach, pull)
 }
 
+/// How far the support wrist turns to hold the magazine, radians.
+pub const SUPPORT_TILT: f32 = 0.9;
+
+/// Where the magazine is drawn in the arms frame, turned with the rifle.
+pub fn reload_magazine(figure: &Figure) -> Vec3 {
+    let pivot = RIFLE + GRIP + figure.raise;
+    let mag = RIFLE + figure.raise + reload_pose(figure.reload).0;
+    pivot + reload_cant(figure.reload) * (mag - pivot)
+}
+
 /// Use the weapon's resting grip for the reach and return. Magazine contact
 /// and the timing of the handoff stay the same for every fore-end.
 pub fn reload_pose_from(t: f32, support: Vec3) -> (Vec3, f32, Vec3, f32) {
@@ -543,7 +553,15 @@ pub fn reload_pose_from(t: f32, support: Vec3) -> (Vec3, f32, Vec3, f32) {
     let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
     let clearance_arc = vec3(-0.028, -0.038, 0.0) * (reach * (1. - reach) * 4.0);
     let hand = support.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
-    (mag, -0.28 * pull, hand, 1.25 * reach)
+    (mag, -0.28 * pull, hand, SUPPORT_TILT * reach)
+}
+
+/// How the rifle turns about its pistol grip through a reload: the
+/// magazine well rolls out towards the support hand and the muzzle tips up,
+/// so the change happens where the eyes can see it.
+pub fn reload_cant(t: f32) -> Quat {
+    let w = smoothstep(t / 0.15) * smoothstep((1. - t) / 0.2);
+    Quat::from_rotation_z(-0.35 * w) * Quat::from_rotation_x(0.12 * w)
 }
 
 /// Progress through a reload from the seconds left on its timer.
@@ -756,6 +774,8 @@ impl Figure {
             look: rig.look,
             glance: 0.,
         };
+        let cant = reload_cant(reload);
+        figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
         figure.carry(stride, speed, aim, rig.crouch);
         let mut figure = figure.aimed(aim);
         figure.settle_arms();
@@ -767,9 +787,10 @@ impl Figure {
     /// magazine.
     pub fn hand_rotations(&self) -> [Quat; 2] {
         let tilt = reload_pose(self.reload).3;
+        let cant = reload_cant(self.reload);
         [
-            Quat::from_rotation_x(tilt) * crate::skeleton::grip_rotation(-1.),
-            crate::skeleton::grip_rotation(1.),
+            cant * Quat::from_rotation_x(tilt) * crate::skeleton::grip_rotation(-1.),
+            cant * crate::skeleton::grip_rotation(1.),
         ]
     }
 

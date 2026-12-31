@@ -136,7 +136,11 @@ fn drivers(soldier: &Children, joints: &KitJoints, arm_joints: &KitArms) -> Opti
             kit::ArmJoint::Upper(s) => uppers[usize::from(s > 0.)] = Some(ends(at)),
             kit::ArmJoint::SupportHand => hands[0] = *at,
             kit::ArmJoint::Magazine => magazine = Some(at.translation),
-            kit::ArmJoint::Rifle => rifle = Some(at.translation),
+            kit::ArmJoint::Rifle => {
+                // Where an unturned rifle would sit with the same pistol grip.
+                let grip = crate::injury::RIFLE + crate::injury::GRIP;
+                rifle = Some(at.transform_point(grip) - grip);
+            }
             kit::ArmJoint::GripHand => hands[1] = *at,
             _ => {}
         }
@@ -387,15 +391,14 @@ mod tests {
 
     #[test]
     fn the_support_hand_grips_the_handguard_then_cups_the_magazine_through_a_reload() {
-        use crate::injury::{Figure, Rig, reload_pose};
+        use crate::injury::{Figure, Rig};
         use bevy::math::Vec3;
         let rig = Rig::new(1.75, 0., 0.);
         let fingers = |t: f32| {
             // The seconds left on the timer for progress t.
             let left = crate::sim::RELOAD_SECONDS * (1. - t);
             let f = Figure::new(&rig, 0., Vec3::ZERO, left.max(1e-3));
-            let (mag, ..) = reload_pose(f.reload);
-            super::support_fingers(f.hands[0], crate::injury::RIFLE + f.raise + mag, f.raise)
+            super::support_fingers(f.hands[0], crate::injury::reload_magazine(&f), f.raise)
         };
         let rest = fingers(1.);
         assert_eq!(rest, crate::skeleton::RIFLE_FINGERS[0]);
@@ -410,13 +413,12 @@ mod tests {
 
     #[test]
     fn both_hands_close_round_binoculars_and_keep_the_rifle_grip_otherwise() {
-        use crate::injury::{Figure, Rig, reload_pose};
+        use crate::injury::{Figure, Rig};
         use bevy::math::{Vec3, vec3};
         let rig = Rig::new(1.75, 0., 0.);
         let on_rifle = |left: f32| {
             let f = Figure::new(&rig, 0., Vec3::ZERO, left);
-            let (mag, ..) = reload_pose(f.reload);
-            super::hand_fingers(f.hands, crate::injury::RIFLE + f.raise + mag, f.raise)
+            super::hand_fingers(f.hands, crate::injury::reload_magazine(&f), f.raise)
         };
         // At the ready and through a reload, the firing hand keeps its grip
         // and the support hand does what `support_fingers` says.
