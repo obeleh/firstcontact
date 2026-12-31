@@ -4,9 +4,9 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 @if(PREPASS_PIPELINE)
-import bevy_pbr::prepass::io::{Vertex, VertexOutput};
+import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else
-import bevy_pbr::render::forward_io::{Vertex, VertexOutput};
+import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 @if(PREPASS_PIPELINE)
 import bevy_render::globals::Globals;
 @else
@@ -24,7 +24,8 @@ fn bend(time: f32, phase: f32, height: f32) -> vec4<f32> {
 }
 
 @vertex
-fn vertex(v: Vertex) -> VertexOutput {
+fn vertex(input: Vertex) -> VertexOutput {
+    let v = decompress_vertex(input, input.instance_index);
     var out: VertexOutput;
     let model = mesh_functions::get_world_from_local(v.instance_index);
     var world = mesh_functions::mesh_position_local_to_world(model, vec4(v.position, 1.0));

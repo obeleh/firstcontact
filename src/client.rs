@@ -113,6 +113,8 @@ mod geranium;
 #[path = "indirect.rs"]
 mod indirect;
 pub use indirect::bake_map;
+#[path = "gpu_mesh.rs"]
+mod gpu_mesh;
 #[path = "instances.rs"]
 mod instances;
 #[path = "lagoon.rs"]
@@ -158,6 +160,8 @@ mod surface_pick;
 mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
+#[path = "thin_prepass.rs"]
+mod thin_prepass;
 #[path = "variation.rs"]
 mod variation;
 #[path = "wall_visibility.rs"]
@@ -1329,6 +1333,7 @@ fn launch(
             lagoon::plugin,
             creek::plugin,
             mist::install,
+            gpu_mesh::install,
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
@@ -1523,7 +1528,11 @@ fn launch(
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
                 (
-                    (far_shadow::fit, lamps::daylight),
+                    (
+                        far_shadow::fit,
+                        lamps::daylight,
+                        thin_prepass::select.run_if(thin_prepass::enabled),
+                    ),
                     (auto_lod::build, auto_lod::select)
                         .chain()
                         .after(display)
