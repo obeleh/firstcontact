@@ -429,6 +429,70 @@ const CROUCH_HEEL: f32 = 0.75;
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
 
+/// A prone soldier's knee at rest, in the soldier frame, and the shin from
+/// it to the ankle; `side` is -1 left, 1 right. The legs splay from the
+/// hips with a little bend at each knee, and the firing-side hip turns out
+/// to draw that knee up beside the body, as in a relaxed firing position.
+/// Each segment is about the skinned thigh and shin long, and the knees and
+/// shins rest on the ground.
+fn prone_leg(side: f32) -> (Vec3, Vec3) {
+    if side < 0. {
+        (vec3(-0.2, 0.085, 0.385), vec3(-0.06, -0.01, 0.39))
+    } else {
+        (vec3(0.34, 0.085, 0.31), vec3(-0.03, -0.01, 0.385))
+    }
+}
+
+/// How a prone soldier's boot turns from its standing rest, in the soldier
+/// frame, for a shin from `knee` to `ankle`. The foot points away from the
+/// shin, the toes turn out and down, and the boot rolls onto its inner edge
+/// so its side, not the sole, lies along the ground.
+pub fn prone_boot(side: f32, knee: Vec3, ankle: Vec3) -> Quat {
+    let up = (knee - ankle).normalize_or(Vec3::NEG_Z);
+    // Out to the side and down, square to the shin, then pointed along it.
+    let out = vec3(side * 0.9, -0.33, 0.).reject_from_normalized(up);
+    let toe = Quat::from_axis_angle(up.cross(out).normalize_or(Vec3::X), PRONE_POINT)
+        * out.normalize_or(Vec3::NEG_Y);
+    let back = -toe;
+    let rise = up.reject_from_normalized(back).normalize_or(Vec3::Y);
+    Quat::from_mat3(&Mat3::from_cols(rise.cross(back), rise, back))
+}
+
+/// How far a prone soldier's feet point, in radians past square to the shin.
+const PRONE_POINT: f32 = 0.5;
+
+/// How high a prone soldier's elbow joint rests: its upper arm's damage
+/// volume just touches the ground.
+const PROPPED_ELBOW: f32 = 0.075;
+
+/// Turns an `elbow` between `shoulder` and `wrist` about the line through
+/// them until it is no lower than `floor` along `up`, by the shortest way
+/// round. Arm lengths and the hand stay put. Out of reach of the floor, it
+/// stops at the highest point.
+fn prop_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, up: Vec3, floor: f32) -> Vec3 {
+    if elbow.dot(up) >= floor {
+        return elbow;
+    }
+    let axis = (wrist - shoulder).normalize_or(Vec3::NEG_Y);
+    let centre = shoulder + axis * (elbow - shoulder).dot(axis);
+    let out = elbow - centre;
+    let side = axis.cross(out);
+    // The height round the circle is centre + a cos(t) + b sin(t).
+    let (a, b) = (out.dot(up), side.dot(up));
+    let reach = a.hypot(b);
+    let peak = b.atan2(a);
+    let gap = ((floor - centre.dot(up)) / reach.max(1e-6))
+        .clamp(-1., 1.)
+        .acos();
+    let wrap = |t: f32| (t + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
+    let turn = [peak - gap, peak + gap]
+        .map(|t| wrap(t) - std::f32::consts::PI)
+        .into_iter()
+        .min_by(|x, y| x.abs().total_cmp(&y.abs()))
+        .unwrap_or(0.);
+    centre + out * turn.cos() + side * turn.sin()
+}
+
 /// How far a soldier of this height has gone from a crouch to lying down.
 fn prone_share(height: f32) -> f32 {
     smoothstep((1.25 - height) / 0.57)
@@ -453,9 +517,14 @@ impl Rig {
     pub fn new(height: f32, lean: f32, drop: f32) -> Self {
         let crouch = ((1.75 - height) / 0.5).clamp(0., 1.);
         let prone = prone_share(height);
-        let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.335 * prone, 0.);
+        // Lying down, the hips rest on the ground and the chest rises off it
+        // onto the elbows, about 16 degrees, so the sights and magazine
+        // clear the ground.
+        let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.365 * prone, 0.);
         let roll = Quat::from_rotation_z(-1.16 * lean);
-        let torso = roll * Quat::from_rotation_x(-0.08 - 0.46 * crouch - 0.9 * prone);
+        // At full prone the crouch share is 1 too: 0.46 + 0.74 lifts the chest
+        // 16 degrees off the ground.
+        let torso = roll * Quat::from_rotation_x(-0.08 - 0.46 * crouch - 0.74 * prone);
         let pivot = vec3(0., 0.446, -0.015);
         let rotation = roll * Quat::from_rotation_x(-drop);
         Self {
@@ -544,13 +613,13 @@ impl Rig {
         } else {
             (0., 0.)
         };
-        let knee_rest = vec3(side * 0.21, 0.11, 0.31);
+        let (knee_rest, shin_rest) = prone_leg(side);
         let flare = crawl_lift * 0.06;
         let mut knee_prone =
             knee_rest + (dir * along + vec3(side * flare, crawl_lift * 0.055, 0.)) * blend;
         knee_prone.y = knee_prone.y.max(0.08);
-        let mut foot_prone = knee_prone + vec3(-side * 0.02, -0.044 + crawl_lift * 0.035, 0.37);
-        foot_prone.y = foot_prone.y.max(0.05);
+        let mut foot_prone = knee_prone + shin_rest + Vec3::Y * crawl_lift * 0.035;
+        foot_prone.y = foot_prone.y.max(0.075);
         (
             [
                 start,
@@ -570,6 +639,9 @@ pub const RIFLE: Vec3 = Vec3::new(0.123, 0.52, 0.02);
 pub const AIM_RAISE: Vec3 = Vec3::new(-0.07, 0.13, 0.03);
 /// The support hand on the handguard, relative to [`RIFLE`].
 pub const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
+/// The support hand of a prone soldier, propped on the elbow, relative to
+/// [`RIFLE`]: further back along the handguard, just ahead of the magazine.
+pub const PRONE_SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.475);
 /// The firing hand on the pistol grip, relative to [`RIFLE`].
 pub const GRIP: Vec3 = Vec3::new(0., -0.134, -0.284);
 /// The seated magazine, relative to [`RIFLE`].
@@ -903,7 +975,9 @@ impl Figure {
             );
         }
         let reload = reload_progress(reload);
-        let support = reload_pose(reload).2;
+        // Lying down, the support hand slides back along the handguard so
+        // the elbow can bend under the rifle.
+        let support = reload_pose_from(reload, SUPPORT.lerp(PRONE_SUPPORT, rig.prone)).2;
         let limbs = [-1., 1.].map(|side| {
             let ([hip, knee, foot], pitch) = rig.leg(side, stride, speed);
             let (mut thigh, mut shin) = (Limb::between(hip, knee), Limb::between(knee, foot));
@@ -1023,9 +1097,21 @@ impl Figure {
     /// arms.
     pub fn settle_arms(&mut self) {
         let turns = self.hand_rotations();
+        // The ground's normal and height in the arms frame.
+        let up = self.arms.rotation.inverse() * Vec3::Y;
+        let floor = PROPPED_ELBOW - self.arms.translation.y;
         for (i, side) in [-1., 1.].into_iter().enumerate() {
             let wrist = crate::skeleton::wrist(side, self.hands[i], turns[i]);
-            self.elbows[i] = crate::skeleton::elbow(shoulder(side), wrist, self.elbows[i]);
+            let from = shoulder(side);
+            // Lying down, each elbow reaches for the ground under the chest,
+            // a little out to the side, and props it up.
+            let hint = self.elbows[i] + (vec3(side * 0.1, 0., 0.) - up * 0.4) * self.prone;
+            let elbow = crate::skeleton::elbow(from, wrist, hint);
+            self.elbows[i] = if self.prone > 0. {
+                prop_elbow(from, wrist, elbow, up, floor)
+            } else {
+                elbow
+            };
         }
     }
 
@@ -2905,6 +2991,71 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_prone_soldier_props_the_chest_on_the_elbows_with_relaxed_legs_and_feet() {
+        let prone = crate::sim::PRONE_HEIGHT;
+        let body =
+            |pitch| Body::from_pose(Vec3::ZERO, 0., prone, 0., 0., Vec3::ZERO, 0., 1., pitch);
+        let figure = body(0.).figure;
+        let arm = |p| figure.arms.transform_point(p);
+        // The sternum rises off the ground, the chest well above the hips.
+        let up = (figure.chest.rotation * Vec3::Y).y.asin();
+        assert!(up > 0.2, "chest lifted {up} rad");
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let (from, elbow) = (arm(shoulder(side)), arm(figure.elbows[i]));
+            // Each elbow is down by the ground under a raised shoulder,
+            // bent, not reaching out straight.
+            assert!(from.y > 0.25, "shoulder {from}");
+            assert!(elbow.y < 0.13 && from.y - elbow.y > 0.13, "{elbow}");
+            let wrist = crate::skeleton::wrist(side, figure.hands[i], figure.hand_rotations()[i]);
+            let reach = shoulder(side).distance(wrist);
+            let arm_length = crate::skeleton::UPPER_ARM + crate::skeleton::FOREARM;
+            assert!(reach < 0.86 * arm_length, "arm {side} straight");
+        }
+        // The sights and magazine stand clear of the ground.
+        assert!(arm(RIFLE).y > 0.3, "rifle {}", arm(RIFLE));
+        assert!(arm(RIFLE + MAG).y > 0.2, "magazine {}", arm(RIFLE + MAG));
+        // Aiming low or high, no damage volume goes through the ground.
+        for pitch in [-0.8, 0., 0.8] {
+            body(pitch).visit_volumes(|v| {
+                let low = v.a.y.min(v.b.y) - v.radius;
+                assert!(
+                    low > -0.005,
+                    "{:?} {} at {low} aiming {pitch}",
+                    v.region,
+                    v.right
+                );
+            });
+        }
+
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let (thigh, shin) = (figure.thighs[i], figure.shins[i]);
+            let (hip, knee, ankle) = (thigh.at.translation, shin.at.translation, shin.end());
+            // Both knees give a little; the firing-side hip turns out and
+            // draws its knee up beside the body.
+            let bend = (knee - hip).angle_between(ankle - knee);
+            assert!(bend > 0.08, "leg {side} straight");
+            if side > 0. {
+                assert!(bend > 0.5 && knee.x - hip.x > 0.2, "firing knee {knee}");
+            }
+            // The toes turn out and down, and the boot rolls onto its inner
+            // edge, resting on the ground rather than standing on its toe.
+            let boot = prone_boot(side, knee, ankle);
+            let toe = boot * Vec3::NEG_Z;
+            assert!(toe.x * side > 0.5 && toe.y < -0.2, "toe {toe}");
+            assert!(
+                (boot * Vec3::NEG_Y).x * side < -0.2,
+                "sole {}",
+                boot * Vec3::NEG_Y
+            );
+            let sole = [-BALL, HEEL]
+                .into_iter()
+                .flat_map(|z| [-0.045, 0.045].map(|x| (ankle + boot * vec3(x, -ANKLE, z)).y));
+            let lowest = sole.fold(f32::INFINITY, f32::min);
+            assert!((-0.005..0.02).contains(&lowest), "boot {side} at {lowest}");
+        }
+    }
+
     #[test]
     fn prone_crawl_alternates_limbs_clears_ground_and_settles_at_rest() {
         let rig = Rig::new(0.68, 0., 0.);

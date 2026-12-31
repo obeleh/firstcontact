@@ -1149,9 +1149,14 @@ impl Joint {
                 let turn = figure.foot_yaw[usize::from(side > 0.)];
                 let rest =
                     Quat::from_rotation_y(turn - side * 0.08) * Quat::from_rotation_x(-pitch);
-                Transform::from_translation(ankle).with_rotation(
-                    rest.slerp(shin.at.rotation, follow * follow * (3. - 2. * follow)),
-                )
+                // Lying down the boot turns out and rolls onto its side.
+                let lying = if figure.climbing {
+                    shin.at.rotation
+                } else {
+                    injury::prone_boot(side, shin.at.translation, ankle)
+                };
+                Transform::from_translation(ankle)
+                    .with_rotation(rest.slerp(lying, follow * follow * (3. - 2. * follow)))
             }
             Self::Arms => figure.arms,
             Self::Thigh(side) => figure.thighs[usize::from(side > 0.)].at,

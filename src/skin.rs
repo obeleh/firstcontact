@@ -256,11 +256,11 @@ pub(super) fn pose(
 /// `Joint::Arms` frame: wrapped round the handguard at rest, cupping the
 /// magazine when it holds it through a reload, half open between.
 fn support_fingers(hand: Vec3, magazine: Vec3, rifle: Vec3) -> [f32; 5] {
-    use crate::injury::{RIFLE, SUPPORT};
+    use crate::injury::{PRONE_SUPPORT, RIFLE, SUPPORT};
     const OPEN: [f32; 5] = [0.3, 0.35, 0.4, 0.45, 0.5];
     const CUP: [f32; 5] = [0.5, 0.7, 0.75, 0.8, 0.85];
     let near = |at: Vec3| 1. - ((hand.distance(at) - 0.015) / 0.06).clamp(0., 1.);
-    let guard = near(rifle + RIFLE + SUPPORT);
+    let guard = near(rifle + RIFLE + SUPPORT).max(near(rifle + RIFLE + PRONE_SUPPORT));
     let cup = near(magazine - Vec3::Y * 0.055);
     std::array::from_fn(|f| {
         let at_rest = OPEN[f] + (skeleton::RIFLE_FINGERS[0][f] - OPEN[f]) * guard;
