@@ -7,9 +7,9 @@ name: Lint changed lines
 on:
   push:
     branches: [main]
-    paths: ["scripts/fc_version.py", "scripts/test-version.sh", "scripts/release_version.py", "src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", "scripts/*profile-frames.py", ".github/workflows/lint.yml"]
+    paths: ["scripts/fc_version.py", "scripts/test-version.sh", "scripts/release_version.py", "src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", "scripts/*profile-frames.py", "scripts/fps-bench.py", ".github/workflows/lint.yml"]
   pull_request:
-    paths: ["scripts/fc_version.py", "scripts/test-version.sh", "scripts/release_version.py", "src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", "scripts/*profile-frames.py", ".github/workflows/lint.yml"]
+    paths: ["scripts/fc_version.py", "scripts/test-version.sh", "scripts/release_version.py", "src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", "scripts/*profile-frames.py", "scripts/fps-bench.py", ".github/workflows/lint.yml"]
 
 permissions:
   contents: read
@@ -74,7 +74,7 @@ jobs:
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=HEAD~1; fi
           python3 scripts/lint-changed.py "$BASE"
           # Exercise the optional recorder only when its code or report changes.
-          if ! git diff --quiet "$BASE" -- src/frame_log.rs src/frame_profile.rs 'scripts/*profile-frames.py'; then
+          if ! git diff --quiet "$BASE" -- src/frame_log.rs src/frame_profile.rs src/frame_census.rs 'scripts/*profile-frames.py' scripts/fps-bench.py; then
             python3 scripts/test-profile-frames.py
             CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p fc-client --lib --features fps-profile frame_log
           fi

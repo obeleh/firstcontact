@@ -12,7 +12,12 @@
 //!   supports timestamp queries.
 //!
 //! - the number of meshes visible to any camera or shadow view each frame, a stand-in
-//!   for draw work that does not depend on the GPU (#170).
+//!   for draw work that does not depend on the GPU (#170);
+//! - with `FC_SHOT`, the sample at which each scripted pose begins, so the
+//!   frame times can be split by view.
+//!
+//! Built with `fps-profile`, the game also takes the `FC_PROBE` switches and
+//! the `FC_MESH_CENSUS` report described in `frame_census.rs`.
 //!
 //! The raw frame times follow, so runs can be compared afterwards. Without
 //! `FC_FRAME_LOG` nothing is added. The pass diagnostics are separate
@@ -27,6 +32,10 @@ use std::time::Instant;
 #[cfg(feature = "fps-profile")]
 #[path = "frame_profile.rs"]
 pub(super) mod profile;
+
+#[cfg(feature = "fps-profile")]
+#[path = "frame_census.rs"]
+mod census;
 
 const WARMUP: u32 = 180;
 const FRAMES: usize = 720;
@@ -55,6 +64,8 @@ pub struct FrameLog {
     passes: BTreeMap<String, Vec<f64>>,
     seen: BTreeMap<String, Instant>,
     combat: Vec<(usize, Combat)>,
+    /// The sample at which each `FC_SHOT` pose begins, and the pose's index.
+    poses: Vec<(usize, usize)>,
     #[cfg(feature = "fps-profile")]
     current_combat: Option<Combat>,
     done: bool,
@@ -75,6 +86,7 @@ impl FrameLog {
             passes: BTreeMap::new(),
             seen: BTreeMap::new(),
             combat: Vec::new(),
+            poses: Vec::new(),
             #[cfg(feature = "fps-profile")]
             current_combat: None,
             done: false,
@@ -85,6 +97,9 @@ impl FrameLog {
 /// Adds the capture when `FC_FRAME_LOG` is set. Call after the default
 /// plugins, because the render diagnostics need the render app.
 pub fn install(app: &mut App, offscreen: bool) {
+    // Probes and the mesh census also work without a frame log.
+    #[cfg(feature = "fps-profile")]
+    census::install(app);
     let Some(path) = std::env::var_os("FC_FRAME_LOG") else {
         return;
     };
@@ -214,6 +229,7 @@ fn sim_end(mut log: ResMut<FrameLog>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record(
     mut log: ResMut<FrameLog>,
     time: Res<Time<Real>>,
@@ -221,6 +237,7 @@ fn record(
     meshes: Query<&ViewVisibility, With<Mesh3d>>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera: Query<&Camera, With<Camera3d>>,
+    shots: Option<Res<super::dev_shot::Shots>>,
     #[cfg(feature = "fps-profile")] profile: Option<Res<profile::CpuProfile>>,
 ) {
     let sim = std::mem::take(&mut log.sim_this_frame);
@@ -246,6 +263,13 @@ fn record(
     }
     log.frame_ms.push(frame);
     log.sim_ms.push(sim);
+    // After the last pose the view stays on it until the game exits.
+    if let Some((Some(pose), _, _)) = shots.map(|shots| shots.progress())
+        && log.poses.last().is_none_or(|&(_, last)| last != pose)
+    {
+        let sample = log.frame_ms.len() - 1;
+        log.poses.push((sample, pose));
+    }
     let visible = meshes.iter().filter(|v| v.get()).count();
     log.meshes.push(visible as f64);
     for diagnostic in store.iter().flat_map(|store| store.iter()) {
@@ -285,6 +309,7 @@ fn write_report(log: &FrameLog, passes: &BTreeMap<String, Vec<f64>>) {
         passes,
         &log.sizes,
         &log.combat,
+        &log.poses,
     );
     let summary: String = text
         .lines()
@@ -340,6 +365,7 @@ fn line(s: &Stats) -> String {
 }
 
 /// The written report: a summary block, a blank line, then details.
+#[allow(clippy::too_many_arguments)]
 fn report(
     version: &str,
     frame_ms: &[f64],
@@ -348,6 +374,7 @@ fn report(
     passes: &BTreeMap<String, Vec<f64>>,
     sizes: &BTreeMap<(u32, u32, u32, u32), usize>,
     combat: &[(usize, Combat)],
+    poses: &[(usize, usize)],
 ) -> String {
     let mut out = format!("First Contact v{version} frame log\n");
     if let Some(f) = stats(frame_ms) {
@@ -424,6 +451,12 @@ fn report(
             );
         }
     }
+    if !poses.is_empty() {
+        out += "\npose changes (sample pose):\n";
+        for (index, pose) in poses {
+            out += &format!("{index} {pose}\n");
+        }
+    }
     out += "\nframe times, ms:\n";
     out += &frame_ms
         .iter()
@@ -491,8 +524,11 @@ mod tests {
                     smoke: 0,
                 },
             )],
+            &[(0, 3), (2, 4)],
         );
-        assert!(text.contains("\n0 100 0 0 1 0\n\nframe times, ms:"));
+        assert!(text.contains(
+            "\n0 100 0 0 1 0\n\npose changes (sample pose):\n0 3\n2 4\n\nframe times, ms:"
+        ));
         assert!(text.contains("frames within 5 ms (200 FPS): 2 / 3"));
     }
 
@@ -517,6 +553,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeMap::new(),
             &[],
+            &[],
         );
         assert!(text.contains("frames below 150 FPS (>6.67 ms): 9 / 10, longest streak 8 frames"));
         assert!(text.contains("frames below 120 FPS (>8.33 ms): 7 / 10, longest streak 6 frames"));
@@ -537,6 +574,7 @@ mod tests {
             &[1200.; 4],
             &passes,
             &BTreeMap::new(),
+            &[],
             &[],
         );
         assert!(
@@ -563,6 +601,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeMap::new(),
             &[],
+            &[],
         );
         assert!(
             without.contains("not recorded, set FC_FRAME_PASSES=1"),
@@ -578,6 +617,7 @@ mod tests {
             &[1200.; 4],
             &passes,
             &BTreeMap::new(),
+            &[],
             &[],
         );
         assert!(!text.contains("no GPU timestamps"), "{text}");

@@ -39,6 +39,14 @@ pub(super) struct AutoLod {
     level: usize,
 }
 
+#[cfg(feature = "fps-profile")]
+impl AutoLod {
+    /// The full-detail mesh this entity was loaded with.
+    pub(super) fn base(&self) -> &Handle<Mesh> {
+        &self.base
+    }
+}
+
 pub(super) fn enabled() -> bool {
     std::env::var("FC_AUTO_LOD").map_or(true, |v| v != "0")
 }

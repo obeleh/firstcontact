@@ -51,6 +51,51 @@ def gpu_times(frame):
     return row
 
 
+def gpu_span(frame):
+    """Milliseconds from the first GPU pass start to the last pass end."""
+    gpu = frame["gpu"]
+    if not gpu or not gpu["supported"] or not gpu["passes"]:
+        return None
+    return max(s + d for _, s, d in gpu["passes"]) - min(s for _, s, d in gpu["passes"])
+
+
+def gpu_timeline(frame):
+    """Split the GPU span at pass ends. Passes overlap on the GPU, so a
+    pass's own duration also counts the time it waits behind others. Here
+    each pass is charged only for the time by which it moved the last end
+    later. Time in that stretch with no pass running is "(idle)". The rows
+    sum to the span. Passes with incomplete timestamps are unknown, and
+    their time goes to the next pass to end."""
+    gpu = frame["gpu"]
+    if not gpu or not gpu["supported"] or not gpu["passes"]:
+        return None
+    busy = []
+    for _, start, elapsed in sorted(gpu["passes"], key=lambda p: p[1]):
+        if busy and start <= busy[-1][1]:
+            busy[-1][1] = max(busy[-1][1], start + elapsed)
+        else:
+            busy.append([start, start + elapsed])
+
+    def covered(a, b):
+        return sum(max(0, min(b, hi) - max(a, lo)) for lo, hi in busy)
+
+    row = collections.Counter()
+    reached = busy[0][0]
+    for name, start, elapsed in sorted(gpu["passes"], key=lambda p: (p[1] + p[2], p[1])):
+        end = start + elapsed
+        if end <= reached:
+            row[name] += 0
+            continue
+        work = covered(reached, end)
+        row[name] += work
+        if end - reached - work > 1e-9:
+            row["(idle)"] += end - reached - work
+        reached = end
+    for name in gpu["skipped"] + gpu["invalid"]:
+        row[name] = None
+    return row
+
+
 def queued_work(frames, gpu):
     # A queue marker identifies an earlier submission, even across a camera
     # cut. Markers from warm-up have no measured GPU data to attach.
@@ -133,6 +178,12 @@ def report(profile, frames, fps, limit, order):
     table("CPU stages and waits", [x for x in cpu_stats if x[0] in STAGES], limit)
     table("CPU systems across all threads", [x for x in cpu_stats if is_system(x[0])], limit)
     table("GPU passes by source frame", rank(gpu, misses, order), limit)
+    spans = [gpu_span(f) for f in frames]
+    spans = [x for x in spans if x is not None]
+    if spans:
+        print(f"\nGPU span   median {statistics.median(spans):.3f} ms   p99 {percentile(spans, .99):.3f} ms")
+    table("GPU passes along the timeline (time each pass moved the last end later)",
+          rank([gpu_timeline(f) for f in frames], misses, order), limit)
     queued = queued_work(frames, gpu)
     if any(f.get("waited_for") not in (None, f["frame"]) for f in frames):
         table("GPU passes on the older submissions waited for", rank(queued, misses, order), limit)
