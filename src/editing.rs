@@ -999,6 +999,16 @@ fn rest(map: &Range, i: usize) -> Transform {
         .unwrap_or(map.0[i].pose)
 }
 
+// An editor rebuild starts from the authored open state. Keep the exact
+// swing direction and pose, including when a player stands in an open doorway.
+fn preserve_doors(before: &Range, after: &mut Range) {
+    for (old, new) in before.doors().iter().zip(&mut after.5.doors) {
+        new.open = old.open;
+        new.opening = old.opening;
+        after.0[new.solid].pose = new.pose(new.open);
+    }
+}
+
 pub(super) fn preserve(before: &Range, after: &mut Range) {
     use crate::sim::maps::VisualChange;
     let props = &before.5.decorations;
@@ -1082,11 +1092,14 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
             before.5.terrain == after.5.terrain
                 && before.5.models == after.5.models
                 && before.5.lights == after.5.lights
+                && before.doors().iter().zip(after.doors()).all(|(a, b)| {
+                    a.painted == b.painted && before.0[a.solid].color == after.0[b.solid].color
+                })
                 && before.5.texture_variations == after.5.texture_variations
                 && before.5.design.mesh_edits == after.5.design.mesh_edits
         })
         .map(|change| (before.4, change));
-    after.set_door_states(&before.door_states());
+    preserve_doors(before, after);
     after.set_pane_states(&before.pane_states());
     after.set_spin_states(&before.spin_states().states);
     after.2 = before.2;
@@ -1696,6 +1709,7 @@ impl Live {
         // Check every moved/re-enabled collider. A floor that is already
         // under a player must neither mask an overlap nor veto a distant edit.
         let changed: Vec<_> = if rebuilt {
+            preserve_doors(world, &mut built);
             built
                 .0
                 .iter()
@@ -1873,6 +1887,95 @@ mod tests {
 
     fn prop(pos: Vec3, size: [f32; 3], rot: Quat) -> Decoration {
         detail(Shape::Box, pos, size, 0x808080, None, rot)
+    }
+
+    #[test]
+    fn door_checkpoint_preserves_motion_and_follows_layer_history() {
+        use serde_json::json;
+        let level = Level::Range;
+        let mut peer = crate::sim::maps::fixture(level);
+        let original = peer.doors[0];
+        let mut target = peer.clone();
+        target.doors[0].color = 0x905330;
+        target.doors[0].painted = !original.painted;
+        let finish = target.doors[0];
+        target.doors[0].locked = !original.locked;
+        assert!(assembly::restore(&peer, &target).is_err());
+        target.doors[0] = finish;
+        target.doors[0].hinge[0] += 0.1;
+        assert!(assembly::restore(&peer, &target).is_err());
+
+        let mut world = peer.to_range(level).unwrap();
+        stamp(&mut world, &peer);
+        let mut revision = world.4.unwrap();
+        let mut bytes = serde_json::to_vec(&peer).unwrap().into();
+        let mut live = Live::default();
+        live.toggle(true, 7, "/edit on").unwrap();
+        // Swing away from the starting pose, then reverse direction.
+        world.use_door(0);
+        world.swing_doors(&[]);
+        world.use_door(0);
+        let pose = world.0[world.doors()[0].solid].pose;
+        let opening = world.doors()[0].opening;
+        let mut apply = |peer: &mut MapFile, patch: serde_json::Value| {
+            live.last.clear();
+            let req = Request {
+                base: revision,
+                eye: Vec3::Y,
+                forward: Vec3::NEG_Z,
+                surface: usize::MAX,
+                patch: Some(patch.to_string()),
+            };
+            let old = peer.doors[0];
+            let (delta, _) = live
+                .apply(
+                    7,
+                    req,
+                    &mut world,
+                    &mut revision,
+                    &mut bytes,
+                    &Player::default(),
+                    std::iter::empty(),
+                )
+                .unwrap();
+            let observed = serde_json::from_slice::<Change>(&delta)
+                .unwrap()
+                .install(peer, level)
+                .unwrap();
+            assert_eq!(observed.4, Some(revision));
+            assert_eq!(serde_json::to_vec(peer).unwrap(), &bytes[..]);
+            let door = &world.doors()[0];
+            assert_eq!(door.opening, opening);
+            assert_eq!(world.0[door.solid].pose, pose);
+            assert_eq!(world.0[door.solid].color, peer.doors[0].color);
+            assert_eq!(door.painted, peer.doors[0].painted);
+            if old != peer.doors[0] {
+                assert!(world.5.live_edit.is_none(), "refresh the door renderer");
+            }
+        };
+        apply(
+            &mut peer,
+            json!({"layer":LayerAction::Create("Oak".into())}),
+        );
+        let mut checkpoint = peer.clone();
+        checkpoint.doors[0] = finish;
+        let op = assembly::restore(&peer, &checkpoint).unwrap();
+        apply(&mut peer, json!({"operation":op}));
+        assert_eq!(peer.doors[0], finish);
+        apply(&mut peer, json!({"step":-1}));
+        assert_eq!(peer.doors[0], original);
+        apply(&mut peer, json!({"step":1}));
+        assert_eq!(peer.doors[0], finish);
+        apply(
+            &mut peer,
+            json!({"layer":LayerAction::Switch("base".into())}),
+        );
+        assert_eq!(peer.doors[0], original);
+        apply(
+            &mut peer,
+            json!({"layer":LayerAction::Switch("Oak".into())}),
+        );
+        assert_eq!(peer.doors[0], finish);
     }
 
     #[test]

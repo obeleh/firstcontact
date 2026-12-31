@@ -9,8 +9,8 @@
 //! sparse change from the shown map. Everything is typed so that a server
 //! and its clients rebuild byte-identical maps.
 use super::{
-    DecalData, DecalTarget, Decoration, MapFile, MapLight, MapModel, SceneryData, SolidData,
-    TerrainMesh, TextureVariation,
+    DecalData, DecalTarget, Decoration, DoorData, MapFile, MapLight, MapModel, SceneryData,
+    SolidData, TerrainMesh, TextureVariation,
     design_data::{Assembly, Finish, MeshEdit},
     invalid,
 };
@@ -170,6 +170,40 @@ struct Anchor {
     models: usize,
 }
 
+/// A live edit can only refinish an existing leaf. Doors never change
+/// slots, so neither the wire delta nor a layer needs to carry geometry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorFinish {
+    index: usize,
+    color: u32,
+    painted: bool,
+}
+
+impl DoorFinish {
+    pub fn between(a: &[DoorData], b: &[DoorData]) -> Vec<Self> {
+        a.iter()
+            .zip(b)
+            .enumerate()
+            .filter(|(_, (x, y))| x.color != y.color || x.painted != y.painted)
+            .map(|(index, (_, y))| Self {
+                index,
+                color: y.color,
+                painted: y.painted,
+            })
+            .collect()
+    }
+
+    pub fn apply(&self, doors: &mut [DoorData]) -> io::Result<()> {
+        let door = doors
+            .get_mut(self.index)
+            .ok_or_else(|| invalid("Missing door"))?;
+        door.color = self.color;
+        door.painted = self.painted;
+        Ok(())
+    }
+}
+
 /// Every field a live edit may change, as changes from one map to another.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -187,6 +221,8 @@ struct Layer {
     models: Fork<MapModel>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
     lights: Fork<MapLight>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    door_finishes: Vec<DoorFinish>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
     variations: Fork<TextureVariation>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
@@ -308,6 +344,7 @@ impl Layer {
             decals: Fork::between(&a.decals, &b.decals),
             models: Fork::between(&a.models, &b.models),
             lights: Fork::between(&a.lights, &b.lights),
+            door_finishes: DoorFinish::between(&a.doors, &b.doors),
             variations: Fork::between(&a.texture_variations, &b.texture_variations),
             mesh_edits: Fork::between(&a.design.mesh_edits, &b.design.mesh_edits),
             tiles: diff(&a.surface_tiles, &b.surface_tiles),
@@ -328,7 +365,7 @@ impl Layer {
             terrain: Terrain::between(&a.terrain, &b.terrain),
         };
         let mut probe = a.clone();
-        layer.apply_to(&mut probe);
+        layer.apply_to(&mut probe)?;
         if probe != *b {
             return Err(invalid(
                 "This change touches map data a design layer cannot hold",
@@ -338,7 +375,7 @@ impl Layer {
     }
 
     /// Apply to `f`, which may have gained or lost slots since the capture.
-    fn apply_to(&self, f: &mut MapFile) {
+    fn apply_to(&self, f: &mut MapFile) -> io::Result<()> {
         let r = Rebase {
             solids: (self.anchor.solids, f.solids.len()),
             decorations: (self.anchor.decorations, f.decorations.len()),
@@ -349,6 +386,9 @@ impl Layer {
         self.scenery.apply(&mut f.scenery, Clone::clone);
         self.models.apply(&mut f.models, Clone::clone);
         self.lights.apply(&mut f.lights, Clone::clone);
+        for finish in &self.door_finishes {
+            finish.apply(&mut f.doors)?;
+        }
         self.variations
             .apply(&mut f.texture_variations, Clone::clone);
         self.decals.apply(&mut f.decals, |d| r.decal(d));
@@ -389,6 +429,7 @@ impl Layer {
         if let Some(t) = &self.terrain {
             t.apply(&mut f.terrain);
         }
+        Ok(())
     }
 }
 
@@ -450,7 +491,7 @@ pub fn base(file: &MapFile) -> io::Result<Option<MapFile>> {
     };
     let mut base = file.clone();
     base.layers = None;
-    inverse.apply_to(&mut base);
+    inverse.apply_to(&mut base)?;
     Ok(Some(base))
 }
 
@@ -478,7 +519,7 @@ fn shelve(file: &mut MapFile) -> io::Result<(MapFile, Layers)> {
         Some(name) => {
             let inverse = layers.base.take().ok_or_else(|| invalid("Missing base"))?;
             let mut base = file.clone();
-            inverse.apply_to(&mut base);
+            inverse.apply_to(&mut base)?;
             layers
                 .alternatives
                 .insert(name, Layer::capture(&base, file)?);
@@ -498,7 +539,7 @@ fn show(file: &mut MapFile, base: MapFile, mut layers: Layers, name: &str) -> io
             .remove(name)
             .ok_or_else(|| invalid(format!("No design layer named {name}")))?;
         let mut view = base.clone();
-        layer.apply_to(&mut view);
+        layer.apply_to(&mut view)?;
         layers.base = Some(Layer::capture(&view, &base)?);
         layers.active = Some(name.to_owned());
         *file = view;
@@ -560,7 +601,7 @@ pub fn promote(file: &mut MapFile) -> io::Result<()> {
     // additions would draw a second copy at exactly the same coordinates.
     for layer in layers.alternatives.values_mut() {
         let mut other = original.clone();
-        layer.apply_to(&mut other);
+        layer.apply_to(&mut other)?;
         if other == *file {
             *layer = Layer::default();
         }
