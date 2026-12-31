@@ -12,8 +12,10 @@ const GRAVITY: f32 = 9.81;
 /// How far through the fall the legs go limp.
 const LIMP_FROM: f32 = 0.8;
 
-/// Knee and ankle of each leg, now and a step before.
-type Chain = [[Vec3; 2]; 2];
+/// Knee and ankle of each leg, then elbow and hand of each arm.
+type Chain = [[[Vec3; 2]; 2]; 2];
+/// How high the middle joint and the end of a leg, then an arm, rest.
+const FLOORS: [[f32; 2]; 2] = [[0.055, 0.065], [0.05, 0.04]];
 
 #[derive(Default, Clone, Copy)]
 struct Limp {
@@ -440,6 +442,50 @@ fn leg_end(start: Vec3, target: Vec3) -> Vec3 {
     start + direction * (0.16 - dy * dy).max(0.).sqrt() + Vec3::Y * dy
 }
 
+/// One step of a limp two-link chain (middle joint, end) pinned at `pin`:
+/// verlet under gravity, damped and capped at 3 m/s, its lengths kept, the
+/// middle joint bending only towards `bend` when given, resting on the
+/// floor heights with friction.
+fn hang(
+    pin: Vec3,
+    [upper, lower]: [f32; 2],
+    now: &mut [Vec3; 2],
+    before: &mut [Vec3; 2],
+    bend: Option<Vec3>,
+    floors: [f32; 2],
+    h: f32,
+) {
+    for (at, was) in now.iter_mut().zip(before.iter_mut()) {
+        let v = ((*at - *was) * 0.96).clamp_length_max(3. * h);
+        *was = *at;
+        *at += v + Vec3::NEG_Y * GRAVITY * h * h;
+    }
+    for _ in 0..4 {
+        now[0] = pin + (now[0] - pin).normalize_or(Vec3::NEG_Y) * upper;
+        let span = now[1] - now[0];
+        let fix = span.normalize_or(Vec3::NEG_Y) * (span.length() - lower) * 0.5;
+        now[0] += fix;
+        now[1] -= fix;
+        now[0] = pin + (now[0] - pin).normalize_or(Vec3::NEG_Y) * upper;
+        if let Some(bend) = bend {
+            // A joint pushed the wrong way straightens the limb instead.
+            let line = (now[1] - pin).normalize_or(Vec3::NEG_Y);
+            let back = (now[0] - pin).reject_from_normalized(line).dot(bend);
+            if back < 0. {
+                now[0] -= bend * back;
+            }
+        }
+        for (j, floor) in floors.into_iter().enumerate() {
+            if now[j].y < floor {
+                now[j].y = floor;
+                // Friction on the floor.
+                let slide = (now[j] - before[j]).with_y(0.);
+                before[j] += slide * 0.35;
+            }
+        }
+    }
+}
+
 /// The end of a bone of `length` from `start` towards `toward`, swung up
 /// about `start` until it is no lower than `floor` where it can reach.
 fn rest_on_floor(start: Vec3, toward: Vec3, length: f32, floor: f32) -> Vec3 {
@@ -542,12 +588,33 @@ impl Collapse {
         Quat::IDENTITY.slerp(figure.arms.rotation.inverse() * spin, ease(flight / 0.35))
     }
 
-    /// Hand the legs to gravity once the body is on the ground: each leg
-    /// is a two-link chain pinned at the hip that keeps its lengths, rests
-    /// on the floor with friction and only bends its knee forward. The
-    /// procedural pose blends into it over a third of a second.
+    /// Hand the limbs to gravity once the body is on the ground: each leg
+    /// and arm is a two-link chain pinned at the hip or shoulder that keeps
+    /// its lengths and rests on the floor with friction; knees bend forward
+    /// only. The authored pose blends into it over a third of a second.
     pub(crate) fn limp(&mut self, f: &mut Figure, dt: f32) {
-        let procedural = [0, 1].map(|i| [f.shins[i].at.translation, f.shins[i].end()]);
+        let arms = f.arms;
+        let sides = [-1., 1.];
+        let legs = [0, 1].map(|i| [f.shins[i].at.translation, f.shins[i].end()]);
+        let reach = [0, 1].map(|i| {
+            [
+                arms.transform_point(f.elbows[i]),
+                arms.transform_point(f.hands[i]),
+            ]
+        });
+        let procedural = [legs, reach];
+        let hips = [0, 1].map(|i| f.thighs[i].at.translation);
+        let shoulders = sides.map(|side| arms.transform_point(shoulder(side)));
+        let pins = [hips, shoulders];
+        let lengths = [
+            [0, 1].map(|i| [f.thighs[i].length, f.shins[i].length]),
+            [0, 1].map(|i| {
+                [
+                    shoulders[i].distance(reach[i][0]),
+                    reach[i][0].distance(reach[i][1]),
+                ]
+            }),
+        ];
         let early = self.progress() < LIMP_FROM;
         let limp = &mut self.limp;
         if early {
@@ -558,57 +625,47 @@ impl Collapse {
         let forward = f.chest.rotation * Vec3::NEG_Z;
         let state = limp.chain.get_or_insert_with(|| {
             // Start where the pose is, moving as it was moving.
-            let before = limp.last.unwrap_or(procedural);
-            (procedural, before)
+            (procedural, limp.last.unwrap_or(procedural))
         });
         let steps = (dt * 240.).ceil().max(1.) as usize;
         let h = dt / steps as f32;
         for _ in 0..steps {
-            for i in 0..2 {
-                let hip = f.thighs[i].at.translation;
-                let (thigh, shin) = (f.thighs[i].length, f.shins[i].length);
-                let (now, before) = (&mut state.0[i], &mut state.1[i]);
-                for (at, was) in now.iter_mut().zip(before.iter_mut()) {
-                    // Damped, and no faster than a limb flung at 3 m/s.
-                    let v = ((*at - *was) * 0.96).clamp_length_max(3. * h);
-                    *was = *at;
-                    *at += v + Vec3::NEG_Y * GRAVITY * h * h;
-                }
-                for _ in 0..4 {
-                    now[0] = hip + (now[0] - hip).normalize_or(Vec3::NEG_Y) * thigh;
-                    let span = now[1] - now[0];
-                    let fix = span.normalize_or(Vec3::NEG_Y) * (span.length() - shin) * 0.5;
-                    now[0] += fix;
-                    now[1] -= fix;
-                    now[0] = hip + (now[0] - hip).normalize_or(Vec3::NEG_Y) * thigh;
-                    // The knee bends forward only.
-                    let line = (now[1] - hip).normalize_or(Vec3::NEG_Y);
-                    let off = (now[0] - hip).reject_from_normalized(line);
-                    let back = off.dot(forward);
-                    // A knee pushed backwards straightens the leg instead.
-                    if back < 0. {
-                        now[0] -= forward * back;
-                    }
-                    for (j, floor) in [(0, 0.055), (1, 0.065)] {
-                        if now[j].y < floor {
-                            now[j].y = floor;
-                            // Friction on the floor.
-                            let slide = (now[j] - before[j]).with_y(0.);
-                            before[j] += slide * 0.35;
-                        }
-                    }
+            for limb in 0..2 {
+                let bend = (limb == 0).then_some(forward);
+                for i in 0..2 {
+                    hang(
+                        pins[limb][i],
+                        lengths[limb][i],
+                        &mut state.0[limb][i],
+                        &mut state.1[limb][i],
+                        bend,
+                        FLOORS[limb],
+                        h,
+                    );
                 }
             }
         }
         limp.weight = (limp.weight + dt / 0.33).min(1.);
         let w = ease(limp.weight);
-        for (i, (authored, limp)) in procedural.iter().zip(state.0).enumerate() {
-            let hip = f.thighs[i].at.translation;
-            let (thigh, shin) = (f.thighs[i].length, f.shins[i].length);
-            let knee = rest_on_floor(hip, authored[0].lerp(limp[0], w), thigh, 0.055);
-            let ankle = rest_on_floor(knee, authored[1].lerp(limp[1], w), shin, 0.065);
-            f.thighs[i] = Limb::between(hip, knee);
+        let settled = [0, 1].map(|limb| {
+            [0, 1].map(|i| {
+                let (pin, [upper, lower], [near, far]) =
+                    (pins[limb][i], lengths[limb][i], FLOORS[limb]);
+                let (authored, physics) = (procedural[limb][i], state.0[limb][i]);
+                let middle = rest_on_floor(pin, authored[0].lerp(physics[0], w), upper, near);
+                [
+                    middle,
+                    rest_on_floor(middle, authored[1].lerp(physics[1], w), lower, far),
+                ]
+            })
+        });
+        for i in 0..2 {
+            let [knee, ankle] = settled[0][i];
+            f.thighs[i] = Limb::between(hips[i], knee);
             f.shins[i] = Limb::between(knee, ankle);
+            let [elbow, hand] = settled[1][i];
+            f.elbows[i] = arms.rotation.inverse() * (elbow - arms.translation);
+            f.hands[i] = arms.rotation.inverse() * (hand - arms.translation);
         }
     }
 
@@ -1187,6 +1244,47 @@ mod tests {
         }
         // Gravity, not the authored pose, places the legs at rest.
         assert!(moved > 0.02, "{moved}");
+    }
+
+    #[test]
+    fn limp_arms_keep_their_bones_and_come_to_rest_on_the_floor() {
+        for region in [Region::Head, Region::Chest, Region::UpperArm, Region::Shin] {
+            for height in [PRONE_HEIGHT, STAND_HEIGHT] {
+                let mut c = Collapse::new(Some(region), Vec3::ZERO, 0.).with_stance(height);
+                let mut last = [Vec3::ZERO; 2];
+                let mut moving = f32::INFINITY;
+                for _ in 0..300 {
+                    c.step(1. / 60.);
+                    let authored = c.figure(&collapsed_rig(Health::default(), &c));
+                    let mut f = authored;
+                    c.limp(&mut f, 1. / 60.);
+                    for (i, side) in [-1., 1.].into_iter().enumerate() {
+                        let bone = |f: &Figure| {
+                            (
+                                shoulder(side).distance(f.elbows[i]),
+                                f.elbows[i].distance(f.hands[i]),
+                            )
+                        };
+                        let (a, b) = (bone(&authored), bone(&f));
+                        assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3);
+                    }
+                    let hands = [0, 1].map(|i| f.arms.transform_point(f.hands[i]));
+                    moving = hands
+                        .iter()
+                        .zip(last)
+                        .map(|(a, b)| a.distance(b))
+                        .fold(0., f32::max);
+                    last = hands;
+                    for hand in hands {
+                        assert!(hand.y >= 0.039, "{region:?} {height} {hand}");
+                    }
+                }
+                assert!(moving < 1e-3, "{region:?} {height} {moving}");
+                for hand in last {
+                    assert!(hand.y < 0.35, "{region:?} {height} hand held up at {hand}");
+                }
+            }
+        }
     }
 
     #[test]
