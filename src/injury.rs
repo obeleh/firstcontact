@@ -423,6 +423,9 @@ fn ready_stance(speed: Vec3, prone: f32) -> f32 {
 /// How far the muzzle dips at rest, in radians: a low ready.
 pub const LOW_READY: f32 = 0.2;
 
+/// How far the rear boot of a crouch tips onto its ball, toes down, radians.
+const CROUCH_HEEL: f32 = 0.75;
+
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
 
@@ -452,7 +455,7 @@ impl Rig {
         let prone = prone_share(height);
         let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.335 * prone, 0.);
         let roll = Quat::from_rotation_z(-1.16 * lean);
-        let torso = roll * Quat::from_rotation_x(-0.08 - 0.38 * crouch - 0.98 * prone);
+        let torso = roll * Quat::from_rotation_x(-0.08 - 0.46 * crouch - 0.9 * prone);
         let pivot = vec3(0., 0.446, -0.015);
         let rotation = roll * Quat::from_rotation_x(-drop);
         Self {
@@ -493,20 +496,27 @@ impl Rig {
     /// `speed` is the velocity in the soldier's frame.
     pub fn leg(&self, side: f32, stride: f32, speed: Vec3) -> ([Vec3; 3], f32) {
         let movement = speed.clamp_length_max(3.) / 3.;
-        let mut pitch = 0.;
         let start = self.chest.translation + self.pelvis * (Vec3::X * side * 0.103);
         // Standing still, the boots stagger into a ready stance: the support
         // (left) foot forward, the firing foot back and a little wider.
         let ready = ready_stance(speed, self.prone) * (1. - self.crouch);
-        let rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone)
+        let mut rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone)
             + vec3(side * 0.03, 0., side * 0.085) * ready;
+        // Crouched on the spot, the support boot plants ahead under an
+        // upright shin and the firing boot sits back on its ball, heel up
+        // and knee low, both wider so the knees open over the boots.
+        let kneel = ready_stance(speed, self.prone) * self.crouch;
+        let heel_up = CROUCH_HEEL * kneel * side.max(0.);
+        let (ahead, up) = foot_roll(heel_up);
+        let mut pitch = heel_up;
+        rest += vec3(side * 0.06, 0., -0.03 + side * 0.23) * kneel + vec3(0., up, -ahead);
         let mut foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
             let lift = (stride.cos() * side).max(0.) * movement.length();
             let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
             rest + step * stride.sin() * side + Vec3::Y * lift * 0.11
         } else {
             let (step, tip) = walking_step(stride, side, speed, self.hips, self.crouch);
-            pitch = tip;
+            pitch += tip;
             rest + step
         };
         // Keep a trace of bend in the knee. Only a wide side step may draw
@@ -516,8 +526,7 @@ impl Rig {
         let longest = 0.798 + 0.032 * sideways;
         foot_stand = start + (foot_stand - start).clamp_length_max(longest);
         let line = foot_stand - start;
-        let bend = Vec3::NEG_Z
-            .lerp(Vec3::NEG_Y, self.prone)
+        let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone) + Vec3::X * side * 0.45 * kneel)
             .reject_from_normalized(line.normalize())
             .normalize_or_zero();
         let knee_stand = start.lerp(foot_stand, 0.5)
@@ -964,7 +973,15 @@ impl Figure {
             let foot = Quat::from_rotation_y(turn[i]);
             let hip = pivot + hips * (self.thighs[i].at.translation - pivot);
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + Vec3::Y * lift[i];
-            let knee = knee(hip, ankle, self.thighs[i].length, foot * Vec3::NEG_Z);
+            // The knee keeps the way it points, open in a crouch.
+            let (from, to) = (self.thighs[i].at.translation, self.shins[i].end());
+            let open = self.shins[i].at.translation - from.lerp(to, 0.5);
+            let knee = knee(
+                hip,
+                ankle,
+                self.thighs[i].length,
+                foot * (open + Vec3::NEG_Z * 1e-3),
+            );
             self.thighs[i] = Limb::between(hip, knee);
             self.shins[i] = Limb::between(knee, ankle);
             self.foot_yaw[i] += turn[i];
@@ -2748,6 +2765,43 @@ mod tests {
                 "{speed} m/s: {steps} steps/s"
             );
         }
+    }
+
+    /// Crouched on the spot the legs take a tactical crouch rather than a
+    /// squat: the support boot forward under an upright shin, the firing
+    /// boot back on its ball with the knee low, the boots and knees apart.
+    #[test]
+    fn a_crouch_on_the_spot_staggers_the_boots_and_opens_the_knees() {
+        let figure = Figure::new(&Rig::new(1.25, 0., 0.), 0., Vec3::ZERO, 0.);
+        let hip = figure.thighs.map(|t| t.at.translation);
+        let knee = figure.shins.map(|s| s.at.translation);
+        let ankle = figure.shins.map(|s| s.end());
+        for limb in figure.thighs.iter().chain(&figure.shins) {
+            assert!((limb.length - 0.4).abs() < 1e-3);
+        }
+        assert!(knee.iter().all(|k| k.y > 0.11), "knees {knee:?}");
+        // The support boot leads the firing boot by a stride's width.
+        assert!(ankle[1].z - ankle[0].z > 0.35, "boots {ankle:?}");
+        // The boots stand wider than the hips and the knees open wider still.
+        let width = |p: [Vec3; 2]| p[1].x - p[0].x;
+        assert!(width(ankle) > width(hip) + 0.15, "boots {ankle:?}");
+        assert!(width(knee) > width(hip) + 0.15, "knees {knee:?}");
+        // The support shin stands upright over a flat boot.
+        let shin = (knee[0] - ankle[0]).normalize();
+        assert!(shin.y > 0.85, "support shin {shin}");
+        assert!(
+            figure.boots[0].abs() < 0.05,
+            "support boot {}",
+            figure.boots[0]
+        );
+        // The firing heel is up on the ball of the boot, and its knee lower.
+        assert!(figure.boots[1] > 0.5, "firing boot {}", figure.boots[1]);
+        let tip = Quat::from_rotation_x(-figure.boots[1]);
+        let ball = ankle[1] + tip * vec3(0., -ANKLE, -BALL);
+        let heel = ankle[1] + tip * vec3(0., -ANKLE, HEEL);
+        assert!(ball.y.abs() < 0.01, "ball {ball}");
+        assert!(heel.y > 0.08, "heel {heel}");
+        assert!(knee[0].y - knee[1].y > 0.1, "knees {knee:?}");
     }
 
     #[test]
