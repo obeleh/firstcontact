@@ -1479,7 +1479,7 @@ pub fn hud(
 /// Draws the overlay of a replay or demo: every soldier in their team's
 /// colour through walls, where they look, and a label. Runs after the camera
 /// has moved and the soldiers are posed.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn overlay(
     mut watch: ResMut<Watch>,
     (demo, link): (Res<super::demo_view::DemoView>, Option<Res<net::Client>>),

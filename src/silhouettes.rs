@@ -91,7 +91,7 @@ type Source = (
 
 /// Gives the parts of every named soldier a copy, keeps its mesh and colour
 /// up to date, and takes it away from everyone else.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
     wanted: Res<Silhouettes>,
