@@ -81,11 +81,11 @@ pub(super) fn sync(
         let Some(clip) = clips.get(&audio.0["amb-range-wind.ogg"]) else {
             continue;
         };
-        let (voice, emitter) = directional::Voice::new(
+        let (voice, emitter) = directional::Voice::routed(
             clip.clone(),
             pos,
             listener,
-            directional::occlusion(&map, listener.eye(), pos),
+            directional::route(&map, listener.eye(), pos),
         );
         commands.spawn((
             Hiss(pos),
