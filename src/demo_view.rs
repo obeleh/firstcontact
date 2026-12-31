@@ -33,8 +33,7 @@ pub struct DemoView {
     pub request: Option<Loaded>,
     paused: bool,
     speed: usize,
-    /// The panel is hidden, for clean footage.
-    clean: bool,
+    pub hide: watch::Hide,
     seat: Seat,
     /// The camera flies free of the recorded player.
     free: bool,
@@ -64,7 +63,7 @@ impl Default for DemoView {
             request: None,
             paused: false,
             speed: NORMAL,
-            clean: false,
+            hide: watch::Hide::default(),
             seat: Seat::default(),
             free: false,
             place: None,
@@ -159,7 +158,7 @@ pub fn control(
         );
         view.restore.get_or_insert(old);
         (view.open, view.paused, view.speed) = (true, false, NORMAL);
-        (view.seat, view.clean) = (seat, false);
+        (view.seat, view.hide) = (seat, default());
         (view.free, view.place) = (false, None);
         forget(&mut scene, &mut commands);
         menu.open = false;
@@ -214,9 +213,7 @@ pub fn control(
     if real.just_pressed(KeyCode::ArrowRight) {
         jump = Some((now + skip).min(end));
     }
-    if real.just_pressed(KeyCode::KeyH) {
-        view.clean = !view.clean;
-    }
+    view.hide.control(&real);
     if real.just_pressed(KeyCode::KeyK) {
         prefs.toggle_playback_killcam();
     }
@@ -527,10 +524,7 @@ pub struct Played;
 #[derive(Component)]
 pub struct Keys;
 
-const KEYS: &str = "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C free camera  K killcam  \
-                    H hide  ESC leave";
-const FLY_KEYS: &str = "MOUSE look  W A S D fly  Q/E down/up  SHIFT faster  HOLD RMB pointer  \
-                        C back  ESC leave";
+const KEYS: &str = "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C free camera  ESC leave";
 
 pub fn setup(mut commands: Commands) {
     let text = |size, color| {
@@ -597,12 +591,12 @@ pub fn hud(
     link: Option<Res<net::Client>>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Played>)>,
     mut status: Single<&mut Text, (With<Status>, Without<Keys>)>,
-    mut keys: Single<&mut Text, (With<Keys>, Without<Status>)>,
+    mut hint: Single<&mut Text, (With<Keys>, Without<Status>)>,
     mut played: Single<&mut Node, (With<Played>, Without<Panel>)>,
 ) {
     let shown = link
         .as_ref()
-        .filter(|_| view.open && !view.clean)
+        .filter(|_| view.open)
         .and_then(|l| Some((l, l.demo_ticks()?, l.demo_about()?)));
     let Some((link, (now, end), about)) = shown else {
         if panel.display != Display::None {
@@ -631,9 +625,17 @@ pub fn hud(
         if view.free { "   FREE CAMERA" } else { "" },
         if view.killcam() { "   KILLCAM ON" } else { "" },
     );
-    let help = if view.free { FLY_KEYS } else { KEYS };
-    if keys.0 != help {
-        keys.0 = help.into();
+    let help = if view.free {
+        format!(
+            "{}\nSPACE pause  C back  H {} HUD  ESC leave",
+            watch::FLY_KEYS,
+            watch::verb(!view.hide.hud)
+        )
+    } else {
+        format!("{KEYS}\n{}", view.hide.keys(view.killcam))
+    };
+    if hint.0 != help {
+        hint.0 = help;
     }
     if status.0 != line {
         status.0 = line;
@@ -650,8 +652,10 @@ mod tests {
         assert!(view.killcam(), "live play always has it");
         view.open = true;
         assert!(!view.killcam());
+        assert!(view.hide.keys(view.killcam).contains("K show killcam"));
         view.killcam = true;
         assert!(view.killcam());
+        assert!(view.hide.keys(view.killcam).contains("K hide killcam"));
         view.free = true;
         assert!(!view.killcam());
     }

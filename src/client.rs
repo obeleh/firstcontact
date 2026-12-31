@@ -1196,7 +1196,7 @@ fn launch(
     app.insert_resource(main_menu::MainMenu { open: menu });
     app.add_systems(
         PostUpdate,
-        main_menu::hide_hud
+        (main_menu::hide_hud, watch::veil)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
     app.add_systems(
@@ -1217,11 +1217,16 @@ fn launch(
     app.add_systems(Last, decals::resolve_imported);
     app.init_resource::<auto_lod::LodCache>()
         .init_resource::<escape_menu::EscapeMenu>()
+        .init_resource::<watch::Veiled>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
         .add_systems(
             First,
-            (level_editor::design::release_capture, demo_view::give_back),
+            (
+                level_editor::design::release_capture,
+                demo_view::give_back,
+                watch::unveil,
+            ),
         )
         .add_systems(
             PostUpdate,

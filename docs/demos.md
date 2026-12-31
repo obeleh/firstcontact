@@ -32,7 +32,8 @@ Demos are saved in the `replays/` folder beside the game, named like replays but
 | Mouse, **W A S D**, **Q** / **E**, **Shift** | Free camera: look around, fly, go down and up, fly faster. It also flies while paused. |
 | Hold the right button | Free camera: show the pointer, to click the timeline. |
 | **K** | Turn the killcam on or off. |
-| **H** | Hide or show the panel. |
+| **H** | Hide or show the whole HUD, this viewer's panel included. The crosshair and the view through a scope or goggles stay. |
+| **X** | Hide or show the crosshair. A scope keeps its own. |
 | **Esc** | Leave. |
 
 In the free camera you see the recorded player's own soldier. The scope, night vision, crosshair and hit direction belong to their view and are hidden. Sounds are still heard from where the player stands.

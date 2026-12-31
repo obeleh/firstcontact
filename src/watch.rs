@@ -9,7 +9,7 @@
 //!
 //! C changes the camera: through the eyes, chasing the player (right drag
 //! orbits, the wheel zooms) or flying free (the mouse looks, WASD moves,
-//! Q/E go down and up, Shift is faster). H hides every panel for clean
+//! Q/E go down and up, Shift is faster). H hides the HUD and X the crosshair for clean
 //! footage. I cycles teammate names for recordings. O shows each soldier's
 //! name, health and weapon over their head, and an outline in their team
 //! colour through walls.
@@ -35,10 +35,104 @@ const SKIP: f32 = 5.;
 /// Radians the camera turns per pixel of mouse travel.
 const LOOK: f32 = 0.004;
 
-const KEYS: &str = "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  K killcam  \
-                    O overlay  H hide  Click next  RMB turn  ESC";
-const FLY_KEYS: &str = "MOUSE look  W A S D fly  Q/E down/up  SHIFT faster  HOLD RMB pointer  \
-                        SPACE pause  C camera  ESC";
+/// What the viewer took out of the picture, in a replay or a demo.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Hide {
+    /// Everything drawn over the view but the crosshair, lenses and goggles.
+    pub hud: bool,
+    pub crosshair: bool,
+}
+
+impl Hide {
+    pub(super) fn control(&mut self, keys: &ButtonInput<KeyCode>) {
+        self.hud ^= keys.just_pressed(KeyCode::KeyH);
+        self.crosshair ^= keys.just_pressed(KeyCode::KeyX);
+    }
+
+    /// The help line for the keys that show and hide things.
+    pub(super) fn keys(self, killcam: bool) -> String {
+        format!(
+            "K {} killcam  H {} HUD  X {} crosshair",
+            verb(killcam),
+            verb(!self.hud),
+            verb(!self.crosshair)
+        )
+    }
+}
+
+/// What a key does to something that is `shown` now.
+pub(super) fn verb(shown: bool) -> &'static str {
+    if shown { "hide" } else { "show" }
+}
+
+const KEYS: &str = "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  Click next  RMB turn  \
+                    ESC leave";
+pub(super) const FLY_KEYS: &str =
+    "MOUSE look  W A S D fly  Q/E down/up  SHIFT faster  HOLD RMB pointer";
+
+/// What was visible before [`veil`] hid it for this frame.
+#[derive(Resource, Default)]
+pub struct Veiled(Vec<(Entity, Visibility)>);
+
+/// Hides the HUD or the crosshair for this frame only, after everything
+/// that writes them. [`unveil`] undoes it before they are written again.
+#[allow(clippy::type_complexity)]
+pub fn veil(
+    watch: Res<Watch>,
+    demo: Res<super::demo_view::DemoView>,
+    prefs: Res<super::settings::Settings>,
+    c: Res<Controls>,
+    mut veiled: ResMut<Veiled>,
+    mut roots: Query<
+        (
+            Entity,
+            &mut Visibility,
+            Has<scene::Reticle>,
+            Option<&GlobalZIndex>,
+        ),
+        (
+            With<Node>,
+            Without<ChildOf>,
+            // Not the world itself, which is drawn into a full-screen image,
+            // nor the overlay, which has its own key.
+            Without<super::night_vision::WorldViewport>,
+            Without<Labels>,
+        ),
+    >,
+) {
+    let hide = if demo.open {
+        demo.hide
+    } else if watch.open {
+        watch.hide
+    } else {
+        return;
+    };
+    // Panels that take the keys must show.
+    let hud = hide.hud && !prefs.open && !c.feedback;
+    for (entity, mut visibility, crosshair, layer) in &mut roots {
+        let gone = if crosshair {
+            hide.crosshair
+        } else {
+            hud && layer.is_none_or(|z| z.0 > LENSES)
+        };
+        if gone && *visibility != Visibility::Hidden {
+            veiled.0.push((entity, *visibility));
+            *visibility = Visibility::Hidden;
+        }
+    }
+}
+
+/// Up to this layer lie the scope, the other lenses and the goggles, which
+/// are part of the view.
+const LENSES: i32 = -30;
+
+pub fn unveil(mut veiled: ResMut<Veiled>, mut nodes: Query<&mut Visibility>) {
+    for (entity, was) in veiled.0.drain(..) {
+        if let Ok(mut visibility) = nodes.get_mut(entity) {
+            *visibility = was;
+        }
+    }
+}
 
 /// The keys, which differ while the camera flies.
 #[derive(Component)]
@@ -167,8 +261,7 @@ pub struct Watch {
     distance: f32,
     /// The free camera's place and (yaw, pitch).
     free: (Vec3, Vec2),
-    /// Every panel is hidden, for clean footage.
-    pub clean: bool,
+    pub hide: Hide,
     /// Names, health, weapons and outlines show over the soldiers.
     pub overlay: bool,
     /// The last tick whose shots have been played.
@@ -309,6 +402,7 @@ impl Watch {
         (self.fall, self.cam) = (None, None);
         self.open = true;
         self.view = View::Eyes;
+        self.hide = Hide::default();
         self.orbit = vec2(0., 0.35);
         self.distance = CHASE;
         self.refresh();
@@ -583,7 +677,7 @@ impl Watch {
     /// The followed player's side supplies replay IFF. The full overlay
     /// already has names, and only the eyes camera has a reticle.
     pub(super) fn iff_team(&self, mode: net::Iff) -> Option<Team> {
-        if self.clean
+        if self.hide.hud
             || self.overlay
             || mode == net::Iff::Off
             || mode == net::Iff::Reticle && !self.crosshair()
@@ -967,7 +1061,7 @@ pub fn update(
     let (interaction, mut iff_text, mut iff_color) = iff.into_inner();
     if theater.open {
         // The menu must show even with the panels hidden.
-        watch.clean = false;
+        watch.hide.hud = false;
     }
     let dt = time.delta_secs();
     let busy = theater.open || theater.just_closed || prefs.open;
@@ -1007,11 +1101,9 @@ pub fn update(
         if keys.just_pressed(KeyCode::KeyC) {
             watch.cycle(&map, &camera.0);
         }
-        if keys.just_pressed(KeyCode::KeyH) {
-            watch.clean = !watch.clean;
-        }
+        watch.hide.control(&keys);
         if keys.just_pressed(KeyCode::KeyI)
-            || (!watch.clean
+            || (!watch.hide.hud
                 && !steering
                 && interaction.just_pressed()
                 && mouse.just_pressed(MouseButton::Left))
@@ -1024,7 +1116,7 @@ pub fn update(
         if keys.just_pressed(KeyCode::KeyO) {
             watch.overlay = !watch.overlay;
         }
-        let over_panel = (panel.cursor_over() || interaction.engaged()) && !watch.clean;
+        let over_panel = (panel.cursor_over() || interaction.engaged()) && !watch.hide.hud;
         let drag = if mouse.pressed(MouseButton::Right) && !over_panel {
             -motion.delta * LOOK
         } else {
@@ -1283,46 +1375,23 @@ pub fn hud(
     timeline: Single<Entity, With<Timeline>>,
     markers: Query<Entity, With<Marker>>,
     mut built: Local<bool>,
-    // Not the world itself, which is drawn into a full-screen image.
-    mut roots: Query<
-        (Entity, &mut Visibility),
-        (
-            With<Node>,
-            Without<ChildOf>,
-            Without<super::night_vision::WorldViewport>,
-            Without<Labels>,
-        ),
-    >,
-    mut stash: Local<Vec<(Entity, Visibility)>>,
 ) {
     let keys = if watch.view == View::Free {
-        FLY_KEYS
+        format!(
+            "{FLY_KEYS}\nSPACE pause  C camera  H {} HUD  O overlay  ESC leave",
+            verb(!watch.hide.hud)
+        )
     } else {
-        KEYS
+        format!("{KEYS}\n{}  O overlay", watch.hide.keys(watch.killcam))
     };
     if help.0 != keys {
-        help.0 = keys.into();
+        help.0 = keys;
     }
     panel.display = if watch.open {
         Display::Flex
     } else {
         Display::None
     };
-    // Hide every panel for clean footage, and put each back as it was.
-    if watch.open && watch.clean {
-        for (entity, mut visibility) in &mut roots {
-            if !stash.iter().any(|(e, _)| *e == entity) {
-                stash.push((entity, *visibility));
-            }
-            visibility.set_if_neq(Visibility::Hidden);
-        }
-    } else {
-        for (entity, was) in stash.drain(..) {
-            if let Ok((_, mut visibility)) = roots.get_mut(entity) {
-                *visibility = was;
-            }
-        }
-    }
     let watch = &mut *watch;
     let Some(playback) = &mut watch.playback else {
         if *built {
@@ -1927,9 +1996,9 @@ mod tests {
         watch.view = View::Free;
         assert_eq!(watch.iff_team(Iff::Reticle), None);
         assert_eq!(watch.iff_team(Iff::Off), None);
-        watch.clean = true;
+        watch.hide.hud = true;
         assert_eq!(watch.iff_team(Iff::Names), None);
-        watch.clean = false;
+        watch.hide.hud = false;
         watch.overlay = true;
         assert_eq!(watch.iff_team(Iff::Names), None);
         std::fs::remove_dir_all(dir).unwrap();
@@ -2250,5 +2319,53 @@ mod tests {
         assert!(watch.steering());
         watch.pointer = true;
         assert!(!watch.steering());
+    }
+
+    #[test]
+    fn hud_and_crosshair_hide_apart_and_come_back_as_they_were() {
+        use super::super::{demo_view::DemoView, settings::Settings};
+        let mut app = App::new();
+        app.init_resource::<Watch>()
+            .init_resource::<DemoView>()
+            .init_resource::<Settings>()
+            .init_resource::<Controls>()
+            .init_resource::<Veiled>()
+            .add_systems(First, unveil)
+            .add_systems(PostUpdate, veil);
+        let world = app.world_mut();
+        let panel = world.spawn(Node::default()).id();
+        let off = world.spawn((Node::default(), Visibility::Hidden)).id();
+        let scope = world.spawn((Node::default(), GlobalZIndex(-30))).id();
+        let readout = world.spawn((Node::default(), GlobalZIndex(-20))).id();
+        let dot = world.spawn((Node::default(), scene::Reticle)).id();
+        let mut hidden = |hide: Hide, demo: bool| {
+            let mut view = DemoView::default();
+            (view.open, view.hide) = (demo, hide);
+            app.insert_resource(view);
+            let mut watch = app.world_mut().resource_mut::<Watch>();
+            (watch.open, watch.hide) = (!demo, hide);
+            app.update();
+            [panel, off, scope, readout, dot]
+                .map(|e| *app.world().get::<Visibility>(e).unwrap() == Visibility::Hidden)
+        };
+        let hide = |hud, crosshair| Hide { hud, crosshair };
+        for demo in [false, true] {
+            assert_eq!(
+                hidden(hide(true, false), demo),
+                [true, true, false, true, false]
+            );
+            assert_eq!(
+                hidden(hide(false, true), demo),
+                [false, true, false, false, true]
+            );
+            assert_eq!(
+                hidden(hide(true, true), demo),
+                [true, true, false, true, true]
+            );
+            assert_eq!(
+                hidden(hide(false, false), demo),
+                [false, true, false, false, false]
+            );
+        }
     }
 }

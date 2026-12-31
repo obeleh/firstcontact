@@ -85,7 +85,8 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 | **K** | Turn the killcam on or off. |
 | **I** | Cycle teammate names. |
 | **O** | Show or hide the overlay. |
-| **H** | Hide every panel for clean footage, and press again to show them. The overlay stays. |
+| **H** | Hide or show the whole HUD, this viewer's panel included. The crosshair and the view through a scope or goggles stay, and so does the overlay. |
+| **X** | Hide or show the crosshair. A scope keeps its own. |
 | **Esc** | Stop watching and return to the offline map. |
 
 ## Playback

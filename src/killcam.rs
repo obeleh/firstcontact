@@ -580,7 +580,7 @@ pub fn shown(pose: &Pose, rifle: Option<RifleVariant>, own: &Player) -> Player {
 
 /// The banner's place, which in the replay viewer is below its panel.
 const TOP: f32 = 56.;
-const BELOW_REPLAY: f32 = 128.;
+const BELOW_REPLAY: f32 = 144.;
 
 #[derive(Component)]
 pub struct Panel;
