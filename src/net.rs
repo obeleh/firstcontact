@@ -9896,6 +9896,62 @@ mod tests {
         b.propose(before_undo, eb, fb, gb, Some(grass())).unwrap();
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
         assert!(b.edit_error().unwrap().contains("Stale pin"));
+        // A layer switch changes the meaning of pins even if counts match.
+        // Verify the live peer and a new connection both reconstruct the view.
+        let layer = |action| editing::Patch {
+            independent: true,
+            layer: Some(action),
+            ..default()
+        };
+        let shared = ma.4.unwrap();
+        for (patch, name, count) in [
+            (
+                layer(editing::LayerAction::Create("Lawn".into())),
+                "Lawn",
+                before,
+            ),
+            (grass(), "Lawn", grown),
+            (
+                layer(editing::LayerAction::Switch("base".into())),
+                "base",
+                before,
+            ),
+            (
+                layer(editing::LayerAction::Switch("Lawn".into())),
+                "Lawn",
+                grown,
+            ),
+        ] {
+            b.propose(mb.4.unwrap(), eb, fb, gb, Some(patch)).unwrap();
+            pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+            assert_eq!(b.edit_error(), None);
+            assert_eq!(ma.4, mb.4);
+            assert_eq!(
+                editing::active_layer(&a.editor_session().unwrap().file),
+                name
+            );
+            assert_eq!(plants(&a), count);
+        }
+        let late = Client::with_latency(&addr, 0).unwrap();
+        assert_eq!(late.world().0.4, ma.4);
+        drop(late);
+        a.propose(
+            shared,
+            ea,
+            fa,
+            wa,
+            Some(editing::Patch {
+                material: Some("brick".into()),
+                ..default()
+            }),
+        )
+        .unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert!(
+            a.edit_error().is_some(),
+            "reject pins from a different layer"
+        );
+        assert_eq!(mb.0[wa].name, "wood");
         // Leaving keeps the other editor in. Any admin can end it for all.
         a.say("/edit off".into());
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);

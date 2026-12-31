@@ -43,6 +43,7 @@ struct Designer {
     ticket: u64,
     camera: Transform,
     draft: Option<(Patch, MapFile)>,
+    logs: LayerLogs,
     steps: Vec<String>,
     cursor: usize,
     dir: PathBuf,
@@ -72,12 +73,22 @@ impl Designer {
         let mut ours = false;
         let edits = self.link.take_edits();
         if !edits.is_empty() {
-            self.session = self.link.editor_session()?;
+            let mut next = self.link.editor_session()?;
+            if editing::active_layer(&self.session.file) != editing::active_layer(&next.file)
+                && let Some(from) = LayerLogs::leaving(&mut self.session.file)
+            {
+                self.logs
+                    .switch(from, &mut next.file, &mut self.steps, &mut self.cursor);
+            }
+            self.session = next;
             self.invalidate();
         }
         for (author, step) in edits {
             ours |= author == self.link.id;
             match step {
+                editing::LAYER_STEP => {
+                    self.base = editing::counts(&self.session.file);
+                }
                 editing::NEW_STEP => {
                     self.steps.truncate(self.cursor);
                     self.steps.push(self.link.player_name(author));
@@ -149,7 +160,7 @@ impl Designer {
         pose["surface"] = self.art.pick(f, eye, dir, hit);
         let index = hit.map(|h| h.surface).filter(|i| *i < f.solids.len());
         let aimed = editing::aimed_detail(f, eye, dir, hit.map_or(250., |h| eye.distance(h.point)));
-        let mut reply = json!({"headless":true,"aimed_detail":aimed.map(|(i,_)|i),"selection":self.ticket,"scene_object":pose["scene_object"],"pose":pose,
+        let mut reply = json!({"headless":true,"layers":{"active":editing::active_layer(f),"names":editing::layer_names(f)},"aimed_detail":aimed.map(|(i,_)|i),"selection":self.ticket,"scene_object":pose["scene_object"],"pose":pose,
             "timeline":{"steps":self.steps,"cursor":self.cursor},"index":index,"solid":index.map(|i|&f.solids[i]),
             "preview":self.draft.as_ref().map(|(_,m)|json!({"solids":m.solids.len(),"decorations":m.decorations.len(),"decals":m.decals.len()}))});
         if local {
@@ -283,6 +294,15 @@ impl Designer {
             "confirm" | "edit" => {
                 let patch = if r.op == "confirm" {
                     self.draft.take().ok_or("Nothing staged")?.0
+                } else if r.patch.as_ref().is_some_and(|p| p.layer.is_some()) {
+                    if self.draft.is_some() {
+                        return Err("Finish or discard the preview before changing layers".into());
+                    }
+                    Patch {
+                        independent: true,
+                        layer: r.patch.and_then(|p| p.layer),
+                        ..default()
+                    }
                 } else {
                     let step = r
                         .patch
@@ -376,6 +396,7 @@ pub fn run(address: &str) -> io::Result<()> {
         ticket: getrandom::u64().map_err(|_| io::Error::other("Cannot start session"))? >> 12,
         camera,
         draft: None,
+        logs: default(),
         steps: vec![],
         cursor: 0,
         dir,

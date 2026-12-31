@@ -80,7 +80,7 @@ pub struct MistRegion {
 
 pub const MAX_MIST_REGIONS: usize = 32;
 
-#[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct MapFile {
     #[serde(default, skip_serializing_if = "design_data::Design::empty")]
     pub design: design_data::Design,
@@ -176,6 +176,10 @@ pub struct MapFile {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub surface_tiles: std::collections::BTreeMap<usize, String>,
+    /// Named design alternatives. The fields above show the active one.
+    /// Absent on maps without alternatives, so their bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Box<design_layers::Layers>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1813,6 +1817,9 @@ pub fn surface_tile(encoded: &str) -> io::Result<image::RgbaImage> {
 impl MapFile {
     pub fn validate(&self, level: Level) -> io::Result<()> {
         self.design.validate(self)?;
+        if let Some(layers) = &self.layers {
+            layers.validate()?;
+        }
         if self.surface_tiles.len() > 12 {
             return Err(io::Error::other("At most twelve custom surfaces per map"));
         }
@@ -6692,3 +6699,5 @@ mod package_tests {
 
 #[path = "design_data.rs"]
 pub mod design_data;
+#[path = "design_layers.rs"]
+pub mod design_layers;
