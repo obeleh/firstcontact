@@ -54,14 +54,21 @@ pub(super) fn enabled() -> bool {
 fn simplify(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Reduced {
     let mut last = indices.len();
     LEVEL_PIXELS.map(|pixels| {
-        let reduced = meshopt::simplify_decoder(
+        let mut reduced = vec![0; indices.len()];
+        let count = meshoptimizer::simplify(
+            &mut reduced,
             &indices,
-            &positions,
+            indices.len(),
+            positions.as_flattened(),
+            positions.len(),
+            size_of::<[f32; 3]>(),
             indices.len() / 100 * 3,
             ERROR_PIXELS / pixels,
-            meshopt::SimplifyOptions::None,
+            0,
             None,
-        );
+        )
+        .unwrap_or(0);
+        reduced.truncate(count);
         if (reduced.len() as f32) > (1. - MIN_SAVING) * last as f32 || reduced.is_empty() {
             return None;
         }

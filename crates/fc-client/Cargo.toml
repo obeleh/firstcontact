@@ -13,7 +13,7 @@ doctest = false
 default = ["client"]
 fps-profile = ["client", "bevy/trace", "bevy/debug", "dep:tracing", "dep:thread_local"]
 # The whole client. Headless workspace builds turn it off and get an empty crate.
-client = ["fc-sim/client", "fc-server/client", "dep:arboard", "dep:smokescreen", "dep:image", "dep:ab_glyph", "dep:base64", "dep:meshopt", "bevy/default", "bevy/jpeg", "bevy/experimental_pbr_pcss", "avian3d/default"]
+client = ["fc-sim/client", "fc-server/client", "dep:arboard", "dep:smokescreen", "dep:image", "dep:ab_glyph", "dep:base64", "dep:meshopt-pure", "bevy/default", "bevy/jpeg", "bevy/experimental_pbr_pcss", "avian3d/default"]
 
 [dependencies]
 tracing = { version = "0.1", optional = true }
@@ -31,7 +31,7 @@ sha2 = "0.10.9"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg"], optional = true }
 ab_glyph = { version = "0.2", optional = true }
 base64 = { version = "0.22", optional = true }
-meshopt = { version = "0.6", optional = true }
+meshopt-pure = { version = "1.3", optional = true }
 
 [dev-dependencies]
 fc-sim = { path = "../fc-sim", features = ["test-support"] }
