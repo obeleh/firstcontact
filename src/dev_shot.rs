@@ -280,6 +280,10 @@ impl Shots {
                     soldier.reload = env("FC_PARADE_RELOAD")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0.);
+                    soldier.pitch = env("FC_PARADE_PITCH")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.)
+                        .to_radians();
                     self.arm(&mut soldier);
                     soldier.torch = self.lights.iter().any(|&l| l > 0.);
                     crate::net::Pose::of(1 + first + i, &soldier)

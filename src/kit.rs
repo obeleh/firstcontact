@@ -482,7 +482,7 @@ pub fn local_shadow(
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
         let mut figure = Figure::with_aim(
-            &Rig::new(p.height, p.lean, 0.),
+            &Rig::new(p.height, p.lean, 0.).looking(p.pitch),
             p.stride,
             root.rotation.inverse() * injury::gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
@@ -910,7 +910,7 @@ pub fn remotes(
             // The same figure the server builds this soldier's damage
             // volumes from (#164).
             let mut figure = Figure::with_aim(
-                &Rig::new(actor.height, pose.lean, 0.),
+                &Rig::new(actor.height, pose.lean, 0.).looking(pose.pitch),
                 pose.stride,
                 root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
                 pose.rifle_reload(),
@@ -1068,12 +1068,14 @@ impl Joint {
     fn pose(&self, figure: &Figure) -> Transform {
         match *self {
             Self::Head => {
-                // Keep the eyes forward as the chest tips into crouch and prone.
-                // Pivot about the centre of the server's head capsule.
+                // Keep the eyes forward as the chest tips into crouch and
+                // prone, then turn them most of the way to where the rifle
+                // aims. Pivot about the centre of the server's head capsule.
                 let pivot = vec3(0., 0.6595, -0.0325);
                 let mut head = figure.chest;
                 let down = -(head.rotation * Vec3::NEG_Z).y;
-                let pitch = (down.clamp(0., 1.).asin() - 0.08).clamp(0., 1.12);
+                let pitch =
+                    (down.clamp(-1., 1.).asin() - 0.08 + 0.9 * figure.look).clamp(-0.7, 1.3);
                 head.rotation *= Quat::from_rotation_x(pitch);
                 head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
                 head
@@ -1291,6 +1293,7 @@ mod tests {
                 stride,
                 world.rotation * speed,
                 reload,
+                0.,
                 0.,
             );
             let mut volumes = vec![];

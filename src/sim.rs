@@ -2738,7 +2738,7 @@ impl Player {
     /// the wall, and the player moves back until it clears. Floors, slopes
     /// and terrain do not count, so a prone player still crawls uphill.
     fn keep_body_clear(&mut self, map: &Range) {
-        let rig = crate::injury::Rig::new(self.height, self.lean, 0.);
+        let rig = crate::injury::Rig::new(self.height, self.lean, 0.).looking(self.pitch);
         let facing = Quat::from_rotation_y(self.yaw);
         for (part, radius) in [
             (HEAD_CROWN, HEAD_CLEARANCE),

@@ -348,6 +348,7 @@ pub fn body(p: &Pose) -> Body {
         injury::gait_velocity(p.speed, p.yaw, p.jumped),
         p.rifle_reload(),
         if p.aiming { 1. } else { 0. },
+        p.pitch,
     )
 }
 
