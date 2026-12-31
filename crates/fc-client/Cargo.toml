@@ -21,7 +21,7 @@ thread_local = { version = "1", optional = true }
 smokescreen = { version = "0.2.0", optional = true }
 fc-sim = { path = "../fc-sim" }
 fc-server = { path = "../fc-server" }
-arboard = { version = "3.6", default-features = false, optional = true }
+arboard = { version = "3.6", default-features = false, features = ["image-data"], optional = true }
 bevy = { version = "=0.20.1", default-features = false, features = ["std", "serialize"] }
 avian3d = { version = "=0.8.0", default-features = false, features = ["3d","parry-f32"] }
 serde = { version = "1", features = ["derive"] }

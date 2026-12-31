@@ -89,6 +89,7 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | --- | --- |
 | Pin what you aim at | F7 |
 | Draw a suggestion | Shift+F8 or **Draw on view** in F7. Online, enable `/edit on` first. |
+| Copy a drawing | Click **Copy** to put the full-resolution marked image on your system clipboard without the toolbar. The drawing stays open. |
 | Type or paste a short request | Ctrl+V or Cmd+V, then Enter |
 | Dictate on Mac | In F7, tap Right Command or press Right Option to open a native field. If Flow consumes the shortcut, press Ctrl+D or Cmd+D first and dictate there. Review brings the transcript back to F7. Enter submits it. |
 | Walk and inspect | F7 hides the panel while the agent continues on the pinned target. F7 again returns to the request. |
