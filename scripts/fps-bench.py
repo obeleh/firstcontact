@@ -149,6 +149,8 @@ def run(args):
             sys.exit(f"build {name} is not packaged; run: scripts/fps-bench.py package {name}")
     folder = BENCH / "runs" / args.label
     folder.mkdir(parents=True, exist_ok=True)
+    # compare takes the first build as the baseline.
+    (folder / "builds.json").write_text(json.dumps(args.builds) + "\n")
     count = len(lap) * args.frames
     base = dict(os.environ, FC_SHOT_1440P="1", FC_SHOT_OFFSCREEN="1", FC_SHOT_FIXED_VIEW="1",
                 FC_SHOT_TIMING_ONLY="1", FC_SHOT_SETTLE=str(args.frames),
@@ -253,7 +255,10 @@ def profile_views(path, views):
 
 
 def number(value, fmt):
-    return format(value, fmt) if value is not None else "—"
+    if value is not None:
+        return format(value, fmt)
+    width = "".join(c for c in fmt.split(".")[0] if c.isdigit())
+    return "—".rjust(int(width or 0))
 
 
 def summary_line(log, views):
@@ -310,7 +315,8 @@ def compare(args):
     logs = sorted(folder.glob("*-*.txt"))
     if not logs:
         sys.exit(f"no runs in {folder}")
-    order = []
+    saved = folder / "builds.json"
+    order = json.loads(saved.read_text()) if saved.exists() else []
     fps_rows, gpu_rows, load = {}, {}, {}
     for log in logs:
         round_, _, build = log.stem.partition("-")
@@ -349,10 +355,14 @@ def compare(args):
                   + f"{'median':>9}")
             for build, values in table.items():
                 present = [v for v in values if v is not None]
+                if not present:
+                    continue
                 print(f"  {build:14}" + "".join(f"{number(v, '8' + fmt)}" for v in values)
                       + f"{number(statistics.median(present) if present else None, '9' + fmt)}")
             for build, values in deltas.items():
                 present = [v for v in values if v is not None]
+                if not present:
+                    continue
                 spread = f"  range {min(present):+{fmt}}..{max(present):+{fmt}}" if present else ""
                 print(f"  {build + ' - ' + order[0]:14}"
                       + "".join(f"{number(v, '+8' + fmt)}" for v in values)

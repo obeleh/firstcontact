@@ -85,6 +85,11 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(table, {"base": [150., 160., 140.], "new": [155., 163., None]})
         self.assertEqual(deltas, {"new": [5., 3., None]})
 
+    def test_missing_numbers_keep_the_column_width(self):
+        self.assertEqual(bench["number"](None, "8.2f"), "       —")
+        self.assertEqual(bench["number"](None, "+9.1f"), "        —")
+        self.assertEqual(bench["number"](1.5, "+8.1f"), "    +1.5")
+
 
 if __name__ == "__main__":
     unittest.main()
