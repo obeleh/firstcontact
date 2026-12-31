@@ -19,6 +19,10 @@ from PIL import Image, ImageDraw, ImageFilter
 
 OUT = Path("assets/embassy-interior.glb")
 MAP = json.loads(Path("assets/maps/embassy.map.json").read_text("utf-8"))
+# The model is built round x 0; the map holds the building this far east.
+EAST = 7.0
+for solid in MAP["solids"]:
+    solid["pos"][0] -= EAST
 SHEET = 0.0007
 # One repeat of the paper in metres: a motif and its half-drop neighbour.
 PAPER = (0.56, 0.68)

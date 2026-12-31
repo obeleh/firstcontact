@@ -184,6 +184,9 @@ def main():
     patch(z, 0, -2.5, -49.95, 1.3, 1.2)  # at the litter bin
     for x, zz in TREES:  # roots and shade keep the grass thin round the trunks
         patch(z, 1, x + rng.uniform(-0.15, 0.15), zz + rng.uniform(-0.15, 0.15), rng.uniform(1.5, 1.9), rng.uniform(1.5, 1.9), rng.random() * 3, 0.92)
+        if (x, zz) == (13.8, -61.1):
+            for _ in range(6):  # a tree felled by the swings; the patches after it stay as they were
+                rng.random()
     for x, zz, w in ((5.0, -51.5, 1.3), (-10.9, -51.0, 1.1), (10.2, -58.9, 1.4), (-4.6, -60.7, 1.2), (3.9, -60.9, 1.5), (0.9, -52.9, 0.9)):  # ball games
         patch(z, 1, x, zz, w, w * rng.uniform(0.7, 1.2), rng.random() * 3)
     kit.write({"patches": png(patches()), "trail": png(trail())}, "scripts/make-embassy-park-wear.py")
@@ -193,7 +196,7 @@ def main():
 BENCHES = [(-11.97, -55.83, 1.5708), (11.69, -50.38, 3.1416), (-2.87, -61.54, -0.0000), (8.12, -60.35, -0.0000)]
 
 # The trunks of the trees on the lawn.
-TREES = [(-12.9, -52.5), (12.5, -52.2), (-13.9, -61.6), (13.8, -61.1), (-6.0, -59.5), (1.4, -62.1)]
+TREES = [(-12.9, -52.5), (12.5, -52.2), (-13.9, -61.6), (13.8, -61.1), (1.4, -62.1)]
 
 if __name__ == "__main__":
     main()

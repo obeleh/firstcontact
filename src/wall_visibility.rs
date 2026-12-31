@@ -970,10 +970,10 @@ mod tests {
     fn distillery_shelters_the_eye_from_the_firs_but_the_street_does_not() {
         let map = crate::sim::Level::Embassy.build();
         let mut cells = Cells::new(&map.0);
-        let room = vec3(-35.55, 1.65, -37.57);
-        let fir = vec3(-18.7, -0.1, -39.2);
+        let room = vec3(-28.55, 1.65, -37.57);
+        let fir = vec3(-11.7, -0.1, -38.0667);
         assert!(cells.hides_trunk(room, fir));
-        assert!(!cells.hides_trunk(vec3(-29., 1.65, -37.57), fir));
+        assert!(!cells.hides_trunk(vec3(-22., 1.65, -37.57), fir));
         assert!(!cells.hides_trunk(room + Vec3::Y * 4., fir));
         cells.refresh_walls(&[]);
         assert!(!cells.hides_trunk(room, fir));
@@ -1100,7 +1100,7 @@ mod tests {
         let mut plain = Cells::new(&map.0);
         plain.groups.clone_from(&cells.groups);
         let count = cells.groups.len();
-        for eye in [vec3(-27., 1.6, -13.), vec3(6., 1.6, 7.), vec3(0., 1.6, 0.)] {
+        for eye in [vec3(-20., 1.6, -13.), vec3(6., 1.6, 7.), vec3(0., 1.6, 0.)] {
             let mut reference = plain.mask(eye);
             let mut indexed = cells.mask(eye);
             for i in 0..count {
@@ -1121,7 +1121,7 @@ mod tests {
         let camera = world
             .spawn((
                 Camera3d::default(),
-                GlobalTransform::from_translation(vec3(-27., 1.6, -13.)),
+                GlobalTransform::from_translation(vec3(-20., 1.6, -13.)),
                 visible,
             ))
             .id();

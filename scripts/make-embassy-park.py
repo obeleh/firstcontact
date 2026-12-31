@@ -19,7 +19,9 @@ import vehicle_kit as kit  # noqa: E402  (loads bpy, which brings mathutils)
 from mathutils import Matrix, Vector  # noqa: E402
 from vehicle_kit import beam, box, curve, lathe, lettering, prism, rod, rounded, tube  # noqa: E402
 
-LAWN = (-18.0, 18.0, -64.5, -49.0)
+LAWN = (-18.5, 18.5, -64.5, -49.0)
+SHOPS = (-54.5, -60.9)  # the lawn meets the shops' walls, west and east, as far as here
+ROUND = 3.2  # the radius of the lawn's two southern corners
 SOLIDS = []
 
 
@@ -59,18 +61,25 @@ def paints():
 
 
 def edging(p):
-    """Granite setts laid flush round the lawn."""
-    x0, x1, z0, z1 = LAWN
+    """Granite setts laid flush round the lawn, up to the shops."""
+    x0, x1, _, z1 = LAWN
     for z in (z1,):
-        n = 60
+        n = 49
+        w0, w1 = x0 + ROUND, x1 - ROUND
         for k in range(n):
-            a, b = x0 + (x1 - x0) * k / n, x0 + (x1 - x0) * (k + 1) / n
+            a, b = w0 + (w1 - w0) * k / n, w0 + (w1 - w0) * (k + 1) / n
             box((a + 0.006, -0.06, z - 0.01), (b - 0.006, 0.022 + 0.003 * math.sin(k * 2.3), z + 0.13), p["stone"], 0.008, 1)
-    for x, s in ((x0, -1), (x1, 1)):
-        n = 26
+    for x, s, z0 in ((x0, -1, SHOPS[0]), (x1, 1, SHOPS[1])):
+        low = z1 - ROUND
+        n = round((low - z0) / 0.585)
         for k in range(n):
-            a, b = z0 + (z1 - z0) * k / n, z0 + (z1 - z0) * (k + 1) / n
+            a, b = z0 + (low - z0) * k / n, z0 + (low - z0) * (k + 1) / n
             box((x - s * 0.01, -0.06, a + 0.006), (x + s * 0.13, 0.022 + 0.003 * math.sin(k * 1.7), b - 0.006), p["stone"], 0.008, 1)
+        n, r = 9, ROUND + 0.06
+        for k in range(n):  # round the corner
+            q = [math.radians(90 * (k + e) / n) for e in (0.012, 0.988)]
+            a, b = ((x - s * ROUND + s * r * math.cos(t), -0.019 + 0.0015 * math.sin(k * 1.9), low + r * math.sin(t)) for t in q)
+            beam(a, b, 0.14, 0.082, p["stone"], bevel=0.008)
 
 
 def picnic(p, x, z):
@@ -202,82 +211,6 @@ def bin_(p, x, z):
     solid("metal", (x - 0.21, 0.0, z - 0.21), (x + 0.21, 0.84, z + 0.21))
 
 
-DEPTH = 4.9  # Road to the foot of the open manhole.
-
-
-def manhole(p, x, z, lid):
-    """The roadworks' open manhole: an iron frame, a brick shaft and its cover."""
-    up = (0, 1, 0)
-    # Frame, with the recessed seat the cover drops into.
-    lathe([(0.372, -0.09), (0.372, -0.032), (0.405, -0.032), (0.405, 0.016), (0.412, 0.020), (0.482, 0.020), (0.490, 0.012), (0.490, -0.04)],
-          (x, 0, z), up, p["iron"], 72, 30, closed=True)
-    lathe([(0.424, 0.018), (0.424, 0.0225), (0.434, 0.0225), (0.434, 0.018)], (x, 0, z), up, p["iron"], 72, closed=True)
-    lathe([(0.462, 0.018), (0.462, 0.0225), (0.472, 0.0225), (0.472, 0.018)], (x, 0, z), up, p["iron"], 72, closed=True)
-    # Shaft: mortar behind curved courses of brick, laid to a broken bond.
-    n = 60
-    ring = [(x + math.cos(math.tau * k / n), z + math.sin(math.tau * k / n)) for k in range(n)]
-    wall = [(x + (a - x) * 0.386, y, z + (b - z) * 0.386) for y in (-0.03, -DEPTH - 0.02) for a, b in ring]
-    kit.add("shaft", wall, [(k, k + n, (k + 1) % n + n, (k + 1) % n) for k in range(n)], p["mortar"], 60)
-    shaft = kit.bpy.context.scene.objects[-1]
-    q = shaft.data.polygons[0]
-    if q.normal.x * (q.center.x - x) + q.normal.z * (q.center.z - z) > 0:
-        shaft.data.flip_normals()
-    rng = random.Random(836)
-    courses, count = math.ceil((DEPTH - 0.092) / 0.071), 13
-    for c in range(courses):
-        top = -0.092 - 0.071 * c
-        band = p["bricks"][min(7, int(-top / DEPTH * 8))]
-        for k in range(count):
-            a0 = math.tau * (k + 0.5 * (c % 2)) / count + 0.014
-            a1 = a0 + math.tau / count - 0.028
-            inner = 0.374 + rng.uniform(-0.003, 0.003)
-            turn = [a0 + (a1 - a0) * i / 4 for i in range(5)]
-            plan = [(math.cos(t) * inner, math.sin(t) * inner) for t in turn]
-            plan += [(math.cos(t) * 0.392, math.sin(t) * 0.392) for t in reversed(turn)]
-            mat, tint = p["bricks"][0][0], band[rng.choice((0, 0, 1, 2, 3))].name
-            if c < 14:
-                prism(plan, lambda u, v, d: (x + u, d, z + v), (top - 0.061, top), mat, 0.004)
-                kit.bpy.context.scene.objects[-1]["tint"] = tint
-                continue
-            # Too deep to see an arris: plain faces, with nothing at the back.
-            verts = [(x + u, d, z + v) for d in (top, top - 0.061) for u, v in plan]
-            faces = [(i, i + 1, i + 11, i + 10) for i in range(4)] + [(9, 0, 10, 19), (4, 5, 15, 14)]
-            faces += [(i, 9 - i, 8 - i, i + 1) for i in range(4)] + [(i + 10, i + 11, 18 - i, 19 - i) for i in range(4)]
-            kit.add("brick", verts, faces, mat, 40)
-            brick = kit.bpy.context.scene.objects[-1]
-            brick["tint"] = tint
-            mid = sum((Vector(v) for v in verts), Vector()) / 20
-            if sum((q.center - mid).dot(q.normal) * q.area for q in brick.data.polygons) < 0:
-                brick.data.flip_normals()
-    # The foot: a mortar bench round a pool of standing water, and the sewer.
-    foot = -DEPTH
-    lathe([(0.386, foot - 0.02), (0.386, foot + 0.05), (0.30, foot + 0.035), (0.27, foot), (0.0, foot - 0.004)], (x, 0, z), up, p["mortar"], 48)
-    lathe([(0.285, foot + 0.010), (0.284, foot + 0.012), (0.0, foot + 0.012)], (x, 0, z), up, p["water"], 48)
-    for s in (1, -1):
-        lathe([(0.17, 0.340), (0.17, 0.375), (0.125, 0.375), (0.125, 0.340)], (x, foot + 0.19, z), (s, 0, 0), p["mortar"], 32, closed=True)
-        lathe([(0.126, 0.362), (0.0, 0.362)], (x, foot + 0.19, z), (s, 0, 0), p["slot"], 32)
-    # Cover, lying flat on the road: raised studs, a rim and two key slots.
-    lx, lz = lid
-    y = 0.008
-    lathe([(0.0, 0.0), (0.392, 0.0), (0.400, 0.008), (0.400, 0.040), (0.396, 0.045), (0.362, 0.045), (0.358, 0.038), (0.0, 0.038)],
-          (lx, y, lz), up, p["iron"], 72, 30)
-    slots = [(lx + s * 0.27, lz) for s in (1, -1)]
-    pitch = 0.058
-    for i in range(-7, 8):
-        for j in range(-7, 8):
-            a, b = i * pitch, j * pitch
-            if math.hypot(a, b) > 0.325 or math.hypot(a, b) < 0.105:
-                continue
-            if any(abs(lx + a - u) < 0.055 and abs(lz + b - v) < 0.04 for u, v in slots):
-                continue
-            w, d = (0.021, 0.012) if (i + j) % 2 else (0.012, 0.021)
-            box((lx + a - w, y + 0.036, lz + b - d), (lx + a + w, y + 0.0445, lz + b + d), p["iron"], 0.003)
-    lathe([(0.078, 0.036), (0.078, 0.045), (0.092, 0.045), (0.092, 0.036)], (lx, y, lz), up, p["iron"], 40, closed=True)
-    for u, v in slots:
-        box((u - 0.034, y + 0.030, v - 0.011), (u + 0.034, y + 0.0385, v + 0.011), p["slot"], 0.002)
-    lettering("SEWER", 0.052, lambda u, v, d: (lx + u, y + 0.038 + d, lz - v), p["iron"], bold=0.001, fit=0.13, depth=0.005, back=0.0)
-
-
 def main():
     kit.reset()
     p = paints()
@@ -288,11 +221,10 @@ def main():
     rider(p, 6.7, -52.9, 2.7, p["gold"], p["blue"])
     rider(p, 8.5, -53.6, -2.5, p["blue"], p["gold"])
     bin_(p, -2.5, -49.55)
-    manhole(p, -21.0, 3.4, (-20.05, 4.0))
     if "--preview" in sys.argv:
         kit.preview(Path(sys.argv[sys.argv.index("--preview") + 1]).resolve(),
-                    [(-20.3, 1.5, 2.6), (-12.2, 1.7, -54.3), (12.0, 1.9, -53.2), (8.4, 1.3, -50.6), (-11.5, 1.8, -47.6)],
-                    [(-20.7, 0, 3.6), (-15.6, 0.4, -57.2), (15.8, 1.1, -56.6), (7.6, 0.5, -53.2), (-16, 0.2, -51.8)])
+                    [(-8.05, 1.5, 2.6), (-12.2, 1.7, -54.3), (12.0, 1.9, -53.2), (8.4, 1.3, -50.6), (-11.5, 1.8, -47.6)],
+                    [(-8.45, 0, 3.6), (-15.6, 0.4, -57.2), (15.8, 1.1, -56.6), (7.6, 0.5, -53.2), (-16, 0.2, -51.8)])
     else:
         kit.export(Path("assets/embassy-park.glb"), "embassy-park")
         if "--solids" in sys.argv:

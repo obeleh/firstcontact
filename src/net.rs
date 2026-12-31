@@ -3260,22 +3260,22 @@ const RANGE_STARTS: [(f32, f32); 12] = [
 ];
 
 const EMBASSY_STARTS: [(f32, f32); 16] = [
-    (-22., -18.),
-    (22., -18.),
-    (-22., -35.),
-    (22., -35.),
+    (-15., -18.),
+    (29., -18.),
+    (-15., -35.),
+    (29., -35.),
     (-11., -2.),
-    (11., -2.),
+    (11., -1.5),
     (-33., -2.),
     (33., -2.),
-    (-16., -27.),
-    (16., -24.),
-    (-3.4, -23.),
-    (5., -23.),
+    (-9., -27.),
+    (23., -24.),
+    (3.6, -23.),
+    (12., -23.),
     (-13., -49.),
     (13., -49.),
-    (-4., -38.),
-    (4., -38.),
+    (3., -38.),
+    (11., -38.),
 ];
 
 /// Respawn sites for maps without a hand-placed table, such as converted
@@ -3371,7 +3371,7 @@ fn respawn_site(
         Level::Castle => spawn_ring_sites(map),
     };
     let center = match map.3 {
-        Level::Embassy => vec2(0., -14.),
+        Level::Embassy => vec2(7., -14.),
         Level::Range => vec2(0., -47.5),
         Level::Castle => spawn_center(map),
     };
@@ -10498,7 +10498,8 @@ mod tests {
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
             let blue =
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
-            assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
+            // The halves of the Embassy meet at x 7, where the building stands.
+            assert!(red.x < 7. && blue.x >= 7., "{red} {blue}");
         }
     }
     #[test]

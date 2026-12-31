@@ -342,8 +342,8 @@ mod tests {
     #[test]
     fn embassy_shelter_blends_from_open_avenue_into_hall() {
         let map = Level::Embassy.build();
-        let outside = overhead_cover(&map, vec3(3.55, 1.65, -12.));
-        let inside = overhead_cover(&map, vec3(3.55, 1.65, -29.));
+        let outside = overhead_cover(&map, vec3(10.55, 1.65, -12.));
+        let inside = overhead_cover(&map, vec3(10.55, 1.65, -29.));
         assert_eq!(outside, 0.);
         assert_eq!(inside, 1.);
         assert_eq!(targets(Level::Embassy, outside, false), [0., 0.36, 0.]);

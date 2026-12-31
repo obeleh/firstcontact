@@ -7,7 +7,8 @@ Pure Python; run it from the repository root. It shares its casks, crates and
 materials with scripts/make-distillery.py. Two oak washbacks stand beside the
 east wall. The steel gantry their lids are worked from is reached by a stair
 by the doors, and passes the open loading gate over the alley. Casks lie
-racked along the west wall, and the filling corner is at the far end.
+racked along the west wall with a copper pot still between them, and the
+filling corner is at the far end.
 From the gantry the store loft runs on to the back wall: malt, casks and
 cases come in by the hoist outside the gate and are trolleyed along to it.
 `--solids` writes the collision boxes in map coordinates.
@@ -476,6 +477,16 @@ def build():
     for z in (-32.35, -37.6):
         place(lamp, (-36.6, 7.21, z))
     place(d.pendant("loft lamp", 0.55), (-36.0, 7.21, -42.85))
+    # The pot still and its condenser stand in line between the cask racks, the
+    # manway to the aisle and the lyne arm along the wall.
+    s, still, cond = 0.8, (-38.35, -35.27), (-38.8, -33.72)
+    dx, dz = cond[0] - still[0], cond[1] - still[1]
+    aside = (0, math.sqrt(0.5), 0, math.sqrt(0.5))
+    place(d.pot_still("pot still", s, (-dz, 3.05, dx)), (still[0], FLOOR, still[1]), aside)
+    place(d.condenser("condenser", 2.9, 0.27), (cond[0], FLOOR, cond[1]), aside)
+    drum(*still, 1.38 * s, 0, 2.1, "metal")
+    solid((still[0] - 0.25, 2.1, still[1] - 0.25), (still[0] + 0.25, 4.3, still[1] + 0.25), "metal")
+    solid((cond[0] - 0.23, 0, cond[1] - 0.23), (cond[0] + 0.23, 3.0, cond[1] + 0.23), "metal")
     return nodes
 
 

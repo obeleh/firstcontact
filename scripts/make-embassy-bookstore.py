@@ -195,7 +195,7 @@ class Zone:
         for a, b, c in tris:
             n = np.cross(pts[b] - pts[a], pts[c] - pts[a])
             fixed.append((a, b, c) if n @ (nrm[a] + nrm[b] + nrm[c]) >= 0 else (a, c, b))
-        self.mesh(mat, pts, nrm, [(p[0] + p[2], p[1]) for p in pts], [col] * len(pts), fixed)
+        self.mesh(mat, pts, nrm, [(p[0] + p[2], p[1]) for p in pts], col if isinstance(col, list) else [col] * len(pts), fixed)
 
     def lathe(self, mat, prof, c, col, sides=32, a0=0.0, a1=math.tau, grain=1.0):
         """Turns (radius, y) points; the profile keeps its outside on the right."""
@@ -1051,6 +1051,7 @@ def shell():
                 z.tube("glow", [a + d * 0.108, a + d * 0.112], 0.029, WHITE, 14)
 
 
+UNLIT = set()  # materials that carry their own light in their colours
 MATERIALS = {  # base texture, metal, roughness, glow
     "oak": ("oak", 0, 0.62, None), "floor": ("floor", 0, 0.55, None), "wear": ("wear", 0, 0.80, None, True), "covers": ("covers", 0, 0.50, None), "recon": ("recon", 0, 0.50, None), "spines": ("spines", 0, 0.52, None),
     "signs": ("signs", 0, 0.6, None), "plain": (None, 0, 0.72, None), "steel": (None, 0.25, 0.55, None), "chrome": (None, 0.8, 0.3, None), "bronze": (None, 0.55, 0.42, None),
@@ -1087,6 +1088,8 @@ def write(pictures, script="scripts/make-embassy-bookstore.py"):
             m["alphaMode"] = "BLEND"
         if n == "leaf":
             m["doubleSided"] = True
+        if n in UNLIT:
+            m["extensions"] = {"KHR_materials_unlit": {}}
         mats.append(m)
     count = 0
     for z in Zone.all:
@@ -1104,7 +1107,7 @@ def write(pictures, script="scripts/make-embassy-bookstore.py"):
         meshes.append({"name": z.name, "primitives": prims})
         nodes.append({"name": z.name, "mesh": len(meshes) - 1})
     g = {"asset": {"version": "2.0", "generator": script}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}],
-         "nodes": nodes, "meshes": meshes, "materials": mats, "images": images, "textures": [{"source": i, "sampler": 0} for i in range(len(images))],
+         "nodes": nodes, "meshes": meshes, "materials": mats, **({"extensionsUsed": ["KHR_materials_unlit"]} if UNLIT else {}), "images": images, "textures": [{"source": i, "sampler": 0} for i in range(len(images))],
          "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}], "accessors": acc, "bufferViews": views, "buffers": [{"byteLength": len(data)}]}
     js = json.dumps(g, separators=(",", ":")).encode()
     js += b" " * (-len(js) % 4)

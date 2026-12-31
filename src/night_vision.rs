@@ -640,7 +640,7 @@ mod tests {
             let mut lowest_ev = nvg.exposure_ev100();
             for frame in 0..6 * hz {
                 let z = -24. + (frame - 3 * hz).abs() as f32 * dt * 6.;
-                let light = scene_brightness(&map, vec3(-3.18, 1.55, z));
+                let light = scene_brightness(&map, vec3(3.82, 1.55, z));
                 let ev = nvg.exposure_ev100();
                 let opacity = nvg.overlay_alpha();
                 nvg.step(dt, light, 0.);

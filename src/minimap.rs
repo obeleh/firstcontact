@@ -258,6 +258,12 @@ fn offset(drawn: &Drawn, feet: Vec2, side: f32) -> Vec2 {
     Vec2::splat(side / 2.) - centre * scale(side, span)
 }
 
+/// Where players of the Embassy can go: from the marathon's fence to the
+/// railway, and from the wall behind the gardens to the one behind Back
+/// Street. Its chart ends here, just past the faces of both walls: what
+/// stands behind them is out of reach.
+const EMBASSY: (Vec2, Vec2) = (vec2(-54.06, -65.05), vec2(53.06, 31.55));
+
 /// The chart for `map`: its baked minimap when it has one (#137), else
 /// one drawn from its solids and tall foliage.
 fn chart(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<Grid> {
@@ -288,7 +294,7 @@ fn chart(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<Grid> {
     );
     // A fenced map is ground up to its fence, outlined where it ends, even
     // where only terrain lies (#869). Otherwise the ground solids bound it.
-    let (min, max) = match fence {
+    let (min, span) = match fence {
         Some((min, max)) => {
             let corners = vec![min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
             shapes.insert(
@@ -298,11 +304,19 @@ fn chart(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<Grid> {
                     polygon: chart::hull(corners),
                 },
             );
-            (min, max)
+            chart::padded(min, max)
         }
-        None => chart::bounds(&shapes)?,
+        // The Embassy's streets run on past its walls, out of reach.
+        None if map.3 == Level::Embassy => {
+            let (min, max) = chart::bounds(&shapes)?;
+            let min = min.max(EMBASSY.0);
+            (min, max.min(EMBASSY.1) - min)
+        }
+        None => {
+            let (min, max) = chart::bounds(&shapes)?;
+            chart::padded(min, max)
+        }
     };
-    let (min, span) = chart::padded(min, max);
     let mut grid = Grid::new(min, span, res(span));
     grid.draw_shapes(&shapes);
     Some(grid)
@@ -1657,6 +1671,10 @@ mod tests {
             span.max_element() < VIEW,
             "Embassy is smaller than the view"
         );
+        // Little shows of what stands behind the garden wall and the wall of
+        // Back Street, but both walls do.
+        let max = min + span;
+        assert!((-65.2..-64.6).contains(&min.y) && (31.1..31.7).contains(&max.y));
         let side = BASE;
         let drawn = Drawn {
             key: None,
@@ -1714,12 +1732,12 @@ mod tests {
             if Shape::solid(solid.name, &solid.pose, solid.size).layer != Layer::Structure {
                 continue;
             }
-            // A parasol's pole is thinner than a texel.
-            if solid.size.xz().max_element() < 0.1 {
+            // A pole is thinner than a texel.
+            if solid.size.xz().max_element() < 0.2 {
                 continue;
             }
             let centre = solid.pose.translation.xz();
-            // Scenery beyond the fence, such as the Embassy's glass shop.
+            // Scenery beyond the fence, such as the Embassy's hospital.
             if centre.cmplt(first.min).any() || centre.cmpgt(corner).any() {
                 continue;
             }

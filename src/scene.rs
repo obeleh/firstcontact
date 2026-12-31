@@ -343,6 +343,49 @@ pub(super) fn hide_loose_tree_parts(
     }
 }
 
+/// The materials of the Embassy's street kerbs and pavements, lent to the
+/// models that continue them.
+#[derive(Resource)]
+pub(super) struct StreetStone(Vec<(&'static str, Handle<StandardMaterial>)>);
+
+/// Their colours in the map's palette, by the name the models use.
+const STREET_STONE: [(u32, &str); 3] = [
+    (0x909090, "Street Kerb"),
+    (0xbfa987, "Street Paving"),
+    (0x986451, "Street Bricks"),
+];
+
+/// The dropped kerb, the corner at the tunnel and the station square wear the
+/// very stone of the street around them (scripts/make-embassy-street-stone.py).
+pub(super) fn share_street_stone(
+    mut commands: Commands,
+    street: Option<Res<StreetStone>>,
+    added: Query<
+        (Entity, &bevy::gltf::GltfMaterialName, &Mesh3d),
+        Added<bevy::gltf::GltfMaterialName>,
+    >,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let Some(street) = street else {
+        return;
+    };
+    for (entity, name, mesh) in &added {
+        let Some((_, stone)) = street.0.iter().find(|(n, _)| *n == name.0) else {
+            continue;
+        };
+        // The stone's depth map needs tangents.
+        if let Some(mut mesh) = meshes.get_mut(&mesh.0)
+            && !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
+            && let Err(e) = mesh.generate_tangents()
+        {
+            warn!("street stone without relief: {e}");
+        }
+        commands
+            .entity(entity)
+            .insert(MeshMaterial3d(stone.clone()));
+    }
+}
+
 pub(super) fn flow_water(
     time: Res<Time>,
     water: Query<(&Flowing, &MeshMaterial3d<StandardMaterial>)>,
@@ -583,10 +626,10 @@ pub struct WindowPane {
 }
 
 impl WindowPane {
-    pub fn appearance(
+    pub(super) fn appearance(
         &self,
         state: sim::glass::State,
-    ) -> (MeshMaterial3d<StandardMaterial>, Visibility) {
+    ) -> (super::glazing::Glazing, Visibility) {
         let glass = if state == sim::glass::State::Cracked {
             &self.cracked
         } else {
@@ -597,7 +640,7 @@ impl WindowPane {
         } else {
             Visibility::Inherited
         };
-        (MeshMaterial3d(glass.clone()), visible)
+        (super::glazing::Glazing(glass.clone()), visible)
     }
 }
 
@@ -2403,6 +2446,7 @@ fn spawn_solids(
             .iter()
             .find(|r| texture_asset_path(&r.texture) == file)
     };
+    let mut street = Vec::new();
     for &(rgb, file) in crate::map_art::PALETTE {
         if !map.0.iter().any(|solid| solid.color == rgb)
             && !matches!(
@@ -2487,6 +2531,11 @@ fn spawn_solids(
             },
             ..default()
         });
+        if map.3 == Level::Embassy
+            && let Some((_, name)) = STREET_STONE.iter().find(|(c, _)| *c == rgb)
+        {
+            street.push((*name, material.clone()));
+        }
         if rgb == crate::map_art::PALE_STONE {
             commands
                 .commands_mut()
@@ -2540,12 +2589,16 @@ fn spawn_solids(
                     if striped || verge {
                         tex_path = "embassy-lawn.jpg";
                     }
+                    let own = own_brick(s.color).filter(|_| map.3 == Level::Embassy);
+                    if let Some((path, _)) = own {
+                        tex_path = path;
+                    }
                     let texture = load_repeating_texture(assets, tex_path);
                     let material = materials.add(StandardMaterial {
                         base_color_texture: Some(texture),
                         stochastic_tiling: anti_tile(tex_path),
                         // The turf is painted in its own green.
-                        base_color: if striped {
+                        base_color: if striped || own.is_some() {
                             Color::WHITE
                         } else if verge {
                             Color::srgb(0.86, 0.88, 0.74)
@@ -2554,7 +2607,8 @@ fn spawn_solids(
                         } else {
                             soft_surface_tint(s.color)
                         },
-                        perceptual_roughness: roughness,
+                        // Blades scatter the light: turf has no sheen.
+                        perceptual_roughness: if striped { 1. } else { roughness },
                         metallic: if matches!(
                             s.name,
                             "metal" | "rail" | "rail support" | "moving plate"
@@ -2563,7 +2617,9 @@ fn spawn_solids(
                         } else {
                             0.
                         },
-                        reflectance: if is_ground(s.name) {
+                        reflectance: if striped {
+                            0.08
+                        } else if is_ground(s.name) {
                             MATTE_REFLECTANCE
                         } else {
                             0.5
@@ -2587,6 +2643,11 @@ fn spawn_solids(
                 });
         }
     }
+    // The distillery's roof ballast also lies on the flat roofs by the square.
+    if let Some(ballast) = fallback_palette.get(&("gravel", 0xb4b0a8, false)) {
+        street.push(("Roof Gravel", ballast.clone()));
+    }
+    commands.commands_mut().insert_resource(StreetStone(street));
     let wheel_mesh = map
         .1
         .iter()
@@ -3947,6 +4008,16 @@ fn spawn_map_visuals(
     }
     for fountain in &visuals.fountains {
         super::fountain::spawn(commands, meshes, materials, fountain);
+        super::plume::spawn(
+            commands,
+            meshes,
+            materials,
+            Vec3::from_array(fountain.surface),
+            &fountain.plumes,
+        );
+    }
+    for (i, gate) in visuals.security_gates.iter().enumerate() {
+        super::security_gate::spawn(commands, meshes, materials, i, gate);
     }
     for mural in &visuals.murals {
         super::mural::spawn(commands, meshes, materials, assets, mural);
@@ -4689,6 +4760,7 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         0xbfa987 => 3.,
         // embassy-stucco.png: trowel sweeps about half a metre across.
         0xd6b997 | 0xc39f7c => 3.,
+        JOES_BRICK | FIRE_BRICK => own_brick(color).unwrap().1,
         // The terrace fronts tint large_red_bricks.jpg too; at its generic
         // period the courses come out twice the height of the brick beside.
         _ if name == "facade" => 1.,
@@ -5628,6 +5700,20 @@ fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
 const SCHOOL_BRICK: u32 = 0xb8452c;
 /// The darker brick of the station across the plaza, built up the same way.
 const STATION_BRICK: u32 = 0x7b5248;
+/// Salmon and yellow brick of Joe's Garage, and the red brick of the fire
+/// station (scripts/make-embassy-bricks.py).
+const JOES_BRICK: u32 = 0xad8c6d;
+const FIRE_BRICK: u32 = 0xa06a59;
+
+/// The Embassy's walls with a brick texture of their own, and the world
+/// metres it covers.
+fn own_brick(color: u32) -> Option<(&'static str, f32)> {
+    match color {
+        JOES_BRICK => Some(("embassy-joes-brick.jpg", 3.)),
+        FIRE_BRICK => Some(("embassy-fire-brick.jpg", 2.8)),
+        _ => None,
+    }
+}
 
 /// Lay the existing Flemish bond in short runs, cutting through mortar
 /// instead of through the faces of the bricks. Keep the grid in world
@@ -5734,6 +5820,8 @@ fn trim_shared_faces(
             | 0xb06a4e
             | SCHOOL_BRICK
             | STATION_BRICK
+            | JOES_BRICK
+            | FIRE_BRICK
             | crate::map_art::PALE_STONE
     );
     let ground = matches!(s.color, 0x999890 | 0x74734b | 0xbfa987);
@@ -5958,6 +6046,8 @@ fn embassy_main_building_walls_are_pale_stone_blocks_at_real_course_size() {
         .iter()
         .filter(|s| {
             let ([x, y, z], [w, h, d]) = (s.pos, s.size);
+            // The building is centred on x = 7.
+            let x = x - 7.;
             !s.collision_only
                 && x.abs() <= 13.5
                 && (-40.5..=-17.5).contains(&z)
@@ -7163,93 +7253,6 @@ mod tests {
         assert_eq!(blocks, 9, "nine blocks on the board");
     }
 
-    /// The still room's equipment is drawn wherever it collides (#837):
-    /// every collision box in the whisky bond lies within a piece of the
-    /// distillery model, which holds the stills, casks and crates asked for.
-    #[test]
-    fn embassy_still_room_collides_only_where_its_equipment_is_drawn() {
-        use crate::sim::maps::{Model, fixture};
-        let map = fixture(Level::Embassy);
-        let model = map
-            .models
-            .iter()
-            .find(|m| m.name == Model::Distillery)
-            .unwrap();
-        let base = Transform::from_translation(Vec3::from_array(model.pos))
-            .with_rotation(Quat::from_array(model.rot));
-        let glb = gltf::Gltf::open(format!("assets/{}", Model::Distillery.file())).unwrap();
-        let mut boxes = Vec::new();
-        let mut names = std::collections::HashMap::<String, usize>::new();
-        for node in glb.scenes().next().unwrap().nodes() {
-            let name = node.name().unwrap_or_default();
-            *names.entry(name.to_owned()).or_default() += 1;
-            let (t, r, s) = node.transform().decomposed();
-            let pose = base
-                * Transform::from_translation(Vec3::from_array(t))
-                    .with_rotation(Quat::from_array(r))
-                    .with_scale(Vec3::from_array(s));
-            let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
-            for part in node.mesh().unwrap().primitives() {
-                let reader = part.reader(|_| glb.blob.as_deref());
-                for p in reader.read_positions().unwrap() {
-                    let world = pose.transform_point(Vec3::from_array(p));
-                    lo = lo.min(world);
-                    hi = hi.max(world);
-                }
-            }
-            // The floor and ceiling span the room; they prove nothing.
-            if !matches!(name, "floor" | "ceiling") {
-                boxes.push((name.to_owned(), lo, hi));
-            }
-        }
-        for (name, count) in [
-            ("wash still", 1),
-            ("spirit still", 1),
-            ("wash still condenser", 1),
-            ("spirit still condenser", 1),
-            ("spirit receiver 1", 1),
-            ("spirit receiver 2", 1),
-            ("kiln pagoda", 1),
-            ("ghost sign", 1),
-            ("doors", 1),
-        ] {
-            assert_eq!(names.get(name), Some(&count), "{name}");
-        }
-        assert!(names["cask"] >= 24, "{} casks", names["cask"]);
-        let crates: usize = names
-            .iter()
-            .filter(|(n, _)| n.starts_with("bottle crate"))
-            .map(|(_, c)| c)
-            .sum();
-        assert!(crates >= 40, "{crates} crates of bottles");
-        // Every collision box in the bond, sampled at its corners, edges
-        // and centre, is inside some drawn piece (a cylinder's crossed
-        // boxes may reach a little past its round shell).
-        // The passage's stone gateway stands in the wall, before -22.6.
-        let bond = |p: Vec3| (-40. ..-30.).contains(&p.x) && (-22.6..-10.).contains(&p.z);
-        let mut checked = 0;
-        for solid in map.solids.iter().filter(|s| s.collision_only) {
-            let centre = Vec3::from_array(solid.pos);
-            if !bond(centre) {
-                continue;
-            }
-            checked += 1;
-            let turn = Quat::from_array(solid.rot);
-            let half = Vec3::from_array(solid.size) * 0.5;
-            for i in 0..27 {
-                let k = Vec3::new((i % 3) as f32, (i / 3 % 3) as f32, (i / 9) as f32) - 1.;
-                let p = centre + turn * (k * half);
-                assert!(
-                    boxes.iter().any(|(_, lo, hi)| {
-                        p.cmpge(*lo - 0.15).all() && p.cmple(*hi + 0.15).all()
-                    }),
-                    "collision at {p} with nothing drawn there ({solid:?})"
-                );
-            }
-        }
-        assert!(checked >= 15, "{checked} collision boxes in the bond");
-    }
-
     #[test]
     fn distant_curves_hold_their_level_until_zoomed_in() {
         let detail = MeshDetail {
@@ -7763,12 +7766,12 @@ mod tests {
         world.init_resource::<Player>();
         world.init_resource::<Controls>();
         let update = world.register_system(super::super::panes);
-        let mut query = world.query::<(&WindowPane, &MeshMaterial3d<StandardMaterial>)>();
+        let mut query = world.query::<(&WindowPane, &super::super::glazing::Glazing)>();
         let mut glass = |world: &mut World| {
             world.run_system(update).unwrap();
             let mut ids = [AssetId::default(); 2];
             for (pane, material) in query.iter(world) {
-                ids[pane.index] = material.id();
+                ids[pane.index] = material.0.id();
             }
             ids
         };

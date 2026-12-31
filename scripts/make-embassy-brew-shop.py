@@ -433,7 +433,7 @@ CX0, CX1, CF, CB = 21.45, 27.22, -61.72, -62.50  # the counter's ends, face and 
 def counter():
     z = Zone("counter")
     mid, wide = (CX0 + CX1) / 2, CX1 - CX0
-    z.box("paint", (mid, 0.44, (CF + CB) / 2 - 0.02), (wide, 0.86, CF - CB - 0.06), DEEP)
+    z.box("paint", (mid, 0.436, (CF + CB) / 2 - 0.02), (wide - 0.04, 0.83, CF - CB - 0.06), DEEP)
     z.box("paint", (mid, 0.05, CF - 0.03), (wide, 0.10, 0.02), BLACK)
     for i in range(int(wide / 0.075)):
         z.box("wood", (CX0 + 0.04 + i * 0.075, 0.45, CF - 0.028), (0.048, 0.66, 0.030), shade((0.80, 0.62, 0.44), rng.uniform(0.88, 1.08)), grain="y", faces="xXZ")
@@ -441,10 +441,12 @@ def counter():
     # Worktop: a tray rail before the guard, and the cold well behind it.
     g0, g1 = CX0 + 0.10, 25.55
     top = (0.88, 0.87, 0.83)
+    # The pieces of the top meet edge to edge; the cabinet stands back under them.
+    inner, deep = (CF - 0.06 + CB + 0.12) / 2, CF - 0.06 - CB - 0.12
     z.box("ceramic", (mid, 0.875, CF + 0.04), (wide, 0.045, 0.20), top)
     z.box("ceramic", (mid, 0.875, CB + 0.05), (wide, 0.045, 0.14), top)
-    z.box("ceramic", ((g1 + CX1) / 2 + 0.02, 0.875, (CF + CB) / 2), (CX1 - g1 - 0.04, 0.045, CF - CB), top)
-    z.box("ceramic", (CX0 + 0.04, 0.875, (CF + CB) / 2), (0.08, 0.045, CF - CB), top)
+    z.box("ceramic", ((g1 + CX1) / 2 + 0.02, 0.875, inner), (CX1 - g1 - 0.04, 0.045, deep), top)
+    z.box("ceramic", (CX0 + 0.04, 0.875, inner), (0.08, 0.045, deep), top)
     z.box("steel", ((g0 + g1) / 2, 0.80, (CF + CB) / 2), (g1 - g0 + 0.1, 0.02, 0.60), shade(STEEL, 0.7))
     n = 12
     w = (g1 - g0) / n
@@ -687,8 +689,8 @@ def parasol(z, x, zz):
     solid((x - 0.03, 0, zz - 0.03), (x + 0.03, 2.62, zz + 0.03))
 
 
-TABLES = ((20.35, -55.35), (24.95, -55.35), (27.25, -55.35))
-TROUGHS = (18.95, 28.65)
+TABLES = ((20.35, -55.35), (26.40, -53.10), (25.75, -55.35))
+TROUGHS = (18.95, 27.47)  # the second on the line where the cobbles meet the bricks
 
 
 def terrace():
