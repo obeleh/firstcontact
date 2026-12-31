@@ -39,6 +39,7 @@
 //! (seconds left) and `FC_PARADE_PITCH` (degrees up) pose them, and
 //! `FC_SHOT_HITBOXES` draws the server's hit volumes over them, and
 //! `FC_PARADE_FLINCH` holds them at the peak of a hit reaction (see `flinch`).
+//! `FC_PARADE_DEATH` kills them that many frames before each capture.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -280,7 +281,13 @@ impl Shots {
                         stride: i as f32 * std::f32::consts::FRAC_PI_4,
                         ..default()
                     };
-                    soldier.health.hp = 100;
+                    // Fall dead this many frames before the capture.
+                    let dies = env("FC_PARADE_DEATH").and_then(|v| v.parse::<u32>().ok());
+                    soldier.health.hp = if dies.is_some_and(|d| self.frame + d >= self.settle) {
+                        0
+                    } else {
+                        100
+                    };
                     soldier.ads = env("FC_PARADE_ADS")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0.);
