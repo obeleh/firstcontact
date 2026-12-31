@@ -66,15 +66,6 @@ impl Route {
         opening: None,
     };
 
-    /// 0 on a clear line, [`BENT`] through an opening and 1 when shut out.
-    pub fn occlusion(&self) -> f32 {
-        match (self.blocked, self.opening) {
-            (false, _) => 0.,
-            (true, Some(_)) => BENT,
-            (true, None) => 1.,
-        }
-    }
-
     /// Bearing, level and muffling of the arriving and the through-wall lane.
     fn lanes(&self, source: Vec3, eye: Vec3, yaw: f32) -> [[f32; 3]; 2] {
         let arrival = self.opening.unwrap_or(source);
@@ -136,13 +127,6 @@ pub fn route(map: &crate::sim::Range, eye: Vec3, source: Vec3) -> Route {
         blocked: true,
         opening: detour(map, eye, source),
     }
-}
-
-/// How much solid geometry stands between the listener at `eye` and a sound
-/// at `source`: 0 on a clear line, [`BENT`] when a short detour round an edge
-/// or through a doorway is clear, and 1 when the sound is shut out.
-pub fn occlusion(map: &crate::sim::Range, eye: Vec3, source: Vec3) -> f32 {
-    route(map, eye, source).occlusion()
 }
 
 /// Detours found recently, so rapid fire from one spot and live voices
@@ -241,7 +225,7 @@ fn bearing(source: Vec3, eye: Vec3, yaw: f32) -> f32 {
 
 impl Voice {
     /// A positional sound at `source` played straight from it and muffled
-    /// by `occlusion` (see [`occlusion`]).
+    /// by `occlusion`: 0 clear, [`BENT`] round an edge, 1 shut out.
     pub fn new(
         clip: AudioSource,
         source: Vec3,
@@ -572,16 +556,20 @@ fn walls_muffle_a_sound_and_a_doorway_lets_some_through() {
     door.block("brick", vec3(-9.5, 2., -5.), vec3(21., 4., 0.3), 0);
     door.block("brick", vec3(11.3, 2., -5.), vec3(17.4, 4., 0.3), 0);
     let behind = vec3(0., 1.6, -10.);
-    assert_eq!(occlusion(&open, eye, behind), 0.);
-    assert_eq!(occlusion(&wall, eye, behind), 1.);
-    assert_eq!(occlusion(&door, eye, behind), BENT, "round the door jamb");
+    assert_eq!(route(&open, eye, behind), Route::CLEAR);
+    assert_eq!(route(&wall, eye, behind), SHUT);
+    let jamb = route(&door, eye, behind);
+    assert!(
+        jamb.blocked && jamb.opening.is_some(),
+        "round the door jamb"
+    );
     // In line with the doorway the path is clear.
     assert_eq!(
-        occlusion(&door, vec3(1.8, 1.6, 0.), vec3(1.8, 1.6, -10.)),
-        0.
+        route(&door, vec3(1.8, 1.6, 0.), vec3(1.8, 1.6, -10.)),
+        Route::CLEAR
     );
     // An impact on the near face of the wall is heard plainly.
-    assert_eq!(occlusion(&wall, eye, vec3(0., 1.2, -4.85)), 0.);
+    assert_eq!(route(&wall, eye, vec3(0., 1.2, -4.85)), Route::CLEAR);
 }
 
 #[test]

@@ -938,6 +938,14 @@ pub fn update(
         .map(killcam::soldier);
 }
 
+/// What [`effects`] needs to play the recording's sounds.
+type Sounds<'w> = (
+    Res<'w, super::RangeAudio>,
+    Res<'w, Assets<AudioSource>>,
+    ResMut<'w, Assets<super::directional::Voice>>,
+    ResMut<'w, super::directional::Routes>,
+);
+
 /// Plays the shots since the last frame: muzzle flashes, tracers, impact
 /// marks and their sounds. Grenades, smoke and doors take the recorded
 /// state. Effects run at the playback speed, so they freeze when paused.
@@ -948,12 +956,7 @@ pub fn effects(
     mut map: ResMut<Range>,
     mut grenades: ResMut<super::frag::Grenades>,
     mut flashes: ResMut<super::muzzle_flash::MuzzleFlashes>,
-    sound: (
-        Res<super::RangeAudio>,
-        Res<Assets<AudioSource>>,
-        ResMut<Assets<super::directional::Voice>>,
-        ResMut<super::directional::Routes>,
-    ),
+    sound: Sounds,
     p: Res<Player>,
     time: Res<Time>,
     mut commands: Commands,
