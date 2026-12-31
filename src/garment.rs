@@ -18,6 +18,9 @@ pub(super) struct Wardrobe {
     strips: Handle<Mesh>,
     strap: Handle<Mesh>,
     whip: Handle<Mesh>,
+    /// The whip's spring and the mount that holds it on the radio.
+    gooseneck: Handle<Mesh>,
+    mount: Handle<Mesh>,
     black: Handle<StandardMaterial>,
     brown: Handle<StandardMaterial>,
     faded: Handle<StandardMaterial>,
@@ -30,7 +33,17 @@ impl FromWorld for Wardrobe {
         let hair = meshes.add(hair_cards());
         let strips = meshes.add(ghillie_strips());
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
-        let whip = meshes.add(Cylinder::new(0.0035, 0.44));
+        let whip = meshes.add(ConicalFrustum {
+            radius_top: 0.0016,
+            radius_bottom: 0.0042,
+            height: 0.42,
+        });
+        let gooseneck = meshes.add(ConicalFrustum {
+            radius_top: 0.0055,
+            radius_bottom: 0.0085,
+            height: 0.06,
+        });
+        let mount = meshes.add(Cylinder::new(0.014, 0.022));
         let black = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
@@ -84,6 +97,8 @@ impl FromWorld for Wardrobe {
             strips,
             strap,
             whip,
+            gooseneck,
+            mount,
             black,
             brown,
             faded,
@@ -420,12 +435,27 @@ fn detail(
                         Transform::from_xyz(-0.11, 0.33, 0.15).with_rotation(lean),
                         Visibility::default(),
                     ))
-                    .with_child((
-                        Mesh3d(kit.whip.clone()),
-                        MeshMaterial3d(kit.black.clone()),
-                        Transform::from_xyz(0., 0.22, 0.),
-                        range.clone(),
-                    ));
+                    .with_children(|whip| {
+                        whip.spawn((
+                            Mesh3d(kit.gooseneck.clone()),
+                            MeshMaterial3d(kit.black.clone()),
+                            Transform::from_xyz(0., 0.03, 0.),
+                            range.clone(),
+                        ));
+                        whip.spawn((
+                            Mesh3d(kit.whip.clone()),
+                            MeshMaterial3d(kit.black.clone()),
+                            Transform::from_xyz(0., 0.27, 0.),
+                            range.clone(),
+                        ));
+                    });
+                commands.spawn((
+                    ChildOf(parent),
+                    Mesh3d(kit.mount.clone()),
+                    MeshMaterial3d(kit.black.clone()),
+                    Transform::from_xyz(-0.11, 0.33, 0.15).with_rotation(lean),
+                    range.clone(),
+                ));
                 commands
                     .spawn((
                         ChildOf(parent),
