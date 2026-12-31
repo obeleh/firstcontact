@@ -1158,6 +1158,12 @@ fn launch(
         if std::env::var_os("FC_SHOT_TIMING_ONLY").is_some() {
             app.insert_resource(bevy::winit::WinitSettings::continuous());
         }
+        if std::env::var_os("FC_SHOT_FRAMES").is_some() {
+            // Step the game clock evenly however long each saved frame takes.
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f32(1. / dev_shot::RECORDING_RATE),
+            ));
+        }
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);

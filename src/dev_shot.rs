@@ -16,7 +16,10 @@
 //! controls and counts the settle frames only once the server grants admin,
 //! for screenshots of the admin menu (#330). `FC_SHOT_RUSTLE` passes a
 //! round along the view that many frames before each picture, so swaying
-//! growth can be seen (#758). Without `FC_SHOT` nothing changes.
+//! growth can be seen (#758). `FC_SHOT_FRAMES` also saves that many frames
+//! before each picture as `shot-<n>-<frame>.png`, with the game clock at
+//! [`RECORDING_RATE`] frames a second, for a video. Without `FC_SHOT`
+//! nothing changes.
 //! `FC_SHOT_GAIT`, as in `4.5`, `1.7,1.25` or `3.23,1.75,90`, lines up eight
 //! soldiers offline across the view, each an eighth of a gait cycle further
 //! on. It takes their speed, then their height and the direction they move in
@@ -32,7 +35,9 @@
 //! soldier's launch crosses the view 9 m ahead, seen from the side.
 //! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
 //! unzoomed camera at each pose even through a death.
-//! With `FC_SHOT_GAIT`, `FC_PARADE_TURN` turns the soldiers per shot in
+//! `FC_PARADE_MOVE=1` walks the `FC_SHOT_GAIT` soldiers, so they pass
+//! their places at the picture, and `FC_PARADE_TRACK=1` moves the camera
+//! along with them. With `FC_SHOT_GAIT`, `FC_PARADE_TURN` turns the soldiers per shot in
 //! degrees, as in `165;120;60;345`, and `FC_PARADE_COUNT`, `FC_PARADE_FIRST`
 //! and `FC_PARADE_X` set how many stand, which kit they start from and how
 //! far right they move. `FC_PARADE_ADS` (0 to 1), `FC_PARADE_RELOAD`
@@ -110,6 +115,8 @@ pub(super) struct Shots {
     rocket: Vec<f32>,
     /// Frames before each picture to launch a rocket.
     launch: Option<u32>,
+    /// How many frames before each picture to save as well, for a video.
+    frames: u32,
 }
 
 impl Shots {
@@ -198,6 +205,10 @@ impl Shots {
                         .collect()
                 },
             ),
+            frames: std::env::var("FC_SHOT_FRAMES").ok().map_or(0, |n| {
+                n.parse()
+                    .expect("FC_SHOT_FRAMES: frames before the picture")
+            }),
             launch: std::env::var("FC_SHOT_LAUNCH").ok().map(|n| {
                 n.parse()
                     .expect("FC_SHOT_LAUNCH: frames before the picture")
@@ -244,6 +255,41 @@ impl Shots {
     }
 
     /// Eight soldiers seen from the side, for `FC_SHOT_GAIT`.
+    /// How far the `FC_SHOT_GAIT` soldiers have walked by this frame: with
+    /// `FC_PARADE_MOVE` they walk at [`RECORDING_RATE`] frames a second and
+    /// reach their places at the picture.
+    fn walked(&self) -> f32 {
+        match self.gait {
+            Some([speed, ..]) if std::env::var_os("FC_PARADE_MOVE").is_some() => {
+                (self.frame as f32 - self.settle as f32) / RECORDING_RATE * speed
+            }
+            _ => 0.,
+        }
+    }
+
+    /// With `FC_PARADE_TRACK` the camera travels with the walking soldiers.
+    pub(super) fn tracking(&self) -> Vec3 {
+        let (Some([_, _, heading, _]), Some(view)) =
+            (self.gait, self.poses.get(self.shot).or(self.poses.last()))
+        else {
+            return Vec3::ZERO;
+        };
+        if std::env::var_os("FC_PARADE_TRACK").is_none() {
+            return Vec3::ZERO;
+        }
+        let turn = std::env::var("FC_PARADE_TURN")
+            .ok()
+            .and_then(|t| {
+                t.split(';')
+                    .next()
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+            })
+            .unwrap_or(90.);
+        Quat::from_rotation_y(view.yaw + (turn + heading).to_radians())
+            * Vec3::NEG_Z
+            * self.walked()
+    }
+
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
         let [speed, height, heading, distance] = self.gait?;
         let view = self.poses.get(self.shot).or(self.poses.last())?;
@@ -269,16 +315,23 @@ impl Shots {
         let yaw = view.yaw + turn.to_radians();
         let moving = Quat::from_rotation_y(yaw + heading.to_radians()) * Vec3::NEG_Z;
         let middle = (count as f32 - 1.) / 2.;
+        let walked = self.walked();
+        let step = walked
+            * crate::injury::gait_rate(
+                Quat::from_rotation_y(heading.to_radians()) * Vec3::NEG_Z * speed,
+                height,
+            );
         Some(
             (0..count as u64)
                 .map(|i| {
                     let mut soldier = Player {
                         feet: view.feet
-                            + look * vec3(shift + (middle - i as f32) * 1.3, 0., -distance),
+                            + look * vec3(shift + (middle - i as f32) * 1.3, 0., -distance)
+                            + moving * walked,
                         yaw,
                         height,
                         speed: moving * speed,
-                        stride: i as f32 * std::f32::consts::FRAC_PI_4,
+                        stride: i as f32 * std::f32::consts::FRAC_PI_4 + step,
                         ..default()
                     };
                     // Fall dead this many frames before the capture.
@@ -375,7 +428,7 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         if let Some(&t) = shots.cycle.get(shots.shot % shots.cycle.len().max(1)) {
             p.cooldown = (1. - t) * p.rifle.specs().cooldown;
         }
-        p.feet = pose.feet;
+        p.feet = pose.feet + shots.tracking();
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
     }
@@ -551,6 +604,9 @@ pub(super) fn fixed_view(
     }
 }
 
+/// Frames a second of game time while `FC_SHOT_FRAMES` records a video.
+pub const RECORDING_RATE: f32 = 30.;
+
 /// Counts rendered frames, saves each pose's picture and exits at the end.
 pub(super) fn update(
     targets: Query<&bevy::camera::RenderTarget, With<Camera2d>>,
@@ -572,6 +628,16 @@ pub(super) fn update(
         // the captured frame posed the same shot.
         shots.shot += 1;
         shots.frame = 0;
+    } else if shots.frame + shots.frames > shots.settle && shots.frame < shots.settle {
+        let path = shots
+            .dir
+            .join(format!("shot-{}-{:04}.png", shots.shot, shots.frame));
+        commands
+            .spawn(match targets.single() {
+                Ok(bevy::camera::RenderTarget::Image(img)) => Screenshot::image(img.handle.clone()),
+                _ => Screenshot::primary_window(),
+            })
+            .observe(save_to_disk(path));
     } else if shots.frame == shots.settle && std::env::var_os("FC_SHOT_TIMING_ONLY").is_none() {
         let path = shots.dir.join(format!("shot-{}.png", shots.shot));
         commands
@@ -614,6 +680,7 @@ mod tests {
             smoke: None,
             rocket: vec![],
             launch: None,
+            frames: 0,
         });
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 0.4);
@@ -655,6 +722,7 @@ mod tests {
             smoke: None,
             rocket: vec![],
             launch: None,
+            frames: 0,
         });
         world.run_system_once(fixed_view).unwrap();
         let view = world.get::<Transform>(camera).unwrap();
