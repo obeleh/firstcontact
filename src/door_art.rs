@@ -41,6 +41,7 @@ pub fn parts(style: DoorStyle, size: Vec3) -> Vec<Part> {
     let front = match style {
         DoorStyle::Panelled => panelled(size),
         DoorStyle::Boarded => boarded(size),
+        DoorStyle::Planked => planked(size),
         DoorStyle::Firehouse => return vec![], // drawn from `model`
     };
     front
@@ -221,6 +222,50 @@ fn boarded(size: Vec3) -> Vec<Part> {
     v
 }
 
+/// Unglazed ledged door. Keep the joinery in leaf space, including on narrow doors.
+fn planked(size: Vec3) -> Vec<Part> {
+    let (w, h) = (size.x, size.y);
+    let count = (w / 0.115).round().clamp(3., 24.) as usize;
+    let pitch = w / count as f32;
+    let mut v = Vec::new();
+    for i in 0..count {
+        let shade = [0.94, 1.04, 1., 0.97][i % 4];
+        v.push(on_face(
+            size,
+            (i as f32 + 0.5) * pitch - w / 2.,
+            0.,
+            pitch * 0.973,
+            h,
+            0.006,
+            Finish::Paint(shade),
+        ));
+    }
+    let frame = Finish::Paint(0.82);
+    let rail = (h * 0.055).min(0.13);
+    let y = h * 0.39;
+    for at in [-y, 0., y] {
+        v.push(on_face(size, 0., at, w * 0.97, rail, 0.031, frame));
+    }
+    let dx = w * 0.82;
+    let dy = y - rail;
+    for at in [-y / 2., y / 2.] {
+        let mut brace = on_face(size, 0., at, dx.hypot(dy), rail.min(w * 0.12), 0.027, frame);
+        brace.tilt = dy.atan2(dx);
+        v.push(brace);
+    }
+    v.extend(straps(size, &[-y, y], w * 0.36));
+    v.push(on_face(
+        size,
+        w * 0.39,
+        0.,
+        w * 0.19,
+        rail * 0.32,
+        0.045,
+        Finish::Iron,
+    ));
+    v
+}
+
 /// Iron strap hinges `long` metres out from the hinge edge at heights `ys`,
 /// each with its knuckle.
 fn straps(size: Vec3, ys: &[f32], long: f32) -> Vec<Part> {
@@ -284,6 +329,26 @@ mod tests {
         );
         (p.centre.x.abs() + half.x) <= size.x / 2. + 1e-4
             && (p.centre.y.abs() + half.y) <= size.y / 2. + 1e-4
+    }
+
+    #[test]
+    fn narrow_planked_door_has_two_braces_per_face_and_no_glazing() {
+        let size = Vec3::new(0.7, 1.94, 0.036);
+        let parts = parts(DoorStyle::Planked, size);
+        assert!(
+            parts
+                .iter()
+                .all(|p| within(p, size) && p.finish != Finish::Glass)
+        );
+        for sign in [-1., 1.] {
+            assert_eq!(
+                parts
+                    .iter()
+                    .filter(|p| p.centre.z * sign > 0. && p.tilt > 0.)
+                    .count(),
+                2
+            );
+        }
     }
 
     #[test]

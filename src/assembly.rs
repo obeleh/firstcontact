@@ -472,6 +472,8 @@ pub struct Delta {
     #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
     door_colors: FieldChanges<u32>,
     #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_style: FieldChanges<Option<crate::sim::maps::DoorStyle>>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
     door_painted: FieldChanges<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terrain: Option<landscape::TerrainDelta>,
@@ -495,6 +497,7 @@ impl Delta {
             models: (a.models != b.models).then(|| Slots::between(&a.models, &b.models)),
             lights: (a.lights != b.lights).then(|| Slots::between(&a.lights, &b.lights)),
             door_colors: FieldChanges::between(&a.doors, &b.doors, |door| door.color),
+            door_style: FieldChanges::between(&a.doors, &b.doors, |door| door.style),
             door_painted: FieldChanges::between(&a.doors, &b.doors, |door| door.painted),
             terrain: landscape::TerrainDelta::between(a, b),
             plants: Slots::between(&a.scenery, &b.scenery),
@@ -533,6 +536,8 @@ impl Delta {
         }
         self.door_colors
             .apply(&mut f.doors, |door| &mut door.color)?;
+        self.door_style
+            .apply(&mut f.doors, |door| &mut door.style)?;
         self.door_painted
             .apply(&mut f.doors, |door| &mut door.painted)?;
         self.plants.apply(&mut f.scenery)?;
