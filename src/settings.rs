@@ -623,6 +623,9 @@ struct SavedConfig {
     /// Dynamic resolution's target frame rate and floor (#168).
     #[serde(default)]
     dynamic: Dynamic,
+    /// Contact-hardening sun shadows, opt-in through settings.cfg.
+    #[serde(skip)]
+    pcss: bool,
     /// GPU occlusion culling on the world camera (#169); set only in settings.cfg.
     #[serde(skip)]
     occlusion_culling: bool,
@@ -907,6 +910,10 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.dynamic.floor
     );
     out += &format!(
+        "# Enable variable softness for sun shadows (experimental)\npcss = {}\n",
+        cfg.pcss
+    );
+    out += &format!(
         "# true skips scenery hidden behind walls and terrain (experimental)\nocclusion_culling = {}\n",
         cfg.occlusion_culling
     );
@@ -971,6 +978,7 @@ fn from_text(text: &str) -> SavedConfig {
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
+        pcss: false,
         occlusion_culling: false,
         enhanced_lighting: false,
         ambient_occlusion: Occlusion::Auto,
@@ -1031,6 +1039,7 @@ fn from_text(text: &str) -> SavedConfig {
                     cfg.dynamic.floor = value.parse().unwrap_or(cfg.dynamic.floor);
                     cfg.dynamic = cfg.dynamic.validated();
                 }
+                "pcss" => cfg.pcss = value.parse().unwrap_or(false),
                 "occlusion_culling" => cfg.occlusion_culling = value.parse().unwrap_or(false),
                 "lighting" => cfg.enhanced_lighting = value.eq_ignore_ascii_case("enhanced"),
                 "raw_mouse" => cfg.raw_mouse = value.parse().unwrap_or(cfg.raw_mouse),
@@ -1123,6 +1132,7 @@ fn load_saved() -> SavedConfig {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
+            pcss: false,
             occlusion_culling: false,
             enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
@@ -1149,6 +1159,7 @@ fn load_saved() -> SavedConfig {
                 fullscreen: true,
                 anti_aliasing: AntiAliasing::Msaa,
                 dynamic: Dynamic::default(),
+                pcss: false,
                 occlusion_culling: false,
                 enhanced_lighting: false,
                 ambient_occlusion: Occlusion::Auto,
@@ -1171,6 +1182,7 @@ fn load_saved() -> SavedConfig {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
+            pcss: false,
             occlusion_culling: false,
             enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
@@ -1295,6 +1307,7 @@ fn saved_from(
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
+        pcss: false,
         occlusion_culling: false,
         enhanced_lighting: false,
         ambient_occlusion: Occlusion::Auto,
@@ -1350,6 +1363,7 @@ pub(super) struct Settings {
     fullscreen: bool,
     /// Set only in settings.cfg; see [`Settings::anti_aliasing`].
     anti_aliasing: AntiAliasing,
+    pub(super) pcss: bool,
     /// Set only in settings.cfg; see [`Settings::occlusion_culling`].
     occlusion_culling: bool,
     /// Set only in settings.cfg; see [`Settings::enhanced_lighting`].
@@ -1402,6 +1416,7 @@ impl Default for Settings {
             replay_iff: saved.replay_iff,
             fullscreen: saved.fullscreen,
             anti_aliasing: saved.anti_aliasing,
+            pcss: saved.pcss,
             occlusion_culling: saved.occlusion_culling,
             enhanced_lighting: saved.enhanced_lighting,
             tab: Tab::Controls,
@@ -1644,6 +1659,7 @@ impl Settings {
         saved.fullscreen = self.fullscreen;
         saved.anti_aliasing = self.anti_aliasing;
         saved.dynamic = self.dynamic;
+        saved.pcss = self.pcss;
         saved.occlusion_culling = self.occlusion_culling;
         saved.enhanced_lighting = self.enhanced_lighting;
         saved.ambient_occlusion = self.ambient_occlusion;
@@ -3883,6 +3899,7 @@ impl Settings {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
+            pcss: false,
             occlusion_culling: false,
             enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
@@ -3926,6 +3943,7 @@ impl Settings {
             replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
+            pcss: false,
             occlusion_culling: false,
             enhanced_lighting: false,
             tab: Tab::Controls,
@@ -3956,6 +3974,15 @@ mod tests {
 
     fn press(keys: &mut ButtonInput<KeyCode>, k: KeyCode) {
         keys.press(k);
+    }
+
+    #[test]
+    fn pcss_defaults_off_and_round_trips() {
+        assert!(!from_text("").pcss);
+        assert!(!from_text("pcss = invalid").pcss);
+        let on = from_text("pcss = true");
+        assert!(on.pcss);
+        assert!(from_text(&to_text(&on)).pcss);
     }
 
     #[test]
