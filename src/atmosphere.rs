@@ -849,7 +849,7 @@ mod tests {
     use super::*;
 
     /// Inside the Embassy, under its upper floor and roof.
-    const HALL: Vec3 = vec3(0., 1.65, -33.);
+    const HALL: Vec3 = vec3(7., 1.65, -33.);
 
     fn drops(map: &Range, eye: Vec3, slant: f32) -> Vec<(Vec3, f32)> {
         let mut out = vec![];
@@ -884,7 +884,8 @@ mod tests {
                 let end = start + fall * (start.y - floor).max(0.);
                 for t in 0..=20 {
                     let p = start.lerp(end, t as f32 / 20.);
-                    let indoors = p.x.abs() < 12.8 && (-39.8..-18.2).contains(&p.z) && p.y < 6.2;
+                    let indoors =
+                        (p.x - 7.).abs() < 12.8 && (-39.8..-18.2).contains(&p.z) && p.y < 6.2;
                     assert!(!indoors, "a drop falls through {p} (slant {slant})");
                 }
             }

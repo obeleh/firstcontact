@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Draws assets/embassy-distillery.glb: the whisky bond's still room (#837).
+"""Draws assets/embassy-distillery.glb: the whisky bond's painted sign (#837).
 
 Pure Python (no numpy, no Pillow), so it runs anywhere: run it from the
 repository root. The Embassy places the model at MODEL_POS with no rotation,
 so local coordinates are the world's, shifted by MODEL_POS. It holds:
 
-* the still room cut into the bond's north block: two copper pot stills with
-  their lyne arms and condensers, two stainless spirit receivers, racked
-  casks, pallets of bottle crates, pendant lamps, ceiling beams, a flagstone
-  floor and the ledged double doors to the passage;
-* a copper kiln pagoda on the roof;
-* a faded ghost sign painted on the north wall, facing Main Street.
+* a faded ghost sign painted on the end wall that faces the outdoor store.
+
+The stills, receivers, casks and crates drawn here stand in the fermenting
+hall: scripts/make-distillery-hall.py places them.
 
 Each piece is a named node. The Embassy's collision boxes for them are
 checked against these nodes' bounds in the map tests.
@@ -776,47 +774,6 @@ def doors(name):
 ROOF = 8.2
 
 
-def pagoda(name):
-    """The kiln's copper pagoda vent, the old maltings' sign on the skyline."""
-    part = Part(name)
-    base = 1.3
-    white = const((0.9, 0.88, 0.82))
-    # A louvred timber drum on a stone kerb.
-    box(part, "stone", (0, 0.1, 0), (2.0, 0.2, 2.0), color=const((0.62, 0.58, 0.52)))
-    box(part, "paint", (0, 0.2 + base / 2, 0), (1.8, base, 1.8), color=const((0.28, 0.27, 0.25)))
-    for k in range(7):
-        y = 0.35 + k * 0.16
-        for face in range(4):
-            m = rot_y(face * math.pi / 2)
-            box(part, "paint", apply(m, (0, y, 0.93)), (1.6, 0.03, 0.14), mat_mul(m, rot_x(math.radians(40))), color=white)
-    for face in range(4):
-        m = rot_y(face * math.pi / 2)
-        for sx in (-1, 1):
-            box(part, "paint", apply(m, (sx * 0.86, 0.2 + base / 2, 0.92)), (0.08, base, 0.08), m, color=white)
-    # The flared pyramid roof, copper gone green.
-    y0 = 0.2 + base
-    # Lathed with four sides, so each radius reaches a corner.
-    c = math.sqrt(2)
-    lathe(part, "patina", [(1.25 * c, y0 - 0.05), (1.25 * c, y0), (1.02 * c, y0 + 0.18), (0.6 * c, y0 + 0.62), (0.4 * c, y0 + 0.9)], 4, phase=math.pi / 4, color=lambda th, i, y: (1.0, 1.0, 1.0) if i % 2 else (0.9, 0.95, 0.92))
-    lathe(part, "patina", [(0.0, y0 - 0.05), (1.25 * c, y0 - 0.05)], 4, phase=math.pi / 4)
-    # Its lantern and cap.
-    y1 = y0 + 0.9
-    box(part, "paint", (0, y1 + 0.25, 0), (0.62, 0.5, 0.62), color=const((0.25, 0.25, 0.24)))
-    for k in range(3):
-        for face in range(4):
-            m = rot_y(face * math.pi / 2)
-            box(part, "paint", apply(m, (0, y1 + 0.1 + k * 0.15, 0.32)), (0.56, 0.025, 0.1), mat_mul(m, rot_x(math.radians(40))), color=white)
-    lathe(part, "patina", [(0.45 * c, y1 + 0.5), (0.45 * c, y1 + 0.55), (0.25 * c, y1 + 0.78), (0.03 * c, y1 + 1.05)], 4, phase=math.pi / 4)
-    lathe(part, "patina", [(0.0, y1 + 0.5), (0.45 * c, y1 + 0.5)], 4, phase=math.pi / 4)
-    # A weathervane on the finial.
-    cylinder(part, "iron", 0.015, y1 + 1.0, y1 + 1.7, 8)
-    lathe(part, "brass", smooth([(0.0, y1 + 1.12), (0.06, y1 + 1.16), (0.06, y1 + 1.22), (0.0, y1 + 1.26)], 3), 16)
-    box(part, "iron", (0.0, y1 + 1.5, 0.0), (0.02, 0.02, 0.6))
-    box(part, "iron", (0.0, y1 + 1.5, 0.0), (0.6, 0.02, 0.02))
-    box(part, "iron", (0.0, y1 + 1.62, 0.12), (0.01, 0.14, 0.36), color=const((0.7, 0.7, 0.7)))
-    return part
-
-
 def ghost_sign(name):
     part = Part(name)
     pr = part.p("ghost")
@@ -845,66 +802,9 @@ def build():
         meshes.setdefault(part.name, part)
         nodes.append((part.name, part, t, r))
 
-    still_1 = (-3.0, 0.0, 3.55)
-    cond_1 = (-1.0, 0.0, 5.45)
-    place(pot_still("wash still", 1.0, add(sub(cond_1, still_1), (0, 3.55, 0))), still_1)
-    place(condenser("wash still condenser", 3.4, 0.32), cond_1)
-    still_2 = (0.9, 0.0, 3.95)
-    cond_2 = (2.6, 0.0, 5.5)
-    place(pot_still("spirit still", 0.8, add(sub(cond_2, still_2), (0, 3.05, 0))), still_2)
-    place(condenser("spirit still condenser", 2.9, 0.27), cond_2)
-    for k, z in enumerate((-3.6, -1.05)):
-        place(receiver(f"spirit receiver {k + 1}", 1.02, 3.9), (-3.4, 0.0, z))
-    # Racked casks along the east wall, heads to the room.
-    pitch = 0.74
-    n, tiers = 9, 3
-    rack_z = -0.35
-    place(barrel_rack("cask rack", n, tiers, pitch), (3.95, 0.0, rack_z))
-    cask = barrel("cask")
-    lying = math.sqrt(0.5)
-    for t_i in range(tiers):
-        y = 0.08 + 0.05 + 0.06 + BARREL_BILGE + t_i * (2 * BARREL_BILGE + 0.08)
-        for k in range(n):
-            if t_i == tiers - 1 and k in (2, 7):
-                continue
-            z = rack_z - (n - 1) * pitch / 2 + k * pitch
-            # Lying with the axis along x; each turned so the bungs vary.
-            spin = rng.uniform(-0.5, 0.5)
-            q = quat_mul((0, 0, -lying, lying), (0, math.sin(spin / 2), 0, math.cos(spin / 2)))
-            place(cask, (3.95, y, z), q)
-    # Two casks stood on end by the door, one with a crate on it.
-    for x, z in ((0.05, -5.55), (0.85, -5.6)):
-        place(cask, (x, BARREL_LEN / 2, z), (0, math.sin(rng.uniform(0, 3)), 0, 1.0))
-    # Pallets of bottle crates against the passage wall.
-    tints = [(0.42, 0.24, 0.1), (0.22, 0.32, 0.16)]
-    crates = [crate(f"bottle crate {k + 1}", tints[k]) for k in range(2)]
-    plt = pallet("pallet")
-    stacks = []
-    for px in (-2.55, -1.2):
-        pz = -5.45
-        place(plt, (px, 0.0, pz))
-        for layer in range(4 if px < -2 else 3):
-            for i in range(3):
-                for j in range(3):
-                    yaw = rng.uniform(-0.03, 0.03)
-                    place(
-                        crates[(i + j + layer) % 2],
-                        (px - 0.4 + i * 0.4, 0.13 + layer * (CRATE[1] + 0.003), pz - 0.31 + j * 0.31),
-                        (0, math.sin(yaw / 2), 0, math.cos(yaw / 2)),
-                    )
-        stacks.append(px)
-    place(crates[0], (0.05, BARREL_LEN, -5.55), (0, math.sin(0.2), 0, math.cos(0.2)))
-    lamp = pendant("pendant lamp", 2.1)
-    for x in (-1.6, 1.4):
-        for z in (-3.9, 0.1, 2.1):
-            if (x, z) == (-1.6, 2.1):
-                continue
-            place(lamp, (x, CEILING - 0.34, z + 1.0 if z == 2.1 else z))
-    place(ceiling("ceiling"), (0, 0, 0))
-    place(floor("floor"), (0, 0, 0))
-    place(doors("doors"), (0, 0, 0))
-    place(pagoda("kiln pagoda"), (0.0, ROOF, 2.0))
-    place(ghost_sign("ghost sign"), (0, 0, 0))
+    sign = ghost_sign("ghost sign")
+    # The far end of the bond, world z = -48, seen from the outdoor store.
+    place(sign, (0, 0, -48.0 - MODEL_POS[2] + 6.5), (0, 1, 0, 0))
     return nodes
 
 

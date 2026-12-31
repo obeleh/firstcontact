@@ -9,17 +9,23 @@ pub(super) struct Location;
 pub(super) fn embassy(feet: Vec3) -> &'static str {
     let Vec3 { x, y, z } = feet;
     let side = x.abs();
-    if side <= 13. && (-40. ..=-18.).contains(&z) {
+    // The Embassy's centre line lies east of the map's.
+    let across = x - 7.;
+    let off = across.abs();
+    if off <= 13. && (-40. ..=-18.).contains(&z) {
         return if y >= 6.3 {
             "Embassy Roof"
         } else {
             "Inside Embassy"
         };
     }
-    if (-40. ..=-30.).contains(&x) && (-48. ..-27.).contains(&z) && y < 7.9 {
+    if (-33. ..=-23.).contains(&x) && (-48. ..-27.).contains(&z) && y < 7.9 {
         return "Distillery Hall";
     }
-    if side <= 14. && (-49. ..-40.).contains(&z) {
+    if (-33. ..=-23.).contains(&x) && (-23. ..-10.).contains(&z) && y < 7.9 {
+        return "Plum Store";
+    }
+    if off <= 14. && (-49. ..-40.).contains(&z) {
         return "Terrace";
     }
     if z < -61. && (18.5..=27.5).contains(&x) {
@@ -35,24 +41,31 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if x > 49.6 && (-5. ..=6.).contains(&z) {
         return "Rail Tunnel";
     }
+    if z < -54.5 && (-29.0..=-18.5).contains(&x) {
+        return "Outdoor Life";
+    }
     if z < -49. {
         return "Gardens";
     }
     if z >= 25. {
         return "Back Street";
     }
-    if side >= 40. {
+    // North of Main Street the west road runs closer in, and the school
+    // stands beside the railway bank.
+    if z < -6. && !(-33. ..47.).contains(&x) {
+        return if x < 0. { "West Road" } else { "East Road" };
+    }
+    if z >= -6. && side >= 40. {
         return if x < 0. { "West Road" } else { "East Road" };
     }
     if z >= 6.5 {
         return match x {
-            -32.0..-22. => "Ghillie & Grill",
+            -32.0..-22. => "Joe's Garage",
             -22.0..-6. => "Luigi's Pizza",
             -6.0..1. => "Law Office",
             1.0..=10. => "Bakery",
             12.0..=30. => "Bookstore",
             32.5..40. => "Fire Station",
-            -40.0..-32.5 => "Joe's Garage",
             _ => "Shop Alley",
         };
     }
@@ -62,20 +75,21 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if (24.5..=35.).contains(&x) && z >= 2.5 {
         return "Fire Engine";
     }
-    if (-12.5..=-4.).contains(&x) && (-6. ..=-2.).contains(&z) {
+    if (7.5..=16.).contains(&x) && (-6. ..=-2.).contains(&z) {
         return "SUV";
     }
-    if (-3. ..=4.).contains(&z) {
-        match x {
-            2.0..=10. => return "Taxi",
-            _ => {}
-        }
+    if (-11.5..=-6.).contains(&x) && z >= 2.5 {
+        return "Yellow Car";
     }
     if z >= -6. {
         return "Main Street";
     }
-    if side > 20. {
-        return if x < 0. { "West Alley" } else { "East Alley" };
+    if off > 20. {
+        return if across < 0. {
+            "West Alley"
+        } else {
+            "East Alley"
+        };
     }
     if z >= -11. {
         return "Main Gate";
@@ -83,7 +97,11 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if z >= -18. {
         return "Forecourt";
     }
-    if x < 0. { "West Lawn" } else { "East Lawn" }
+    if across < 0. {
+        "West Lawn"
+    } else {
+        "East Lawn"
+    }
 }
 
 pub(super) fn update(
@@ -134,37 +152,42 @@ mod tests {
     #[test]
     fn embassy_landmarks_take_priority_over_their_street_or_yard() {
         for (x, z, name) in [
-            (0., -19., "Inside Embassy"),
-            (0., -17., "Forecourt"),
-            (0., -41., "Terrace"),
-            (-25., -25., "West Alley"),
-            (25., -25., "East Alley"),
+            (7., -19., "Inside Embassy"),
+            (7., -17., "Forecourt"),
+            (7., -41., "Terrace"),
+            (-18., -25., "West Alley"),
+            (-37., -25., "West Road"),
+            (-44., 12., "West Road"),
+            (48., -25., "East Road"),
+            (32., -25., "East Alley"),
             (0., 0., "Main Street"),
-            (0., -46., "Terrace"),
+            (7., -46., "Terrace"),
             (0., -50., "Gardens"),
             (23., -63., "Brew & Chew"),
             (32., -65., "Scoop & Swirl"),
             (32., -60., "Gardens"),
             (23., -55., "Gardens"),
-            (6., 2., "Taxi"),
+            (-8.75, 3., "Yellow Car"),
             (-32., 3.3, "Recovery Truck"),
             (-32., 0., "Main Street"),
-            (-8., -3., "SUV"),
+            (12., -3., "SUV"),
             (-14., 0.4, "Main Street"),
             (30., 4., "Fire Engine"),
             (24., 0., "Main Street"),
-            (-35., -37., "Distillery Hall"),
+            (-28., -37., "Distillery Hall"),
+            (-28., -15., "Plum Store"),
             (-14., 9., "Luigi's Pizza"),
             (-3., 11., "Law Office"),
             (6., 11., "Bakery"),
             (37., 11., "Fire Station"),
-            (-37., 11., "Joe's Garage"),
+            (-27., 11., "Joe's Garage"),
+            (-23., -58., "Outdoor Life"),
             (21., 9., "Bookstore"),
         ] {
             assert_eq!(embassy(vec3(x, 0., z)), name, "{x}, {z}");
         }
-        assert_eq!(embassy(vec3(0., 3.4, -33.)), "Inside Embassy");
-        assert_eq!(embassy(vec3(0., 6.4, -33.)), "Embassy Roof");
-        assert_eq!(embassy(vec3(-35., 9., -37.)), "West Alley");
+        assert_eq!(embassy(vec3(7., 3.4, -33.)), "Inside Embassy");
+        assert_eq!(embassy(vec3(7., 6.4, -33.)), "Embassy Roof");
+        assert_eq!(embassy(vec3(-28., 9., -37.)), "West Alley");
     }
 }

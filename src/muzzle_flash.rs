@@ -714,7 +714,7 @@ mod tests {
         app.insert_resource(Level::Embassy.build());
         app.update();
         let world = app.world_mut();
-        let eye = vec3(0., 1.6, -12.);
+        let eye = vec3(7., 1.6, -12.);
         *world
             .query_filtered::<&mut GlobalTransform, With<Camera3d>>()
             .single_mut(world)
@@ -724,11 +724,11 @@ mod tests {
         let mut baseline = night_vision::NightVision::default();
         baseline.toggle(0.18);
         // Looking down the portico, the central passage is open. The
-        // column at (1.5, -16.3) hides the first muzzle along its ray.
+        // column at (8.5, -16.3) hides the first muzzle along its ray.
         for (muzzle, visible) in [
-            (vec3(3., 1.6, -20.6), false),
-            (vec3(0., 1.6, -62.), false),
-            (vec3(0., 1.6, -20.6), true),
+            (vec3(10., 1.6, -20.6), false),
+            (vec3(7., 1.6, -62.), false),
+            (vec3(7., 1.6, -20.6), true),
         ] {
             let world = app.world_mut();
             for (id, mut pose) in world

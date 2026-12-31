@@ -54,9 +54,13 @@ mod muzzle_flash;
 mod night_vision;
 #[path = "pale_stone.rs"]
 mod pale_stone;
+#[path = "plume.rs"]
+mod plume;
 mod rustle;
 #[path = "scope.rs"]
 mod scope;
+#[path = "security_gate.rs"]
+mod security_gate;
 #[path = "shards.rs"]
 mod shards;
 #[path = "sign.rs"]
@@ -104,6 +108,8 @@ mod embassy_light;
 mod facade_batches;
 #[path = "geranium.rs"]
 mod geranium;
+#[path = "glazing.rs"]
+mod glazing;
 #[path = "indirect.rs"]
 mod indirect;
 pub use indirect::bake_map;
@@ -548,6 +554,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "amb-tree-creak.ogg",
         "amb-range-wind.ogg",
         "glass.ogg",
+        security_gate::BEEP,
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -1304,7 +1311,7 @@ fn launch(
             instances::plugin,
             variation::plugin,
             lagoon::plugin,
-            creek::plugin,
+            (creek::plugin, glazing::plugin),
             mist::install,
         ))
         // Needs the mesh and material assets of the default plugins.
@@ -1482,7 +1489,8 @@ fn launch(
                 rustle::rustle.after(display),
                 rustle::drift.after(display),
                 flag::wave.after(display),
-                fountain::animate.after(display),
+                (fountain::animate, plume::animate).after(display),
+                security_gate::watch.after(kit::remotes).after(display),
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
@@ -1492,6 +1500,7 @@ fn launch(
                 (
                     scene::find_flowing_water,
                     scene::hide_loose_tree_parts,
+                    scene::share_street_stone,
                     scene::matte_converted_scenery,
                 ),
                 (scene::flow_water, scene::turn_waterwheels),
@@ -3158,11 +3167,7 @@ fn panes(
     mut c: ResMut<Controls>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut glass: Query<(
-        &scene::WindowPane,
-        &mut Visibility,
-        &mut MeshMaterial3d<StandardMaterial>,
-    )>,
+    mut glass: Query<(&scene::WindowPane, &mut Visibility, &mut glazing::Glazing)>,
     mut last: Local<Vec<sim::glass::State>>,
     mut looks: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
 ) {

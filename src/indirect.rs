@@ -1236,7 +1236,7 @@ mod tests {
         let map = crate::sim::Level::Embassy.build();
         let mut scene = Scene::new(&map, noon());
         scene.map.5.lights.clear();
-        let hall = scene.trace(vec3(0., 1.6, -24.)).0[2];
+        let hall = scene.trace(vec3(7., 1.6, -24.)).0[2];
         let street = scene.trace(vec3(6., 1.6, 7.)).0[2];
         assert!(street.dot(LUMA) > 0.6 * AMBIENT_SHARE, "street {street}");
         assert!(hall.dot(LUMA) < street.dot(LUMA) * 0.3, "hall {hall}");

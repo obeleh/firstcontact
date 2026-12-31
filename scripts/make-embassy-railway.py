@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the Embassy's railway: bank, tunnel, train, station, hospital and offices.
+"""Makes the Embassy's railway: bank, tunnel, train, station, hospital, offices, houses and garage.
 
     pip install bpy numpy
     python3 scripts/make-embassy-railway.py [--parts FILE] [--only NAME ...]
@@ -22,7 +22,9 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("school", HERE / "make-embassy-school.py")
 school = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(school)
+import embassy_garage  # noqa: E402
 import embassy_hospital  # noqa: E402
+import embassy_houses  # noqa: E402
 import embassy_office  # noqa: E402
 import embassy_train  # noqa: E402
 from mathutils import Matrix  # noqa: E402 (bpy, loaded with the school, provides it)
@@ -42,6 +44,7 @@ LINE_N, LINE_S = -110.0, 90.0  # where the detailed bank ends; the city goes on
 AXIS = 0.5  # Main Street's centre line
 PLATFORM_W, PLATFORM_E, PLATFORM_Y, PLATFORM_N, PLATFORM_S = 56.0, 58.62, 4.55, -98.0, -47.0
 STAIR_N, STAIR_S, STAIR_W = -64.1, -60.9, 50.2
+SQUARE_S = -42.22  # the station square ends at the school
 # --- The tunnel ------------------------------------------------------------
 MOUTH_W, MOUTH_E = 53.0, 65.2
 INNER, OUTER, SPRING, RISE = 5.3, 5.95, 0.35, 2.95
@@ -106,7 +109,6 @@ def paints(*names):
         "floor": ("Terrazzo", 0xC9C6BE, 0.0, 0.3), "black": ("Black screens", 0x0B0D10, 0.0, 0.1),
         "leaf": ("Tree leaves", 0x4C7A35, 0.0, 0.7), "bark": ("Tree bark", 0x5B4735, 0.0, 0.9),
         "paver1": ("Grass pavers 1", 0x8F8D84, 0.0, 0.92), "paver2": ("Grass pavers 2", 0x858177, 0.0, 0.92), "paver3": ("Grass pavers 3", 0x98948A, 0.0, 0.92),
-        "kerb": ("Worn entrance kerb", 0x6F6B62, 0.0, 0.95),
         "soil": ("Soil in the pavers", 0x55702F, 0.0, 0.98), "blade": ("Paver grass", 0x5C8630, 0.0, 0.8), "dry": ("Dry grass", 0x8A8449, 0.0, 0.85),
     }
     p = {k: m(*v) for k, v in table.items()}
@@ -245,7 +247,7 @@ def tunnel(p):
     for s in (-1, 1):
         solid("stone", (x - 1.5, -0.6, min(AXIS + s * CUT, AXIS + s * (CUT + 0.35))), (x + 0.05, 0.06, max(AXIS + s * CUT, AXIS + s * (CUT + 0.35))), CONCRETE)
     # The pavement runs on from the tunnel to the station's stairs.
-    solid("platform", (49.58, -0.3, STAIR_S), (FOOT_W - 0.1, 0.01, AXIS - CUT - 0.12), PAVING)
+    solid("platform", (49.58, -0.3, SQUARE_S), (FOOT_W - 0.1, 0.01, AXIS - CUT - 0.12), PAVING)
     # Retaining walls beside both ramps, their tops following the grass.
     run = (TOP_W - FOOT_W) / CREST
     for s in (-1, 1):
@@ -410,11 +412,11 @@ def pane(face, p, u, sill, h, w, lights=2, depth=0.14):
         face.box(x - 0.012, x + 0.012, bar, top, -depth, -0.06, p["white"])
     mid = (bar + top) / 2
     face.box(a, b, mid - 0.012, mid + 0.012, -depth, -0.06, p["white"])
-    face.box(a - 0.09, b + 0.09, sill - 0.12, sill, -depth, 0.07, p["stone"], 0.012)
+    face.box(a - 0.09, b + 0.09, sill - 0.12, sill + 0.012, -depth, 0.07, p["stone"], 0.012)  # just over the brick
     n = max(5, round((w + 0.3) / 0.11))
     for i in range(n):  # a soldier course
         c = a - 0.15 + (w + 0.3) * (i + 0.5) / n
-        face.box(c - 0.047, c + 0.047, top, top + 0.22, -0.03, 0.022, p["dark"])
+        face.box(c - 0.047, c + 0.047, top - 0.012, top + 0.22, -0.03, 0.022, p["dark"])
     face.solid("glass", a, b, sill, top, -depth, -0.105, 0x27323A, True)
 
 
@@ -638,6 +640,8 @@ def station(p):
         slits = [(5.0, 1.25), (9.1, 1.25)] if k == 0 else [(9.1, 1.25)]
         base = 0 if k in (0, 3) else EAVE - 0.5
         hs = [bore(c, s, h, 0.62) for s, h in slits] + ([bore(c, 1.1, 1.7, 0.7)] if k == 0 else [])
+        if k == 3:  # the main block's first windows on this side lie in the tower's wall
+            hs += [(max(u, z0), v, s, h) for u, v, s, h in (bore(*sides[0][:1], s, h, sides[0][1]) for s, h in rows)]
         walls_with(face, a, b, base, top, hs)
         for s, h in slits:
             pane(face, p, c, s, h, 0.62, 1)
@@ -670,8 +674,9 @@ def station(p):
     solid("roof", (x0 + 0.5, top + 1.3, z0 + 0.5), (x1 - 0.5, top + 2.8, z1 - 0.5), 0x3D4248, True)
     solid("roof", (cx - 0.5, top + 2.8, cz - 0.5), (cx + 0.5, top + 4.4, cz + 0.5), 0x3D4248, True)
     # Eaves, roof, chimneys and a dormer.
-    eave(p, WEST, EAST, BACK, FRONT, EAVE)
-    hip(p, WEST - 0.5, EAST + 0.5, BACK - 0.5, FRONT + 0.5, EAVE + 0.12, 11.0)
+    # In front they end just behind the faces of the bay and the tower, or they would flicker through.
+    eave(p, WEST, EAST, BACK, FRONT - 0.01, EAVE)
+    hip(p, WEST - 0.5, EAST + 0.5, BACK - 0.5, FRONT + 0.48, EAVE + 0.12, 11.0)
     for x, z in ((39.0, -70.1), (42.6, -69.1), (46.0, -70.9)):
         solid("facade", (x - 0.42, 9.0, z - 0.32), (x + 0.42, 12.1, z + 0.32), BRICK)
         box((x - 0.52, 12.1, z - 0.42), (x + 0.52, 12.28, z + 0.42), p["stone"], 0.02, 1)
@@ -705,6 +710,8 @@ def station(p):
     bay.solid("platform", b0 + 0.3, b1 - 0.3, 0, 0.075, 0.75, 1.1, PAVING)
     for u in (b0 + 0.5, mid, b1 - 0.5):
         tube([bay.at(u, 0.0, 1.05), bay.at(u, 0.95, 1.05), bay.at(u, 1.05, 0.95), bay.at(u, 1.1, 0.1)], 0.022, p["red"], 8)
+        # Players walk round it; rounds pass the thin tube.
+        wall((u - 0.025, 0.0, FRONT + 0.8), (u + 0.025, 1.12, FRONT + 1.88))
     # Yellow timetables on the wing, a mailbox on the tower front.
     for u in (38.6, 40.3):
         main.box(u - 0.33, u + 0.33, 1.2, 2.2, 0.02, 0.06, p["steel"], 0.01)
@@ -719,7 +726,7 @@ def stairs(p):
     run, rise = (PLATFORM_W - STAIR_W) / n, PLATFORM_Y / n
     for i in range(n):
         solid("platform", (STAIR_W + run * i, -0.3 if i < 8 else rise * i - 1.2, STAIR_N + 0.3), (PLATFORM_W + 0.01 if i == n - 1 else STAIR_W + run * (i + 1) + 0.02, rise * (i + 1), STAIR_S - 0.3), PAVING)
-        box((STAIR_W + run * i - 0.02, rise * (i + 1) - 0.03, STAIR_N + 0.31), (STAIR_W + run * i + 0.045, rise * (i + 1) + 0.004, STAIR_S - 0.31), p["stone"], 0)
+        box((STAIR_W + run * i - 0.02, rise * (i + 1) - 0.03, STAIR_N + 0.31), (STAIR_W + run * i + 0.045, rise * (i + 1) + 0.012, STAIR_S - 0.31), p["stone"], 0)
     steps = 9
     for z0, z1 in ((STAIR_N, STAIR_N + 0.3), (STAIR_S - 0.3, STAIR_S)):
         for i in range(steps):
@@ -793,28 +800,33 @@ def platform(p):
 
 def plaza(p):
     """Benches, bicycles, lamps and planters in front of the station."""
-    for z in (-59.4, -55.0):  # raised beds: brick, stone coping, soil and shrubs
-        solid("brick", (42.6, 0, z - 0.8), (46.0, 0.5, z + 0.8), 0x8F4A35)
-        box((42.5, 0.5, z - 0.9), (46.1, 0.58, z + 0.9), p["stone"], 0.015, 1)
-        box((42.75, 0.56, z - 0.65), (45.85, 0.6, z + 0.65), p["bark"], 0)
-        solid("stone", (42.5, 0.5, z - 0.9), (46.1, 0.58, z + 0.9), STONE, True)
+    for z in (-59.4, -55.0):  # raised beds in line with the doors: brick, stone coping, soil and shrubs
+        solid("brick", (43.0, 0, z - 0.8), (46.4, 0.5, z + 0.8), 0x8F4A35)
+        box((42.9, 0.5, z - 0.9), (46.5, 0.58, z + 0.9), p["stone"], 0.015, 1)
+        box((43.15, 0.56, z - 0.65), (46.25, 0.6, z + 0.65), p["bark"], 0)
+        solid("stone", (42.9, 0.5, z - 0.9), (46.5, 0.58, z + 0.9), STONE, True)
         for i in range(6):
-            PLANTS.append({"name": "privet", "pos": [round(43.15 + (i % 3) * 1.15, 3), 0.52, round(z + (-0.28 if i < 3 else 0.28), 3)], "scale": round(rng.uniform(0.42, 0.5), 3), "yaw": rng.uniform(0, math.tau)})
-    for x, z, face in ((44.3, -57.75, -1), (44.3, -56.65, 1), (44.3, -53.3, 1)):
+            PLANTS.append({"name": "privet", "pos": [round(43.55 + (i % 3) * 1.15, 3), 0.52, round(z + (-0.28 if i < 3 else 0.28), 3)], "scale": round(rng.uniform(0.42, 0.5), 3), "yaw": rng.uniform(0, math.tau)})
+    for x, z, face in ((44.7, -57.75, -1), (44.7, -56.65, 1), (44.7, -53.3, 1)):
         for i in range(4):
             box((x - 1.0, 0.43, z - 0.22 + i * 0.115), (x + 1.0, 0.47, z - 0.13 + i * 0.115), p["oak"], 0.006, 1)
         for s in (-0.75, 0.75):
             box((x + s - 0.04, 0, z - 0.2), (x + s + 0.04, 0.43, z + 0.22), p["iron"], 0.01, 1)
         solid("wood", (x - 1.0, 0, z - 0.22), (x + 1.0, 0.47, z + 0.23), 0x6A4A32, True)
-    # A row of hoops with a few bicycles, against the garden side.
-    for i in range(6):
-        z = -63.2 + i * 0.95
-        tube([(37.4, 0, z), (37.4, 0.72, z), (37.5, 0.82, z), (38.1, 0.82, z), (38.2, 0.72, z), (38.2, 0, z)], 0.024, p["steel"], 8)
-        solid("metal", (37.38, 0, z - 0.03), (38.22, 0.84, z + 0.03), 0x42484A, True)
-        if i in (0, 1, 3, 4):
-            solid("metal", (36.9, 0, z + 0.09), (38.62, 0.92, z + 0.15), 0x42484A, True)
-            bicycle(p, 37.75, z + 0.12, p[("navy", "red", "iron", "green")[i % 4]])
-    for x, z in ((40.4, -62.8), (48.6, -58.0), (40.4, -52.8)):
+    # Bicycle parking along the school's north wall: ten hoops, six bicycles.
+    parked = {0: ("navy", 1, 1), 1: ("red", -1, 1), 3: ("green", 1, -1), 6: ("iron", 1, 1), 7: ("navy", -1, 1), 9: ("red", 1, -1)}
+    for i in range(10):
+        x, z = 37.85 + i * 0.9, -43.4
+        tube([(x, 0, z - 0.4), (x, 0.72, z - 0.4), (x, 0.82, z - 0.3), (x, 0.82, z + 0.3), (x, 0.72, z + 0.4), (x, 0, z + 0.4)], 0.024, p["steel"], 8)
+        for s in (-0.4, 0.4):
+            lathe([(0.0, 0.0), (0.06, 0.0), (0.06, 0.01), (0.026, 0.014)], (x, 0.0, z + s), (0, 1, 0), p["steel"], 14)
+        solid("metal", (x - 0.03, 0, z - 0.42), (x + 0.03, 0.84, z + 0.42), 0x42484A, True)
+        if i in parked:
+            paint, way, side = parked[i]
+            at, along = x + side * 0.12, z + rng.uniform(-0.07, 0.07)
+            solid("metal", (at - 0.03, 0, along - 0.86), (at + 0.03, 0.92, along + 0.86), 0x42484A, True)
+            bicycle(p, at, along, p[paint], way)
+    for x, z in ((30.7, -52.9), (50.1, -59.7), (34.05, -45.85)):
         lathe([(0.0, 0.0), (0.13, 0.0), (0.11, 0.5), (0.06, 0.6), (0.045, 3.7), (0.0, 3.7)], (x, 0, z), (0, 1, 0), p["green"], 14)
         lathe([(0.0, 4.02), (0.24, 4.02), (0.25, 4.06), (0.06, 4.24), (0.0, 4.32)], (x, 0, z), (0, 1, 0), p["green"], 14)
         glow("sphere", (x, 3.87, z), (0.3, 0.36, 0.3), (1.0, 0.86, 0.62), 1.6)
@@ -829,21 +841,24 @@ def plaza(p):
     solid("metal", (41.4, 0, -64.3), (41.8, 0.92, -63.9), 0x42484A, True)
 
 
-def bicycle(p, x, z, paint):
+def bicycle(p, x, z, paint, way=1):
+    """A bicycle parked along z, its front towards +z or -z."""
     r, y = 0.34, 0.35
+    put = lambda a, h, b=0.0: (x + b, h, z + a * way)
     for c in (-0.52, 0.52):
-        tube([(x + c + r * math.cos(t), y + r * math.sin(t), z) for t in [math.tau * i / 20 for i in range(20)]], 0.018, p["iron"], 6, True)
+        tube([put(c + r * math.cos(t), y + r * math.sin(t)) for t in [math.tau * i / 20 for i in range(20)]], 0.018, p["iron"], 6, True)
         for i in range(6):
             t = math.pi * i / 6
-            rod((x + c - r * math.cos(t), y - r * math.sin(t), z), (x + c + r * math.cos(t), y + r * math.sin(t), z), 0.003, p["steel"], 4)
+            rod(put(c - r * math.cos(t), y - r * math.sin(t)), put(c + r * math.cos(t), y + r * math.sin(t)), 0.003, p["steel"], 4)
     joint = {"rear": (-0.52, 0.35), "seat": (-0.2, 0.82), "crank": (-0.07, 0.3), "head": (0.36, 0.84), "front": (0.52, 0.35), "low": (0.4, 0.68)}
-    at = lambda k: (x + joint[k][0], joint[k][1], z)
+    at = lambda k: put(*joint[k])
     for a, b in (("rear", "seat"), ("rear", "crank"), ("crank", "seat"), ("crank", "low"), ("seat", "head"), ("head", "front")):
         rod(at(a), at(b), 0.017, paint, 8)
-    box((x - 0.36, 0.9, z - 0.07), (x - 0.1, 0.96, z + 0.07), p["iron"], 0.02, 2)
-    rod(at("seat"), (x - 0.23, 0.92, z), 0.014, p["steel"], 6)
-    rod(at("head"), (x + 0.33, 1.0, z), 0.014, p["steel"], 6)
-    tube([(x + 0.2, 0.98, z - 0.27), (x + 0.33, 1.0, z - 0.1), (x + 0.33, 1.0, z + 0.1), (x + 0.2, 0.98, z + 0.27)], 0.014, p["iron"], 6)
+    saddle = z - 0.23 * way
+    box((x - 0.07, 0.9, saddle - 0.13), (x + 0.07, 0.96, saddle + 0.13), p["iron"], 0.02, 2)
+    rod(at("seat"), put(-0.23, 0.92), 0.014, p["steel"], 6)
+    rod(at("head"), put(0.33, 1.0), 0.014, p["steel"], 6)
+    tube([put(0.2, 0.98, -0.27), put(0.33, 1.0, -0.1), put(0.33, 1.0, 0.1), put(0.2, 0.98, 0.27)], 0.014, p["iron"], 6)
 
 
 # --- The firehouse yard ----------------------------------------------------
@@ -890,19 +905,29 @@ def yard(p):
     """Pavement, worn cobbles and grass-paver parking bays beside the firehouse."""
     near = lambda x: 6.585 + (x - 41.5) * (4.27 - 6.585) / (49.47 - 41.5)
     far = lambda x: 9.1 - (x - 41.5) * 3.0 / 8.0
-    n = 20
-    for i in range(n):
-        a, b = YARD_W + (49.5 - YARD_W) * i / n, YARD_W + (49.5 - YARD_W) * (i + 1) / n
-        mid = (a + b) / 2
-        solid("stone", (a, -0.3, near(mid)), (b, 0.01, far(mid)), PAVING)
-        solid("ground", (a, -0.3, far(mid) - 0.1), (b, 0.0, BAY_N - 0.15), 0x999890)
-    turned("stone", (41.46, near(41.46)), (49.5, near(49.5)), 0.17, -0.2, 0.018, CONCRETE)
+    # Granite stones let cars in (make-embassy-street-stone.py): the pavement stops behind them.
+    west, down, up, east = 42.5, 43.5, 48.5, 49.5
+    for start, end, n, back in ((41.5, YARD_W, 1, 0.0), (YARD_W, west, 2, 0.0), (west, east, 18, 0.34)):
+        for i in range(n):
+            a, b = start + (end - start) * i / n, start + (end - start) * (i + 1) / n
+            mid = (a + b) / 2
+            solid("stone", (a, -0.3, near(mid) + back), (b, 0.01, far(mid)), PAVING)
+            if start >= YARD_W:
+                solid("ground", (a, -0.3, far(mid) - 0.1), (b, 0.0, BAY_N - 0.15), 0x999890)
+    turned("stone", (41.46, near(41.46)), (west + 0.01, near(west + 0.01)), 0.17, -0.2, 0.018, CONCRETE)
     turned("stone", (41.5, far(41.5)), (49.52, far(49.52)), 0.2, -0.2, 0.016, CONCRETE)
-    # A sloped entrance kerb lets cars over the pavement.
-    x0, x1 = 43.2, 48.2
-    add("entrance kerb", [(x0 - 0.35, -0.092, near(x0) - 0.09), (x1 + 0.35, -0.092, near(x1) - 0.09), (x1 + 0.3, -0.092, near(x1) - 0.47), (x0 - 0.45, -0.092, near(x0) - 0.47),
-                          (x0, 0.016, near(x0) - 0.06), (x1, 0.016, near(x1) - 0.06)],
-        [(4, 5, 2, 3), (4, 3, 0), (5, 1, 2), (0, 1, 5, 4), (0, 3, 2, 1)], p["kerb"], 10)
+    for a, b, back in ((west, down, 0.164), (up, east, 0.164), (down, up, 0.338)):
+        turned("stone", (a, near(a) + back), (b, near(b) + back), 0.485 if back < 0.2 else 0.15, -0.2, 0.021, CONCRETE)
+        SOLIDS[-1]["collision_only"] = True
+    # The slope itself, as one tilted plate.
+    a, b, rise, run, thick = down, up, 0.083, 0.3485, 0.1
+    yaw, tilt = math.atan2(near(a) - near(b), b - a), -math.atan2(rise, run * math.cos(math.atan2(near(a) - near(b), b - a)))
+    sy, cy, sx, cx = math.sin(yaw / 2), math.cos(yaw / 2), math.sin(tilt / 2), math.cos(tilt / 2)
+    normal = (math.sin(yaw) * math.sin(tilt), math.cos(tilt), math.cos(yaw) * math.sin(tilt))
+    middle = ((a + b) / 2, (0.021 - 0.062) / 2, near((a + b) / 2) + (0.26 - 0.0885) / 2)
+    SOLIDS.append({"name": "stone", "pos": [round(m - k * thick / 2, 4) for m, k in zip(middle, normal)],
+                   "rot": [round(v, 7) for v in (cy * sx, sy * cx, -sy * sx, cy * cx)],
+                   "size": [round((b - a) / math.cos(yaw), 4), thick, 0.35], "color": CONCRETE, "collision_only": True})
     here = len(SOLIDS)
     solid("ground", (YARD_W, -0.6, BAY_N - 0.15), (BAY_W - 0.15, 0.0, YARD_S), 0x999890)
     solid("ground", (BAY_W - 0.15, -0.6, BAY_S + 0.15), (49.52, 0.0, YARD_S), 0x999890)
@@ -996,23 +1021,22 @@ def yard(p):
 
 def square(p):
     """East Road in cobbles, and one brick floor from the garden to the station."""
-    end, west, bend = -45.0, 28.95, 32.5  # the road's end; the square's west edge and its cut corner
+    end = -45.0  # the road's end
     here = len(SOLIDS)
     solid("ground", (40.5, -0.6, end), (49.5, 0.0, -5.83), 0x999890)  # level with the pavements
     solid("stone", (40.42, -0.4, -5.91), (49.42, 0.016, -5.75), CONCRETE)
-    solid("brick", (bend, -0.4, FRONT), (49.5, 0.01, end), 0x986451)
-    solid("brick", (49.5, -0.4, FRONT), (50.2, 0.01, STAIR_S), 0x986451)
-    line = lambda x: end - 4.2 + 4.2 * (x - west) / (bend - west)
-    n = 24
+    # The floor itself, brick in a stone edge, is in make-embassy-street-stone.py;
+    # these carry the players. Its corner at the garden is cut at 45 degrees.
+    west, south = 27.47, SQUARE_S - 0.1
+    corner, bend = -49.0, west + south + 49.0
+    n = 20
     for i in range(n):
         a, b = west + (bend - west) * i / n, west + (bend - west) * (i + 1) / n
-        solid("brick", (a, -0.4, FRONT), (b, 0.01, line((a + b) / 2)), 0x986451)
-    turned("stone", (west, line(west)), (bend, end), 0.24, -0.3, 0.016, CONCRETE)
-    solid("stone", (west - 0.12, -0.3, FRONT), (west + 0.06, 0.014, line(west)), CONCRETE)
-    solid("stone", (bend, -0.3, end - 0.08), (40.42, 0.014, end + 0.1), CONCRETE)
-    solid("stone", (49.42, -0.3, STAIR_S), (49.58, 0.014, end), CONCRETE)
-    for x in (42.0, 43.5, 46.5, 48.0):  # wheel tracks
-        for k in range(8):
+        solid("brick", (a, -0.4, FRONT), (b, 0.012, corner + (a + b) / 2 - west), 0x986451, True)
+    solid("brick", (bend, -0.4, FRONT), (50.2, 0.012, STAIR_S), 0x986451, True)
+    solid("brick", (bend, -0.4, STAIR_S), (FOOT_W - 0.1, 0.012, SQUARE_S), 0x986451, True)
+    for x in (42.0, 43.5, 46.5, 48.0):  # wheel tracks, as far as the school
+        for k in range(3, 8):
             stain(here, x + rng.uniform(-0.1, 0.1), -42.2 + k * 4.8, rng.uniform(0.4, 0.6), rng.uniform(4.8, 5.3), rng.uniform(0.6, 0.8))
     for _ in range(26):
         w = rng.uniform(0.8, 2.6)
@@ -1031,12 +1055,26 @@ def office(p):
     embassy_office.make(globals(), p)
 
 
+# --- The houses ------------------------------------------------------------
+def houses(p):
+    """The row between West Road and the street behind it."""
+    embassy_houses.make(globals(), p)
+
+
+# --- The garage ------------------------------------------------------------
+def garage(p):
+    """Parking decks at the end of West Road."""
+    embassy_garage.make(globals(), p)
+
+
 MODELS = {
     "railway": ("embassy-railway", lambda p: (bank(), tunnel(p), line(p), yard(p), square(p))),
     "train": ("embassy-train", train),
     "station": ("embassy-station", lambda p: (station(p), stairs(p), platform(p), plaza(p))),
     "hospital": ("embassy-hospital", hospital),
     "office": ("embassy-office", office),
+    "houses": ("embassy-houses", houses),
+    "garage": ("embassy-garage", garage),
 }
 
 

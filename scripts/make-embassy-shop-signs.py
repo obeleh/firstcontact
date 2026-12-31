@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the signs of five Main Street businesses at the Embassy (#814).
+"""Makes the signs of four Main Street businesses at the Embassy (#814).
 
     pip install bpy numpy
     python3 scripts/make-embassy-shop-signs.py SLAB.ttf SERIF.ttf SCRIPT.ttf BRUSH.ttf
@@ -7,7 +7,8 @@
 Run it from the repository root. The bundled signs used Alfa Slab One, Playfair
 Display SC Bold, Pacifico and Lobster (all SIL Open Font License). Like the sign over
 Luigi's, they face the street along -z. The origin is on the wall face at
-pavement level, at x 0 of the map.
+pavement level, at x 0 of the map. `--outdoor` makes the sign of Outdoor Life,
+which hangs over both openings of the shop behind the playground, by itself.
 """
 
 import importlib.util
@@ -27,7 +28,7 @@ luigi = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(luigi)
 at, raised, ribbon, lamp, star = luigi.at, luigi.raised, luigi.ribbon, luigi.lamp, luigi.star
 
-GRILL, LAW, LOAF, BOOKS, GARAGE = -27.0, -0.76, 4.667, 21.0, -37.0  # sign centres along the street
+GRILL, LAW, LOAF, BOOKS, GARAGE = 0.0, -0.76, 4.667, 21.0, -26.7  # sign centres along the street
 
 
 def paints():
@@ -53,8 +54,8 @@ def paints():
         "ink": m("Deep teal", 0x0E2725, 0.08, 0.45),
         "planks": [m(f"Stained plank {i}", c, 0.0, 0.74) for i, c in enumerate((0x7A5230, 0x6C4728, 0x845A36, 0x734B2B))],
         "endgrain": m("Dark timber", 0x3A2516, 0.0, 0.8),
-        "leaf": [m(f"Ghillie leaf {i}", c, 0.0, 0.8) for i, c in enumerate((0x5E7A36, 0x47632B, 0x7F8C45, 0x34502A, 0x8A7844))],
-        "skin": m("Face shadow", 0x15180F, 0.0, 0.9),
+        "badge": m("Badge navy", 0x1B2A41, 0.08, 0.42),
+        "paper": m("Badge white", 0xECEAE2, 0.04, 0.42),
         "crust": m("Baked crust", 0xB8712C, 0.0, 0.62),
         "bake": m("Dark crust", 0x8A4B1B, 0.0, 0.7),
         "crumb": m("Floury crumb", 0xF0D9A6, 0.0, 0.75),
@@ -136,89 +137,75 @@ def turned(points, angle, u, v):
     return [(u + x * c - y * s, v + x * s + y * c) for x, y in points]
 
 
-def ghillie(p, x, y, r, lift):
-    """The house emblem: a leafy hood over crossed grill tools."""
-    put = at(x, y)
-    lift = disc(put, r, lift, p["gold"], p["night"], p["gold"])
-    for s in (1, -1):
-        lean = -s * 0.80
-        shaft = [(-0.020, -0.74), (0.020, -0.74), (0.015, 0.40), (-0.015, 0.40)]
-        place = lambda pts: [(a * r, b * r) for a, b in turned(pts, lean, 0, -0.04)]  # noqa: E731
-        prism(place(shaft), put, (lift, lift + 0.014 + 0.008 * s), p["steel"], 0.002)
-        grip = [(-0.045, -0.80), (0.045, -0.80), (0.052, -0.44), (0.034, -0.40), (-0.034, -0.40), (-0.052, -0.44)]
-        prism(place(grip), put, (lift, lift + 0.026 + 0.008 * s), p["planks"][2], 0.004)
-        if s > 0:  # the spatula
-            blade = [(-0.03, 0.34), (0.03, 0.34), (0.125, 0.45), (0.125, 0.76), (-0.125, 0.76), (-0.125, 0.45)]
-            prism(place(blade), put, (lift, lift + 0.018), p["steel"], 0.002)
-            for a in (-0.06, 0.0, 0.06):
-                slot = [(a - 0.013, 0.52), (a + 0.013, 0.52), (a + 0.013, 0.70), (a - 0.013, 0.70)]
-                prism(place(slot), put, (lift + 0.016, lift + 0.0195), p["night"])
-        else:  # the fork
-            neck = [(-0.09, 0.42), (0.09, 0.42), (0.09, 0.47), (-0.09, 0.47)]
-            prism(place(neck), put, (lift, lift + 0.012), p["steel"], 0.002)
-            for a in (-0.074, 0.074):
-                tine = [(a - 0.017, 0.44), (a + 0.017, 0.44), (a + 0.012, 0.72), (a, 0.79), (a - 0.012, 0.72)]
-                prism(place(tine), put, (lift, lift + 0.012), p["steel"], 0.002)
-    # Shoulders, hood and the dark gap for the face.
-    body = [(-0.60, -0.62), (0.60, -0.62), (0.56, -0.36), (0.38, -0.16), (0.34, 0.12), (0.22, 0.36), (0.0, 0.46), (-0.22, 0.36),
-            (-0.34, 0.12), (-0.38, -0.16), (-0.56, -0.36)]
-    prism([(a * r, b * r) for a, b in body], put, (lift + 0.012, lift + 0.034), p["leaf"][3], 0.006)
-    rng = random.Random(814)
-    n = 15
-    for row in range(n):
-        v = -0.66 + 1.10 * row / (n - 1)
-        half = 0.60 if v < -0.34 else 0.60 - 0.24 * min(1, (v + 0.34) / 0.2) if v < 0.1 else 0.36 * math.sqrt(max(0.05, 1 - ((v - 0.1) / 0.40) ** 2))
-        count = max(3, round(half * 2 / 0.085))
-        for i in range(count):
-            u = -half + 2 * half * (i + rng.uniform(0.2, 0.8)) / count
-            if abs(u) < 0.21 and -0.10 < v < 0.24:
-                continue
-            size = rng.uniform(0.10, 0.155)
-            shape = [(0, 0.35 * size), (0.30 * size, 0), (0.24 * size, -0.55 * size), (0, -1.1 * size), (-0.24 * size, -0.55 * size),
-                     (-0.30 * size, 0)]
-            angle = u * 1.1 + rng.uniform(-0.35, 0.35)
-            d = lift + 0.036 + 0.010 * rng.random() + 0.022 * (1 - (u / 0.62) ** 2) * (1 - row / n * 0.4)
-            mat = p["leaf"][rng.choice((0, 0, 1, 1, 2, 3, 4))]
-            prism([(a * r, b * r) for a, b in turned(shape, angle, u, v)], put, (d - 0.006, d), mat)
-    gap = [(math.cos(math.tau * i / 28) * 0.205, 0.075 + math.sin(math.tau * i / 28) * 0.135) for i in range(28)]
-    prism([(a * r, b * r) for a, b in gap], put, (lift + 0.03, lift + 0.046), p["skin"], 0.004)
-    for s in (1, -1):
-        eye = put(s * 0.088 * r, 0.10 * r, lift + 0.046)
-        ball(eye, 0.047 * r, p["cream"], (1.15, 0.8, 0.35), 14)
-        ball((eye[0], eye[1], eye[2] - 0.012 * r), 0.026 * r, p["skin"], (1, 1, 0.4), 12)
+def fir(u, v, h, w, rng):
+    """A fir's jagged outline standing on (u, v)."""
+    tiers = 8
+    right = [(0.0, h)]
+    for k in range(tiers):
+        out = w * ((k + 1) / tiers) ** 0.85 * rng.uniform(0.88, 1.08)
+        y = h * (1 - 0.13 - 0.87 * (k + 0.75) / tiers)
+        right += [(out, y - 0.012 * h), (out * 0.52, y + 0.022 * h)]
+    left = [(-a * rng.uniform(0.9, 1.08), b + 0.006 * h * rng.uniform(-1, 1)) for a, b in reversed(right[1:])]
+    return [(u + a, v + b) for a, b in right + [(w * 0.4, 0.0), (-w * 0.4, 0.0)] + left]
 
 
-def grill_sign(p, slab):
-    y, w, h = 4.05, 1.63, 0.80
-    put = at(GRILL, y)
-    # Four stained planks on battens, held by iron straps.
+def outdoor_sign(p, slab):
+    """The badge of Outdoor Life: firs over a snowy ridge in a hexagon, and the name on a band across it."""
+    y, k = 4.49, 0.93
+    put = lambda u, v, d: (GRILL - u * k, y + v * k, -d)  # noqa: E731
+    W, H, side, bar, band = 1.05, 0.93, 0.45, 0.135, 1.29
+    sag = lambda u: -0.30 - 0.125 * (u / band) ** 2  # noqa: E731  (the curved line under the name)
+    row = [-band + 2 * band * i / 28 for i in range(29)]
+    navy, white = p["badge"], p["paper"]
+    # The painted boards: the hexagon, and the band that runs past it on both sides.
+    hexagon = lambda g: [(0, H + g), (-W - g, side + g * 0.5), (-W - g, -side - g * 0.5), (0, -H - g), (W + g, -side - g * 0.5), (W + g, side + g * 0.5)]  # noqa: E731
+    strip = lambda g: [(-band - g, bar + 0.02 + g)] + [(u * (1 + g / band), sag(u) - 0.02 - g) for u in row] + [(band + g, bar + 0.02 + g)]  # noqa: E731
+    prism(hexagon(0.075), put, (0.0, 0.044), navy, 0.008)
+    prism(hexagon(0.05), put, (0.03, 0.052), white, 0.005)
+    prism(strip(0.055), put, (0.0, 0.056), navy, 0.008)
+    prism(strip(0.03), put, (0.03, 0.064), white, 0.005)
+    # The raised line of the hexagon, broken by the band.
+    t = 0.05
     for s in (1, -1):
-        box((GRILL + s * 0.95 - 0.06, y - h + 0.06, -0.03), (GRILL + s * 0.95 + 0.06, y + h - 0.06, 0.0), p["endgrain"], 0.004)
-    rng = random.Random(27)
-    for k in range(4):
-        v0, v1 = -h + 2 * h * k / 4 + 0.006, -h + 2 * h * (k + 1) / 4 - 0.006
-        a, b = w + rng.uniform(-0.05, 0.0), w + rng.uniform(-0.05, 0.0)
-        prism(rounded(-a, v0, b, v1, [0.03] * 4, 4), put, (0.028, 0.072 + rng.uniform(-0.004, 0.004)), p["planks"][k], 0.007)
-        for _ in range(7):  # shallow grain and checks
-            u, v = rng.uniform(-w + 0.1, w - 0.7), rng.uniform(v0 + 0.05, v1 - 0.05)
-            n = rng.uniform(0.25, 0.6)
-            tube([put(u + n * i / 4, v + 0.008 * math.sin(i * 1.7 + k), 0.0755) for i in range(5)], 0.0022, p["endgrain"], 4)
-    for s in (1, -1):
-        u = s * (w - 0.10)
-        prism([(u - 0.034, -h - 0.02), (u + 0.034, -h - 0.02), (u + 0.034, h + 0.02), (u - 0.034, h + 0.02)], put, (0.02, 0.086),
-              p["iron"], 0.006)
-        for k in range(4):
-            ball(put(u, -h + 2 * h * (k + 0.5) / 4, 0.087), 0.020, p["iron"], (1, 1, 0.55), 12)
-    ghillie(p, GRILL + 0.98, y, 0.60, 0.074)
-    for text, size, u, v, fit, face in (("GHILLIE", 0.64, 0.575, 0.335, 1.80, p["cream"]), ("GRILL", 0.60, 0.80, -0.335, 1.36, p["cream"])):
-        place = at(GRILL - u, y + v)
-        lettering(text, size, lambda a, b, d, q=place: q(a + 0.020, b - 0.022, 0.0765 + d), p["endgrain"], slab, fit=fit)
-        raised(text, size, place, face, p["red"], slab, 0.074, 0.036, fit=fit)
-    raised("&", 0.50, at(GRILL + 0.10, y - 0.335), p["gold"], p["endgrain"], slab, 0.074, 0.032)
-    fascia(GRILL, 2.91, 9.66, 0.42, ((-3.2, "OUTDOOR GEAR", 2.4), (0.0, "CAMP KITCHEN", 2.4), (3.2, "TENTS & TARPS", 2.4)), p["pine"],
-           p["gold"], p["cream"], 0.21, slab, 0.095, (-1.62, 1.62))
-    for x in (-0.8, 0.8):
-        lamp(tinted(p, shade="pine"), GRILL + x, 5.0)
+        edge = bar + 0.045 if s > 0 else 0.42
+        outer = [(-W, s * edge), (-W, s * side), (0, s * H), (W, s * side), (W, s * edge)]
+        inner = [(W - t, s * edge), (W - t, s * (side - t * 0.55)), (0, s * (H - t * 1.12)), (-W + t, s * (side - t * 0.55)), (-W + t, s * edge)]
+        prism(outer + inner, put, (0.045, 0.072), navy, 0.003)
+    prism([(-band, bar - 0.022), (band, bar - 0.022), (band, bar + 0.022), (-band, bar + 0.022)], put, (0.055, 0.084), navy, 0.003)
+    prism([(u, sag(u) + 0.022) for u in row] + [(u, sag(u) - 0.022) for u in reversed(row)], put, (0.055, 0.084), navy, 0.003)
+    # Firs, a pale gap, the ridge and its snow.
+    rng = random.Random(33)
+    for u, v, h, w in ((-0.74, 0.17, 0.38, 0.135), (-0.47, 0.26, 0.40, 0.135), (-0.17, 0.36, 0.42, 0.14), (0.16, 0.37, 0.39, 0.135),
+                       (0.45, 0.27, 0.42, 0.14), (0.74, 0.17, 0.36, 0.13)):
+        prism(fir(u, v, h, w, rng), put, (0.05, 0.066), navy, 0.0015)
+    ridge = [(-0.93, 0.0), (-0.80, 0.075), (-0.69, 0.10), (-0.55, 0.19), (-0.47, 0.18), (-0.33, 0.275), (-0.25, 0.255), (-0.03, 0.42),
+             (0.05, 0.405), (0.17, 0.30), (0.24, 0.285), (0.37, 0.335), (0.44, 0.325), (0.60, 0.20), (0.68, 0.17), (0.80, 0.09), (0.93, 0.0)]
+    base = bar + 0.015
+    grown = [(-0.985, 0.0)] + [(u * 1.045, v + 0.036) for u, v in ridge[1:-1]] + [(0.985, 0.0)]
+    prism([(u, base + v) for u, v in grown], put, (0.05, 0.071), white)
+    prism([(u, base + v) for u, v in ridge], put, (0.05, 0.080), navy, 0.002)
+    for snow in (
+        [(-0.03, 0.385), (0.03, 0.375), (0.10, 0.30), (0.17, 0.20), (0.11, 0.225), (0.08, 0.165), (0.03, 0.245), (-0.01, 0.20), (-0.04, 0.285), (-0.10, 0.27), (-0.13, 0.30)],
+        [(0.37, 0.305), (0.43, 0.295), (0.50, 0.225), (0.56, 0.13), (0.50, 0.155), (0.465, 0.105), (0.43, 0.185), (0.385, 0.155), (0.35, 0.225), (0.30, 0.255)],
+        [(-0.33, 0.245), (-0.27, 0.22), (-0.21, 0.13), (-0.27, 0.155), (-0.305, 0.10), (-0.335, 0.17), (-0.385, 0.135), (-0.42, 0.19)],
+        [(-0.55, 0.16), (-0.50, 0.145), (-0.47, 0.075), (-0.52, 0.10), (-0.56, 0.06), (-0.60, 0.115), (-0.64, 0.105)],
+    ):
+        prism([(u, base + v) for u, v in snow], put, (0.076, 0.0835), white)
+    # OUTDOOR: level along the top, and longer towards the ends to follow the curve.
+    head, foot = bar - 0.062, -0.30 + 0.062
+    tall = head - foot
+
+    def arch(u, v, d):
+        return put(u, head - (head - (foot + tall / 2 + v)) * (tall + 0.125 * (u / band) ** 2) / tall, d)
+
+    size = tall / 0.70
+    wide = lambda u, v, d: arch(u * 1.0, v, d)  # noqa: E731
+    lettering("OUTDOOR", size, lambda u, v, d: wide(u, v, 0.062 + d), navy, slab, bold=0.004, spacing=1.13, depth=0.034, back=0.0)
+    lettering("LIFE", 0.30, lambda u, v, d: put(u * 0.92, -0.565 + v, 0.050 + d), navy, slab, spacing=1.45, depth=0.030, back=0.0)
+    fascia(GRILL, 3.26, 8.8, 0.42, ((-2.95, "OUTDOOR GEAR", 2.3), (0.0, "CAMP KITCHEN", 2.3), (2.95, "TENTS & TARPS", 2.3)), navy,
+           white, white, 0.21, slab, 0.095, (-1.48, 1.48))
+    for x in (-0.98, 0.98):
+        lamp(tinted(p, shade="badge"), GRILL + x, 5.27)
 
 
 def scales(p, x, y, r, lift):
@@ -450,13 +437,16 @@ def main():
     kit.reset()
     slab, serif, script, brush = (Path(a).resolve() for a in sys.argv[1:5])
     p = paints()
-    grill_sign(p, slab)
+    if "--outdoor" in sys.argv:
+        outdoor_sign(p, slab)
+        kit.export(Path("assets/embassy-outdoor-sign.glb"), "embassy-outdoor-sign")
+        return
     law_sign(p, serif)
     loaf_sign(p, script, slab)
     folio_sign(p, serif)
     garage_sign(p, brush, slab)
     if "--preview" in sys.argv:
-        spots = [(GRILL, 4.0), (LAW, 3.8), (LOAF, 3.8), (BOOKS, 3.7), (GARAGE, 5.0)]
+        spots = [(LAW, 3.8), (LOAF, 3.8), (BOOKS, 3.7), (GARAGE, 5.0)]
         kit.preview(Path(sys.argv[sys.argv.index("--preview") + 1]).resolve(), [(x + 0.6, 3.0, -4.6) for x, _ in spots],
                     [(x, y, 0) for x, y in spots])
     else:

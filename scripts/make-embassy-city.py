@@ -27,6 +27,7 @@ rng = random.Random(814)
 # The map's own ground: nothing of the city may stand inside it.
 X0, X1, Z0, Z1 = -55.0, 55.0, -70.0, 47.0
 AVENUE, PITCH_Z = 0.5, 52.0  # Main Street's centre line and the next avenues
+BOULEVARD = 2.0  # how much wider the street west of the map is (embassy_houses.py marks its lanes)
 CROSS, PITCH_X = 62.0, 124.0  # the first cross street and the next ones
 HALF_STREET, DEPTH = 7.0, 12.0
 NEAR, MID, HOUSES, EDGE = 62.0, 150.0, 260.0, 600.0
@@ -42,6 +43,14 @@ INNER = (102.0, -17.0, 18.0)  # the rows on either side of Main Street start lat
 HOSPITAL = (KERB, 148.0, -44.5, 45.5)
 # The offices (embassy_office.py) take the front row to the south and its street.
 OFFICES = (-55.0, 50.0, 56.0, 82.9)
+# The garage (embassy_garage.py) takes the yards behind the row to the north.
+GARAGE = (-58.0, -16.0, -82.0, -64.0)
+# and the five houses there, with their trees; the sixth gives up a strip.
+GARAGE_BACK = (-58.0, -19.4, -95.9, -82.0)
+# The streets one sees from the west end of Main Street (embassy_avenue.py):
+# the ends of the blocks on the boulevard, and both sides of Main Street.
+TERRACES = (-80.1, -69.0, -96.0, 97.0)
+MAIN_N, MAIN_S = (-130.0, -69.0, -21.5, -3.0), (-120.3, -69.0, 4.0, 22.5)
 DRIVE = (107.0, 121.0, -48.0, -44.0)  # its ambulances need the kerb
 STATION = (34.0, -84.0)  # no trees from here to the bank
 TILE = 200.0
@@ -86,7 +95,7 @@ tiles = defaultdict(Part)
 
 
 def cleared(x, z):
-    return any(a < x < b and c < z < e for a, b, c, e in (HOSPITAL, DRIVE, OFFICES))
+    return any(a < x < b and c < z < e for a, b, c, e in (HOSPITAL, DRIVE, OFFICES, GARAGE, GARAGE_BACK, TERRACES, MAIN_N, MAIN_S))
 
 
 def part(x, z, material=MATTE):
@@ -461,7 +470,8 @@ def row(x0, x1, z0, z1, side):
                 for v, n in zip(lists, sizes):
                     del v[n:]
                 rng.setstate(state)
-                house(a, b, z0, z1, side, h, 0, right, d)
+                beside = GARAGE_BACK[2] < z < GARAGE_BACK[3] and a < GARAGE_BACK[1] < b
+                house(GARAGE_BACK[1] if beside else a, b, z0, z1, side, h, 0, right, d)
                 rng.setstate(after)
             else:
                 house(a, b, z0, z1, side, h, left, right, d)
@@ -622,5 +632,14 @@ def write():
     print(f"{OUT}: {len(nodes)} meshes, {triangles} triangles, {OUT.stat().st_size / 1e6:.1f} MB")
 
 
+
+def widen():
+    """The boulevard behind West Road's houses is wider than the other streets:
+    everything on its far side stands back."""
+    for t in tiles.values():
+        t.pos[:] = [(x - BOULEVARD if x < -CROSS - 0.5 else x, y, z) for x, y, z in t.pos]
+
+
 city()
+widen()
 write()

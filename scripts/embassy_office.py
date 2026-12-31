@@ -155,7 +155,7 @@ def umber(e, p, lot, rng):
         for k in range(4):
             y = FIRST + k * STOREY
             lights(s, p, rng, u0, u1, y, y + TALL, 5, 3, -0.42)
-            s.box(u0, u1, y - 0.1, y, -0.42, -0.14, p["sill"])
+            s.box(u0, u1, y - 0.1, y + 0.012, -0.42, -0.14, p["sill"])
         lights(s, p, rng, u0, u1, 0.35, 3.7, 3, 1, -0.42, 0.05)
         s.box(u0, u1, 0.0, 0.35, -0.5, -0.3, p["sill"])
         s.box(u0 - 0.1, min(s.long, u1 + 0.1), 3.55, 3.75, -0.42, 0.9, p["frame"])  # a steel canopy
@@ -329,8 +329,8 @@ def red(e, p, lot, rng):
                 s.brick(e, u0, u1, y0, y1, -0.5, -0.1, RED)
             for y0, y1 in pairs:
                 lights(s, p, rng, u0, u1, y0, y1, 4, 6, -0.4, middle=(y0 + y1) / 2)
-                s.box(u0, u1, y0 - 0.09, y0, -0.4, -0.02, p["cast"])
-                s.box(u0, u1, y1, y1 + 0.18, -0.4, -0.06, p["cast"])
+                s.box(u0, u1, y0 - 0.09, y0 + 0.012, -0.4, -0.02, p["cast"])
+                s.box(u0, u1, y1 - 0.012, y1 + 0.18, -0.4, -0.06, p["cast"])
             lights(s, p, rng, u0, u1, 0.4, 4.0, 3, 1, -0.4, 0.055, middle=3.0)
             s.box(u0, u1, 0.0, 0.4, -0.45, -0.2, p["frame"])
     sides[3].brick(e, 0.5, sides[3].long, 0.0, top, -0.5, 0.0, RED)
@@ -376,7 +376,7 @@ def red(e, p, lot, rng):
             if k < 3:
                 y = FIRST + k * STOREY
                 lights(s, p, rng, u0, u1, y, y + TALL, 4, 3, -0.4)
-                s.box(u0, u1, y - 0.09, y, -0.4, -0.02, p["cast"])
+                s.box(u0, u1, y - 0.09, y + 0.012, -0.4, -0.02, p["cast"])
         lights(s, p, rng, u0, u1, 0.4, 3.9, 3, 1, -0.4, 0.055, middle=2.9)
         s.box(u0, u1, 0.0, 0.4, -0.45, -0.2, p["frame"])
     s.box(0.0, s.long, top, top + 0.12, -0.6, 0.06, p["cast"])
@@ -454,11 +454,11 @@ def parking(e, p, lot, rng):
             e.glow("box", (x + 1.3, 6.33, 48.4 + s * 1.0), (0.16, 0.03, 0.5), (1.0, 0.94, 0.82), 2.0)
 
 
-def car(lot, p, rng, x, z, nose):
+def car(lot, p, rng, x, z, nose, floor=0.03):
     """A plain parked car: a lofted body, a glazed cabin and four wheels."""
     mat = rng.choice(p["cars"])
     k = rng.uniform(0.94, 1.06)
-    at = lambda u, y, w: (x + w, 0.03 + y, z + nose * u * k)  # noqa: E731
+    at = lambda u, y, w: (x + w, floor + y, z + nose * u * k)  # noqa: E731
 
     def hull(rings, skin):
         v = [at(u, y, w) for u, low, high, half, shoulder in rings for y, w in ((low, -half), (low + (high - low) * 0.55, -half - 0.03), (high, -shoulder), (high, shoulder), (low + (high - low) * 0.55, half + 0.03), (low, half))]

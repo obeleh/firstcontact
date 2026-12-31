@@ -510,7 +510,7 @@ G0, G1 = CX0 + 0.10, 34.70  # the cold display
 def counter():
     z = Zone("counter")
     mid, wide = (CX0 + CX1) / 2, CX1 - CX0
-    z.box("paint", (mid, 0.44, (CF + CB) / 2 - 0.02), (wide, 0.86, CF - CB - 0.06), WINE)
+    z.box("paint", (mid, 0.436, (CF + CB) / 2 - 0.02), (wide - 0.04, 0.83, CF - CB - 0.06), WINE)
     z.box("steel", (mid, 0.05, CF - 0.03), (wide, 0.10, 0.02), BRASS)
     # Upright glazed tiles with a rounded face, mint with a cream band.
     n = int(wide / 0.075)
@@ -520,10 +520,12 @@ def counter():
             z.soft("ceramic", (u, (y0 + y1) / 2, CF - 0.026), (wide / n - 0.005, y1 - y0, 0.036), 0.014, shade(c, rng.uniform(0.90, 1.06)), n=2)
     z.box("steel", (mid, 0.805, CF - 0.02), (wide, 0.045, 0.045), BRASS)
     top = (0.90, 0.88, 0.85)
+    # The pieces of the top meet edge to edge; the cabinet stands back under them.
+    inner, deep = (CF - 0.06 + CB + 0.10) / 2, CF - 0.06 - CB - 0.10
     z.box("ceramic", (mid, 0.875, CF + 0.04), (wide, 0.045, 0.20), top)
     z.box("ceramic", (mid, 0.875, CB + 0.04), (wide, 0.045, 0.12), top)
-    z.box("ceramic", ((G1 + CX1) / 2 + 0.02, 0.875, (CF + CB) / 2), (CX1 - G1 - 0.04, 0.045, CF - CB), top)
-    z.box("ceramic", (CX0 + 0.04, 0.875, (CF + CB) / 2), (0.08, 0.045, CF - CB), top)
+    z.box("ceramic", ((G1 + CX1) / 2 + 0.02, 0.875, inner), (CX1 - G1 - 0.04, 0.045, deep), top)
+    z.box("ceramic", (CX0 + 0.04, 0.875, inner), (0.08, 0.045, deep), top)
     z.box("steel", ((G0 + G1) / 2, 0.80, (CF + CB) / 2), (G1 - G0 + 0.1, 0.02, 0.62), shade(STEEL, 0.7))
     n = 9
     w = (G1 - G0) / n

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Upholster the seats and dashboards of the Embassy's parked vehicles.
 
-Seen through the glass, the sedan's and taxi's seats, headrests and dash were
+Seen through the glass, the sedan's seats, headrests and dash were
 plain chamfered blocks in one flat colour, and the bus seats were smooth
 slabs. This rebuilds each of them as a rounded, slightly pillowed cushion in
 its own frame, with texture coordinates, and gives them generated textures:
@@ -17,8 +17,8 @@ dark cabin.
     python3 scripts/upholster-vehicle-seats.py
 
 Run it after scripts/make-street-cars.py and scripts/make-embassy-bus.py,
-which rebuild these models. Rewrites assets/embassy-sedan.glb,
-assets/embassy-taxi.glb and assets/embassy-bus.glb. A model that already
+which rebuild these models. Rewrites assets/embassy-sedan.glb
+and assets/embassy-bus.glb. A model that already
 carries the textures is left as it is, so it is safe to repeat. Needs numpy
 and Pillow.
 """
@@ -581,7 +581,6 @@ def bus(path):
 def main():
     done = [
         car(ROOT / "assets" / "embassy-sedan.glb", (0.64, 0.46, 0.3)),
-        car(ROOT / "assets" / "embassy-taxi.glb", (0.48, 0.22, 0.18)),
         bus(ROOT / "assets" / "embassy-bus.glb"),
     ]
     print("upholstered", sum(done))

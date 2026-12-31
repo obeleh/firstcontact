@@ -32,12 +32,12 @@ LID = math.hypot(BACK - FRONT, ZB - Z1) + 0.05
 # Middle, turn in degrees, paint, lid angles in degrees above closed, number.
 ROW = [
     (-4.02, 1.5, 0x2F5D43, (0, 0), "17"),
-    (-1.72, -1.0, 0x2F5D43, (0, 118), "18"),
-    (1.92, 2.0, 0x2C4F74, (13, 0), "42"),
+    (-1.72, -1.0, 0x2F5D43, (0, 0), "18"),
+    (1.92, 2.0, 0x2C4F74, (9, 0), "42"),
     (4.20, -1.5, 0x3C5E4B, (0, 0), "23"),
 ]
 # The two that stand elsewhere in the street.
-PAIR = [(-1.12, -4.0, 0x5B3A2C, (0, 9), "31"), (1.16, 3.0, 0x2F5D43, (104, 0), "36")]
+PAIR = [(-1.12, -4.0, 0x5B3A2C, (0, 9), "31"), (1.16, 3.0, 0x2F5D43, (0, 0), "36")]
 solids = []
 
 
@@ -418,21 +418,9 @@ class Dumpster:
             f += [(0, 1, 3, 2), (12, 14, 15, 13)]
             self.finish(kit.add("ear", pts, f, self.m[mat], 50), False)
 
-    def carton(self, at, size, turn):
-        """A flattened box with its flaps, leaning or lying."""
-        w, h = size
-        at, t = Vector(at), 0.007
-        self.finish(kit.box(at - Vector((w / 2, h / 2, t / 2)), at + Vector((w / 2, h / 2, t / 2)), self.m["card"], 0.001, turn=turn), False)
-        for x in (-w / 6, w / 5):
-            c = at + turn @ Vector((x, 0, 0))
-            self.finish(kit.box(c - Vector((0.0015, h / 2, t / 2 + 0.0012)), c + Vector((0.0015, h / 2, t / 2 + 0.0012)), self.m["crease"], 0, turn=turn), False)
-        for y in (-h / 2 + 0.11, h / 2 - 0.11):
-            c = at + turn @ Vector((0, y, 0))
-            self.finish(kit.box(c - Vector((w / 2, 0.0015, t / 2 + 0.0012)), c + Vector((w / 2, 0.0015, t / 2 + 0.0012)), self.m["crease"], 0, turn=turn), False)
-
 
 def pair(m):
-    """Two neglected bins with sacks spilling out and round them."""
+    """Two older bins, one with a lid that its sacks keep from closing."""
     global ORIGIN
     ORIGIN = Vector((0, 0, 0))
     row = []
@@ -443,13 +431,6 @@ def pair(m):
         row.append(d)
     for j, (x, y, z, s, mat) in enumerate(((0.28, 0.66, -0.33, 0.30, "bag"), (0.68, 0.66, -0.32, 0.29, "clear"), (0.46, 0.72, 0.04, 0.31, "bag"))):
         row[0].bag((x, y, z), s, 0.95, 80 + j, 6, mat)
-    for j, (x, y, z, s, mat) in enumerate(((-0.66, 0.62, -0.28, 0.33, "bag"), (-0.26, 0.60, -0.24, 0.32, "bag"), (-0.62, 0.66, 0.24, 0.33, "clear"), (-0.24, 0.70, 0.20, 0.31, "bag"))):
-        row[1].bag((x, y, z), s, 0.95, 90 + j, 9 * (-1) ** j, mat)
-    row[1].carton((-0.42, 1.24, 0.10), (0.50, 0.66), Matrix.Rotation(-0.4, 3, "Z") @ Matrix.Rotation(0.45, 3, "X"))
-    d = Dumpster(0, 0, 0x2F5D43, 31, m)
-    for j, (x, z, s, mat) in enumerate(((-1.75, -0.92, 0.33, "bag"), (-1.18, -1.02, 0.30, "clear"), (0.05, -0.90, 0.31, "bag"), (2.42, -0.10, 0.34, "bag"), (2.48, 0.42, 0.30, "bag"))):
-        d.bag((x, 0, z), s, 0.85, 100 + j, 0, mat, held=False)
-        d.solid((x - s * 0.8, 0, z - s * 0.8), (x + s * 0.8, s * 1.3, z + s * 0.8), "wood")
     if "--solids" in sys.argv:
         Path(sys.argv[sys.argv.index("--solids") + 1]).write_text(json.dumps(solids))
     kit.export(Path("assets/embassy-dumpster-pair.glb"), "embassy-dumpster-pair")
@@ -467,8 +448,6 @@ def main():
         "rubber": k("Caster tyre", 0x1C1C1C, 0.0, 0.85),
         "bag": k("Refuse sack", 0x15171A, 0.0, 0.32),
         "clear": k("White sack", 0xC9CCC8, 0.0, 0.40),
-        "card": k("Flattened carton", 0xB98A55, 0.0, 0.9),
-        "crease": k("Carton crease", 0x8A6238, 0.0, 0.9),
         "stencil": k("Stencil white", 0xD3D3C8, 0.0, 0.7),
         "paper": k("Vinyl label", 0xE4E2D8, 0.0, 0.5),
         "yellow": k("Caution yellow", 0xE0B32A, 0.0, 0.5),
@@ -484,24 +463,10 @@ def main():
         d.body(number)
         d.lids(lids)
         row.append(d)
-    # Sacks heaped in the open bin, seen from the street and from above.
-    d = row[1]
-    for j, (x, y, z, s, mat) in enumerate(((0.26, 0.50, -0.30, 0.33, "bag"), (0.68, 0.46, -0.26, 0.31, "clear"), (0.34, 0.48, 0.24, 0.34, "bag"),
-                                           (0.70, 0.52, 0.28, 0.30, "bag"), (-0.10, 0.45, 0.0, 0.33, "bag"))):
-        d.bag((x, y, z), s, 0.95, 20 + j, 8 * (-1) ** j, mat)
-    d.carton((0.50, 1.10, 0.05), (0.55, 0.62), Matrix.Rotation(0.35, 3, "Z") @ Matrix.Rotation(0.5, 3, "X"))
     # Overfilled: sacks hold this lid up.
     d = row[2]
-    for j, (x, y, z, s) in enumerate(((-0.68, 0.66, -0.33, 0.29), (-0.28, 0.67, -0.34, 0.30), (-0.45, 0.72, 0.05, 0.31))):
+    for j, (x, y, z, s) in enumerate(((-0.68, 0.61, -0.33, 0.29), (-0.28, 0.62, -0.34, 0.30), (-0.45, 0.67, 0.05, 0.31))):
         d.bag((x, y, z), s, 0.95, 40 + j, 6)
-    # Left beside the bins for collection.
-    d = Dumpster(0, 0, 0x2F5D43, 11, m)
-    for j, (x, z, s, mat) in enumerate(((-0.28, -0.12, 0.33, "bag"), (0.36, 0.02, 0.35, "bag"), (0.10, -0.52, 0.29, "clear"))):
-        d.bag((x, 0, z), s, 0.85, 60 + j, 0, mat, held=False)
-        d.solid((x - s * 0.8, 0, z - s * 0.8), (x + s * 0.8, s * 1.3, z + s * 0.8), "wood")
-    lean = Matrix.Rotation(0.20, 3, "X")
-    d.carton((-0.05, 0.50, 0.62), (0.80, 1.0), lean)
-    d.carton((0.20, 0.42, 0.575), (0.62, 0.84), Matrix.Rotation(0.05, 3, "Z") @ lean)
 
     if "--solids" in sys.argv:
         Path(sys.argv[sys.argv.index("--solids") + 1]).write_text(json.dumps(solids))

@@ -313,7 +313,7 @@ impl Patch {
         (point, normal): (Vec3, Vec3),
         height: f32,
         lush: f32,
-        mown: Option<f32>,
+        mown: Option<&super::embassy_light::Turf>,
     ) {
         // Share a terrain sample within a small crown, projecting each
         // root onto its tangent plane. Two edges bend into a pointed tip.
@@ -327,8 +327,8 @@ impl Patch {
             let length = height * (0.55 + 0.65 * rng.next());
             let mut lean =
                 (vec3(dir.x, 0., dir.y) * (0.22 + 0.94 * rng.next()) + Vec3::X * 0.18) * length;
-            if let Some(lay) = mown {
-                lean = lean * 0.45 + Vec3::NEG_Z * lay * length * 0.55;
+            if let Some(turf) = mown {
+                lean = lean * 0.45 + Vec3::NEG_Z * turf.lay * length * 0.55;
             }
             let side = vec3(-dir.y, 0., dir.x) * (0.002 + 0.0038 * rng.next());
             let mid = root + Vec3::Y * (length * 0.45) + lean * 0.09;
@@ -336,8 +336,14 @@ impl Patch {
             let tip = root + Vec3::Y * length + lean;
             let shade = 0.62 + 0.62 * rng.next();
             let dry = (1. - lush) * 0.44 + if rng.next() < 0.12 { 0.52 } else { 0. };
-            let tint = if let Some(lay) = mown {
-                laid(lay) * (0.75 + 0.4 * shade)
+            let tint = if let Some(turf) = mown {
+                // One blade in ten has gone to straw, more in a dry patch.
+                let straw = if rng.next() < 0.10 + 0.35 * turf.dry {
+                    0.6
+                } else {
+                    0.
+                };
+                laid(turf.lay).lerp(vec3(0.42, 0.36, 0.17), straw) * (0.75 + 0.4 * shade)
             } else {
                 vec3(0.14, 0.24, 0.058).lerp(vec3(0.59, 0.48, 0.21), dry) * shade
             };
@@ -390,7 +396,7 @@ impl Patch {
 /// The colour of a blade in a mown stripe: pale where it lies away, deep
 /// green where it leans back.
 fn laid(lay: f32) -> Vec3 {
-    vec3(0.075, 0.165, 0.032).lerp(vec3(0.23, 0.38, 0.080), 0.5 + 0.5 * lay)
+    vec3(0.105, 0.170, 0.042).lerp(vec3(0.23, 0.32, 0.088), 0.5 + 0.5 * lay)
 }
 
 fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
@@ -449,11 +455,11 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
         let angle = rng.next() * std::f32::consts::PI;
         let lawn = map.0.get(h.surface).is_some_and(|s| s.name == "lawn");
         let mown = (lawn && ground.striped && super::embassy_light::striped(h.point.z))
-            .then(|| super::embassy_light::mown(h.point.x));
+            .then(|| super::embassy_light::turf(h.point.xz()));
         let mut lush = growth(p * 0.37) * 0.65 + growth(p * 1.4) * 0.35;
-        if mown.is_some() {
-            // Fed and watered evenly.
-            lush = 0.62 + 0.12 * lush;
+        if let Some(turf) = &mown {
+            // Fed and watered, though thinner where it dried out.
+            lush = 0.52 + 0.28 * lush - 0.12 * turf.dry;
         } else if ground.striped && !lawn {
             // The railway bank is green and uncut.
             lush = 0.42 + 0.58 * lush;
@@ -461,14 +467,14 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
         let mut height = (0.045 + 0.29 * lush) * (0.68 + 0.55 * rng.next());
         // A kept lawn is mown short and even (#466).
         if lawn {
-            height = MOWN.lerp(height, if mown.is_some() { 0.03 } else { 0.12 });
+            height = MOWN.lerp(height, if mown.is_some() { 0.08 } else { 0.12 });
         }
         // Loose tufts would lie across short turf like straw.
         if !CLOSE && mown.is_some() {
             continue;
         }
         if CLOSE {
-            patch.crown(&mut rng, (h.point, h.normal), height, lush, mown);
+            patch.crown(&mut rng, (h.point, h.normal), height, lush, mown.as_ref());
             continue;
         }
         // Group colour and lean across neighbouring roots without repeating
@@ -494,19 +500,13 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
         let end = u + 1. / TUFTS as f32;
         let (u, end) = if lean < 0. { (end, u) } else { (u, end) };
         patch.uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
-        let mut tip_color = [
+        let tip_color = [
             tint * (1.22 - 0.42 * lush),
             tint,
             tint * (0.73 + lush * 0.3),
             1.,
         ];
-        let mut base = [tint * 0.65, tint * 0.68, tint * 0.55, 1.];
-        if let Some(lay) = mown {
-            let tone = vec3(0.22, 0.36, 0.19).lerp(vec3(0.62, 0.80, 0.38), 0.5 + 0.5 * lay)
-                * (0.86 + 0.2 * tint);
-            tip_color = tone.extend(1.).to_array();
-            base = (tone * 0.72).extend(1.).to_array();
-        }
+        let base = [tint * 0.65, tint * 0.68, tint * 0.55, 1.];
         patch.colors.extend([base, base, tip_color, tip_color]);
         patch.indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     }

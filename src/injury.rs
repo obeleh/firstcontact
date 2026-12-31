@@ -1609,13 +1609,16 @@ mod tests {
         let frame: Vec<usize> = (0..map.0.len())
             .filter(|&i| {
                 let p = map.0[i].pose.translation;
-                p.x.abs() <= 20.01 && (-45.01..=-9.99).contains(&p.z) && p.y > 1.5 && p.y < 2.
+                (p.x - 7.).abs() <= 20.01
+                    && (-45.01..=-9.99).contains(&p.z)
+                    && p.y > 1.5
+                    && p.y < 2.
             })
             .filter(|&i| map.0[i].size.min_element() < 0.1)
             // Nor are the handrails of the stairs indoors.
             .filter(|&i| {
                 let p = map.0[i].pose.translation;
-                p.x.abs() > 19.9 || !(-44.9..=-10.1).contains(&p.z)
+                (p.x - 7.).abs() > 19.9 || !(-44.9..=-10.1).contains(&p.z)
             })
             // The embassy's glass is no part of the wall's frame (#366).
             .filter(|&i| map.0[i].name != crate::sim::glass::NAME)
@@ -1623,12 +1626,12 @@ mod tests {
         assert_eq!(frame.len(), 232, "224 posts (#772, #814) and 8 rails");
         assert!(frame.iter().all(|&i| map.0[i].name == "wood"));
 
-        // The north-wall post nearest x = -12, clear of the gate.
+        // The north-wall post nearest x = -5, clear of the gate.
         let post = *frame
             .iter()
             .filter(|&&i| map.0[i].size.y > 0.5 && map.0[i].pose.translation.z > -10.1)
             .min_by(|&&a, &&b| {
-                let d = |i: usize| (map.0[i].pose.translation.x + 12.).abs();
+                let d = |i: usize| (map.0[i].pose.translation.x + 5.).abs();
                 d(a).total_cmp(&d(b))
             })
             .expect("a post on the north wall");

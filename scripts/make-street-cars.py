@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Derive the Embassy's Main Street sedan, taxi and van from finished models.
+"""Derive the Embassy's Main Street sedan and van from finished models.
 
 The parked vehicles were built from map boxes and cylinders: disc wheels,
-stuck-on door seams and box glass. The sedan and taxi now reuse the saloon from
-Joe's Garage (assets/garage-car.glb) with their own paint; the taxi also gets a
-roof sign. The van is the parcel van (assets/embassy-parcel-van.glb) in white.
+stuck-on door seams and box glass. The sedan now reuses the saloon from
+Joe's Garage (assets/garage-car.glb) with its own paint. The van is the parcel van (assets/embassy-parcel-van.glb) in white.
 
     python3 scripts/make-street-cars.py
 
-Writes assets/embassy-sedan.glb, assets/embassy-taxi.glb and
-assets/embassy-van.glb. Gives assets/embassy-parcel-van.glb and
+Writes assets/embassy-sedan.glb and assets/embassy-van.glb. Gives assets/embassy-parcel-van.glb and
 assets/embassy-fire-engine.glb clean number plates, takes the hinge straps
 off the inside of the parcel van's open rear doors and stops the door straps
 at the door edge, clear of the tail lamps. Safe to repeat. Needs numpy.
@@ -209,44 +207,6 @@ def add_part(glb, node_name, parts, material, translation):
         {"name": node_name, "mesh": len(glb.doc["meshes"]) - 1, "translation": translation}
     )
     glb.doc["scenes"][0]["nodes"].append(len(glb.doc["nodes"]) - 1)
-
-
-def taxi_sign(glb):
-    """A lit roof sign on a black base, across the roof's front half. Its
-    front and back are upright, so the map's TAXI lettering sits flat on
-    them (assets/maps/embassy.map.json signs)."""
-    materials = glb.doc["materials"]
-    materials.append(
-        {
-            "name": "Taxi sign",
-            "pbrMetallicRoughness": {
-                "baseColorFactor": [1, 1, 1, 1],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.42,
-            },
-            "emissiveFactor": [0.32, 0.25, 0.08],
-        }
-    )
-    sign = len(materials) - 1
-    trim = next(
-        i for i, m in enumerate(materials) if m["name"].startswith("Satin black")
-    )
-    # Roof crown is 1.339 m above the body's origin; the body node sits 0.77 m down.
-    roof = 1.336 - 0.77
-    add_part(
-        glb,
-        "Taxi sign base",
-        [(box_prism(chamfered(0.035, 0.16, 0.14, 0.01), 0.3), (0.06, 0.06, 0.06))],
-        trim,
-        [0.0, roof, 0.05],
-    )
-    add_part(
-        glb,
-        "Taxi sign",
-        [(box_prism(chamfered(0.16, 0.07, 0.07, 0.012), 0.27), (0.98, 0.9, 0.62))],
-        sign,
-        [0.0, roof + 0.03, 0.05],
-    )
 
 
 def moved(part, dx, dy):
@@ -470,14 +430,6 @@ def main():
     repaint(sedan, (0.30, 0.37, 0.34))
     dashboard(sedan)
     sedan.save(ROOT / "assets" / "embassy-sedan.glb")
-
-    taxi = Glb(SOURCE)
-    taxi.doc["nodes"][0]["name"] = "Yellow cab"
-    taxi.doc["asset"]["generator"] = "First Contact scripts/make-street-cars.py"
-    repaint(taxi, (0.93, 0.70, 0.13))
-    taxi_sign(taxi)
-    dashboard(taxi)
-    taxi.save(ROOT / "assets" / "embassy-taxi.glb")
 
     # The parcel van is a source asset too (East Alley); its plates are
     # rewritten in place, which is safe to repeat.
