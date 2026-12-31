@@ -1095,8 +1095,13 @@ impl Joint {
                 // aims. Pivot about the centre of the server's head capsule.
                 let pivot = crate::injury::HEAD_PIVOT;
                 let mut head = figure.chest;
+                // Behind raised sights the cheek settles onto the stock:
+                // the head tips over towards the grip side and down a little.
+                let weld = (figure.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
                 head.rotation *= Quat::from_rotation_y(figure.glance)
-                    * Quat::from_rotation_x(figure.head_pitch());
+                    * Quat::from_rotation_x(figure.head_pitch())
+                    * Quat::from_rotation_z(-0.13 * weld)
+                    * Quat::from_rotation_x(-0.05 * weld);
                 head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
                 head
             }
