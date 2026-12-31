@@ -170,6 +170,41 @@ struct Anchor {
     models: usize,
 }
 
+/// Changes to one field of a fixed list. An alternative inherits every
+/// other field from the current base, even after the base changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FieldChanges<T>(Vec<(usize, T)>);
+
+impl<T: Copy + PartialEq> FieldChanges<T> {
+    pub fn between<R>(a: &[R], b: &[R], field: impl Fn(&R) -> T) -> Self {
+        Self(
+            a.iter()
+                .zip(b)
+                .enumerate()
+                .filter_map(|(i, (old, new))| {
+                    let value = field(new);
+                    (field(old) != value).then_some((i, value))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn apply<R>(&self, rows: &mut [R], field: impl Fn(&mut R) -> &mut T) -> io::Result<()> {
+        for &(i, value) in &self.0 {
+            let row = rows
+                .get_mut(i)
+                .ok_or_else(|| invalid("Missing edit slot"))?;
+            *field(row) = value;
+        }
+        Ok(())
+    }
+}
+
 /// Every field a live edit may change, as changes from one map to another.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -187,6 +222,10 @@ struct Layer {
     models: Fork<MapModel>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
     lights: Fork<MapLight>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_colors: FieldChanges<u32>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_painted: FieldChanges<bool>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
     variations: Fork<TextureVariation>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
@@ -308,6 +347,8 @@ impl Layer {
             decals: Fork::between(&a.decals, &b.decals),
             models: Fork::between(&a.models, &b.models),
             lights: Fork::between(&a.lights, &b.lights),
+            door_colors: FieldChanges::between(&a.doors, &b.doors, |door| door.color),
+            door_painted: FieldChanges::between(&a.doors, &b.doors, |door| door.painted),
             variations: Fork::between(&a.texture_variations, &b.texture_variations),
             mesh_edits: Fork::between(&a.design.mesh_edits, &b.design.mesh_edits),
             tiles: diff(&a.surface_tiles, &b.surface_tiles),
@@ -328,7 +369,7 @@ impl Layer {
             terrain: Terrain::between(&a.terrain, &b.terrain),
         };
         let mut probe = a.clone();
-        layer.apply_to(&mut probe);
+        layer.apply_to(&mut probe)?;
         if probe != *b {
             return Err(invalid(
                 "This change touches map data a design layer cannot hold",
@@ -338,7 +379,7 @@ impl Layer {
     }
 
     /// Apply to `f`, which may have gained or lost slots since the capture.
-    fn apply_to(&self, f: &mut MapFile) {
+    fn apply_to(&self, f: &mut MapFile) -> io::Result<()> {
         let r = Rebase {
             solids: (self.anchor.solids, f.solids.len()),
             decorations: (self.anchor.decorations, f.decorations.len()),
@@ -349,6 +390,10 @@ impl Layer {
         self.scenery.apply(&mut f.scenery, Clone::clone);
         self.models.apply(&mut f.models, Clone::clone);
         self.lights.apply(&mut f.lights, Clone::clone);
+        self.door_colors
+            .apply(&mut f.doors, |door| &mut door.color)?;
+        self.door_painted
+            .apply(&mut f.doors, |door| &mut door.painted)?;
         self.variations
             .apply(&mut f.texture_variations, Clone::clone);
         self.decals.apply(&mut f.decals, |d| r.decal(d));
@@ -389,6 +434,7 @@ impl Layer {
         if let Some(t) = &self.terrain {
             t.apply(&mut f.terrain);
         }
+        Ok(())
     }
 }
 
@@ -450,7 +496,7 @@ pub fn base(file: &MapFile) -> io::Result<Option<MapFile>> {
     };
     let mut base = file.clone();
     base.layers = None;
-    inverse.apply_to(&mut base);
+    inverse.apply_to(&mut base)?;
     Ok(Some(base))
 }
 
@@ -478,7 +524,7 @@ fn shelve(file: &mut MapFile) -> io::Result<(MapFile, Layers)> {
         Some(name) => {
             let inverse = layers.base.take().ok_or_else(|| invalid("Missing base"))?;
             let mut base = file.clone();
-            inverse.apply_to(&mut base);
+            inverse.apply_to(&mut base)?;
             layers
                 .alternatives
                 .insert(name, Layer::capture(&base, file)?);
@@ -498,7 +544,7 @@ fn show(file: &mut MapFile, base: MapFile, mut layers: Layers, name: &str) -> io
             .remove(name)
             .ok_or_else(|| invalid(format!("No design layer named {name}")))?;
         let mut view = base.clone();
-        layer.apply_to(&mut view);
+        layer.apply_to(&mut view)?;
         layers.base = Some(Layer::capture(&view, &base)?);
         layers.active = Some(name.to_owned());
         *file = view;
@@ -560,7 +606,7 @@ pub fn promote(file: &mut MapFile) -> io::Result<()> {
     // additions would draw a second copy at exactly the same coordinates.
     for layer in layers.alternatives.values_mut() {
         let mut other = original.clone();
-        layer.apply_to(&mut other);
+        layer.apply_to(&mut other)?;
         if other == *file {
             *layer = Layer::default();
         }
@@ -603,6 +649,25 @@ mod tests {
         let back: MapFile = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(serde_json::to_vec(&back).unwrap(), bytes);
         back
+    }
+
+    #[test]
+    fn a_local_paint_choice_inherits_later_base_color_changes() {
+        let mut file = crate::sim::maps::fixture(Level::Range);
+        let original = file.doors[0];
+        create(&mut file, "Paint", false).unwrap();
+        let shared = base(&file).unwrap().unwrap();
+        file.doors[0].painted = !original.painted;
+        rebind(&mut file, &shared).unwrap();
+        switch(&mut file, BASE).unwrap();
+        file.doors[0].color ^= 0xffffff;
+        let updated = file.doors[0];
+        let mut file = reload(&file);
+        switch(&mut file, "Paint").unwrap();
+        assert_eq!(file.doors[0].color, updated.color);
+        assert_ne!(file.doors[0].painted, original.painted);
+        switch(&mut file, BASE).unwrap();
+        assert_eq!(file.doors[0], updated);
     }
 
     #[test]

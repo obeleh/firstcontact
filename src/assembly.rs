@@ -4,6 +4,7 @@ use super::*;
 use crate::sim::maps::{
     DecalData, DecalTarget, Texture, TextureVariation,
     design_data::{Assembly, Finish, MeshEdit, valid_id},
+    design_layers::FieldChanges,
 };
 use std::collections::BTreeMap;
 
@@ -468,6 +469,10 @@ pub struct Delta {
     models: Option<Slots<crate::sim::maps::MapModel>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lights: Option<Slots<crate::sim::maps::MapLight>>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_colors: FieldChanges<u32>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_painted: FieldChanges<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terrain: Option<landscape::TerrainDelta>,
     solids: Slots<SolidData>,
@@ -489,6 +494,8 @@ impl Delta {
         Self {
             models: (a.models != b.models).then(|| Slots::between(&a.models, &b.models)),
             lights: (a.lights != b.lights).then(|| Slots::between(&a.lights, &b.lights)),
+            door_colors: FieldChanges::between(&a.doors, &b.doors, |door| door.color),
+            door_painted: FieldChanges::between(&a.doors, &b.doors, |door| door.painted),
             terrain: landscape::TerrainDelta::between(a, b),
             plants: Slots::between(&a.scenery, &b.scenery),
             visibility: b
@@ -524,6 +531,10 @@ impl Delta {
         if let Some(l) = self.lights {
             l.apply(&mut f.lights)?;
         }
+        self.door_colors
+            .apply(&mut f.doors, |door| &mut door.color)?;
+        self.door_painted
+            .apply(&mut f.doors, |door| &mut door.painted)?;
         self.plants.apply(&mut f.scenery)?;
         for (id, removed) in self.visibility {
             f.scene_objects

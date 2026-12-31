@@ -553,7 +553,12 @@ the current map running.
 - `checkpoint` saves a new named local layout under
   `map-saves/checkpoints/<map>/<name>.json`. Keep the original map assets.
 - `restore` stages the differences from that copy for review. It restores
-  editable layers of the same map. Changes to package data or protected
+  editable layers of the same map. On an existing door, edit `color`
+  (RGB integer) and `painted` (true for plain paint, false for stained wood)
+  in the checkpoint. These settings follow the active layer and its undo
+  history. Modelled doors with their own materials retain those materials.
+  Keep door geometry, style, start state and locks unchanged.
+  Changes to package data or protected
   slots require a map reload. The same multiplayer transfer limit applies
   to both the forward and undo changes. Large restores may be refused.
 - `save` persists the live revision through the server's ordinary admin save
