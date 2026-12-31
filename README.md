@@ -47,7 +47,9 @@ Sun shadows use a fixed filter by default. To try variable shadow softness, set 
 
 In built-up areas, `occlusion_culling = true` in `settings.cfg` makes the graphics card skip scenery hidden behind walls, buildings and terrain. It is off by default because Bevy still calls it experimental. If an object goes missing while it should be visible, set it back to `false` and report where it happened.
 
-For softer, more natural light, set `lighting = enhanced` in `settings.cfg` and restart. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. It is off by default because it lowers the frame rate, by about a quarter on an M5 Pro at 1440p.
+For softer, more natural light, set `lighting = enhanced` in `settings.cfg` and restart. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. It is off by default because it lowers the frame rate, by about a fifth on an M5 Pro at 1440p.
+
+[docs/graphics.md](docs/graphics.md) lists what each graphics preset (Performance, High and Native) turns on, and what enhanced lighting costs.
 
 ## Screenshots
 
@@ -130,4 +132,4 @@ git fc-commit "fix(net): describe the change"
 ```
 
 - **Movement & server trace diagnostics**: set `FIRST_CONTACT_NET_LOG=<dir>` on the client and/or `FIRST_CONTACT_SERVER_LOG=<dir>` on the server, then analyze with `python3 scripts/net_report.py`.
-- **More docs**: [CLAUDE.md](CLAUDE.md) · [docs/map-format.md](docs/map-format.md) · [docs/level-editor.md](docs/level-editor.md) · [docs/load-testing.md](docs/load-testing.md) · [docs/hit-registration.md](docs/hit-registration.md)
+- **More docs**: [CLAUDE.md](CLAUDE.md) · [docs/map-format.md](docs/map-format.md) · [docs/level-editor.md](docs/level-editor.md) · [docs/load-testing.md](docs/load-testing.md) · [docs/hit-registration.md](docs/hit-registration.md) · [docs/graphics.md](docs/graphics.md)
