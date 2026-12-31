@@ -1,7 +1,7 @@
 //! Frag grenades, their explosions, smoke clouds and motion sensors as the
 //! player sees them.
 use super::{atmosphere::Sky, scene::Detail};
-use crate::sim::{Range, SENSOR_HEIGHT, SMOKE_FLAT, Smoke};
+use crate::sim::{Opening, Range, SENSOR_HEIGHT, SMOKE_FLAT, Smoke};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -54,6 +54,8 @@ pub struct Looks {
     smoke_model: Vec<Part>,
     shard: Handle<Mesh>,
     volume: Handle<Image>,
+    /// The same cloud in finer cells, to tear holes into.
+    fine: Vec<u8>,
     blast_cloud: Handle<Image>,
     smoke_card: Handle<Mesh>,
     smoke_texture: Handle<Image>,
@@ -373,6 +375,11 @@ enum Motion {
 #[derive(Component)]
 #[cfg_attr(test, derive(Default))]
 pub struct SmokeVolume(Vec3);
+
+/// A cloud's own density while it has holes, and the cloud's age when it was
+/// last worked out.
+#[derive(Component)]
+pub struct Torn(Handle<Image>, f32);
 
 const FIRE_LUMENS: f32 = 5_000_000.;
 
@@ -920,6 +927,8 @@ pub fn setup(
         &mut meshes,
         &mut materials,
     );
+    let volume = smoke_volume();
+    let fine = finer(volume.data.as_deref().unwrap_or_default());
     commands.insert_resource(Looks {
         frag_model,
         smoke_model,
@@ -930,7 +939,8 @@ pub fn setup(
             ..default()
         }),
         shard: meshes.add(Cuboid::default()),
-        volume: images.add(smoke_volume()),
+        volume: images.add(volume),
+        fine,
         blast_cloud: images.add(blast_density()),
         smoke_card: meshes.add(RegularPolygon::new(1.03, 12)),
         smoke_texture: images.add(smoke_texture()),
@@ -1062,7 +1072,7 @@ fn smoke_volume() -> Image {
     smoke.pop(CloudSpec::new(glam::Vec3::ZERO, 0, 484, Style::Volumetric));
     smoke.advance(192);
     let view = smoke.view(192);
-    const SIDE: u32 = 32;
+    const SIDE: u32 = VOLUME;
     let mut pixels = Vec::with_capacity(SIDE.pow(3) as usize);
     for z in 0..SIDE {
         for y in 0..SIDE {
@@ -1083,17 +1093,142 @@ fn smoke_volume() -> Image {
             }
         }
     }
+    volume_image(SIDE, pixels)
+}
+
+/// Cells along each side of the shared cloud, and of one with holes: under
+/// 0.2 m each in a full cloud, for tunnels three quarters of a metre wide.
+const VOLUME: u32 = 32;
+const FINE: u32 = 2 * VOLUME;
+
+/// The same cloud in cells half the size.
+fn finer(coarse: &[u8]) -> Vec<u8> {
+    let last = VOLUME as usize - 1;
+    let at = |x: usize, y: usize, z: usize| {
+        let side = VOLUME as usize;
+        f32::from(coarse[(z * side + y) * side + x])
+    };
+    // The coarse cells either side of each fine one, and the second's share.
+    let ends: Vec<_> = (0..FINE)
+        .map(|i| {
+            let p = ((i as f32 + 0.5) * 0.5 - 0.5).clamp(0., last as f32);
+            (p as usize, (p as usize + 1).min(last), p.fract())
+        })
+        .collect();
+    let mut cells = Vec::with_capacity(FINE.pow(3) as usize);
+    for &(z0, z1, z) in &ends {
+        for &(y0, y1, y) in &ends {
+            for &(x0, x1, x) in &ends {
+                let row = |j, k| at(x0, j, k).lerp(at(x1, j, k), x);
+                let sheet = |k| row(y0, k).lerp(row(y1, k), y);
+                cells.push(sheet(z0).lerp(sheet(z1), z).round() as u8);
+            }
+        }
+    }
+    cells
+}
+
+/// Thins the cells of a cloud standing at `pose` where holes are open. Only
+/// cells near a hole are visited, so a burst costs little.
+fn tear(cells: &mut [u8], pose: &Transform, holes: impl Iterator<Item = Opening>) {
+    let side = FINE as f32;
+    let cell_from_world = pose.to_matrix().inverse();
+    let cell = |p: Vec3| (cell_from_world.transform_point3(p) + 0.5) * side - 0.5;
+    for hole in holes {
+        let (a, b) = (cell(hole.a), cell(hole.b));
+        let reach = hole.radius * side / pose.scale;
+        let along = b - a;
+        // March across the axis the hole runs along most.
+        let main = along.abs().max_position();
+        let (u, v) = ((main + 1) % 3, (main + 2) % 3);
+        let span = |low: f32, high: f32| {
+            let low = low.ceil().max(0.) as usize;
+            low..(high.floor().min(side - 1.) + 1.).max(0.) as usize
+        };
+        // A slanted hole is wider across each layer.
+        let slope = |axis: usize| along[axis] / along[main].abs().max(1e-3);
+        let wide = |axis: usize| reach[axis] + slope(axis).abs() * reach[main];
+        let (low, high) = (a[main].min(b[main]), a[main].max(b[main]));
+        for layer in span(low - reach[main], high + reach[main]) {
+            let t = ((layer as f32 - a[main]) / along[main]).clamp(0., 1.);
+            let mid = a + along * if t.is_nan() { 0. } else { t };
+            for i in span(mid[u] - wide(u), mid[u] + wide(u)) {
+                for j in span(mid[v] - wide(v), mid[v] + wide(v)) {
+                    let mut at = [0; 3];
+                    (at[main], at[u], at[v]) = (layer, i, j);
+                    let [x, y, z] = at;
+                    let one = &mut cells[(z * FINE as usize + y) * FINE as usize + x];
+                    if *one == 0 {
+                        continue;
+                    }
+                    let place = vec3(x as f32, y as f32, z as f32);
+                    let world = pose.transform_point((place + 0.5) / side - 0.5);
+                    *one = (f32::from(*one) * hole.keeps(world)) as u8;
+                }
+            }
+        }
+    }
+}
+
+fn volume_image(side: u32, cells: Vec<u8>) -> Image {
     Image::new(
         Extent3d {
-            width: SIDE,
-            height: SIDE,
-            depth_or_array_layers: SIDE,
+            width: side,
+            height: side,
+            depth_or_array_layers: side,
         },
         TextureDimension::D3,
-        pixels,
+        cells,
         TextureFormat::R8Unorm,
         default(),
     )
+}
+
+/// Gives a cloud with open holes its own density, and the shared one back
+/// once they have closed.
+pub fn tear_smoke(
+    mut commands: Commands,
+    looks: Res<Looks>,
+    grenades: Res<Grenades>,
+    mut images: ResMut<Assets<Image>>,
+    mut clouds: Query<(
+        Entity,
+        &SmokeVolume,
+        &mut bevy::light::FogVolume,
+        Option<&mut Torn>,
+    )>,
+) {
+    for (entity, source, mut fog, torn) in &mut clouds {
+        let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == source.0) else {
+            continue;
+        };
+        if cloud.openings().next().is_none() {
+            if torn.is_some() {
+                fog.density_texture = Some(looks.volume.clone());
+                commands.entity(entity).remove::<Torn>();
+            }
+            continue;
+        }
+        // Thirty times a second is smooth for smoke and spares fast displays.
+        if torn
+            .as_ref()
+            .is_some_and(|t| (t.1 - cloud.age).abs() < 1. / 32.)
+        {
+            continue;
+        }
+        let mut cells = looks.fine.clone();
+        tear(&mut cells, &cloud_pose(cloud), cloud.openings());
+        if let Some(mut torn) = torn
+            && let Some(mut image) = images.get_mut(&torn.0)
+        {
+            image.data = Some(cells);
+            torn.1 = cloud.age;
+        } else {
+            let image = images.add(volume_image(FINE, cells));
+            fog.density_texture = Some(image.clone());
+            commands.entity(entity).insert(Torn(image, cloud.age));
+        }
+    }
 }
 
 fn cloud_pose(cloud: &Smoke) -> Transform {
@@ -1623,6 +1758,48 @@ fn debris_uses_nearby_cover_and_scales_with_detail() {
     let (chips, dust) = counts(Detail::High);
     let (low_chips, low_dust) = counts(Detail::Performance);
     assert!(low_chips < chips && low_dust < dust);
+}
+
+#[test]
+fn holes_thin_exactly_the_cells_they_reach() {
+    use crate::sim::Puncture;
+    let coarse = smoke_volume().data.unwrap();
+    let whole = finer(&coarse);
+    assert_eq!(whole.len(), FINE.pow(3) as usize);
+    let sum = |cells: &[u8]| cells.iter().map(|&c| f64::from(c)).sum::<f64>();
+    let ratio = sum(&whole) / sum(&coarse);
+    assert!((ratio - 8.).abs() < 0.1, "the same cloud, {ratio}");
+    let mut cloud = [Smoke::new(vec3(3., 1., -2.))];
+    cloud[0].age = 9.;
+    let at = cloud[0].center();
+    for by in [
+        Puncture::Bullet(at + vec3(9., 0.4, 0.), at - vec3(9., 0.2, 0.)),
+        Puncture::Bullet(at + vec3(7., 1., 6.), at - vec3(7., 0.5, 8.)),
+        Puncture::Bullet(at + vec3(0.2, 5., 0.), at),
+        Puncture::Blast(at + vec3(3., -1., 1.)),
+    ] {
+        crate::sim::puncture(&mut cloud, by, 0.2);
+    }
+    let holes: Vec<_> = cloud[0].openings().collect();
+    assert_eq!(holes.len(), 4);
+    let pose = cloud_pose(&cloud[0]);
+    let mut cells = whole.clone();
+    tear(&mut cells, &pose, holes.iter().copied());
+    let side = FINE as usize;
+    let mut thinned = 0;
+    for (i, (&now, &was)) in cells.iter().zip(&whole).enumerate() {
+        let place = vec3(
+            (i % side) as f32,
+            (i / side % side) as f32,
+            (i / (side * side)) as f32,
+        );
+        let world = pose.transform_point((place + 0.5) / side as f32 - 0.5);
+        let left: f32 = holes.iter().map(|h| h.keeps(world)).product();
+        let want = f32::from(was) * left;
+        assert!((f32::from(now) - want).abs() < 4.1, "{place}: {now} {want}");
+        thinned += usize::from(now < was);
+    }
+    assert!(thinned > 2000, "{thinned}");
 }
 
 #[test]

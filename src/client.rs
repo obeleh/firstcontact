@@ -1526,7 +1526,7 @@ fn launch(
                         (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
-                        frag::smoke.after(display),
+                        (frag::smoke, frag::tear_smoke).chain().after(display),
                         frag::zone_haze.after(display),
                         frag::sensors,
                     ),
@@ -2584,6 +2584,7 @@ fn simulate(
         c.flights = flights;
         for (key, shot) in landed {
             c.land_tracer(key, shot);
+            sim::puncture(&mut c.smokes, sim::Puncture::shot(&shot), 0.);
         }
         if let Some(door) = door {
             map.use_door(door);
@@ -2680,6 +2681,9 @@ fn simulate(
             false
         });
         c.frags = frags;
+        for &blast in &grenades.blasts[first_blast..] {
+            sim::puncture(&mut c.smokes, sim::Puncture::Blast(blast), 0.);
+        }
         grenades.live = c.frags.iter().map(|f| f.pos).collect();
         grenades.smoking = c.frags.iter().map(|f| f.smoke).collect();
         grenades.smokes.clone_from(&c.smokes);

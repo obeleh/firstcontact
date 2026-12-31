@@ -20,7 +20,7 @@ use super::{Controls, hud_style, killcam, scene, spectate, theater};
 use crate::client::hud_style::Button;
 use crate::net::{self, Event, GrenadeCue, Kill, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
-use crate::sim::{DT, Level, Player, Range, RifleVariant, Smoke};
+use crate::sim::{DT, HOLE_SECONDS, Level, Player, Puncture, Range, RifleVariant, Smoke, puncture};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -145,6 +145,8 @@ pub struct Watch {
     cues: Vec<GrenadeCue>,
     blasts: Vec<Vec3>,
     smokes: Vec<Smoke>,
+    /// What tore into smoke lately, with its tick.
+    torn: Vec<(u64, Puncture)>,
     /// How far each door stands open, out of 255.
     doors: Vec<u8>,
     /// Each glass pane's state, two bits a pane (#366).
@@ -287,6 +289,7 @@ impl Watch {
                 Ok(frames) => {
                     for frame in frames {
                         let at = frame.tick;
+                        self.torn.extend(punctures(&frame));
                         self.kills.extend(frame.kills.into_iter().map(|k| (at, k)));
                         self.fresh.extend(frame.events.into_iter().map(|e| (at, e)));
                         self.cues.extend(frame.cues);
@@ -299,18 +302,28 @@ impl Watch {
                 self.jumped = true;
                 // Rebuild the kill feed from the moments before the playhead.
                 self.kills.clear();
+                self.torn.clear();
                 match playback.frames_since(tick.saturating_sub(FEED_TICKS + 1)) {
-                    Ok(frames) => self.kills.extend(
-                        frames
-                            .into_iter()
-                            .flat_map(|f| f.kills.into_iter().map(move |k| (f.tick, k))),
-                    ),
+                    Ok(frames) => {
+                        for frame in frames {
+                            self.torn.extend(punctures(&frame));
+                            let at = frame.tick;
+                            self.kills.extend(frame.kills.into_iter().map(|k| (at, k)));
+                        }
+                    }
                     Err(e) => broken = broken.or(Some(e)),
                 }
             }
         }
         self.kills
             .retain(|(at, _)| *at <= tick && tick - at <= FEED_TICKS);
+        let ago = |at: u64| tick.saturating_sub(at) as f32 * DT;
+        self.torn
+            .retain(|(at, _)| *at <= tick && ago(*at) < HOLE_SECONDS);
+        // The recording keeps the clouds without their holes.
+        for (at, by) in &self.torn {
+            puncture(&mut self.smokes, *by, ago(*at));
+        }
         self.seen = Some(tick);
         if let Some(e) = broken {
             self.fail(e);
@@ -502,6 +515,16 @@ impl Watch {
             ..default()
         };
     }
+}
+
+/// The shots and blasts of a recorded tick that tear into smoke.
+fn punctures(frame: &crate::replay::Frame) -> impl Iterator<Item = (u64, Puncture)> + '_ {
+    let shots = frame.events.iter().filter(|e| e.landed);
+    let blasts = frame.blasts.iter().map(|&at| Puncture::Blast(at));
+    shots
+        .map(|e| Puncture::shot(&e.shot))
+        .chain(blasts)
+        .map(|by| (frame.tick, by))
 }
 
 /// The overlay over one soldier.
@@ -1346,6 +1369,60 @@ mod tests {
         }
         let path = rec.finish().unwrap();
         (dir, Replay::open(&path).unwrap())
+    }
+
+    #[test]
+    fn smoke_in_a_recording_has_its_holes_however_the_playhead_got_there() {
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        for tick in 0..640 {
+            let mut cloud = Smoke::new(Vec3::ZERO);
+            cloud.age = 4. + tick as f32 * DT;
+            let landed = Event {
+                landed: true,
+                ..shot(tick)
+            };
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![pose(ME, 0., true)],
+                events: if tick == 64 { vec![landed] } else { vec![] },
+                blasts: if tick == 96 { vec![Vec3::X] } else { vec![] },
+                smokes: vec![cloud],
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let mut watch = Watch::default();
+        watch.start(Replay::open(&path).unwrap());
+        let mut played = vec![];
+        for _ in 0..90 {
+            watch.advance(0.1);
+            played.push(watch.smokes[0].openings().collect::<Vec<_>>());
+        }
+        let open: Vec<_> = played.iter().map(Vec::len).collect();
+        assert_eq!((open[5], open[12], open[20], open[80]), (0, 1, 2, 0));
+        for at in [80, 20, 12, 5, 40] {
+            let playback = watch.playback.as_mut().unwrap();
+            playback.seek((at + 1) as f32 * 0.1);
+            watch.advance(0.);
+            let now: Vec<_> = watch.smokes[0].openings().collect();
+            assert_eq!(now.len(), open[at], "after a jump to {at}");
+            for (a, b) in now.iter().zip(&played[at]) {
+                assert!((a.radius - b.radius).abs() < 0.05 && (a.clear - b.clear).abs() < 0.05);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

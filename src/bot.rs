@@ -4859,13 +4859,26 @@ mod tests {
         let mut cloud = crate::sim::Smoke::new(vec3(-2., 0., -12.));
         let mut bot = fresh(5);
         cloud.age = 5.;
-        bot.see_conditions(Visibility::new(&map, Environment::default()), &[cloud]);
+        let sees = |bot: &mut Bot, cloud: &crate::sim::Smoke| {
+            let clouds = std::slice::from_ref(cloud);
+            bot.see_conditions(Visibility::new(&map, Environment::default()), clouds);
+        };
+        sees(&mut bot, &cloud);
         for _ in 0..64 {
             let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
             assert!(!out.aim && !out.fire, "the bot saw through the smoke");
         }
+        // A grenade in the smoke opens it to bots as well.
+        let mut torn = [cloud.clone()];
+        let blast = crate::sim::Puncture::Blast(vec3(-2., 0.1, -12.));
+        crate::sim::puncture(&mut torn, blast, 0.);
+        torn[0].age += 0.3;
+        let mut other = fresh(6);
+        sees(&mut other, &torn[0]);
+        let out = other.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+        assert!(out.aim, "the blast cleared the smoke");
         cloud.age = crate::sim::SMOKE_SECONDS - 0.5;
-        bot.see_conditions(Visibility::new(&map, Environment::default()), &[cloud]);
+        sees(&mut bot, &cloud);
         let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "thin smoke no longer hides the target");
     }
