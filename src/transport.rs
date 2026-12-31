@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: &[u8] = b"FC78";
+pub(super) const VERSION: &[u8] = b"FC81";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -80,6 +80,7 @@ pub(super) enum Request {
     Movement(super::kill_view::Clip),
     /// Proof of knowing a private game's password or join code.
     Unlock([u8; 32]),
+    MapAck,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +88,7 @@ pub(super) enum Reply {
     Chat(u64, String),
     Challenge(Token),
     Frame(Box<Snapshot>),
+    SwitchMap(String),
     Welcome(super::Level, u8, [u8; 32]),
     Identity(String),
     NamedChat(String, String),
@@ -340,8 +342,8 @@ pub(super) struct Channel {
     pub lobby: bool,
     /// On a lobby connection, the registered lobby name the server first
     /// confirmed. A `/name` override lasts only for this connection (#327).
-    lobby_name: Option<String>,
-    /// Set when the server announces an in-place map switch (`"Switching map to <slug>..."`).
+    pub(super) lobby_name: Option<String>,
+    /// Set when the server announces an in-place map switch.
     pub map_switching: Option<String>,
     /// The server's switchable maps and its current one, once it has said (#204).
     pub maps: Option<(Vec<String>, String)>,
@@ -392,6 +394,7 @@ impl Channel {
     ) -> io::Result<(super::Level, usize, [u8; 32])> {
         let denied = |text| io::Error::new(io::ErrorKind::PermissionDenied, text);
         loop {
+            wire.flush()?;
             match wire.receive::<Reply>(32768)? {
                 Some(Reply::Welcome(level, slot, revision))
                     if (slot as usize) < super::MAX_PLAYERS =>
@@ -491,15 +494,10 @@ impl Channel {
                     game_log::emit(Tag::Chat, &game_log::chat(&name, &text));
                     self.log.push(name, text);
                 }
+                (_, false, Reply::SwitchMap(slug)) => self.map_switching = Some(slug),
                 (_, false, Reply::Notice(line)) => {
                     if line.starts_with("Server save") {
                         self.save_result = Some(line.clone());
-                    }
-                    if let Some(rest) = line.strip_prefix("Switching map to ") {
-                        let slug = rest.trim_end_matches('.').trim();
-                        if !slug.is_empty() {
-                            self.map_switching = Some(slug.to_owned());
-                        }
                     }
                     game_log::emit(Tag::Server, &line);
                     self.print(&line);
@@ -775,6 +773,7 @@ mod tests {
                     recoil: 0.,
                     aiming: false,
                     glasses: false,
+                    torch: false,
                 })
                 .collect(),
             events: vec![],

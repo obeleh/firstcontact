@@ -1,3 +1,4 @@
+use super::mesh_edit::{self, MeshAddress};
 use super::*;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::core_pipeline::prepass::DepthPrepass;
@@ -3576,6 +3577,7 @@ fn spawn_map_visuals(
             ConvertedScenery,
             super::surface_pick::Imported(None),
         ));
+        mesh_edit::attach(&mut scene, &visuals.design.mesh_edits, None);
         scene.observe(super::surface_pick::bind);
         if !visuals.scene_objects.is_empty() {
             scene.observe(bind_scene_objects);
@@ -3826,7 +3828,8 @@ fn spawn_map_visuals(
             .with_rotation(Quat::from_array(model.rot))
             .with_scale(Vec3::from_array(model.scale));
         let mut entity = commands.spawn(pose);
-        if model.name.decal_receiver() {
+        if model.name != Model::Privet {
+            mesh_edit::attach(&mut entity, &visuals.design.mesh_edits, Some(index));
             entity
                 .insert(super::surface_pick::Imported(Some(index)))
                 .observe(super::surface_pick::bind);
@@ -3879,8 +3882,17 @@ fn spawn_map_visuals(
                     assets.add(super::foliage::hedge_material()),
                 )
             });
+            let address = MeshAddress::imported(Some(index), 0);
+            let edit = visuals
+                .design
+                .mesh_edits
+                .iter()
+                .find(|e| e.target == address.0);
+            entity.insert(address);
             let scale = pose.scale.abs().max_element();
-            if let Some((mesh, single_pass)) = distant {
+            if edit.is_none()
+                && let Some((mesh, single_pass)) = distant
+            {
                 entity.insert(DistantPrivet {
                     mesh: mesh.clone(),
                     scale,
@@ -3888,17 +3900,24 @@ fn spawn_map_visuals(
                     single_pass: single_pass.clone(),
                 });
             }
-            entity.insert((
-                Mesh3d(near.clone()),
-                MeshMaterial3d(material.clone()),
-                TerrainPlant,
-                MeshDetail {
+            entity.insert((Mesh3d(near.clone()), TerrainPlant));
+            if let Some(edit) = edit {
+                // The hedge shader treats UVs as grass animation data. Give
+                // authored UVs a standard material and sway the whole plant.
+                entity.insert((
+                    MeshMaterial3d(materials.add(super::foliage::hedge_material().base)),
+                    super::foliage::WindSway::new(pose, 0.010),
+                    mesh_edit::Pending(edit.clone()),
+                ));
+            } else {
+                entity.insert(MeshMaterial3d(material.clone()));
+                entity.insert(MeshDetail {
                     near: near.clone(),
                     far: far.clone(),
                     // Switch when a 1.65 m plant spans about 60 px at 1440p.
                     switch_distance: scale * 35.,
-                },
-            ));
+                });
+            }
         } else {
             if let Some(strength) = wind {
                 entity.insert(super::foliage::WindSway::new(pose, strength));
@@ -4049,6 +4068,12 @@ fn spawn_details(
         {
             continue;
         }
+        let address = MeshAddress::detail(index, 0);
+        let edit = visuals
+            .design
+            .mesh_edits
+            .iter()
+            .find(|e| e.target == address.0);
         let receiver = receivers.get_mut(&index);
         let rule = prop.material.texture.as_ref().and_then(|texture| {
             visuals
@@ -4057,7 +4082,8 @@ fn spawn_details(
                 .find(|r| r.texture == *texture)
         });
         // Swaying growth needs an entity of its own (#758).
-        if rule.is_none()
+        if edit.is_none()
+            && rule.is_none()
             && receiver.is_none()
             && cells.is_some()
             && prop.sway.is_none()
@@ -4207,22 +4233,30 @@ fn spawn_details(
                 )
             });
             let pose = super::geranium::pose(prop);
-            let mut entity = commands.spawn((
-                Mesh3d(near.clone()),
-                MeshMaterial3d(material),
-                pose,
-                MeshDetail {
-                    near: near.clone(),
-                    far: far.clone(),
-                    switch_distance: 32. * pose.scale.y,
-                },
-            ));
+            let mut entity =
+                commands.spawn((address, super::surface_pick::DetailIndex(index), pose));
+            if let Some(edit) = edit {
+                let mesh = mesh_edit::geometry(meshes, near, edit, false);
+                let material = mesh_edit::finish(materials, images, assets, &material, edit, true);
+                entity.insert((Mesh3d(mesh), MeshMaterial3d(material)));
+            } else {
+                entity.insert((
+                    Mesh3d(near.clone()),
+                    MeshMaterial3d(material),
+                    MeshDetail {
+                        near: near.clone(),
+                        far: far.clone(),
+                        switch_distance: 32. * pose.scale.y,
+                    },
+                ));
+            }
             if let Some(cells) = &mut cells {
                 cells.add(&mut entity, pose.translation, pose.scale.length());
             }
             continue;
         }
-        if rule.is_none()
+        if edit.is_none()
+            && rule.is_none()
             && receiver.is_none()
             && cells.is_some()
             && prop.sway.is_none()
@@ -4466,6 +4500,32 @@ fn spawn_details(
                 near
             }
         };
+        let foliage = foliage.map(|(plant, leaves)| {
+            let bounds = mesh_edit::plant_bounds(
+                plant.stalk_bounds(),
+                plant.placement().y,
+                meshes,
+                &mesh,
+                edit,
+            );
+            (plant, leaves, bounds)
+        });
+        let (mesh, material) = if let Some(edit) = edit {
+            distant = None;
+            (
+                mesh_edit::geometry(meshes, &mesh, edit, false),
+                mesh_edit::finish(
+                    materials,
+                    images,
+                    assets,
+                    &material,
+                    edit,
+                    placement.is_none(),
+                ),
+            )
+        } else {
+            (mesh, material)
+        };
         if let Some(slot) = receiver {
             *slot = Some(mesh.clone());
             // The projected triangles must match the receiver at every distance.
@@ -4488,6 +4548,7 @@ fn spawn_details(
         });
         let mut entity = commands.spawn((
             super::surface_pick::DetailIndex(index),
+            address,
             Mesh3d(mesh),
             Transform::from_translation(Vec3::from_array(prop.pos))
                 .with_rotation(Quat::from_array(prop.rot))
@@ -4496,19 +4557,46 @@ fn spawn_details(
         if let Some(rule) = rule {
             varied.add(entity.id(), material, rule);
         } else if let Some(value) = placement {
-            instances.add(&mut entity, material, value, Some(m));
+            let tinted = edit
+                .and_then(|e| e.color)
+                .map(|color| crate::sim::maps::DecorationMaterial { color, ..m.clone() });
+            instances.add(
+                &mut entity,
+                material,
+                value,
+                Some(tinted.as_ref().unwrap_or(m)),
+            );
         } else {
             entity.insert(MeshMaterial3d(material));
         }
-        if let Some((plant, leaves)) = foliage {
+        if let Some((plant, leaves, bounds)) = foliage {
             use bevy::camera::visibility::NoAutoAabb;
-            entity.insert((plant.stalk_bounds(), NoAutoAabb));
+            entity.insert((bounds, NoAutoAabb));
             // The leaves ride on the culm, so they sway with it.
-            let leaf = culms.leaf(materials, || {
-                load_repeating_texture(assets, texture_asset_path(&Texture::BambooLeaf))
-            });
+            let leaf = culms.leaf(materials);
+            let address = MeshAddress::detail(index, 1);
+            let edit = visuals
+                .design
+                .mesh_edits
+                .iter()
+                .find(|e| e.target == address.0);
+            let bounds = mesh_edit::plant_bounds(
+                plant.leaf_bounds(),
+                plant.placement().w,
+                meshes,
+                &leaves,
+                edit,
+            );
+            let (leaves, leaf) = if let Some(edit) = edit {
+                (
+                    mesh_edit::geometry(meshes, &leaves, edit, true),
+                    mesh_edit::finish(materials, images, assets, &leaf, edit, false),
+                )
+            } else {
+                (leaves, leaf)
+            };
             entity.with_children(|children| {
-                let mut spray = children.spawn((Mesh3d(leaves), plant.leaf_bounds(), NoAutoAabb));
+                let mut spray = children.spawn((address, Mesh3d(leaves), bounds, NoAutoAabb));
                 instances.add(&mut spray, leaf, plant.placement().with_z(0.), None);
             });
         }

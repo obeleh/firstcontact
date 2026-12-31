@@ -1,4 +1,6 @@
 //! F8 captures only the game render target. Cropping precedes encoding and upload.
+#[path = "annotations.rs"]
+mod annotations;
 use super::{Controls, browser::Browser, settings::Settings};
 use crate::sim::Range;
 use ab_glyph::{Font, FontRef, ScaleFont, point};
@@ -32,6 +34,7 @@ pub(super) struct Editor {
     preview: Option<Handle<Image>>,
     jpeg: Vec<u8>,
     tool: Tool,
+    annotation: Option<annotations::Drawing>,
     start: Option<Vec2>,
     drawing: bool,
     crop: Option<Rect>,
@@ -222,11 +225,10 @@ fn rebuild_canvas(editor: &Editor, images: &mut Assets<Image>) {
         if stroke.is_empty() {
             continue;
         }
-        if stroke.len() == 1 {
-            let p = stroke[0] * size;
-            paint_segment_rgba(&mut canvas, p, p, radius);
-            continue;
-        }
+        // Freehand paints a dot on mouse-down before adding line segments.
+        // Replay that first dab too, so undo restores the same blended edges.
+        let p = stroke[0] * size;
+        paint_segment_rgba(&mut canvas, p, p, radius);
         for pair in stroke.windows(2) {
             paint_segment_rgba(&mut canvas, pair[0] * size, pair[1] * size, radius);
         }
@@ -435,6 +437,8 @@ pub(super) fn edit(
     map: Res<Range>,
     p: Res<crate::sim::Player>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut design: ResMut<super::level_editor::LevelEditor>,
+    mut shots: ResMut<super::screenshot::Screenshots>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: MessageReader<KeyboardInput>,
     window: Single<&Window>,
@@ -442,10 +446,11 @@ pub(super) fn edit(
     mut images: ResMut<Assets<Image>>,
 ) {
     use KeyCode::*;
+    let draw = std::mem::take(&mut design.annotate);
     if !c.feedback {
         keyboard.clear();
         if window.focused
-            && keys.just_pressed(F8)
+            && (draw || (keys.just_pressed(F8) && !keys.any_pressed([ShiftLeft, ShiftRight])))
             && !prefs.open
             && !browser.open
             && c.draft.is_none()
@@ -456,6 +461,7 @@ pub(super) fn edit(
                 .id();
             *editor = Editor {
                 capture: Some((entity, Instant::now())),
+                annotation: draw.then(annotations::Drawing::default),
                 map: map.title(),
                 pose: pose(p.feet, p.yaw, p.pitch),
                 ..editor.reset()
@@ -498,7 +504,7 @@ pub(super) fn edit(
         keyboard.clear();
         return;
     }
-    if keys.just_pressed(Escape) {
+    if keys.just_pressed(Escape) || editor.annotation.as_ref().is_some_and(|a| a.close) {
         if editor.preview.is_some() && !editor.posted {
             editor.preview = None;
             editor.jpeg.clear();
@@ -519,6 +525,27 @@ pub(super) fn edit(
         keyboard.clear();
         return;
     };
+    if editor.annotation.is_some() {
+        keyboard.clear();
+        if mouse.just_pressed(MouseButton::Left)
+            || mouse.pressed(MouseButton::Left)
+            || mouse.just_pressed(MouseButton::Right)
+            || keys.just_pressed(KeyZ)
+            || editor.drawing
+            || editor.annotation.as_ref().is_some_and(|a| a.drag.is_some())
+        {
+            annotations::edit(
+                &mut editor,
+                &mut images,
+                &keys,
+                &mouse,
+                &window,
+                orig_size,
+                &mut shots,
+            );
+        }
+        return;
+    }
     let review = editor.preview.is_some();
     if review && keys.just_pressed(F6) {
         editor.status = save(&editor.jpeg).unwrap_or_else(|_| "Could not save to Pictures.".into());
@@ -654,32 +681,14 @@ pub(super) fn edit(
                 }
             }
             Tool::Draw => {
-                if mouse.just_pressed(MouseButton::Left) && frame.contains(pos) {
-                    editor.drawing = true;
-                    editor.strokes.push(vec![uv]);
-                    if let Some(canvas_h) = &editor.canvas
-                        && let Some(mut canvas) = images.get_mut(canvas_h)
-                    {
-                        let p = uv * orig_size;
-                        let r = stroke_radius(canvas.width(), canvas.height());
-                        paint_segment_rgba(&mut canvas, p, p, r);
-                    }
-                } else if editor.drawing && mouse.pressed(MouseButton::Left) {
-                    let prev = editor.strokes.last().and_then(|s| s.last().copied());
-                    if let Some(prev_uv) = prev
-                        && (uv - prev_uv).abs().max_element() * orig_size.max_element() >= 1.5
-                    {
-                        if let Some(stroke) = editor.strokes.last_mut() {
-                            stroke.push(uv);
-                        }
-                        if let Some(canvas_h) = &editor.canvas
-                            && let Some(mut canvas) = images.get_mut(canvas_h)
-                        {
-                            let r = stroke_radius(canvas.width(), canvas.height());
-                            paint_segment_rgba(&mut canvas, prev_uv * orig_size, uv * orig_size, r);
-                        }
-                    }
-                }
+                freehand(
+                    &mut editor,
+                    &mut images,
+                    &mouse,
+                    frame.contains(pos),
+                    uv,
+                    orig_size,
+                );
             }
         }
     }
@@ -718,6 +727,42 @@ pub(super) fn edit(
     }
 }
 
+fn freehand(
+    editor: &mut Editor,
+    images: &mut Assets<Image>,
+    mouse: &ButtonInput<MouseButton>,
+    inside: bool,
+    uv: Vec2,
+    orig_size: Vec2,
+) {
+    if mouse.just_pressed(MouseButton::Left) && inside {
+        editor.drawing = true;
+        editor.strokes.push(vec![uv]);
+        if let Some(canvas_h) = &editor.canvas
+            && let Some(mut canvas) = images.get_mut(canvas_h)
+        {
+            let p = uv * orig_size;
+            let r = stroke_radius(canvas.width(), canvas.height());
+            paint_segment_rgba(&mut canvas, p, p, r);
+        }
+    } else if editor.drawing && mouse.pressed(MouseButton::Left) {
+        let prev = editor.strokes.last().and_then(|s| s.last().copied());
+        if let Some(prev_uv) = prev
+            && (uv - prev_uv).abs().max_element() * orig_size.max_element() >= 1.5
+        {
+            if let Some(stroke) = editor.strokes.last_mut() {
+                stroke.push(uv);
+            }
+            if let Some(canvas_h) = &editor.canvas
+                && let Some(mut canvas) = images.get_mut(canvas_h)
+            {
+                let r = stroke_radius(canvas.width(), canvas.height());
+                paint_segment_rgba(&mut canvas, prev_uv * orig_size, uv * orig_size, r);
+            }
+        }
+    }
+}
+
 fn at(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -732,10 +777,11 @@ fn at(x: f32, y: f32, w: f32, h: f32) -> Node {
 pub(super) fn draw(
     mut commands: Commands,
     editor: Res<Editor>,
-    images: Res<Assets<Image>>,
+    mut images: ResMut<Assets<Image>>,
     windows: Single<&Window>,
     old: Query<Entity, With<Overlay>>,
     mut previous: Local<Vec2>,
+    mut icons: Local<annotations::Icons>,
 ) {
     let win = windows.size();
     if !editor.is_changed() && *previous == win {
@@ -769,6 +815,11 @@ pub(super) fn draw(
     };
     commands.spawn((Overlay,GlobalZIndex(500),at(0.,0.,win.x,win.y),BackgroundColor(Color::srgb(0.04,0.065,0.058))))
     .with_children(|ui|{
+        if let Some(drawing) = &editor.annotation {
+            annotations::draw(ui, &editor, drawing, &mut images, &mut icons, win);
+            ui.spawn(text(editor.status.clone(),win.y-36.,15.,accent));
+            return;
+        }
         let review=editor.preview.is_some();
         let title=if review {"REVIEW PUBLIC REPORT"} else {"CAPTURE FEEDBACK"};
         ui.spawn(text(format!("{}    /    {}    /    v{}    /    {}",title,editor.map,crate::version(),editor.pose),20.,20.,accent));

@@ -51,7 +51,7 @@ fn covers_ground(skin: &Mesh, ground: &Mesh) -> bool {
 /// instances and retain each instance's transform, visibility and material.
 pub(super) fn partition(
     ready: On<WorldInstanceReady>,
-    children: Query<&Children>,
+    (children, edits): (Query<&Children>, Query<&super::mesh_edit::ImportedEdits>),
     nodes: Query<(&Transform, &ChildOf, Option<&Visibility>)>,
     ground: Query<(Entity, &Mesh3d, &ChildOf), With<Ground>>,
     parts: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>,
@@ -59,7 +59,12 @@ pub(super) fn partition(
     mut commands: Commands,
 ) {
     let mut cache = HashMap::new();
-    for entity in children.iter_descendants(ready.entity) {
+    let edits = edits.get(ready.entity).ok();
+    for (primitive, entity) in children
+        .iter_descendants(ready.entity)
+        .filter(|e| parts.contains(*e))
+        .enumerate()
+    {
         let Ok((source, material)) = parts.get(entity) else {
             continue;
         };
@@ -88,6 +93,10 @@ pub(super) fn partition(
                     break;
                 }
             }
+        }
+        // An edited primitive must retain its source vertex indices.
+        if edits.is_some_and(|e| e.0.iter().any(|e| e.target.primitive == primitive)) {
+            continue;
         }
         let pieces = cache.entry(source.id()).or_insert_with(|| {
             meshes

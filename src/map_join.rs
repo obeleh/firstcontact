@@ -32,9 +32,20 @@ struct Chunk {
     data: Vec<u8>,
 }
 
+/// Only keep an old revision alive while a client is still reading it.
+/// Shared art is unchanged across maps.
+pub(super) struct PreviousMap {
+    pub bytes: std::sync::Arc<[u8]>,
+    pub revision: [u8; 32],
+    pub scene: Option<(Vec<u8>, Index)>,
+}
+
 pub(super) struct Joining {
     pub wire: Wire,
     pub slot: usize,
+    pub returning: Option<super::Session>,
+    pub previous: Option<std::sync::Arc<PreviousMap>>,
+    awaiting_ack: Option<super::Level>,
     started: Instant,
     offset: Option<usize>,
     asset: Option<usize>,
@@ -47,6 +58,9 @@ impl Joining {
         Self {
             wire,
             slot,
+            returning: None,
+            previous: None,
+            awaiting_ack: None,
             started: Instant::now(),
             offset: None,
             asset: None,
@@ -55,14 +69,29 @@ impl Joining {
         }
     }
 
+    pub fn switch(mut self, slug: &str, level: super::Level) -> io::Result<Self> {
+        self.wire
+            .send(&super::transport::Reply::SwitchMap(slug.into()))?;
+        Ok(Self {
+            returning: self.returning,
+            awaiting_ack: Some(level),
+            ..Self::new(self.wire, self.slot)
+        })
+    }
+
     // Up to two bounded chunks per tick, with backpressure for slow receivers.
     pub fn advance(
         &mut self,
         bytes: &[u8],
         revision: [u8; 32],
         art: &[Option<Vec<u8>>],
-        scene: Option<&Index>,
+        scene: Option<&(Vec<u8>, Index)>,
+        tickets: &mut super::identity::Tickets,
     ) -> io::Result<bool> {
+        let (bytes, revision, scene) = match &self.previous {
+            Some(old) => (old.bytes.as_ref(), old.revision, old.scene.as_ref()),
+            None => (bytes, revision, scene),
+        };
         // Full art sets can exceed 30 seconds. Keep the shorter layout-only deadline.
         let limit = if self.asset.is_some() {
             Duration::from_secs(180)
@@ -76,8 +105,42 @@ impl Joining {
         if !self.wire.output.is_empty() {
             return Ok(false);
         }
+        // Gameplay requests can cross SwitchMap in flight. Only the ordered
+        // TCP acknowledgement moves this stream into the download protocol.
+        if let Some(level) = self.awaiting_ack {
+            for _ in 0..16 {
+                match self.wire.receive::<super::transport::Request>(32768)? {
+                    Some(super::transport::Request::MapAck) => {
+                        self.awaiting_ack = None;
+                        self.wire.send(&super::transport::Reply::Welcome(
+                            level,
+                            self.slot as u8,
+                            revision,
+                        ))?;
+                        break;
+                    }
+                    // An initial join can send Identify immediately after Ready.
+                    // Redeem it before a second download can expire the ticket.
+                    Some(super::transport::Request::Identify(ticket)) => {
+                        if let Some(session) = &mut self.returning
+                            && session.name.is_none()
+                        {
+                            let (name, admin) = super::identify(&ticket, tickets)?;
+                            session.name = Some(name);
+                            session.admin |= admin;
+                        }
+                    }
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+            return Ok(false);
+        }
         let payload = match (&self.missing, self.asset) {
             (Some(missing), _) => missing.as_slice(),
+            (None, Some(map_art::SCENE_ID)) => scene
+                .map(|(data, _)| data.as_slice())
+                .ok_or_else(|| io::Error::other("missing server scene"))?,
             (None, Some(i)) => art
                 .get(i)
                 .and_then(Option::as_deref)
@@ -120,9 +183,7 @@ impl Joining {
                 Ok(false)
             }
             Some(Request::Scene(have)) => {
-                let (Some(data), Some(index)) =
-                    (art.get(map_art::SCENE_ID).and_then(Option::as_deref), scene)
-                else {
+                let Some((data, index)) = scene else {
                     return Err(io::Error::other("no scene to send"));
                 };
                 if self.requested[map_art::SCENE_ID] || have.len() > scene_delta::MAX_HAVE {
@@ -142,16 +203,8 @@ impl Joining {
                 self.offset = Some(0);
                 Ok(false)
             }
-            Some(Request::Ready(hash))
-                if hash == revision && art.get(map_art::SCENE_ID).is_none_or(Option::is_none) =>
-            {
-                Ok(true)
-            }
-            Some(Request::SceneReady(hash))
-                if hash == revision && art.get(map_art::SCENE_ID).is_some_and(Option::is_some) =>
-            {
-                Ok(true)
-            }
+            Some(Request::Ready(hash)) if hash == revision && scene.is_none() => Ok(true),
+            Some(Request::SceneReady(hash)) if hash == revision && scene.is_some() => Ok(true),
             _ => Err(io::Error::other("invalid map join request")),
         }
     }
@@ -509,11 +562,12 @@ mod tests {
         for id in [u8::MAX, 0] {
             let (server, mut client) = pair();
             let mut join = Joining::new(server, 0);
+            let mut tickets = super::super::identity::Tickets::from_env();
             join.requested[0] = true;
             client.send(&Request::Asset(id)).unwrap();
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
-                match join.advance(&[], [0; 32], &[], None) {
+                match join.advance(&[], [0; 32], &[], None, &mut tickets) {
                     Ok(false) if Instant::now() < deadline => {
                         std::thread::sleep(Duration::from_millis(1))
                     }
@@ -531,10 +585,11 @@ mod tests {
     fn only_a_matching_ready_message_admits_a_player() {
         let (server, mut client) = pair();
         let mut join = Joining::new(server, 0);
+        let mut tickets = super::super::identity::Tickets::from_env();
         client.send(&Request::Ready([1; 32])).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            match join.advance(&[1, 2], [0; 32], &[], None) {
+            match join.advance(&[1, 2], [0; 32], &[], None, &mut tickets) {
                 Ok(false) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(1))
                 }
@@ -552,13 +607,17 @@ mod tests {
     #[cfg(feature = "client")]
     fn serve_scene(scene: &[u8], cache: &std::path::Path) -> (Vec<u8>, usize) {
         let (server, mut client) = pair();
-        let mut art = vec![None; map_art::SCENE_ID + 1];
-        art[map_art::SCENE_ID] = Some(scene.to_vec());
+        let data = scene.to_vec();
         let server = std::thread::spawn(move || {
-            let index = Index::new(art[map_art::SCENE_ID].as_ref().unwrap());
+            let index = Index::new(&data);
+            let scene = (data, index);
             let mut join = Joining::new(server, 0);
+            let mut tickets = super::super::identity::Tickets::from_env();
             // Serve until the client hangs up.
-            while join.advance(&[], [0; 32], &art, Some(&index)).is_ok() {
+            while join
+                .advance(&[], [0; 32], &[], Some(&scene), &mut tickets)
+                .is_ok()
+            {
                 std::thread::sleep(Duration::from_millis(1));
             }
             join.missing.map_or(0, |m| m.len())

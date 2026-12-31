@@ -65,6 +65,7 @@ pub use crate::net::editing::EditorSession;
 pub(super) struct LevelEditor {
     pub open: bool,
     pub designing: bool,
+    pub annotate: bool,
     pub session: Option<EditorSession>,
     pub feedback: String,
 }

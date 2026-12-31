@@ -8,14 +8,16 @@ pub fn printable(c: char) -> bool {
         && !matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}')
 }
 
+pub fn valid(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= LIMIT && text.chars().all(printable)
+}
+
 #[derive(Default)]
 pub struct Throttle(Option<Instant>);
 
 impl Throttle {
     pub fn accept(&mut self, text: &str, now: Instant) -> bool {
-        if text.trim().is_empty()
-            || text.chars().count() > LIMIT
-            || !text.chars().all(printable)
+        if !valid(text)
             || self
                 .0
                 .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))

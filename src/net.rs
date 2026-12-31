@@ -162,7 +162,7 @@ impl Wire {
         false
     }
 }
-/// How long a connection may take to close after a map switch.
+/// How long a connection may take to close after a refusal.
 const HANG_UP: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Serialize, Deserialize, Default)]
@@ -206,6 +206,9 @@ pub struct Input {
     /// `duck` are held keys that rise and sink.
     #[serde(default)]
     pub noclip: bool,
+    /// The rifle's flashlight is switched on.
+    #[serde(default)]
+    pub torch: bool,
 }
 impl Input {
     /// What a soldier may still do during freeze time: look, aim, reload and
@@ -242,8 +245,10 @@ impl Input {
         if p.health.hp == 0 {
             // Dying drops a building throw; the grenade stays unthrown.
             p.charge = 0.;
+            p.torch = false;
             return None;
         }
+        p.torch = self.torch && p.can_light();
         p.restock();
         p.set_prone(self.prone);
         let yaw = p.limited_yaw(self.yaw);
@@ -388,6 +393,8 @@ pub struct Pose {
     pub aiming: bool,
     /// Binoculars in hand, so others see them instead of the rifle (#723).
     pub glasses: bool,
+    /// The rifle's flashlight is lit.
+    pub torch: bool,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -413,6 +420,7 @@ impl Pose {
             recoil: p.recoil.hypot(p.kick),
             aiming: p.ads >= 0.5,
             glasses: p.slot == WeaponSlot::Binoculars,
+            torch: p.torch && p.can_light(),
         }
     }
 }
@@ -429,6 +437,7 @@ struct WirePose {
     speed: Vec3,
     /// Health in bits 0 to 6 (it never passes 100), aiming in bit 7 (#496).
     hp: u8,
+    #[serde(with = "packed::id")]
     id: u64,
     feet: Vec3,
     #[serde(with = "packed::centimetres")]
@@ -443,8 +452,9 @@ struct WirePose {
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
-    /// Rounds in bits 0 to 6 (no magazine holds more than 127), binoculars
-    /// in hand in bit 7 (#723). Older senders leave bit 7 clear.
+    /// Rounds in bits 0 to 5 (no magazine holds more than 63), the flashlight
+    /// in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
+    /// flags clear.
     ammo: u8,
 }
 impl From<Pose> for WirePose {
@@ -463,7 +473,7 @@ impl From<Pose> for WirePose {
                 | u8::from(p.shuffle) << 1
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
-            ammo: p.ammo.min(127) | u8::from(p.glasses) << 7,
+            ammo: p.ammo.min(63) | u8::from(p.torch) << 6 | u8::from(p.glasses) << 7,
         }
     }
 }
@@ -482,10 +492,11 @@ impl From<WirePose> for Pose {
             jumped: w.flags & 1 != 0,
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
-            ammo: w.ammo & 127,
+            ammo: w.ammo & 63,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
             glasses: w.ammo & 128 != 0,
+            torch: w.ammo & 64 != 0,
         }
     }
 }
@@ -586,16 +597,32 @@ mod packed {
             Ok(packed.into_iter().map(unpack).collect())
         }
     }
-    /// A velocity in centimetres per second, one `i16` per axis.
+    /// A velocity in centimetres per second, one little-endian `i16` per
+    /// axis in six fixed bytes. A varint would change width whenever a
+    /// running soldier turned through an axis, shifting every byte after it
+    /// and spoiling the snapshot delta (#160).
     pub mod speed {
         use super::*;
         pub fn serialize<S: Serializer>(v: &Vec3, s: S) -> Result<S::Ok, S::Error> {
-            let axis = |a: f32| (a * 100.).round().clamp(-32767., 32767.) as i16;
-            serde::Serialize::serialize(&[axis(v.x), axis(v.y), axis(v.z)], s)
+            let axis = |a: f32| ((a * 100.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
+            let [x, y, z] = [axis(v.x), axis(v.y), axis(v.z)];
+            serde::Serialize::serialize(&[x[0], x[1], y[0], y[1], z[0], z[1]], s)
         }
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec3, D::Error> {
-            let [x, y, z] = <[i16; 3]>::deserialize(d)?;
-            Ok(Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 100.)
+            let b = <[u8; 6]>::deserialize(d)?;
+            let axis = |i: usize| f32::from(i16::from_le_bytes([b[i], b[i + 1]]));
+            Ok(Vec3::new(axis(0), axis(2), axis(4)) / 100.)
+        }
+    }
+    /// A soldier id as a zigzag varint. Humans count up from one and bots
+    /// down from `u64::MAX`, so both take one byte instead of a bot's ten.
+    pub mod id {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_i64(*v as i64)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+            Ok(i64::deserialize(d)? as u64)
         }
     }
 }
@@ -733,7 +760,7 @@ struct Deployed {
 /// assist credit or rewound pose from before reaches the fresh start.
 ///
 /// What survives lives elsewhere: team scores and rounds in [`Game`], the
-/// scoreboard rows, bot skills, rejoin grants and each peer's session.
+/// scoreboard rows, bot skills and each peer's session.
 struct Combat {
     team_maps: [TeamMap; 2],
     /// What each team's bots know of the map between lives.
@@ -1634,12 +1661,11 @@ impl Game {
             self.team_limits.kills
         }
     }
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn advance(&mut self, tick: u64, sizes: [usize; 2]) -> Option<Phase> {
         self.advance_with_living(tick, sizes, sizes, [0, 0])
     }
     /// `living` counts players who are up or may still respawn this round.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn advance_with_living(
         &mut self,
         tick: u64,
@@ -2322,6 +2348,8 @@ Admins only:
   /edit off all       end map editing for every admin
   /map <name> [mode]  switch map, and mode in the same restart
   /map next           switch to the next map in the server's rotation
+  /map reload         reload this map for everyone and discard unsaved edits
+  /noclip [on|off]    toggle inspection flight or set it explicitly
   /iff names|los|reticle|off   set teammate name visibility
   /minimap all|off|los+noise+sensor   set which enemies the minimap shows; name any of the three
   /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
@@ -2633,7 +2661,7 @@ struct Peer {
     failed_logins: u8,
     throttle: chat::Throttle,
     message: Option<String>,
-    command: Option<String>,
+    commands: Vec<String>,
     edit: Option<editing::Request>,
     editing: bool,
     catch_up: bool,
@@ -2672,10 +2700,31 @@ struct Peer {
     frozen: bool,
     ready: bool,
     ping: Option<u16>,
-    /// Rejoined after a map switch from an address several players shared:
-    /// the grant waits for the name this player identifies with (#335).
-    rejoin: Option<std::net::IpAddr>,
 }
+
+/// Connection state that survives replacing the simulation and UDP route.
+struct Session {
+    id: u64,
+    name: Option<String>,
+    admin: bool,
+    password_verified: bool,
+    failed_logins: u8,
+    throttle: chat::Throttle,
+    team: Option<Team>,
+}
+fn identify(ticket: &str, tickets: &mut identity::Tickets) -> io::Result<(String, bool)> {
+    if let Some(raw) = ticket.strip_prefix("name:") {
+        if !identity::valid_nickname(raw) {
+            return Err(io::Error::other("invalid nickname"));
+        }
+        Ok((raw.to_owned(), false))
+    } else {
+        tickets
+            .redeem(ticket)
+            .ok_or_else(|| io::Error::other("expired join, retry from lobby"))
+    }
+}
+
 impl Peer {
     /// Validate the whole order before changing either the kit or its finish.
     /// A cosmetic switch must never restock a weapon or interrupt an action.
@@ -2798,7 +2847,7 @@ impl Peer {
             };
             match request {
                 // Only the door asks for proof, before a player has a seat.
-                transport::Request::Unlock(_) => {}
+                transport::Request::Unlock(_) | transport::Request::MapAck => {}
                 transport::Request::Movement(clip) => self.clips.push(clip),
                 transport::Request::Inputs(batch) => {
                     if let Some(stats) = &mut self.stats {
@@ -2808,38 +2857,37 @@ impl Peer {
                     self.enqueue(batch.inputs)?;
                 }
                 transport::Request::Identify(ticket) => {
-                    if let Some(raw) = ticket.strip_prefix("name:") {
-                        if self.name.as_deref() == Some(raw) {
-                            continue;
-                        }
-                        if self.name.is_some() {
-                            return Err(io::Error::other("already identified"));
-                        }
-                        if !identity::valid_nickname(raw) {
-                            return Err(io::Error::other("invalid nickname"));
-                        }
-                        let name = raw.to_owned();
-                        self.wire.send(&transport::Reply::Identity(name.clone()))?;
-                        self.name = Some(name);
-                    } else {
-                        if self.name.is_some() {
-                            return Err(io::Error::other("already identified"));
-                        }
-                        let (name, admin) = tickets
-                            .redeem(&ticket)
-                            .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?;
-                        self.wire.send(&transport::Reply::Identity(name.clone()))?;
-                        self.name = Some(name);
-                        self.admin |= admin;
-                        if admin {
-                            self.wire
-                                .send(&transport::Reply::Notice(LOBBY_ADMIN.into()))?;
-                        }
+                    if self
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| ticket.strip_prefix("name:") == Some(name))
+                    {
+                        continue;
+                    }
+                    if self.name.is_some() {
+                        return Err(io::Error::other("already identified"));
+                    }
+                    let (name, admin) = identify(&ticket, tickets)?;
+                    self.wire.send(&transport::Reply::Identity(name.clone()))?;
+                    self.name = Some(name);
+                    self.admin |= admin;
+                    if admin {
+                        self.wire
+                            .send(&transport::Reply::Notice(LOBBY_ADMIN.into()))?;
                     }
                 }
                 transport::Request::Chat(text) if text.trim_start().starts_with('/') => {
-                    if self.throttle.accept(&text, Instant::now()) {
-                        self.command = Some(admin_alias(text.trim()));
+                    let mut words = text.split_whitespace();
+                    let adding_bot = matches!(words.next(), Some("/bot" | "/bots"))
+                        && words.next() == Some("add");
+                    // F5 sends one command per click. Several can arrive in one server tick.
+                    let accepted = if self.admin && adding_bot {
+                        chat::valid(&text)
+                    } else {
+                        self.throttle.accept(&text, Instant::now())
+                    };
+                    if accepted {
+                        self.commands.push(admin_alias(text.trim()));
                     }
                 }
                 transport::Request::Chat(text) => {
@@ -3809,6 +3857,24 @@ fn load_map_switch(slug: String) -> Result<MapSwitch, String> {
     Ok((slug, target, rev, bytes, scene))
 }
 
+/// A reload keeps the current game mode and uses the same validated package
+/// loader and client handover as switching maps. Never race an in-flight save.
+fn reload_map(
+    current: &str,
+    admin: bool,
+    saving: bool,
+    pending: &mut Option<MapSwitch>,
+) -> Result<String, String> {
+    if !admin {
+        return Err("Only server admins can reload maps.".into());
+    }
+    if saving || pending.is_some() {
+        return Err("Another map change or save is in progress.".into());
+    }
+    *pending = Some(load_map_switch(current.to_owned())?);
+    Ok(format!("reloaded {current}"))
+}
+
 /// The map after `current` in the server's rotation (#335). A map outside
 /// the rotation moves to its first entry; one map alone never rotates.
 fn next_in_rotation<'a>(rotation: &'a [String], current: &str) -> Option<&'a str> {
@@ -4043,20 +4109,17 @@ fn serve_hosted(
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
     }
     let mut joining = Vec::<map_join::Joining>::new();
-    // Connections a map switch ended, until their last notice is through.
+    // Finish delivering refusals before closing the socket.
     let mut closing = Vec::<(Wire, Instant)>::new();
     // Chunk digests of the scene, so a join only plans which chunks to send (#184).
-    let index_scene = |art: &[Option<Vec<u8>>]| {
-        art.get(crate::map_art::SCENE_ID)
-            .and_then(Option::as_deref)
-            .map(scene_delta::Index::new)
+    let index_scene = |data: Vec<u8>| {
+        let index = scene_delta::Index::new(&data);
+        (data, index)
     };
-    let mut scene_index = index_scene(&art);
-    // Preserve player nickname, admin session, and team assignment across
-    // seamless `/map <slug>` transitions for up to 45 seconds (#130).
-    // Per address: nickname, admin, team and when the grant was made.
-    type Grant = (Option<String>, bool, Option<Team>, Instant);
-    let mut rejoin_grants: std::collections::HashMap<std::net::IpAddr, Vec<Grant>> = default();
+    let mut active_scene = art
+        .get_mut(crate::map_art::SCENE_ID)
+        .and_then(Option::take)
+        .map(index_scene);
     // A map switch from `/map` or the rotation, applied once this tick's
     // commands are done (#335).
     let mut switch_to: Option<MapSwitch> = None;
@@ -4236,36 +4299,6 @@ fn serve_hosted(
         if game.is_some() {
             balance_bots(&peers, &mut bots, &map, tick);
         }
-        // A player who shared an address gets back the admin rights and side
-        // granted under the name it now identifies with (#335).
-        for i in 0..peers.len() {
-            let (Some(ip), Some(name)) = (peers[i].rejoin, peers[i].name.clone()) else {
-                continue;
-            };
-            peers[i].rejoin = None;
-            let now_grant = Instant::now();
-            let Some(list) = rejoin_grants.get_mut(&ip) else {
-                continue;
-            };
-            let Some(at) = list.iter().position(|(g_name, _, _, exp)| {
-                g_name.as_deref() == Some(&name) && *exp > now_grant
-            }) else {
-                continue;
-            };
-            let (_, g_admin, g_team, _) = list.remove(at);
-            peers[i].admin |= g_admin;
-            if let Some(side) = g_team
-                && peers[i].team.is_some_and(|t| t != side)
-            {
-                let occupied = alive_feet(&peers, &bots);
-                let feet = peers[i].spawn_feet;
-                peers[i].team = Some(side);
-                if let Some(at) = respawn_site(&map, feet, feet, &occupied, None, Some(side)) {
-                    peers[i].player.feet = at;
-                    peers[i].spawn_feet = at;
-                }
-            }
-        }
         for p in peers
             .iter_mut()
             .filter(|p| (p.admin, p.password_verified) != p.told_admin)
@@ -4424,12 +4457,21 @@ fn serve_hosted(
         }
         let orders: Vec<_> = peers
             .iter_mut()
-            .filter_map(|p| {
-                let name = p.name.clone().unwrap_or_else(|| format!("Guest P{}", p.id));
-                p.command.take().map(|text| (p.id, p.admin, name, text))
+            .flat_map(|p| {
+                let sender = p.id;
+                p.commands.drain(..).map(move |text| (sender, text))
             })
             .collect();
-        for (sender, admin, name, text) in orders {
+        for (sender, text) in orders {
+            // An earlier command in the same tick may have logged out or kicked this player.
+            let Some(peer) = peers.iter().find(|p| p.id == sender) else {
+                continue;
+            };
+            let admin = peer.admin;
+            let name = peer
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Guest P{sender}"));
             let mut follow_up = None;
             let first = text.split_whitespace().next();
             // Never log or echo a password.
@@ -4447,6 +4489,8 @@ fn serve_hosted(
             if let Some(expected) = text.strip_prefix("/edit save ") {
                 let error = if !admin || !live.editing(sender) {
                     "Server save requires active admin editing"
+                } else if switch_to.is_some() {
+                    "Map change already pending"
                 } else if saving.is_some() {
                     "Server save already running"
                 } else if expected != short_revision(&revision) {
@@ -4468,7 +4512,15 @@ fn serve_hosted(
                 }
                 continue;
             }
-            let result = if first == Some("/edit") {
+            let result = if let Some(expected) = text.strip_prefix("/edit restart ") {
+                if !admin || !live.editing(sender) {
+                    Err("Map restart requires active admin editing".into())
+                } else if expected != short_revision(&revision) {
+                    Err("Map changed. Inspect again before restarting.".into())
+                } else {
+                    reload_map(&current_slug, admin, saving.is_some(), &mut switch_to)
+                }
+            } else if first == Some("/edit") {
                 live.toggle(admin, sender, text.trim())
             } else if first == Some("/login") {
                 let guess = text.split_whitespace().nth(1).unwrap_or("");
@@ -4999,6 +5051,10 @@ fn serve_hosted(
                     scores
                         .iter()
                         .any(|s| s.id != sender && s.name.eq_ignore_ascii_case(raw))
+                        || joining
+                            .iter()
+                            .filter_map(|j| j.returning.as_ref()?.name.as_ref())
+                            .any(|name| name.eq_ignore_ascii_case(raw))
                 };
                 match (words.next(), words.next()) {
                     (Some(raw), None) if identity::valid_nickname(raw) && taken(raw) => {
@@ -5024,7 +5080,13 @@ fn serve_hosted(
             } else if text.split_whitespace().next() == Some("/maps") {
                 let list = available.join(", ");
                 Ok(format!("available maps: {list} (current: {current_slug})"))
-            } else if text.split_whitespace().next() == Some("/map") {
+            } else if first == Some("/map") && text.split_whitespace().nth(1) == Some("reload") {
+                if text.split_whitespace().count() != 2 {
+                    Err("Usage: /map reload".into())
+                } else {
+                    reload_map(&current_slug, admin, saving.is_some(), &mut switch_to)
+                }
+            } else if first == Some("/map") {
                 // `/map <name> <mode>` changes both in one restart.
                 let mut words: Vec<_> = text.split_whitespace().collect();
                 let wanted = (words.len() == 3).then(|| words.pop().unwrap_or_default());
@@ -5162,16 +5224,23 @@ fn serve_hosted(
         }
         if let Some((new_slug, target, new_rev, new_bytes, scene)) = switch_to.take() {
             live = editing::Live::default();
-            // A new map starts with its own time of day and weather (#491).
             environment = crate::weather::Environment::default();
+            // Let in-flight downloads finish with exactly the bytes advertised
+            // in their Welcome, then send them straight to the latest map.
+            if !joining.is_empty() {
+                let old = std::sync::Arc::new(map_join::PreviousMap {
+                    bytes: bytes.clone(),
+                    revision,
+                    scene: active_scene.take(),
+                });
+                for transfer in &mut joining {
+                    transfer.previous.get_or_insert_with(|| old.clone());
+                }
+            }
             if art.len() > crate::map_art::SCENE_ID {
-                art[crate::map_art::SCENE_ID] = scene;
-                scene_index = index_scene(&art);
+                active_scene = scene.map(index_scene);
             }
             current_slug = new_slug;
-            for peer in &mut peers {
-                peer.owe_maps = true;
-            }
             level = target;
             map_slot.store(
                 map_state::encode(level),
@@ -5203,22 +5272,19 @@ fn serve_hosted(
                 let skill = b.brain.skill();
                 *b = Computer::new(level, i, skill, tick);
             }
-            let grant_until = Instant::now() + Duration::from_secs(45);
-            let note = transport::Reply::Notice(format!("Switching map to {current_slug}..."));
-            for p in &mut peers {
-                if let Ok(addr) = p.wire.socket.peer_addr() {
-                    rejoin_grants.entry(addr.ip()).or_default().push((
-                        p.name.clone(),
-                        p.admin,
-                        p.team,
-                        grant_until,
-                    ));
-                }
-                let _ = p.wire.send(&note);
+            for peer in peers.drain(..) {
+                let mut pending = map_join::Joining::new(peer.wire, peer.slot);
+                pending.returning = Some(Session {
+                    id: peer.id,
+                    name: peer.name,
+                    admin: peer.admin,
+                    password_verified: peer.password_verified,
+                    failed_logins: peer.failed_logins,
+                    throttle: peer.throttle,
+                    team: peer.team,
+                });
+                joining.extend(pending.switch(&current_slug, level));
             }
-            let now = Instant::now();
-            closing.extend(peers.drain(..).map(|p| (p.wire, now)));
-            joining.clear();
             scores.clear();
             announced = None;
         }
@@ -6161,7 +6227,7 @@ fn serve_hosted(
         // A downloading player reserves a slot but cannot be shot or spawn
         // until its client has validated the exact layout used for simulation.
         for i in (0..joining.len()).rev() {
-            match joining[i].advance(&bytes, revision, &art, scene_index.as_ref()) {
+            match joining[i].advance(&bytes, revision, &art, active_scene.as_ref(), &mut tickets) {
                 Ok(false) => continue,
                 Err(_) => {
                     joining.swap_remove(i);
@@ -6169,30 +6235,36 @@ fn serve_hosted(
                 }
                 Ok(true) => {}
             }
-            let pending = joining.swap_remove(i);
+            let mut pending = joining.swap_remove(i);
+            let peer_ip = pending.wire.socket.peer_addr().ok().map(|a| a.ip());
+            let session = pending.returning.take().unwrap_or_else(|| {
+                id += 1;
+                Session {
+                    id,
+                    name: None,
+                    admin: local_admins && peer_ip.is_some_and(|ip| ip.is_loopback()),
+                    password_verified: false,
+                    failed_logins: 0,
+                    throttle: default(),
+                    team: None,
+                }
+            });
+            if pending.previous.is_some() {
+                pending.returning = Some(session);
+                joining.extend(pending.switch(&current_slug, level));
+                continue;
+            }
             let slot = pending.slot;
             let mut wire = pending.wire;
-            let peer_ip = wire.socket.peer_addr().ok().map(|a| a.ip());
-            let mut admin = local_admins && peer_ip.is_some_and(|ip| ip.is_loopback());
-            let mut restored_name = None;
-            let mut restored_team = None;
-            let mut rejoin = None;
-            if let Some(ip) = peer_ip
-                && let Some(list) = rejoin_grants.get_mut(&ip)
-            {
-                let now_grant = Instant::now();
-                list.retain(|(_, _, _, exp)| *exp > now_grant);
-                if list.len() == 1 {
-                    let (g_name, g_admin, g_team, _) = list.remove(0);
-                    restored_name = g_name;
-                    admin |= g_admin;
-                    restored_team = g_team;
-                } else if !list.is_empty() {
-                    // Players behind one address: which grant is this one's
-                    // shows only when it says its name.
-                    rejoin = Some(ip);
-                }
-            }
+            let Session {
+                id,
+                name: restored_name,
+                admin,
+                password_verified,
+                failed_logins,
+                throttle,
+                team: restored_team,
+            } = session;
             if let Some(ref name) = restored_name {
                 let _ = wire.send(&transport::Reply::Identity(name.clone()));
             }
@@ -6201,7 +6273,6 @@ fn serve_hosted(
             {
                 let _ = wire.send(&transport::Reply::Notice(hosting.welcome()));
             }
-            id += 1;
             let mut player = level.spawn(slot);
             let team = game.as_ref().map(|_| {
                 restored_team.unwrap_or_else(|| {
@@ -6232,7 +6303,7 @@ fn serve_hosted(
                 name: restored_name,
                 admin,
                 told_admin: (false, false),
-                password_verified: false,
+                password_verified,
                 owe_maps: true,
                 told_iff: None,
                 told_enemy_map: None,
@@ -6243,10 +6314,10 @@ fn serve_hosted(
                 clips: vec![],
                 permit: None,
                 told_environment: None,
-                failed_logins: 0,
-                throttle: default(),
+                failed_logins,
+                throttle,
                 message: None,
-                command: None,
+                commands: Vec::new(),
                 edit: None,
                 editing: false,
                 catch_up,
@@ -6277,7 +6348,6 @@ fn serve_hosted(
                 frozen: false,
                 ready: false,
                 ping: None,
-                rejoin,
             });
             println!("join {id} {team:?}");
         }
@@ -6331,7 +6401,8 @@ mod prediction {
         /// The password or join code this server asked for, to rejoin with.
         secret: Option<String>,
         authoritative_tick: u64,
-        wire: Wire,
+        // The download worker exclusively owns the stream during a switch.
+        wire: Option<Wire>,
         address: String,
         retry: Option<std::thread::JoinHandle<io::Result<Self>>>,
         /// How far the reconnection in `retry` has got (#183).
@@ -6427,9 +6498,18 @@ mod prediction {
             mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             progress(Progress::default());
-            let stream = TcpStream::connect(address)?;
-            let mut channel = transport::Channel::open(stream.peer_addr()?, latency_ms);
-            let mut wire = Wire::new(stream)?;
+            let wire = Wire::new(TcpStream::connect(address)?)?;
+            Self::join_on(wire, address, latency_ms, secret, progress)
+        }
+
+        fn join_on(
+            mut wire: Wire,
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            let mut channel = transport::Channel::open(wire.socket.peer_addr()?, latency_ms);
             let (level, slot, server_revision) = channel.welcome(&mut wire, secret.as_deref())?;
             let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
             Ok(Self {
@@ -6441,7 +6521,7 @@ mod prediction {
                 secret,
                 channel,
                 authoritative_tick: 0,
-                wire,
+                wire: Some(wire),
                 address: address.into(),
                 retry: None,
                 retry_progress: default(),
@@ -6569,8 +6649,11 @@ mod prediction {
             }
         }
         pub fn identify(&mut self, ticket: String) -> io::Result<()> {
+            let Some(wire) = &mut self.wire else {
+                return Err(io::Error::other("switching maps"));
+            };
             self.channel.lobby = !ticket.starts_with("name:");
-            self.wire.send(&transport::Request::Identify(ticket))
+            wire.send(&transport::Request::Identify(ticket))
         }
         /// Whether this connection joined through a signed-in lobby account.
         pub fn lobby_account(&self) -> bool {
@@ -6603,10 +6686,10 @@ mod prediction {
                 .unwrap_or_else(|| format!("Guest P{}", self.id))
         }
         pub fn say(&mut self, text: String) {
-            if let Err(e) = self
-                .channel
-                .reliable(&mut self.wire, transport::Request::Chat(text))
-            {
+            let Some(wire) = &mut self.wire else {
+                return;
+            };
+            if let Err(e) = self.channel.reliable(wire, transport::Request::Chat(text)) {
                 self.error = Some(e.to_string());
             }
         }
@@ -6654,6 +6737,14 @@ mod prediction {
         /// Whether the server lets this client use the admin controls.
         pub fn editing(&self) -> bool {
             self.admin() && self.channel.editing && self.error.is_none()
+        }
+        /// Queue the request. The map switch notice confirms acceptance.
+        pub fn restart_live_map(&mut self) -> Result<(), String> {
+            if !self.editing() {
+                return Err("Join as an admin and enable editing first".into());
+            }
+            self.say(format!("/edit restart {}", short_revision(&self.revision)));
+            self.error.clone().map_or(Ok(()), Err)
         }
         pub fn save_live_map(&mut self) {
             self.channel.save_result = None;
@@ -6703,10 +6794,13 @@ mod prediction {
             if patch.as_ref().is_some_and(|p| p.len() > 30000) {
                 return Err("Split this edit into smaller pieces.".into());
             }
+            let Some(wire) = &mut self.wire else {
+                return Err("Switching maps".into());
+            };
             self.channel.edit_error = None;
             self.channel
                 .reliable(
-                    &mut self.wire,
+                    wire,
                     transport::Request::Edit(editing::Request {
                         base,
                         eye,
@@ -6785,10 +6879,10 @@ mod prediction {
         }
         /// Ask the server for its map list again; uploaded maps can appear at any time.
         pub fn request_maps(&mut self) {
-            if let Err(e) = self
-                .channel
-                .reliable(&mut self.wire, transport::Request::Maps)
-            {
+            let Some(wire) = &mut self.wire else {
+                return;
+            };
+            if let Err(e) = self.channel.reliable(wire, transport::Request::Maps) {
                 self.error = Some(e.to_string());
             }
         }
@@ -6865,7 +6959,18 @@ mod prediction {
             p: &mut Player,
             map: &mut Range,
         ) -> io::Result<Vec<Event>> {
-            if map.3 != self.level || map.4 != Some(self.revision) {
+            if self.wire.is_none() {
+                self.reconnect(false);
+                if self.wire.is_none() {
+                    return Ok(vec![]);
+                }
+                // A reload can have the same level and content hash.
+                (*map, *p) = self.world();
+                cmd = Input {
+                    yaw: p.yaw,
+                    ..default()
+                };
+            } else if map.3 != self.level || map.4 != Some(self.revision) {
                 (*map, *p) = self.world();
                 cmd.yaw = p.yaw;
             }
@@ -6876,7 +6981,28 @@ mod prediction {
             let mut latest = None;
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
-            let frames = self.channel.frames(&mut self.wire)?;
+            let wire = self.wire.as_mut().expect("active connection");
+            let frames = self.channel.frames(wire)?;
+            if self.channel.map_switching.is_some() {
+                let mut wire = self.wire.take().unwrap();
+                let address = self.address.clone();
+                let ms = self.latency_ms;
+                let secret = self.secret.clone();
+                let lobby = self.channel.lobby;
+                let lobby_name = self.channel.lobby_name.clone();
+                let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
+                self.retry_progress = progress.clone();
+                self.retry = Some(std::thread::spawn(move || {
+                    wire.send(&transport::Request::MapAck)?;
+                    let mut client = Self::join_on(wire, &address, ms, secret, |p| {
+                        *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
+                    })?;
+                    client.channel.lobby = lobby;
+                    client.channel.lobby_name = lobby_name;
+                    Ok(client)
+                }));
+                return Ok(vec![]);
+            }
             for (rev, change, editor, step) in std::mem::take(&mut self.channel.edits) {
                 let mut next = editing::receive(&mut self.file, self.level, rev, &change)?;
                 editing::preserve(map, &mut next);
@@ -6992,7 +7118,7 @@ mod prediction {
                 {
                     self.ping_sent = Some(Instant::now());
                     let ping = transport::Request::Ping(rtt.round().min(999.) as u16);
-                    self.channel.reliable(&mut self.wire, ping)?;
+                    self.channel.reliable(wire, ping)?;
                 }
                 if let Some((acked, _)) =
                     self.pending.iter().rev().find(|(i, _)| i.seq <= state.ack)
@@ -7051,7 +7177,7 @@ mod prediction {
                 self.fire_times.push_back((cmd.seq, sent));
             }
             self.pending.push_back((cmd, sent));
-            self.channel.send(&mut self.wire, &self.pending)?;
+            self.channel.send(wire, &self.pending)?;
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
@@ -7064,7 +7190,7 @@ mod prediction {
             }
             if let Some(clip) = self.channel.recorder.next(self.authoritative_tick) {
                 self.channel
-                    .reliable(&mut self.wire, transport::Request::Movement(clip))?;
+                    .reliable(wire, transport::Request::Movement(clip))?;
             }
             self.predicted_fire = self.predicted_shot.is_some();
             if self.predicted_fire {
@@ -9322,6 +9448,10 @@ mod tests {
 
         // Guests / non-admins cannot switch maps.
         assert!(validate_map_switch("embassy", "/map range", false, &[]).is_err());
+        let mut pending = None;
+        assert!(reload_map("range", false, false, &mut pending).is_err());
+        assert!(reload_map("range", true, true, &mut pending).is_err());
+        assert!(pending.is_none());
         // Unknown or same map rejected with actionable error.
         assert!(validate_map_switch("embassy", "/map embassy", true, &[]).is_err());
         assert!(validate_map_switch("embassy", "/map moon", true, &[]).is_err());
@@ -9421,27 +9551,23 @@ mod tests {
         }
         let before: Vec<_> = players
             .iter()
-            .map(|(c, _)| (c.verified_name().map(String::from), c.team(c.id)))
+            .map(|(c, _)| {
+                (
+                    c.verified_name().map(String::from),
+                    c.team(c.id),
+                    c.id,
+                    c.slot,
+                )
+            })
             .collect();
         assert_ne!(before[0].1, before[1].1, "one on each side");
         players[0].0.say("/map next".into());
         let start = Instant::now();
         loop {
-            // The guest gets back first, so the admin's grant is the one on
-            // offer when it arrives.
-            let guest_back = {
-                let c = &players[1].0;
-                c.error.is_none() && !c.retrying() && c.level == Level::Range
-            };
-            for (i, (c, (map, me))) in players.iter_mut().enumerate().rev() {
-                if c.error.is_some() {
-                    // Nobody presses Enter: the client follows on its own.
-                    if i == 1 || guest_back {
-                        c.reconnect(false);
-                    }
-                } else if let Err(e) = c.update(Input::default(), me, map) {
-                    c.error = Some(e.to_string());
-                }
+            for (c, (map, me)) in &mut players {
+                c.update(Input::default(), me, map)
+                    .expect("switch on the existing connection");
+                assert!(c.error.is_none(), "{:?}", c.error);
             }
             if players
                 .iter()
@@ -9450,7 +9576,6 @@ mod tests {
             {
                 break;
             }
-            // Two joins in turn, each perhaps after a failed try's backoff.
             assert!(
                 start.elapsed() < Duration::from_secs(60),
                 "{:?}",
@@ -9470,7 +9595,14 @@ mod tests {
         }
         let after: Vec<_> = players
             .iter()
-            .map(|(c, _)| (c.verified_name().map(String::from), c.team(c.id)))
+            .map(|(c, _)| {
+                (
+                    c.verified_name().map(String::from),
+                    c.team(c.id),
+                    c.id,
+                    c.slot,
+                )
+            })
             .collect();
         assert_eq!(after, before);
     }
@@ -9776,6 +9908,60 @@ mod tests {
     }
     #[cfg(feature = "client")]
     #[test]
+    fn editor_can_restart_the_current_map_after_a_fresh_pin() {
+        check_live_reload(true);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn map_reload_restarts_the_same_map_without_entering_edit_mode() {
+        check_live_reload(false);
+    }
+
+    #[cfg(feature = "client")]
+    fn check_live_reload(editing: bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        assert!(client.restart_live_map().is_err());
+        client.identify("name:Sjuul".into()).unwrap();
+        let mut requested = false;
+        let mut enabled = false;
+        for _ in 0..250 {
+            client
+                .update(Input::default(), &mut player, &mut map)
+                .unwrap();
+            assert!(client.error.is_none());
+            if client.map_switching().is_some() {
+                assert!(requested);
+                assert_eq!(client.map_switching(), Some("range"));
+                return;
+            }
+            if client.admin() && !editing && !requested {
+                assert!(!client.editing());
+                client.say("/map reload".into());
+                requested = true;
+            }
+            if editing && client.admin() && !enabled {
+                client.say("/edit on".into());
+                enabled = true;
+            }
+            if client.editing() && !requested {
+                std::thread::sleep(Duration::from_millis(1100));
+                client.restart_live_map().unwrap();
+                requested = true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("no restart notice");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn seamless_map_switch_transitions_connected_client_preserving_name_and_admin() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -9799,30 +9985,29 @@ mod tests {
         assert_eq!(client.verified_name(), Some("Sjuul"));
         assert!(client.admin());
 
+        // A second player has received the old Welcome but hasn't downloaded yet.
+        let mut slow = Wire::new(TcpStream::connect(&addr).unwrap()).unwrap();
+        let mut channel = transport::Channel::open(slow.socket.peer_addr().unwrap(), 0);
+        let (old, seat, revision) = channel.welcome(&mut slow, None).unwrap();
+        assert_eq!(old, Level::Embassy);
+
         // Trigger live map switch to Range.
         client.say("/map range".into());
         let mut switched = false;
-        let mut noticed = None;
+        let started = Instant::now();
+        let original = (client.id, client.slot);
         let mut stages = vec![];
         for _ in 0..200 {
             if let Some(p) = client.join_progress()
                 && stages.last() != Some(&p.stage)
             {
                 stages.push(p.stage);
+                assert_eq!(client.map_switching(), Some("range"));
             }
-            if client.error.is_some() {
-                // Automatic transition without manual Enter (requested = false)!
-                client.reconnect(false);
-            } else if let Err(e) = client.update(Input::default(), &mut player, &mut map) {
-                noticed = Some(Instant::now());
-                client.error = Some(e.to_string());
-                assert_eq!(
-                    client.map_switching(),
-                    Some("range"),
-                    "client must detect server map transition notice"
-                );
-                client.reconnect(false);
-            }
+            client
+                .update(Input::default(), &mut player, &mut map)
+                .unwrap();
+            assert!(client.error.is_none(), "{:?}", client.error);
             if client.error.is_none()
                 && !client.retrying()
                 && client.level == Level::Range
@@ -9843,9 +10028,34 @@ mod tests {
             client.error
         );
         // #183: a switch to a cached map takes well under five seconds.
-        let took = noticed.unwrap().elapsed();
+        assert_eq!((client.id, client.slot), original);
+        assert_eq!(map.3, Level::Range);
+        let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{took:?} {stages:?}");
         eprintln!("cached switch took {took:?}, stages seen {stages:?}");
+
+        // Finish the old transfer on the same socket. It must go straight
+        // to the current map without ever playing an Embassy frame.
+        map_join::prepare(&mut slow, old, revision, |_| {}).unwrap();
+        slow.send(&transport::Request::Identify("name:Finch".into()))
+            .unwrap();
+        let start = Instant::now();
+        while channel.map_switching.is_none() {
+            assert!(channel.frames(&mut slow).unwrap().is_empty());
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        slow.send(&transport::Request::MapAck).unwrap();
+        let (level, slot, revision) = channel.welcome(&mut slow, None).unwrap();
+        assert_eq!((level, slot), (Level::Range, seat));
+        map_join::prepare(&mut slow, level, revision, |_| {}).unwrap();
+        let start = Instant::now();
+        while channel.name.is_none() {
+            channel.frames(&mut slow).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(channel.name.as_deref(), Some("Finch"));
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {
@@ -10385,6 +10595,7 @@ mod tests {
                 hp: 64,
                 aiming: jumped,
                 glasses: false,
+                torch: false,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
@@ -10427,6 +10638,7 @@ mod tests {
             recoil: 0.0371,
             aiming: false,
             glasses: false,
+            torch: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -10501,19 +10713,90 @@ mod tests {
         };
         let got: Pose = transport::decode(&transport::encode(&calm).unwrap()).unwrap();
         assert_eq!((got.recoil, got.jumped, got.shuffle), (0., true, false));
-        // Binoculars share the rounds byte and leave the count alone (#723).
-        for (glasses, ammo) in [(true, 30), (false, 30), (true, 0)] {
+        // Binoculars and the flashlight share the rounds byte and leave the
+        // count alone (#723).
+        for (glasses, torch, ammo) in [
+            (true, false, 30),
+            (false, false, 30),
+            (true, false, 0),
+            (false, true, 30),
+            (false, true, 0),
+            (true, true, 63),
+        ] {
             let got: Pose = transport::decode(
                 &transport::encode(&Pose {
                     glasses,
+                    torch,
                     ammo,
                     ..sent
                 })
                 .unwrap(),
             )
             .unwrap();
-            assert_eq!((got.glasses, got.ammo), (glasses, ammo));
+            assert_eq!((got.glasses, got.torch, got.ammo), (glasses, torch, ammo));
         }
+    }
+
+    #[test]
+    fn others_see_the_flashlight_only_while_the_rifle_that_carries_it_is_up() {
+        let map = Level::Range.build();
+        let mut p = Player::default();
+        let lit = Input {
+            torch: true,
+            ..default()
+        };
+        lit.apply(&mut p, &map);
+        assert!(Pose::of(1, &p).torch);
+        lit.frozen().apply(&mut p, &map);
+        assert!(Pose::of(1, &p).torch, "freeze time leaves it on");
+        Input::default().apply(&mut p, &map);
+        assert!(!Pose::of(1, &p).torch, "switched off");
+        lit.apply(&mut p, &map);
+        p.slot = WeaponSlot::Frag;
+        assert!(!Pose::of(1, &p).torch, "the rifle is put away");
+        p.slot = WeaponSlot::Rifle;
+        p.rifle = crate::sim::RifleVariant::SniperBolt;
+        lit.apply(&mut p, &map);
+        assert!(!Pose::of(1, &p).torch, "the M24 has no lamp");
+        p.rifle = crate::sim::RifleVariant::Carbine;
+        p.health.hp = 0;
+        lit.apply(&mut p, &map);
+        assert!(!Pose::of(1, &p).torch, "it goes out with its owner");
+    }
+
+    #[test]
+    fn every_pose_takes_the_same_bytes_so_deltas_line_up() {
+        // The snapshot delta XORs bytes in place. A pose that changed width
+        // would shift every pose after it and turn a small patch into a
+        // whole frame (#160).
+        let width = |id, speed| {
+            let pose = Pose {
+                speed,
+                id,
+                ..Pose::of(id, &Player::default())
+            };
+            postcard::to_stdvec(&pose).unwrap().len()
+        };
+        let standing = width(1, Vec3::ZERO);
+        for speed in [
+            vec3(0.5, 0., 0.),
+            vec3(3.23, 0., -0.01),
+            vec3(-4.5, -9.8, 0.7),
+            vec3(-327., 327., 0.),
+        ] {
+            assert_eq!(width(1, speed), standing, "speed {speed}");
+        }
+        // The first human and the first bot.
+        assert_eq!(width(u64::MAX, Vec3::ZERO), standing, "first bot");
+        let got: Pose = transport::decode(
+            &transport::encode(&Pose {
+                id: u64::MAX - 18,
+                ..Pose::of(0, &Player::default())
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(got.id, u64::MAX - 18, "a bot id round-trips");
     }
 
     #[test]
@@ -10693,7 +10976,7 @@ mod tests {
             admin: false,
             throttle: default(),
             message: None,
-            command: None,
+            commands: Vec::new(),
             edit: None,
             editing: false,
             catch_up: true,
@@ -10724,7 +11007,6 @@ mod tests {
             frozen: false,
             ready: false,
             ping: None,
-            rejoin: None,
         };
         (sender, peer)
     }
@@ -11438,8 +11720,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC78"),
-            "expected FC78 tag, got {:?}",
+            encoded.starts_with(b"FC81"),
+            "expected FC81 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11462,7 +11744,7 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -11658,6 +11940,58 @@ mod tests {
             run("/bot remove all", &mut bots).unwrap_err(),
             "No bots to remove."
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn rapid_bot_adds_reach_both_clients_and_respect_logout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let (mut other, mut soldier) = guest.world();
+        for order in [
+            "/bots add 1",
+            "/bot add 5",
+            "/bots add",
+            "/logout",
+            "/bots add 2",
+        ] {
+            host.say(order.into());
+        }
+
+        let bot_count = |client: &Client| client.scores().iter().filter(|row| row.bot).count();
+        let denied = |client: &Client| {
+            client
+                .console()
+                .iter()
+                .any(|line| line == "Only server admins can manage bots.")
+        };
+        // A server tick may fall between logout and the final add. That last
+        // request can be throttled as a guest or rejected by the admin check.
+        for _ in 0..64 {
+            host.update(default(), &mut player, &mut map).unwrap();
+            guest.update(default(), &mut soldier, &mut other).unwrap();
+            if !host.admin() && bot_count(&host) >= 3 && bot_count(&guest) >= 3 && denied(&host) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(!host.admin());
+        assert_eq!(bot_count(&host), 3);
+        assert_eq!(bot_count(&guest), 3);
+        for (index, skill) in [1, 5, 3].into_iter().enumerate() {
+            let notice = format!(
+                "added {} (bot {}, skill {skill}).",
+                bot_name(index),
+                index + 1
+            );
+            assert!(host.console().iter().any(|line| line.ends_with(&notice)));
+        }
     }
 
     #[cfg(feature = "client")]

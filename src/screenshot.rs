@@ -82,26 +82,31 @@ fn take(
     }
     state.until = None;
     notice.set_if_neq(Visibility::Hidden);
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     let mode = link
         .and_then(|l| l.game())
         .map_or_else(|| "Offline".into(), |g| format!("{:?}", g.mode));
-    let stem = replay::file_stem(seconds, crate::version(), &mode, &map.title());
+    let map = map.title();
     commands.spawn(Screenshot::primary_window()).observe(
         move |event: On<ScreenshotCaptured>, mut state: ResMut<Screenshots>| {
-            let image = event.image.clone();
-            let stem = stem.clone();
-            // Several megabytes: write them without holding up the game.
-            state.writing.push(std::thread::spawn(move || {
-                let picture = image.try_into_dynamic().map_err(io::Error::other)?;
-                let root = settings::game_root()
-                    .ok_or_else(|| io::Error::other("the game folder was not found"))?;
-                save(&root.join(FOLDER), &stem, &picture.to_rgb8())
-            }));
+            state.write(event.image.clone(), &mode, &map);
         },
     );
+}
+
+impl Screenshots {
+    /// The drawing tool passes the marked pixels directly, without its toolbar.
+    pub(super) fn write(&mut self, image: Image, mode: &str, map: &str) {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let stem = replay::file_stem(seconds, crate::version(), mode, map);
+        self.writing.push(std::thread::spawn(move || {
+            let picture = image.try_into_dynamic().map_err(io::Error::other)?;
+            let root = settings::game_root()
+                .ok_or_else(|| io::Error::other("the game folder was not found"))?;
+            save(&root.join(FOLDER), &stem, &picture.to_rgb8())
+        }));
+    }
 }
 
 /// Writes the picture as a new BMP file; an existing one is never replaced.

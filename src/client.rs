@@ -26,6 +26,8 @@ mod dynamic_res;
 mod feedback;
 #[path = "flag.rs"]
 mod flag;
+#[path = "flashlight.rs"]
+mod flashlight;
 #[path = "foliage.rs"]
 mod foliage;
 #[path = "fountain.rs"]
@@ -125,6 +127,8 @@ mod match_hud;
 mod match_lobby;
 #[path = "meadow.rs"]
 mod meadow;
+#[path = "mesh_edit.rs"]
+mod mesh_edit;
 #[path = "mist.rs"]
 mod mist;
 #[path = "parallax.rs"]
@@ -331,6 +335,15 @@ struct Controls {
     predictions: impact_prediction::Predictions,
 }
 impl Controls {
+    fn submit(&mut self, session: &mut net::Client, line: String) {
+        if let Some(message) = server_controls::noclip_command(self, session.admin(), &line) {
+            session.echo(&message);
+            session.chat_log().notice(message);
+        } else {
+            session.say(line);
+        }
+    }
+
     /// Removes the marks of a predicted impact the server did not confirm.
     fn retract(&mut self, key: impact_prediction::Key) {
         self.marks.retain(|m| m.provisional != Some(key));
@@ -1238,6 +1251,8 @@ fn launch(
         .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
+        .init_resource::<flashlight::Flashlight>()
+        .init_resource::<flashlight::Lit>()
         .init_resource::<night_vision::PersonFinishes>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
@@ -1309,6 +1324,7 @@ fn launch(
             foliage::wind_plugin,
             foliage::glow_plugin,
             instances::plugin,
+            mesh_edit::plugin,
             variation::plugin,
             lagoon::plugin,
             (creek::plugin, glazing::plugin),
@@ -1316,6 +1332,7 @@ fn launch(
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
+        .init_resource::<flashlight::Model>()
         .add_systems(
             Startup,
             (
@@ -1393,12 +1410,25 @@ fn launch(
                     binoculars::in_hand,
                     binoculars::view,
                     rifle_models::attach,
+                    flashlight::attach,
                     rifle_models::show,
                     rifle_models::work_bolts,
                 )
                     .chain(),
                 (wounds::attach_marks.after(kit::remotes), wounds::soak),
-                muzzle_flash::update.after(kit::remotes),
+                (
+                    muzzle_flash::update.after(kit::remotes),
+                    (
+                        flashlight::mount,
+                        flashlight::light_body,
+                        dev_shot::torch,
+                        flashlight::update
+                            .after(killcam::camera)
+                            .after(watch::update),
+                    )
+                        .chain()
+                        .after(rifle_models::show),
+                ),
                 (
                     night_vision::update.after(muzzle_flash::update),
                     night_vision::lift_people.after(night_vision::update),
@@ -1710,7 +1740,7 @@ fn release_cursor(cursor: &mut Mut<CursorOptions>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn input(
     mut detail: ResMut<scene::Detail>,
     mut prefs: ResMut<settings::Settings>,
@@ -1730,8 +1760,9 @@ fn input(
     mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
-    (mut nvg, mut history, mut glasses, mut range): (
+    (mut nvg, mut torch, mut history, mut glasses, mut range): (
         ResMut<night_vision::NightVision>,
+        ResMut<flashlight::Flashlight>,
         ResMut<console::History>,
         ResMut<binoculars::Binoculars>,
         ResMut<server_controls::Offline>,
@@ -1857,7 +1888,7 @@ fn input(
                     session.echo(&format!("] {shown}"));
                     if c.throttle.accept(&order, std::time::Instant::now()) {
                         history.record(&order);
-                        session.say(order);
+                        c.submit(session, order);
                         line.clear();
                     } else {
                         session.echo("Wait a second and retry.");
@@ -1912,7 +1943,7 @@ fn input(
                     return;
                 }
                 if c.throttle.accept(&draft, std::time::Instant::now()) {
-                    session.say(draft);
+                    c.submit(session, draft);
                     return;
                 }
                 c.waiting = true;
@@ -2012,6 +2043,9 @@ fn input(
     if prefs.just_pressed(&keys, KeyN) {
         nvg.toggle(night_vision::scene_brightness(&map, p.eye()));
     }
+    if prefs.just_pressed(&keys, KeyL) && p.can_light() {
+        torch.on = !torch.on;
+    }
     if p.noclip {
         // Flying, the stance keys rise and sink while held (#616).
         c.jump = prefs.pressed(&keys, Space);
@@ -2071,6 +2105,10 @@ fn input(
     } else if let Some(step) = wheel_step.filter(|_| p.binoculars_up()) {
         // Through the binoculars the wheel zooms instead.
         glasses.step(step);
+        None
+    } else if let Some(step) = wheel_step.filter(|_| torch.on && p.can_light()) {
+        // While the flashlight is lit the wheel sets its beam.
+        torch.step(step);
         None
     } else if prefs.scroll_weapons {
         // Wheel down moves to the next slot, as in most shooters.
@@ -2294,7 +2332,7 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
-    mut glasses: ResMut<binoculars::Binoculars>,
+    (mut glasses, torch): (ResMut<binoculars::Binoculars>, Res<flashlight::Flashlight>),
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -2332,6 +2370,7 @@ fn simulate(
         shown: if c.fire { c.click_view.take() } else { None },
         interact: std::mem::take(&mut c.interact),
         noclip: c.noclip,
+        torch: torch.on,
     };
     let input = if c.noclip { input.inspecting() } else { input };
     let mut shots = vec![];
@@ -2344,6 +2383,17 @@ fn simulate(
             return;
         }
         match link.update(input, &mut p, &mut map) {
+            Ok(_) if link.map_switching().is_some() => {
+                // Freeze the old world while the network worker loads the new one.
+                // Replaying the last predicted shot here would fire every tick.
+                c.marks.clear();
+                c.predictions.clear();
+                c.flights.clear();
+                c.confirmed_shot = None;
+                flashes.clear_all_remotes();
+                flashes.clear_local();
+                return;
+            }
             Ok(events) => {
                 remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
@@ -2840,36 +2890,30 @@ struct DeathView {
 impl DeathView {
     fn new(p: &Player, start: Transform) -> Self {
         Self {
-            fall: kit::collapse::Collapse::new(None, p.speed, p.yaw),
+            fall: kit::collapse::Collapse::new(p.health.last, p.speed, p.yaw)
+                .with_stance(p.height)
+                .with_stride(p.stride),
             start,
             base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
         }
     }
 
     fn pose(&mut self, map: &Range, dt: f32) -> Transform {
-        let steps = (dt * 60.).ceil().clamp(1., 16.) as usize;
-        for _ in 0..steps {
-            self.fall.step(dt / steps as f32);
-        }
+        let root = self.fall.advance(map, self.base, dt);
         let t = self.fall.progress();
         let rig = kit::collapse::collapsed_rig(injury::Health::default(), &self.fall);
-        let mut base = self.base;
-        // A fatal hit can occur mid-jump.
-        if let Some(floor) = map.ray(base.translation + Vec3::Y * 0.05, Vec3::NEG_Y, 10.) {
-            base.translation.y = base.translation.y.lerp(floor.point.y, t);
-        }
-        let root = kit::collapse::root_adjust(&self.fall, base);
-        let head = root.transform_point(rig.chest.transform_point(vec3(0., 0.68, -0.09)));
+        let chest = self.fall.figure(&rig).chest;
+        let head = root.transform_point(chest.transform_point(vec3(0., 0.68, -0.09)));
         let mut eye = self.start.translation.lerp(head, t);
         // Keep the near plane on the player's side of nearby walls and steps.
-        let anchor = base.translation + Vec3::Y * 0.22;
+        let anchor = root.translation + Vec3::Y * 0.22;
         let delta = eye - anchor;
         if delta.length() > 0.001
             && let Some(hit) = map.ray(anchor, delta.normalize(), delta.length())
         {
             eye = anchor + delta.normalize() * (anchor.distance(hit.point) - 0.07).max(0.);
         }
-        eye.y = eye.y.max(base.translation.y + 0.14);
+        eye.y = eye.y.max(root.translation.y + 0.14);
         let rest = root.rotation * Quat::from_rotation_x(-0.09) * Quat::from_rotation_z(-1.15);
         Transform::from_translation(eye).with_rotation(self.start.rotation.slerp(rest, t))
     }
@@ -4411,6 +4455,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         recoil: 0.,
         aiming: false,
         glasses: false,
+        torch: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -4448,6 +4493,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             recoil: 0.,
             aiming: false,
             glasses: false,
+            torch: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -4486,6 +4532,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         recoil: 0.,
         aiming: false,
         glasses: false,
+        torch: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);

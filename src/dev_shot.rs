@@ -10,7 +10,8 @@
 //! `FC_SHOT_ADS` raises them (#795). `FC_SHOT_CYCLE` holds each
 //! pose that far through the bolt cycle after a shot, as in `0.1,0.25,0.5`
 //! (#539). `FC_SHOT_NV` switches night vision on or off by pose, as in
-//! `0,1`, starting over after the last (#541). With `FC_SHOT_F5` set to a
+//! `0,1`, starting over after the last (#541). `FC_SHOT_LIGHT` does so with
+//! the flashlight, by half its beam's angle in degrees, as in `0,15,30`. With `FC_SHOT_F5` set to a
 //! server's admin password, an online session signs in, opens the F5 server
 //! controls and counts the settle frames only once the server grants admin,
 //! for screenshots of the admin menu (#330). `FC_SHOT_RUSTLE` passes a
@@ -88,6 +89,8 @@ pub(super) struct Shots {
     rustle: Option<u32>,
     /// Speed, height and heading of the soldiers lined up to show the gait.
     gait: Option<[f32; 4]>,
+    /// Half the flashlight's beam angle in degrees by pose; 0 is off.
+    lights: Vec<f32>,
     /// Where a smoke cloud hangs, fully poured.
     smoke: Option<Vec3>,
 }
@@ -130,6 +133,18 @@ impl Shots {
             goggles: std::env::var("FC_SHOT_NV").map_or_else(
                 |_| vec![],
                 |list| list.split(',').map(|v| v.trim() == "1").collect(),
+            ),
+            lights: std::env::var("FC_SHOT_LIGHT").map_or_else(
+                |_| vec![],
+                |list| {
+                    list.split(',')
+                        .map(|v| {
+                            v.trim()
+                                .parse()
+                                .unwrap_or_else(|_| panic!("FC_SHOT_LIGHT: not a number {v:?}"))
+                        })
+                        .collect()
+                },
             ),
             dir: std::env::var_os("FC_SHOT_DIR").map_or_else(|| ".".into(), PathBuf::from),
             shot: 0,
@@ -188,6 +203,7 @@ impl Shots {
                         ..default()
                     };
                     soldier.health.hp = 100;
+                    soldier.torch = self.lights.iter().any(|&l| l > 0.);
                     crate::net::Pose::of(1 + 3 * i, &soldier)
                 })
                 .collect(),
@@ -263,6 +279,19 @@ pub(super) fn goggles(
     };
     if let Some(&on) = shots.goggles.get(shots.shot % shots.goggles.len().max(1)) {
         nvg.enabled = on;
+    }
+}
+
+/// Holds the flashlight at the angle `FC_SHOT_LIGHT` gives for the pose.
+pub(super) fn torch(shots: Option<Res<Shots>>, mut torch: ResMut<super::flashlight::Flashlight>) {
+    let Some(shots) = shots else {
+        return;
+    };
+    if let Some(&spread) = shots.lights.get(shots.shot % shots.lights.len().max(1)) {
+        torch.on = spread > 0.;
+        if torch.on {
+            torch.spread = spread;
+        }
     }
 }
 
@@ -398,6 +427,7 @@ mod tests {
             rifles: vec![],
             cycle: vec![],
             goggles: vec![],
+            lights: vec![],
             ads: false,
             binoculars: false,
             dir: PathBuf::new(),
@@ -436,6 +466,7 @@ mod tests {
             rifles: vec![],
             cycle: vec![],
             goggles: vec![],
+            lights: vec![],
             ads: false,
             binoculars: false,
             dir: PathBuf::new(),

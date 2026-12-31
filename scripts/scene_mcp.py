@@ -25,11 +25,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 from mcp.server.fastmcp import FastMCP, Image as McpImage
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 DESIGN_GUIDE = """
 Work like a level designer. A vague aesthetic request delegates creative choices.
@@ -47,6 +47,9 @@ Use pose.surface and preview_object for assemblies, replacement, per-face finish
 and grime or runoff decals. Check design_catalog first. design_view can select
 away from the player. A staged change is private until confirmed.
 Choose an operation by what should change:
+- For collision-backed structures inspect vicinity.compounds and select only
+  the matching static detail indices. Use remove_compound for the full assembly
+  or level_compound with body parts, rigid trim in translate and absolute top_m.
 - For walkable or blocking geometry use create with solid boxes in
   world coordinates. Make openings from separate jambs and a lintel. For a
   rooftop shelter on a horizontal roof at height H, put four 0.12 m square
@@ -135,7 +138,7 @@ profiles = []
 
 
 @app.tool()
-def start_design(map_name: Literal["range", "embassy"] = "embassy") -> dict:
+def start_design(map_name: Literal["range", "embassy", "temple"] = "embassy") -> dict:
     """Launch offline or connect to FC_DESIGN_SERVER. If headless, take instructions from the terminal, request editing_session on when authorized, then use design_view."""
     global game
     if attached:
@@ -213,6 +216,8 @@ class Bridge(socketserver.StreamRequestHandler):
             if op not in (
                 "pin",
                 "inspect",
+                "mesh",
+                "focus",
                 "editing",
                 "look",
                 "edit",
@@ -221,7 +226,7 @@ class Bridge(socketserver.StreamRequestHandler):
                 "confirm",
                 "nearby",
                 "survey",
-                "save", "checkpoint", "restore", "cancel", "catalog",
+                "restart", "save", "checkpoint", "restore", "cancel", "catalog",
                 "capture",
             ):
                 return
@@ -365,13 +370,13 @@ def capture_view(
 
 @app.tool()
 def select_target() -> dict:
-    """Open F7 and capture the current aim as a new selection. Replaces any draft. Skip if F7 already supplied the selection."""
+    """Open F7 and capture the current aim. Choose nonblocking geometry with select_visual from pose.visual_hits. Replaces any draft. Skip if F7 already supplied the selection."""
     return rpc("pin")
 
 
 @app.tool()
 def inspect_selection(include_nearby: bool = False) -> dict:
-    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
+    """Use pose.visual_hits for overlapping and nonblocking meshes, then select_visual or inspect_mesh. Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
     return rpc("nearby" if include_nearby else "inspect")
 
 
@@ -389,16 +394,51 @@ async def wait_for_instruction(timeout_seconds: int = 20) -> dict:
     return {"waiting": "No brief yet. Call again to keep listening."}
 
 
+def _member_index(kind: str):
+    """Keep the original numeric wire format at the bridge boundary."""
+    pattern = rf"^{kind}-(0|[1-9][0-9]{{0,8}})$"
+
+    def parse(value):
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            return int(value.split("-")[1])
+        return value
+
+    return BeforeValidator(
+        parse, json_schema_input_type=Annotated[str, Field(pattern=pattern)] | int
+    )
+
+
+SolidIndex = Annotated[int, Field(strict=True, ge=0), _member_index("solid")]
+DetailIndex = Annotated[int, Field(strict=True, ge=0), _member_index("detail")]
+
+
 @app.tool()
 def set_new_texture(
     selection: int,
     filename: str,
-    index: int | None = None,
+    index: SolidIndex | None = None,
     finish_id: str | None = None,
 ) -> dict:
     """Set finish_id instead of index to register a shared per-face tile. Stage a PNG or JPEG from ~/FirstContactTextures on the pinned solid or a nearby texturable index from inspect_selection. Apply using commit_preview with the returned selection."""
     if index is not None and not 0 <= index < 2**32:
         return {"error": "Use a solid index from inspect_selection"}
+    encoded = _encode_tile(filename)
+    if "error" in encoded:
+        return encoded
+    if finish_id:
+        if index is not None:
+            return {"error": "Choose a finish ID or solid index"}
+        finish = {"jpeg": encoded["tile"], "roughness": 0.8, "metallic": 0.0}
+        return rpc("stage", selection=selection, patch={"operation": {
+            "kind": "finish", "id": finish_id, "value": finish,
+        }})
+    result = rpc("stage", selection=selection,
+                 patch={"tile": encoded["tile"], "texture_index": index})
+    result["tile_px"] = encoded["tile_px"]
+    return result
+
+
+def _encode_tile(filename: str) -> dict:
     from PIL import Image, ImageOps
 
     if not filename or Path(filename).name != filename:
@@ -419,35 +459,7 @@ def set_new_texture(
                     buffer = io.BytesIO()
                     tile.save(buffer, format="JPEG", quality=quality, optimize=True)
                     if buffer.tell() <= 21000:
-                        if finish_id:
-                            if index is not None:
-                                return {"error": "Choose a finish ID or solid index"}
-                            finish = {
-                                "jpeg": base64.b64encode(buffer.getvalue()).decode(),
-                                "roughness": 0.8,
-                                "metallic": 0.0,
-                            }
-                            return rpc(
-                                "stage",
-                                selection=selection,
-                                patch={
-                                    "operation": {
-                                        "kind": "finish",
-                                        "id": finish_id,
-                                        "value": finish,
-                                    }
-                                },
-                            )
-                        result = rpc(
-                            "stage",
-                            selection=selection,
-                            patch={
-                                "tile": base64.b64encode(buffer.getvalue()).decode(),
-                                "texture_index": index,
-                            },
-                        )
-                        result["tile_px"] = size
-                        return result
+                        return {"tile": base64.b64encode(buffer.getvalue()).decode(), "tile_px": size}
     except (OSError, ValueError, Image.DecompressionBombError):
         return {"error": "Cannot read that PNG or JPEG"}
     return {"error": "Use a less complex tile"}
@@ -488,6 +500,7 @@ Plant = Literal[
 
 
 DetailTexture = Literal[
+    "pool", "limewash", "granite", "soil", "sand", "cobblestone",
     "brick",
     "wood",
     "concrete",
@@ -522,6 +535,77 @@ class Part(BaseModel):
 
 class Edit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class MeshAddress(Edit):
+    kind: Literal["detail", "model", "scene"]
+    index: int = Field(ge=0)
+    primitive: int = Field(default=0, ge=0, lt=65536)
+
+
+_MESH_ID = r"^(detail|model|scene)-(0|[1-9][0-9]{0,8})(?::(0|[1-9][0-9]{0,4}))?$"
+
+
+def _mesh_address(value):
+    if isinstance(value, str) and (match := re.fullmatch(_MESH_ID, value)):
+        kind, index, primitive = match.groups()
+        return {"kind": kind, "index": int(index), "primitive": int(primitive or 0)}
+    return value
+
+
+MeshRef = Annotated[
+    MeshAddress,
+    BeforeValidator(_mesh_address, json_schema_input_type=Annotated[str, Field(pattern=_MESH_ID)] | MeshAddress),
+]
+
+
+@app.tool()
+def select_visual(selection: int, target: MeshRef) -> dict:
+    """Pass the target_id from pose.visual_hits, even through overlapping artwork. Clears the collision selection. Use the returned ticket. Requires a graphical client."""
+    return rpc("focus", selection=selection, message=target.model_dump_json())
+
+
+@app.tool()
+def inspect_mesh(selection: int, target: MeshRef, offset: int = 0, count: int = 32) -> dict:
+    """Use target_id (e.g. model-12:1) to read a placement's local vertices, UV0 and triangle indices. Pages start at offset in both arrays, count 1–128. Returns sibling primitive numbers and current override. Use a graphical client."""
+    return rpc("mesh", selection=selection, message=json.dumps({
+        "target": target.model_dump(), "offset": offset, "count": count,
+    }))
+
+
+@app.tool()
+def preview_mesh_edit(
+    selection: int,
+    target: MeshRef,
+    positions: dict[str, list[float]] | None = None,
+    uvs: dict[str, list[float]] | None = None,
+    color: int | None = None,
+    texture: DetailTexture | None = None,
+    filename: str | None = None,
+    reset: bool = False,
+) -> dict:
+    """Use target_id to replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
+    edit = {"target": target.model_dump()}
+    for key, values, width in (("positions", positions, 3), ("uvs", uvs, 2)):
+        if values:
+            if any(not k.isascii() or not k.isdecimal() or len(k) > 6
+                   or str(int(k)) != k or len(v) != width for k, v in values.items()):
+                return {"error": f"Use decimal vertex indices and {width} coordinates for {key}"}
+            edit[key] = values
+    if color is not None:
+        edit["color"] = color
+    if texture is not None:
+        edit["texture"] = texture
+    if filename is not None:
+        if texture is not None:
+            return {"error": "Choose a filename or a bundled texture"}
+        encoded = _encode_tile(filename)
+        if "error" in encoded:
+            return encoded
+        edit["jpeg"] = encoded["tile"]
+    if reset != (len(edit) == 1):
+        return {"error": "Provide changes or use reset alone to clear the override"}
+    return rpc("stage", selection=selection, patch={"operation": {"kind": "mesh", "edit": edit}})
 
 
 Material = Literal["wood", "brick", "concrete", "metal", "stone"]
@@ -587,14 +671,31 @@ def preview_texture_variation(
 
 
 class Members(Edit):
-    solids: list[int] = Field(default_factory=list)
-    decorations: list[int] = Field(default_factory=list)
+    solids: list[SolidIndex] = Field(default_factory=list)
+    decorations: list[DetailIndex] = Field(default_factory=list)
 
 
 class Group(Edit):
     kind: Literal["group"]
     id: str
     members: Members
+
+
+class Component(Edit):
+    solid: SolidIndex = Field(description="Solid ID from vicinity.compounds")
+    parts: list[DetailIndex] = Field(min_length=1, max_length=64, description="Detail IDs to remove or stretch")
+    translate: list[DetailIndex] = Field(default_factory=list, max_length=64, description="Upper trim to move rigidly when leveling")
+
+
+class RemoveCompound(Edit):
+    kind: Literal["remove_compound"]
+    components: list[Component] = Field(min_length=1, max_length=256)
+
+
+class LevelCompound(Edit):
+    kind: Literal["level_compound"]
+    components: list[Component] = Field(min_length=1, max_length=16)
+    top_m: float = Field(description="Absolute world Y of the new collision top in metres")
 
 
 class ObjectAction(Edit):
@@ -604,7 +705,8 @@ class ObjectAction(Edit):
 
 class ObjectTransform(Edit):
     kind: Literal["transform"]
-    id: str
+    id: str | None = None
+    ids: list[str] | None = Field(default=None, min_length=1, max_length=128)
     translation: list[float] = Field(
         default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3
     )
@@ -614,7 +716,7 @@ class ObjectTransform(Edit):
 
 
 class SolidPart(Edit):
-    name: Material
+    name: Material | Literal["water"]
     pos: list[float]
     size: list[float]
     rot: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0, 1.0])
@@ -629,12 +731,50 @@ class DetailMaterial(Edit):
     opacity: float | None = None
 
 
+class TerrainSample(Edit):
+    index: int = Field(ge=0)
+    height: float | None = None
+    wear: int | None = Field(default=None, ge=0, le=255)
+
+
+class Placement(Edit):
+    name: str
+    pos: list[float] = Field(min_length=3,max_length=3)
+    scale: list[float] = Field(default_factory=lambda: [1.,1.,1.],min_length=3,max_length=3)
+    rot: list[float] = Field(default_factory=lambda: [0.,0.,0.,1.],min_length=4,max_length=4)
+
+
+class Light(Edit):
+    pos: list[float] = Field(min_length=3,max_length=3)
+    color: list[float] = Field(min_length=3,max_length=3)
+    intensity: float
+    range: float
+    radius: float
+
+
+class LandscapeChanges(Edit):
+    samples: list[TerrainSample] = Field(default_factory=list, max_length=768)
+    remove_models: list[Annotated[int, _member_index("model")]] = Field(default_factory=list)
+    remove_plants: list[Annotated[int, _member_index("plant")]] = Field(default_factory=list)
+    remove_lights: list[Annotated[int, _member_index("light")]] = Field(default_factory=list)
+    remove_details: list[DetailIndex] = Field(default_factory=list)
+    models: list[Placement] = Field(default_factory=list)
+    plants: list[Placement] = Field(default_factory=list)
+    lights: list[Light] = Field(default_factory=list)
+
+
+class Landscape(Edit):
+    kind: Literal["landscape"]
+    changes: LandscapeChanges
+
+
 class VisualPart(Edit):
     shape: Literal["box", "sphere", "cylinder", "rounded_cylinder", "cone", "wedge"]
     pos: list[float]
     size: list[float]
     rot: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0, 1.0])
     material: DetailMaterial
+    texture_repeats: list[float] | None = Field(default=None, min_length=3, max_length=3)
 
 
 class Replace(Edit):
@@ -851,10 +991,12 @@ class Finish(Edit):
 @app.tool()
 def preview_object(
     selection: int,
-    operation: Group | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
+    operation: Landscape | Group | RemoveCompound | LevelCompound | ObjectAction | ObjectTransform | Replace | Dress | Decal | Finish,
 ) -> dict:
-    """Stage a single undoable world edit. Group indices into a named assembly or use solid-N/detail-N IDs. Transform about the group centre, setting duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
-    data = operation.model_dump(exclude_none=True)
+    """Stage a single undoable world edit. Landscape samples use vicinity.terrain indices with absolute height and/or wear 0-255. Remove models, plants, lights and loose details by ID. Refresh IDs after each edit. Add water as a water solid with a pool detail. Use inspect_selection(include_nearby=true) for vicinity.compounds within 24 m. Verify candidate ownership from local offset and extent. remove_compound removes up to 256 collision boxes including tilted pieces and their listed parts. Only level upright components. level_compound moves each top by up to 1 m to world top_m, stretching upright parts, moving translate indices rigidly and leaving omitted details like footings fixed. Use solid-N/detail-N IDs for compound members and named groups. Transform one id or up to 128 distinct ids together around their shared centre. Use transform-capable solid-N/detail-N or assembly IDs. Set duplicate_as to copy. Create or replace in absolute coordinates. Dress combines up to 64 visual parts and decals total, grouping new parts under a fresh id. Use survey_area for placement. Decal value alone adds, index plus value updates, index alone removes. Use pose.surface for target/face/offset. For imported GLBs copy the entire mesh target, use front and [0,0], and specify size in metres. Paint a whole face with pattern solid, offset [0,0], face_size as size and a registered finish ID. Finish value registers or updates a shared tile, omit to delete. Inspect with capture_view before commit_preview."""
+    if isinstance(operation, ObjectTransform) and (operation.id is None) == (operation.ids is None):
+        return {"error": "Supply either id or ids"}
+    data = operation.model_dump(mode="json", exclude_none=True)
     return rpc("stage", selection=selection, patch={"operation": data})
 
 
@@ -862,6 +1004,14 @@ def preview_object(
 def discard_preview(selection: int) -> dict:
     """Discard a pending local preview, keeping the pin."""
     return rpc("cancel", selection=selection)
+
+
+@app.tool()
+def restart_map(selection: int, confirm_discard_unsaved: bool) -> dict:
+    """Only on explicit authorization, reload the current map on the server for everyone. Unsaved edits and undo history are lost. Reconnect and inspect the revision to verify completion."""
+    if not confirm_discard_unsaved:
+        return {"error": "Restart discards unsaved edits for everyone"}
+    return rpc("restart", selection=selection)
 
 
 @app.tool()
@@ -896,7 +1046,7 @@ class Create(Edit):
 
 class Transform(Edit):
     kind: Literal["transform"]
-    indices: list[int] = Field(min_length=1, max_length=8192)
+    indices: list[SolidIndex] = Field(min_length=1, max_length=8192)
     translation: list[float] = Field(
         default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3
     )
@@ -927,7 +1077,7 @@ class Appearance(Edit):
     ] | None = None
     texture: DetailTexture | None = None
     opacity: float | None = Field(default=None, ge=0, le=1)
-    index: int = Field(ge=0)
+    index: DetailIndex
     color: int | None = Field(default=None, ge=0, le=0xFFFFFF)
     shape: Literal["box", "cylinder", "rounded_cylinder", "sphere", "cone", "wedge"] | None = None
     size: list[float] | None = Field(default=None, min_length=3, max_length=3)
@@ -947,7 +1097,7 @@ class Details(Edit):
 def preview_edit(
     selection: int, edit: Create | Transform | Surface | Planting | Details | Modify | Remove
 ) -> dict:
-    """Stage one reversible edit. Use modify with vicinity.decorations indices to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
+    """Stage one reversible edit. Use modify with vicinity.decorations detail-N IDs to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
     if isinstance(edit, (Create, Transform)):
         patch = {"action": edit.model_dump(exclude_none=True)}
     elif isinstance(edit, Remove):
@@ -1167,7 +1317,7 @@ if __name__ == "__main__":
         help="Launch with this profile (repeat to switch in game)",
     )
     parser.add_argument("--model")
-    parser.add_argument("--map", choices=["embassy", "range"], default="embassy")
+    parser.add_argument("--map", choices=["embassy", "range", "temple"], default="embassy")
     parser.add_argument("--base-url", default="https://api.openai.com/v1")
     parser.add_argument("--api", choices=["chat", "responses"], default="chat")
     parser.add_argument(

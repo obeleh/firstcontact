@@ -7,17 +7,15 @@
 //! The pair sways about the culm's foot as one decoration.
 use super::instances::Instances;
 use super::*;
-use crate::sim::maps::Decoration;
+use crate::sim::maps::{Decoration, culm};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
 
-/// The leaf spray tints (make-temple-map.py's `BAMBOO_LEAF`), multiplied
-/// into the leaf texture as vertex colours.
-const LEAF_TINTS: [u32; 3] = [0xDBE9BE, 0xB9D2AD, 0xF4E8B4];
+const LEAF_TINTS: [u32; 6] = [0x395e12, 0x2d531a, 0x46771e, 0x285519, 0x538222, 0x365d13];
 /// Distinct curves and leaf layouts. Each culm takes one by its position,
 /// so neighbours differ while the meshes stay shared.
-const VARIANTS: u32 = 6;
+const VARIANTS: u32 = culm::BOWS.len() as u32;
 const REFERENCE_HEIGHT: f32 = 10.;
 const REFERENCE_DIAMETER: f32 = 0.1;
 
@@ -36,13 +34,11 @@ const FAR: (usize, usize) = (7, 5);
 
 impl Culm {
     pub fn new(prop: &Decoration) -> Self {
-        let [x, _, z] = prop.pos;
-        let hash = (x.to_bits() ^ z.to_bits().rotate_left(13)).wrapping_mul(0x9E37_79B1);
         Self {
             height: prop.size[1].abs().max(0.5),
             diameter: prop.size[0].abs().max(0.01),
             internodes: prop.texture_repeats.map_or(1., |r| r[1]).max(1.) as u32,
-            variant: (hash >> 16) % VARIANTS,
+            variant: culm::variant(prop.pos),
         }
     }
 
@@ -66,26 +62,21 @@ impl Culm {
     }
 
     pub fn leaf_bounds(&self) -> Aabb {
-        Aabb::enclosing(
-            self.cards()
-                .flat_map(|spray| spray.sides)
-                .flat_map(|(_, corners)| corners),
-        )
-        .expect("a culm always has sprays")
+        let margin = Vec3::splat(4.3 * self.placement().w);
+        Aabb::from_min_max(self.spine(0.37) - margin, self.spine(1.) + margin)
     }
 
     /// How far the tip bows out from the line of the foot, as a fraction
     /// of the height.
     fn bow(&self) -> f32 {
-        [0.05, 0.085, 0.11, 0.065, 0.13, 0.095][self.variant as usize % 6]
+        culm::BOWS[self.variant as usize]
     }
 
     /// The centre of the culm at fraction `t` of its height, in the
     /// decoration's frame: the foot at `-height / 2` on the Y axis. It
     /// rises nearly straight and arches towards +X as it climbs.
     pub fn spine(&self, t: f32) -> Vec3 {
-        let h = self.height;
-        vec3(self.bow() * h * t.powf(2.2), h * (t - 0.5), 0.)
+        culm::spine(self.variant, self.height, t)
     }
 
     fn tangent(&self, t: f32) -> Vec3 {
@@ -96,7 +87,7 @@ impl Culm {
     /// The culm's radius at fraction `t`: it narrows slowly through the
     /// lower culm and quickly towards the whip-thin tip.
     pub fn radius(&self, t: f32) -> f32 {
-        0.5 * self.diameter * (1. - 0.78 * t.powf(1.7))
+        culm::radius(self.diameter, t)
     }
 
     /// The stalk, as a tube of `rings` rings of `sides` sides, closer
@@ -151,108 +142,171 @@ impl Culm {
         .with_inserted_indices(Indices::U32(indices))
     }
 
-    /// Where each leaf spray hangs from: the fraction up the culm, the
-    /// direction it leans out in (round the culm), its length and how far
-    /// it tips out from hanging straight down.
-    pub fn sprays(&self) -> Vec<(f32, f32, f32, f32)> {
-        let count = 10 + (self.variant as usize * 3) % 5;
+    /// Alternating branches have more room mid-crown than at the tip.
+    fn sprays(&self) -> impl Iterator<Item = (f32, f32, f32, f32)> {
+        let count = 20 + (self.variant * 3) % 5;
         let phase = self.variant as f32 * 1.7;
-        (0..count)
-            .map(|j| {
-                let f = (j as f32 + 0.5) / count as f32;
-                let t = 0.38 + 0.6 * f.powf(0.75);
-                // Branches alternate round the culm, favouring its outer
-                // side, so the arch carries its leaves out over the gap.
-                let round = phase + j as f32 * 2.4;
-                let around = round.sin() * 2.2;
-                let wobble = ((j as f32 * 3.7 + phase).sin() + 1.) * 0.5;
-                let length = (1.25 + 0.45 * wobble)
-                    * (1. - 0.3 * t)
-                    * (self.height / REFERENCE_HEIGHT).sqrt();
-                // Low sprays droop, high ones fan out into the crown.
-                let tilt = 0.55 + 0.75 * t * t + 0.2 * wobble;
-                (t, around, length, tilt)
-            })
-            .collect()
-    }
-
-    /// The same corners drive the reference mesh and per-plant bounds.
-    fn cards(&self) -> impl Iterator<Item = LeafSpray> {
-        self.sprays().into_iter().map(|(t, around, length, tilt)| {
-            let tangent = self.tangent(t);
-            let out_dir = Vec3::Z.cross(tangent);
-            let radial = (out_dir * around.cos() + Vec3::Z * around.sin()).normalize();
-            // Lean out horizontally, then tip down from there.
-            let flat = vec3(radial.x, 0., radial.z).normalize_or(Vec3::X);
-            let hang = (flat * tilt.sin() - Vec3::Y * tilt.cos()).normalize();
-            let root = self.spine(t) + radial * (self.radius(t) + 0.03);
-            let across = Vec3::Y.cross(flat).normalize();
-            let sides = [-0.55f32, 0.55].map(|turn| {
-                let side = Quat::from_axis_angle(hang, turn) * across;
-                let half = side * length * 0.45;
-                let normal = (side.cross(hang).normalize() * 0.35 + Vec3::Y).normalize();
-                (
-                    normal,
-                    [
-                        root - half,
-                        root + half,
-                        root - half + hang * length,
-                        root + half + hang * length,
-                    ],
-                )
-            });
-            LeafSpray { t, radial, sides }
+        let scale = self.placement().w;
+        (0..count).map(move |j| {
+            let f = (j as f32 + 0.4) / count as f32;
+            let t = 0.37 + 0.63 * f.powf(0.82);
+            let variation = (j as f32 * 4.3 + phase).sin();
+            let around = phase + j as f32 * 2.4 + variation * 0.35;
+            let length = scale
+                * (1.32 + 1.08 * (f * std::f32::consts::PI).sin() - 0.74 * f.powi(4)
+                    + 0.25 * variation);
+            (t, around, length, 0.25 + 0.45 * f + 0.16 * variation)
         })
     }
 
-    /// The leaf sprays: two crossed cut-out cards each, their twig ends at
-    /// the culm. The normals lean up, as on the other foliage cards, so a
-    /// sunlit canopy seen from beneath reads as leaves rather than as
-    /// dark cut-outs against the sky.
+    /// Match each shader pivot with its placed position for CPU picking.
+    pub fn spray_roots(&self) -> Vec<(Vec3, Vec3)> {
+        let reference = Self {
+            height: REFERENCE_HEIGHT,
+            diameter: REFERENCE_DIAMETER,
+            ..*self
+        };
+        self.sprays()
+            .map(|(t, ..)| (reference.spine(t), self.spine(t)))
+            .collect()
+    }
+
+    /// Build once per shared variant. The shader scales every twig and blade
+    /// around its own branch origin, including in shadow and depth passes.
     pub fn leaves(&self, instances: &mut Instances) -> Mesh {
-        let (mut positions, mut normals, mut uvs, mut colors, mut indices) =
-            (vec![], vec![], vec![], vec![], vec![]);
-        let mut anchors = Vec::new();
-        for (j, LeafSpray { t, radial, sides }) in self.cards().enumerate() {
-            let anchor = instances.spray(self.spine(t), radial, self.radius(t));
-            let tint = super::scene::color(LEAF_TINTS[(self.variant as usize + j) % 3])
-                .to_linear()
-                .to_f32_array();
-            let shade = 0.78 + 0.22 * t;
-            let rgba = [tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.];
-            for (normal, corners) in sides {
-                let base = positions.len() as u32;
-                for (corner, uv) in
-                    corners
-                        .into_iter()
-                        .zip([[0., 0.], [1., 0.], [0., 1.], [1., 1.]])
-                {
-                    positions.push(corner.to_array());
-                    anchors.push([anchor, 0.]);
-                    normals.push(normal.to_array());
-                    uvs.push(uv);
-                    colors.push(rgba);
+        let mut mesh = Crown::default();
+        for (j, (t, around, len, rise)) in self.sprays().enumerate() {
+            let out = vec3(around.cos(), 0., around.sin());
+            let side = Vec3::Y.cross(out);
+            let base = self.spine(t);
+            // Put the scaling pivot on the spine, so even thin tips connect.
+            mesh.anchor = instances.spray(base, Vec3::ZERO, 0.);
+            let mut last = base;
+            for k in 1..=5 {
+                let u = k as f32 / 5.;
+                let bend = (around + u * 2.).sin() * 0.10;
+                let node =
+                    base + len * (out * u + side * (bend * u) + Vec3::Y * u * (rise - 0.56 * u));
+                mesh.twig(last, node, 0.016 - 0.008 * u);
+                last = node;
+
+                let hand = if (j + k) % 2 == 0 { 1. } else { -1. };
+                let fork = (out + side * hand * (1.3 - u + 0.38 * (around * 1.4 + k as f32).sin())
+                    - Vec3::Y * (0.6 * u - 0.24))
+                    .normalize();
+                let span = (0.51 + 0.18 * (around + k as f32).cos()) * self.placement().w;
+                let end = node + fork * span;
+                mesh.twig(node, end, 0.006);
+                for i in 0..6 {
+                    let v = 0.14 + i as f32 * 0.165 + 0.035 * (around + k as f32 + i as f32).sin();
+                    let turn = if i % 2 == 0 { 1. } else { -1. };
+                    let seed = around + 2.7 * i as f32 + k as f32 * 1.7;
+                    let dir = (fork
+                        + turn * (1.2 - v) * Vec3::Y.cross(fork)
+                        + Vec3::Y * 0.34 * seed.sin())
+                    .normalize();
+                    let length = (0.45 + 0.12 * seed.cos() - 0.055 * v) * self.placement().w;
+                    mesh.blade(
+                        node.lerp(end, v),
+                        dir,
+                        length,
+                        seed,
+                        (i + j + k) % LEAF_TINTS.len(),
+                    );
                 }
-                indices.extend([base, base + 2, base + 1, base + 1, base + 2, base + 3]);
             }
         }
+        mesh.finish()
+    }
+}
+
+#[derive(Default)]
+struct Crown {
+    anchor: f32,
+    positions: Vec<[f32; 3]>,
+    anchors: Vec<[f32; 2]>,
+    normals: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl Crown {
+    fn patch(&mut self, points: &[Vec3], indices: &[u32], normal: Vec3, color: u32) {
+        let start = self.positions.len() as u32;
+        let tint = super::scene::color(color).to_linear().to_f32_array();
+        self.indices.extend(indices.iter().map(|i| start + i));
+        for &p in points {
+            self.positions.push(p.to_array());
+            self.anchors.push([self.anchor, 0.]);
+            self.normals.push(normal.to_array());
+            self.colors.push(tint);
+        }
+    }
+
+    fn twig(&mut self, a: Vec3, b: Vec3, r: f32) {
+        let axis = (b - a).normalize();
+        let side = axis.cross(Vec3::Y).normalize();
+        for offset in [side * r, side.cross(axis) * r] {
+            self.patch(
+                &[a - offset, a + offset, b - offset * 0.7, b + offset * 0.7],
+                &[0, 1, 2, 1, 3, 2],
+                Vec3::Y,
+                0x65582F,
+            );
+        }
+    }
+
+    fn blade(&mut self, root: Vec3, dir: Vec3, len: f32, seed: f32, tint: usize) {
+        let side = Quat::from_axis_angle(dir, (seed * 1.77).sin() * 1.23)
+            * dir.cross(Vec3::Y).normalize_or(Vec3::X);
+        let bend = 0.46 + 0.26 * (seed * 0.73).sin();
+        let curl = 0.105 * (seed * 1.3).cos();
+        let point = |t: f32| {
+            root + len * (dir * t + Vec3::Y * (0.14 * t - bend * t * t) + side * curl * t * t)
+        };
+        let width = side * len * 0.095;
+        let normal = (Vec3::Y + side * 0.49).normalize();
+        self.patch(
+            &[
+                root,
+                point(0.20) - 0.75 * width,
+                point(0.20) + 0.75 * width,
+                point(0.43) - width,
+                point(0.43) + width,
+                point(0.68) - width * 0.72,
+                point(0.68) + width * 0.72,
+                point(0.86) - width * 0.34,
+                point(0.86) + width * 0.34,
+                point(1.),
+            ],
+            &[
+                0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6, 5, 7, 6, 6, 7, 8, 7, 9, 8,
+            ],
+            normal,
+            LEAF_TINTS[tint],
+        );
+        let last = self.colors.len();
+        for (i, c) in self.colors[last - 10..].iter_mut().enumerate() {
+            let brightness = 0.8 + i as f32 * 0.042;
+            for x in &mut c[..3] {
+                *x *= brightness;
+            }
+        }
+    }
+
+    fn finish(self) -> Mesh {
+        let uvs = vec![[0f32, 0.]; self.positions.len()];
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, anchors)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(indices))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.anchors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_indices(Indices::U32(self.indices))
     }
-}
-
-struct LeafSpray {
-    t: f32,
-    radial: Vec3,
-    sides: [(Vec3, [Vec3; 4]); 2],
 }
 
 /// The meshes of one curve: near and far stalks and the leaves.
@@ -289,20 +343,15 @@ impl Culms {
             .clone()
     }
 
-    pub fn leaf(
-        &mut self,
-        materials: &mut Assets<StandardMaterial>,
-        texture: impl FnOnce() -> Handle<Image>,
-    ) -> Handle<StandardMaterial> {
+    pub fn leaf(&mut self, materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
         self.leaf
             .get_or_insert_with(|| {
                 materials.add(StandardMaterial {
                     base_color: Color::WHITE,
-                    base_color_texture: Some(texture()),
-                    // Cut-out cards: the foliage pass tunes the cutoff and
-                    // draws both faces.
-                    alpha_mode: AlphaMode::Mask(0.5),
-                    perceptual_roughness: 0.75,
+                    cull_mode: None,
+                    perceptual_roughness: 0.93,
+                    reflectance: 0.13,
+                    diffuse_transmission: 0.07,
                     ..default()
                 })
             })
@@ -371,7 +420,7 @@ mod tests {
                 assert!(width(i + 1) < width(i), "ring {i} is not narrower");
             }
             assert!(turned > 5., "a straight pole: it turns {turned:.1} degrees");
-            assert!(width(rings) < 0.3 * width(0), "a blunt tip");
+            assert!(width(rings) < 0.05 * width(0), "a blunt tip");
             // The foot stands on the decoration's foot, the tip at its top.
             assert!(centre(0).distance(vec3(0., -5., 0.)) < 1e-3);
             assert!((centre(rings).y - 5.).abs() < 1e-3);
@@ -384,24 +433,28 @@ mod tests {
     #[test]
     fn leaf_sprays_hang_from_the_culm_all_the_way_up_its_arch() {
         let culm = culm(9., 1.);
-        let sprays = culm.sprays();
+        let sprays: Vec<_> = culm.sprays().collect();
         assert!(sprays.len() >= 10, "{} sprays", sprays.len());
         let (low, high) = sprays
             .iter()
             .fold((1f32, 0f32), |(lo, hi), s| (lo.min(s.0), hi.max(s.0)));
         assert!(low < 0.45 && high > 0.9, "leaves from {low} to {high}");
         let points = positions(&culm.leaves(&mut Instances::default()));
-        assert_eq!(points.len(), sprays.len() * 8);
-        for (j, &(t, ..)) in sprays.iter().enumerate() {
-            // The top edge's centre of each card is its twig's root.
-            for card in 0..2 {
-                let at = j * 8 + card * 4;
-                let root = (points[at] + points[at + 1]) / 2.;
-                let gap = root.distance(culm.spine(t));
-                assert!(gap < culm.radius(t) + 0.05, "spray {j} floats {gap} m off");
-                let tip = (points[at + 2] + points[at + 3]) / 2.;
-                assert!(tip.y < root.y, "spray {j} does not hang down");
-            }
+        for &(t, ..) in &sprays {
+            assert!(
+                points
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|p| ((p[0] + p[1]) * 0.5).distance(culm.spine(t)) < 0.0001)
+            );
         }
+        let bounds = culm.leaf_bounds();
+        assert!(points.iter().all(|p| {
+            (bevy::math::Vec3A::from(*p) - bounds.center)
+                .abs()
+                .cmple(bounds.half_extents)
+                .all()
+        }));
     }
 }

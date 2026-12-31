@@ -361,6 +361,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Weapons,
+            name: "Flashlight",
+            detail: "Switch the light on an M16, M4 or MK12 on or off. While it is on, the wheel sets how wide it shines.",
+            default_primary: KeyL,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
             name: "Binoculars",
             detail: "Hold the binoculars. Aim to look through them: the wheel zooms, the rangefinder reads the distance and fire marks the spot for your team.",
             default_primary: KeyB,

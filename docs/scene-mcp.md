@@ -8,6 +8,48 @@ decorations do not stop the ray. The pin records the static decoration
 the ray passes through first as `aimed_detail`. Detail edits measure from
 that decoration, so a prop you added can be pinned and changed.
 
+## Target IDs
+
+Copy IDs from the current inspection. Use `solid-42` or `detail-103` for
+a whole member, including in groups, transforms, compound edits, solid
+texture changes and detail edits. Use the owning assembly ID to move the
+entire group. For mesh tools copy `target_id`, for example `model-12:1`
+selects primitive 1 of model 12. Omitting the suffix selects primitive 0.
+The selection ticket guards against stale edits. Numeric indices and
+structured mesh addresses still work.
+
+## Selecting artwork through overlapping geometry
+
+On a graphical client, `select_target`, F7 and `design_view` also record
+`pose.visual_hits`. These are up to 32 intersections ordered by distance,
+one per addressed primitive along the ray, including objects behind a
+collider. Transparent pixels on cutout cards can count as hits. Each entry
+reports an ID, capabilities, a target, a world point and normal, the
+triangle number and its three vertex indices. The collision pin stays
+available until you explicitly choose a visual.
+
+1. Pass a hit's `target_id` to `select_visual` with the current selection.
+   This clears the active collision selection. Use the new ticket for edits.
+2. Call `inspect_mesh` with that ticket and target. A target such as
+   `{"kind":"model","index":12,"primitive":0}` addresses one placed GLB.
+   Use `detail` for decoration meshes and `scene` with index zero for an
+   uploaded scene. Primitive indices follow scene traversal order. Page
+   through vertices and triangles with the same offset and count, up to 128
+   each. Positions precede shader deformation.
+3. Stage a complete replacement with `preview_mesh_edit`. For example,
+   `{"selection":124,"target":"model-12:0","positions":{"5":[0,0.2,0]},"uvs":{"5":[0,1]},"texture":"wood"}`.
+   Coordinates are absolute and local. Use a bundled texture or a filename
+   from `~/FirstContactTextures`. Custom images become opaque JPEG tiles.
+   Omitted fields return to source values. Use `reset=true` alone to clear.
+4. Review with `capture_view`, then use `commit_preview` or `discard_preview`.
+   Re-pin after changes for fresh intersections. Use `step_history` for undo.
+
+Edits affect one placement. They preserve topology, collision, shared
+meshes and the original GLB bytes. Each override allows 1,024 position
+and UV entries combined and 28,500 encoded bytes. A map accepts 128
+overrides with up to 12 custom tiles. Unaddressed batches and the
+headless client cannot provide these mesh operations.
+
 ## Agent preferences
 
 Press **Escape**, open **SETTINGS → Agent** and choose **Apply** to save the settings on this computer.
@@ -39,6 +81,7 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | Action | Controls |
 | --- | --- |
 | Pin what you aim at | F7 |
+| Draw a suggestion | Shift+F8 or **Draw on view** in F7. Online, enable `/edit on` first. |
 | Type or paste a short request | Ctrl+V or Cmd+V, then Enter |
 | Dictate on Mac | In F7, tap Right Command or press Right Option to open a native field. If Flow consumes the shortcut, press Ctrl+D or Cmd+D first and dictate there. Review brings the transcript back to F7. Enter submits it. |
 | Walk and inspect | F7 hides the panel while the agent continues on the pinned target. F7 again returns to the request. |
@@ -50,6 +93,14 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | Save local copy in multiplayer | Click **Save local copy** in F7 or press Ctrl+S or Cmd+S. Each copy gets a new folder under `map-saves/` beside the game with the layout and any companion scene. |
 | Save on server | Click **Save on server** in F7 as the active admin editor. Wait for the server to confirm the map name and revision. |
 | Save offline | Click **Save map** in F7 or press Ctrl+S or Cmd+S. This writes applied changes to the opened map file. |
+
+Drawing freezes your view while the round continues. Drag with **Pen** to
+sketch, or drag from the center with **Circle**. Right-click or use **Undo**
+to remove one stroke. The bin clears all marks. The camera saves the marked
+image at full resolution in `screenshots/` beside the game. Share the BMP
+with other editors yourself. Drawing stays local and leaves the map untouched.
+**Close** or Esc discards the drawing and returns to the game. F8 alone still
+opens feedback.
 
 While F7 is open, typing takes priority over game shortcuts, including K for
 kits. The amber spinner indicates a submitted request is waiting for a reply.
@@ -245,6 +296,90 @@ reports access. With permission, an already signed-in admin can request
    page and the list of finishes. Assembly summaries show the first 128
    indices of each kind. Read the new selection after every operation.
 
+### Move several objects together
+
+Use `inspect_selection(include_nearby=true)` and look for `transform` in
+`capabilities`. Use the reported `id`, which can be a whole existing
+assembly. The `member_id` identifies the individual `solid-N` or `detail-N`
+even when the assembly owns it. Transform, delete and replace act on the
+whole `id`. Use the numeric index for `modify` and `set_new_texture`, or pin
+the target for a wall `surface` change or a scene object `remove`. A
+`model-N` or `plant-N` with no capabilities is a reference for placement.
+
+Pass one `id` or up to 128 distinct `ids` to `preview_object`.
+
+```json
+{"kind":"transform","ids":["solid-42","detail-103","gate"],"translation":[0,0.2,0],"yaw_deg":15}
+```
+
+All members rotate and scale about their common centre, then translate
+in world coordinates. Existing groups survive. Supply `duplicate_as` to
+make the transformed copy a new assembly. Overlapping selections fail
+together. A single undo reverses the batch.
+
+### Edit terrain and landscaping
+
+Use `inspect_selection(include_nearby=true)` to read `vicinity.terrain`.
+The 17 by 17 sample window follows the pin. At the edges it clips to the
+grid. Index is row times cols plus column. X and Z come from the grid
+origin plus column and row times cell_size. Preview with `preview_object`.
+
+```json
+{"kind":"landscape","changes":{"samples":[{"index":201,"height":0.4,"wear":0}],"remove_models":["model-17"],"plants":[{"name":"fir","pos":[2,0.4,5]}]}}
+```
+
+Give each sample once with absolute height in metres, wear from 0 to 255,
+or both. Use up to 768 samples per operation. Lowering ground below an
+existing water surface exposes the water and its wading floor. For a new
+water area use a `create` assembly with a water solid for the floor and
+a translucent pool detail for the surface.
+
+Use `models`, `plants` and `lights` to append placements. Remove instances
+with `remove_models`, `remove_plants`, `remove_lights` or `remove_details`.
+Removing a model leaves its separate collision untouched. Check the
+collision layer before committing. Refresh indices after each edit because
+the last instance may move into a deleted slot. Split large requests if
+the edit or inverse exceeds the network budget.
+
+### Edit structures with separate collision and visible parts
+
+`inspect_selection(include_nearby=true)` checks the nearest 256 eligible
+collision boxes within 24 m of the camera, prioritizing the pin.
+In `vicinity.compounds`, match `solid` to the hit index and examine each
+candidate detail's `id`, shape, texture, centre `offset` and full
+`extent` in the box's local axes. Candidates are spatial matches. Check
+membership in the view before selecting them. Omit unrelated objects
+and assign each detail to only one box.
+
+Pass up to 256 components to `remove_compound`, including tilted pieces.
+Only upright boxes support `level_compound`, limited to 16 components.
+Each component accepts up to 64 details. On dense maps, move the pin
+closer to find candidates omitted from the first 768 matches. These examples use IDs from the original bundled Temple map.
+Read fresh IDs on other layouts or after any change.
+
+```json
+{"kind":"remove_compound","components":[{"solid":"solid-238","parts":["detail-1911","detail-1912","detail-1913","detail-1914","detail-1915"]},{"solid":"solid-239","parts":["detail-1916","detail-1917","detail-1918","detail-1919","detail-1920"]}]}
+```
+
+This removes two collision boxes and exactly the listed details. Include
+every visual layer you want gone. Independent rock models stay in place.
+
+```json
+{"kind":"level_compound","components":[{"solid":"solid-294","parts":["detail-2343"],"translate":["detail-2344","detail-2345","detail-2346","detail-2347","detail-2348"]},{"solid":"solid-295","parts":["detail-2353"],"translate":["detail-2354","detail-2355","detail-2356","detail-2357","detail-2358"]}],"top_m":3.08}
+```
+
+Use the adjacent box's `top_m` for the target world Y. Each collision
+top can move up or down by at most one metre. List upright bodies in
+`parts` to resize from their bases, and upper trim such as sloping roofs
+in `translate` to move it rigidly. Leave footings out to keep them fixed.
+Only ungrouped static details that fit their box and together span the
+body and upper part qualify. Imported scene objects, terrain and gameplay
+fixtures have separate protections.
+
+Inspect the preview with `capture_view`, then commit or discard. Each
+commit is one shared undo step. Persist with a separately authorized
+save. Neither operation requires uploading a layout or restarting.
+
 ### Reduce texture repetition
 
 Use `design_catalog()` to read the current selection and all committed
@@ -336,6 +471,15 @@ after removal. Omit a finish's value to remove it once unused.
 
 ### Save and restore
 
+Use `restart_map(selection, confirm_discard_unsaved=True)` only when the
+designer authorizes a restart for everyone. Save wanted edits separately
+and finish or discard previews first. An active admin editor can reload the
+current map, including a newly staged package, without switching away.
+Restart clears unsaved edits and history. The reply acknowledges the request.
+After the switch, reconnect the headless bridge if needed, enable editing
+again and check the map revision with `current_view`. A rejected load keeps
+the current map running.
+
 `map_checkpoint` takes the current selection and an action.
 
 - `checkpoint` saves a new named local layout under
@@ -392,7 +536,7 @@ while looking at a doorway, pass the floor's index from that result.
 {"selection": 123, "filename": "stone-floor.png", "index": 17}
 ```
 
-The target must be a rendered static box. Collision-only proxies, animated
+For `set_new_texture` the target must be a rendered static box. Collision-only proxies, animated
 targets, trees, GLB internals and terrain meshes are excluded. The 18 m
 nearby limit uses the closest point on the box, so large floors qualify
 even when their centers are far away.
@@ -495,7 +639,7 @@ GLB picking uses triangle intersections. Non-box decorations use their bounds.
 
 ## Multiplayer
 
-Use matching FC78 builds for the server and every player. Set
+Use matching FC81 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Several admins can edit at the same time.

@@ -7,6 +7,8 @@ A player gets admin rights on a game server in one of two ways:
 
 Admin rights unlock **Server Controls** (F5), where an admin can control the match, add and remove bots, switch maps, set the time of day, sun direction and weather, kick players and change the password.
 
+Run `/noclip` in chat or `noclip` in the console to toggle the same inspection flight as F5. Use `/noclip on` or `/noclip off` to set it explicitly. Flight hides you from players and disables shooting.
+
 The **Clock** under **Time of Day** moves the sun in 30-minute steps: `<<` goes earlier and `>>` later, on past midnight. Click the time between them to type one, or run `/time 14:30`. The change reaches every player, with matching light, shadows and sky. Quick clicks add up and are sent about once a second. **Default** returns to the map's own light, as does switching maps.
 
 **Sun Direction** below the clock turns the sun, or the moon at night, to any side from 1 to 360 degrees: on the minimap, 90 is right, 180 down, 270 left and 360 up. The time of day still sets its height. `<<` and `>>` turn it 10 degrees; click the number to type one, or run `/sun 90`. **Auto** (`/sun auto`), or switching maps, puts it back where the time of day has it.
@@ -54,6 +56,8 @@ Within about 20 seconds the game server runs its own checks on the staged packag
 
 - **Server check passed.** The package becomes active on the next restart.
 - **Server rejected.** The message names the failing rule, for example `spawn 2 at (34.3, -42.4) is blocked by solid 5901 'wall' …`. Upload a fixed package. Until you do, a restart runs the bundled map instead.
+
+To activate a new upload of the **current map**, run `/map reload` as a server admin. This restarts the round for everyone in the current mode and reconnects players. You can run it outside edit mode. Save wanted edits first because the reload clears unsaved edits and undo history. If the uploaded map fails validation, the current map keeps running.
 
 The server card shows the map the server is actually running: its name, whether it is `uploaded` or `bundled`, and its revision. That revision is the SHA-256 the lobby reported when you uploaded. `/map <name>` refuses a rejected package and keeps the current map.
 
