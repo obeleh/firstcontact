@@ -1191,6 +1191,8 @@ pub fn setup(
                 illuminance: 76500.,
                 color: color(0xffefd9),
                 shadow_maps_enabled: true,
+                // Only drawn while the camera has `ContactShadows`.
+                contact_shadows_enabled: true,
                 soft_shadow_size: ShadowBudget::default()
                     .sun_soft_shadow_size(*detail, settings.pcss),
                 shadow_depth_bias: SHADOW_DEPTH_BIAS,

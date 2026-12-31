@@ -9,11 +9,20 @@
 //! edges and the occlusion noise, so no SMAA is added. Turning occlusion off
 //! removes what it added and leaves what TAA needs, so the default renderer
 //! costs nothing extra.
+//!
+//! With `FC_CONTACT_SHADOWS=1` the same depth prepass also feeds short
+//! contact shadows from the sun on the High and Native presets: each sunlit
+//! pixel marches a short ray towards the sun through the depth buffer. They
+//! sharpen fluting and rustication on stonework, but the engine jitters the
+//! march every frame, and SMAA leaves that as grain on the first-person rifle
+//! and glove. They stay opt-in until the grain is resolved.
 use super::scene::{AntiAliasing, Detail, HiddenScenery, WORLD_MSAA};
 use super::settings::Occlusion;
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
-use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
+use bevy::pbr::{
+    ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
+};
 use bevy::prelude::*;
 
 /// Estimated thickness of objects in metres. Thin enough that a rail or a
@@ -39,6 +48,18 @@ fn occlusion(choice: Occlusion, detail: Detail) -> Option<ScreenSpaceAmbientOccl
         })
 }
 
+/// Contact shadows for a preset whose occlusion is on, when asked for. The
+/// Performance preset keeps its frame time for the shadow maps alone.
+fn contact(detail: Detail, wanted: bool) -> Option<ContactShadows> {
+    (wanted && detail != Detail::Performance).then_some(ContactShadows {
+        linear_steps: 12,
+        // Thin enough that a rail does not shade the ground far behind it.
+        thickness: 0.15,
+        // Boot soles, bench feet and kerbs; the shadow maps do the rest.
+        length: 0.35,
+    })
+}
+
 /// Edge anti-aliasing that replaces MSAA while occlusion is on; none when
 /// TAA already smooths the edges.
 pub fn smaa(detail: Detail, aa: AntiAliasing) -> Option<Smaa> {
@@ -58,6 +79,7 @@ type WorldCamera = (
     Option<&'static Smaa>,
     Has<DepthPrepass>,
     Has<NormalPrepass>,
+    Has<ContactShadows>,
 );
 
 /// Keeps the world camera's occlusion and anti-aliasing in step with the
@@ -74,7 +96,7 @@ pub(super) fn apply(
     hidden: Res<HiddenScenery>,
     camera: Single<WorldCamera, With<Camera3d>>,
 ) {
-    let (entity, mut msaa, current, current_smaa, depth, normal) = camera.into_inner();
+    let (entity, mut msaa, current, current_smaa, depth, normal, touching) = camera.into_inner();
     let taa = *aa == AntiAliasing::Taa;
     match occlusion(settings.ambient_occlusion(), *detail) {
         Some(wanted) => {
@@ -84,6 +106,16 @@ pub(super) fn apply(
             }
             if !(depth && normal) {
                 camera.insert((DepthPrepass, NormalPrepass));
+            }
+            let wanted = std::env::var("FC_CONTACT_SHADOWS").as_deref() == Ok("1");
+            match contact(*detail, wanted) {
+                Some(shadows) if !touching => {
+                    camera.insert(shadows);
+                }
+                None if touching => {
+                    camera.remove::<ContactShadows>();
+                }
+                _ => {}
             }
             match smaa(*detail, *aa) {
                 Some(edges) if current_smaa.map(|s| s.preset) != Some(edges.preset) => {
@@ -100,7 +132,12 @@ pub(super) fn apply(
         }
         None if current.is_some() => {
             let mut camera = commands.entity(entity);
-            camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass, Smaa)>();
+            camera.remove::<(
+                ScreenSpaceAmbientOcclusion,
+                NormalPrepass,
+                Smaa,
+                ContactShadows,
+            )>();
             if !taa {
                 // TAA keeps MSAA off and its own depth prepass.
                 *msaa = WORLD_MSAA;
@@ -214,6 +251,7 @@ mod tests {
         assert!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some());
         assert!(world.get::<Smaa>(camera).unwrap().preset == SmaaPreset::High);
         assert_eq!(*world.get::<Msaa>(camera).unwrap(), Msaa::Off);
+        assert!(world.get::<ContactShadows>(camera).is_none(), "opt-in");
 
         *app.world_mut().resource_mut::<Detail>() = Detail::Performance;
         app.update();
@@ -229,6 +267,14 @@ mod tests {
                 .get::<ScreenSpaceAmbientOcclusion>(camera)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn contact_shadows_are_opt_in_and_never_on_performance() {
+        assert!(contact(Detail::High, false).is_none());
+        assert!(contact(Detail::High, true).is_some());
+        assert!(contact(Detail::Native, true).is_some());
+        assert!(contact(Detail::Performance, true).is_none());
     }
 
     #[test]

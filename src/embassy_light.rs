@@ -275,7 +275,10 @@ pub(super) fn stone(images: &mut Assets<Image>) -> StandardMaterial {
 
 /// Sample the hall once, from standing height. Broad reflections only:
 /// a small cubemap integrates the room's permanent lamps and wall colours.
-/// No view-dependent screen capture, sky contribution or moving actors.
+/// Once the indirect light is baked, `indirect::RoomReflections` replaces
+/// the reflections with ones that also see the windows, the doorway and the
+/// bounce light off the walls. No view-dependent screen capture or moving
+/// actors.
 pub(super) fn probe(
     map: &Range,
     origin: Vec3,
@@ -368,6 +371,7 @@ pub(super) fn probe(
     };
     (
         LightProbe::new(),
+        super::indirect::RoomReflections::default(),
         EnvironmentMapLight {
             diffuse_map: cube(true),
             specular_map: cube(false),
