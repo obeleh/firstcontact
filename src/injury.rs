@@ -362,6 +362,12 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
     )
 }
 
+/// How far a soldier standing on the spot has settled into a ready stance:
+/// 1 still, 0 from a slow walk on, and never lying down.
+fn ready_stance(speed: Vec3, prone: f32) -> f32 {
+    (1. - smoothstep(speed.xz().length() / 0.5)) * (1. - prone)
+}
+
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
 
@@ -431,7 +437,11 @@ impl Rig {
         let movement = speed.clamp_length_max(3.) / 3.;
         let mut pitch = 0.;
         let start = self.chest.translation + Vec3::X * side * 0.103;
-        let rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone);
+        // Standing still, the boots stagger into a ready stance: the support
+        // (left) foot forward, the firing foot back and a little wider.
+        let ready = ready_stance(speed, self.prone) * (1. - self.crouch);
+        let rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone)
+            + vec3(side * 0.03, 0., side * 0.085) * ready;
         let mut foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
             let lift = (stride.cos() * side).max(0.) * movement.length();
             let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
@@ -668,6 +678,14 @@ impl Figure {
             rig.hips = shift.z;
             rig.chest.translation += shift;
             rig.arms.translation += shift;
+            // At the ready the knees give and the chest leans over the toes,
+            // the hips back to balance it.
+            let ready = ready_stance(speed, rig.prone) * (1. - rig.crouch) * standing;
+            let shoulder = rig.chest.rotation * pivot;
+            rig.chest.rotation *= Quat::from_rotation_x(-0.06 * ready);
+            let sink = vec3(0., -0.015, 0.01) * ready;
+            rig.chest.translation += sink;
+            rig.arms.translation += sink + rig.chest.rotation * pivot - shoulder;
         }
         let mut arms = rig.arms;
         if climbing {
@@ -2315,6 +2333,30 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_soldier_standing_still_staggers_the_boots_and_bends_the_knees() {
+        let rig = Rig::new(1.75, 0., 0.);
+        let still = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+        let [left, right] = still.shins.map(|s| s.end());
+        assert!(
+            right.z - left.z > 0.15,
+            "support foot ahead: {left} {right}"
+        );
+        assert!(right.x - left.x > 0.33, "wider stance: {left} {right}");
+        for i in 0..2 {
+            let reach = still.thighs[i]
+                .at
+                .translation
+                .distance(still.shins[i].end());
+            assert!(reach < 0.79, "knees give: {reach}");
+        }
+        // The stance is gone by walking pace and lying down.
+        for (height, speed) in [(1.75, vec3(0., 0., -0.6)), (0.68, Vec3::ZERO)] {
+            let rig = Rig::new(height, 0., 0.);
+            assert_eq!(ready_stance(speed, rig.prone), 0., "{height} {speed}");
         }
     }
 
