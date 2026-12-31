@@ -4,7 +4,7 @@ Read AGENTS.md before changing the project. During an issue loop, follow the [cl
 
 ## New features
 
-When the user requests a new feature, implement it on a branch, run the relevant checks and open a pull request by default. Include the PR link, check results and any remaining verification gaps in the handoff. If push permission is still needed under AGENTS.md, ask for it before pushing. Respect explicit requests to keep work local or stop at a proposal. Opening a PR does not authorize a merge or deployment.
+When the user requests a new feature, implement it on a branch, run the relevant checks and open a pull request by default. Include the PR link, check results and any remaining verification gaps in the handoff. Respect explicit requests to keep work local or stop at a proposal. Opening a PR does not authorize a merge or deployment.
 
 ## Visual quality
 
