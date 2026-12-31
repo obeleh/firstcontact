@@ -43,6 +43,14 @@ pub(super) fn check(
     }
     let (mesh, _) = lookup(&edit.target, meshes, parts)?;
     let n = mesh.count_vertices();
+    let triangles = mesh.indices().map_or(n, |indices| indices.len()) / 3;
+    if edit
+        .hidden_triangles
+        .iter()
+        .any(|range| range[1] > triangles)
+    {
+        return Err("Triangle outside this primitive".into());
+    }
     if edit
         .positions
         .keys()
@@ -98,7 +106,18 @@ pub(super) fn inspect(
         (3 * offset..n).take(3 * count).collect()
     };
     let (triangles, _) = indices.as_chunks::<3>();
-    let active=file.design.mesh_edits.iter().find(|e|e.target==target).map(|e|json!({"positions":e.positions,"uvs":e.uvs,"color":e.color,"texture":e.texture,"custom_texture":e.jpeg.is_some()}));
+    let active = file
+        .design
+        .mesh_edits
+        .iter()
+        .find(|e| e.target == target)
+        .map(|e| {
+            json!({
+                "hidden_triangles": e.hidden_triangles, "positions": e.positions, "uvs": e.uvs,
+                "color": e.color, "texture": e.texture, "roughness": e.roughness,
+                "custom_texture": e.jpeg.is_some()
+            })
+        });
     let primitives: std::collections::BTreeSet<_> = parts
         .iter()
         .filter(|(a, ..)| a.0.kind == target.kind && a.0.index == target.index)

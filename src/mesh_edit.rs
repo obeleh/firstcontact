@@ -5,7 +5,7 @@ use crate::sim::maps::design_data::{MeshEdit, MeshTarget};
 use bevy::{
     camera::primitives::{Aabb, MeshAabb},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    mesh::{PrimitiveTopology, VertexAttributeValues},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -156,7 +156,12 @@ fn edit_geometry(
         && meshes
             .get(source)
             .is_some_and(|mesh| !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
-    if edit.positions.is_empty() && edit.uvs.is_empty() && tint.is_none() && !add_uvs {
+    if edit.hidden_triangles.is_empty()
+        && edit.positions.is_empty()
+        && edit.uvs.is_empty()
+        && tint.is_none()
+        && !add_uvs
+    {
         return source.clone();
     }
     let Some(mut mesh) = meshes.get(source).cloned() else {
@@ -206,6 +211,22 @@ fn edit_geometry(
         && (!edit.positions.is_empty() || !edit.uvs.is_empty())
     {
         let _ = mesh.generate_tangents();
+    }
+    // Degenerate the selected faces after normal generation so source
+    // triangle IDs and all neighbouring attributes stay stable.
+    if !edit.hidden_triangles.is_empty() {
+        let mut indices: Vec<u32> = match mesh.indices() {
+            Some(data) => data.iter().map(|i| i as u32).collect(),
+            None => (0..mesh.count_vertices() as u32).collect(),
+        };
+        for &[start, end] in &edit.hidden_triangles {
+            if let Some(range) = indices.get_mut(start * 3..end * 3) {
+                for face in range.chunks_exact_mut(3) {
+                    face.fill(face[0]);
+                }
+            }
+        }
+        mesh.insert_indices(Indices::U32(indices));
     }
     meshes.add(mesh)
 }
@@ -273,6 +294,37 @@ pub(super) fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_faces_keep_source_and_other_triangle_ids() {
+        let mut meshes = Assets::<Mesh>::default();
+        let edit: MeshEdit = serde_json::from_value(serde_json::json!({
+            "target":{"kind":"scene","index":0,"primitive":1},
+            "hidden_triangles":[[0,1]]
+        }))
+        .unwrap();
+        assert!(!edit.empty());
+        for indexed in [true, false] {
+            let mut mesh = Mesh::from(Rectangle::new(1., 1.));
+            if !indexed {
+                mesh.duplicate_vertices();
+            }
+            let source = meshes.add(mesh);
+            let result =
+                imported_geometry(&mut meshes, &source, &edit, &StandardMaterial::default());
+            let indices = |handle: &Handle<Mesh>| {
+                let mesh = meshes.get(handle).unwrap();
+                mesh.indices()
+                    .map(|data| data.iter().collect::<Vec<_>>())
+                    .unwrap_or_else(|| (0..mesh.count_vertices()).collect())
+            };
+            let before = indices(&source);
+            let after = indices(&result);
+            assert_ne!(before[0], before[1]);
+            assert_eq!(after[..3], [before[0]; 3]);
+            assert_eq!(after[3..], before[3..]);
+        }
+    }
 
     #[test]
     fn moving_a_masked_spray_preserves_authored_normals_only_on_cards() {

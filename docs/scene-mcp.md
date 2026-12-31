@@ -38,6 +38,11 @@ available until you explicitly choose a visual.
    each. Positions precede shader deformation.
 3. Stage a complete replacement with `preview_mesh_edit`. For example,
    `{"selection":124,"target":"model-12:0","positions":{"5":[0,0.2,0]},"uvs":{"5":[0,1]},"texture":"wood"}`.
+   To hide faces on a placement, supply up to 256 sorted, disjoint
+   triangle ranges. For example, `"hidden_triangles":[[4,7],[20,21]]`
+   hides zero-based faces 4, 5, 6 and 20. The end is exclusive.
+   The renderer collapses their indices, keeping face numbers stable.
+   Include existing hidden ranges in later edits to preserve them.
    Coordinates are absolute and local. Use a bundled texture or a filename
    from `~/FirstContactTextures`. Custom images become opaque JPEG tiles.
    Set `roughness` from 0 (glossy) to 1 (matte). Include the existing tint
