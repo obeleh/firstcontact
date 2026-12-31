@@ -591,6 +591,9 @@ fn status(p: &Player, map: &Range, wind: Vec3) -> Option<String> {
     if p.sprinting {
         return Some("STOP SPRINTING TO FIRE".into());
     }
+    if p.peeking() {
+        return Some("STOP PEEKING TO FIRE".into());
+    }
     if p.rocket_too_close(map) {
         return Some(format!("DUD  < {} m", rocket::ARM_DISTANCE));
     }
