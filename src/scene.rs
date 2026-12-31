@@ -1684,7 +1684,7 @@ fn frame_rate(frames: &net::Last3) -> u32 {
 }
 
 /// Seconds the preset name stays in the frame readout after F3 (#503).
-const PRESET_SHOWN: f32 = 2.;
+const PRESET_SHOWN: f32 = 10.;
 
 /// The bottom-centre readout: frame rate and ping (#503), and for a moment
 /// after F3 the graphics preset it picked.
