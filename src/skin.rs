@@ -202,6 +202,80 @@ pub(super) fn pose(
     }
 }
 
+/// A scanned face whose `blink` and `wince` shapes (from
+/// `scripts/add-face-shapes.py`) follow its soldier.
+#[derive(Component)]
+pub(super) struct Face {
+    soldier: Option<Entity>,
+}
+
+type NewFace = (With<bevy::mesh::morph::MorphWeights>, Without<Face>);
+
+/// Blink every few seconds, each soldier on its own beat; wince with a
+/// hit's flinch; lids half shut once dead.
+pub(super) fn face(
+    mut commands: Commands,
+    time: Res<Time>,
+    wounds: Res<super::wounds::WoundQueue>,
+    new: Query<(Entity, &Name), NewFace>,
+    parents: Query<&ChildOf>,
+    remotes: Query<&kit::Remote>,
+    mut faces: Query<(&Face, &mut bevy::mesh::morph::MorphWeights)>,
+) {
+    for (entity, name) in &new {
+        if matches!(name.as_str(), "face1" | "Veteran head") {
+            let soldier = parents
+                .iter_ancestors(entity)
+                .find(|e| remotes.contains(*e));
+            commands.entity(entity).insert(Face { soldier });
+        }
+    }
+    let now = time.elapsed_secs();
+    for (face, mut weights) in &mut faces {
+        let Some(remote) = face.soldier.and_then(|e| remotes.get(e).ok()) else {
+            continue;
+        };
+        let id = remote.id();
+        let (blink, wince) = if remote.alive() {
+            let flinch = wounds.flinches.get(&id).map_or(0., |f| f.angle());
+            (blink(now, id).max(0.6 * flinch), flinch)
+        } else {
+            (0.75, 0.2)
+        };
+        let w = weights.weights_mut();
+        if w.len() >= 2 && (w[0] != blink || w[1] != wince) {
+            w[0] = blink;
+            w[1] = wince;
+        }
+    }
+}
+
+/// How shut the eyes are: a blink of about a sixth of a second every 2.5
+/// to 5.5 seconds, its timing drawn per soldier and per blink.
+fn blink(seconds: f32, id: u64) -> f32 {
+    let mut start = 0.;
+    let mut n = id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    loop {
+        n = n
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let gap = 2.5 + 3. * ((n >> 40) as f32 / (1u64 << 24) as f32);
+        if start + gap > seconds {
+            break;
+        }
+        start += gap;
+    }
+    let t = seconds - start;
+    // Shut in 50 ms, hold 30 ms, open in 90 ms.
+    if t < 0.05 {
+        t / 0.05
+    } else if t < 0.08 {
+        1.
+    } else {
+        (1. - (t - 0.08) / 0.09).max(0.)
+    }
+}
+
 /// Whether a body this far from the nearest camera re-solves its skeleton on
 /// this frame: every frame within 25 m, every second to 50 m and every fourth
 /// beyond, each body on its own frame so the work spreads out.
@@ -219,6 +293,27 @@ fn lod_due(distance: f32, frame: u32, body: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::lod_due;
+
+    #[test]
+    fn soldiers_blink_briefly_every_few_seconds_out_of_step() {
+        let shut = |id: u64| {
+            (0..6000)
+                .map(|i| super::blink(i as f32 / 100., id))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (shut(1), shut(2));
+        for eyes in [&a, &b] {
+            // Over a minute: 11 to 24 blinks, shut a few percent of the time.
+            let blinks = eyes
+                .windows(2)
+                .filter(|w| w[0] < 0.5 && w[1] >= 0.5)
+                .count();
+            assert!((11..=24).contains(&blinks), "{blinks}");
+            let closed = eyes.iter().filter(|&&w| w > 0.5).count();
+            assert!(closed < 6000 / 15, "{closed}");
+        }
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn far_bodies_share_the_skeleton_work_across_frames() {
