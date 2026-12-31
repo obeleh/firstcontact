@@ -76,47 +76,7 @@ impl Held {
     }
 }
 
-/// Where a third-person soldier holds the binoculars, in the `Joint::Arms`
-/// frame: at the eyes when raised, else low at the chest.
-pub fn in_arms(raised: bool) -> Vec3 {
-    if raised {
-        vec3(0., 0.6, -0.15)
-    } else {
-        vec3(0., 0.34, -0.27)
-    }
-}
-
-/// Where each hand closes round its barrel, in the pair's frame, left then
-/// right: the left hand a little further forward than the right.
-const GRASP: [Vec3; 2] = [vec3(-0.048, 0., -0.092), vec3(0.048, 0., -0.07)];
-
-/// How far each finger of a hand on a barrel closes, thumb first: the
-/// thumb lies along the underside, the index finger stays straightest and
-/// the others close further over the top.
-pub const FINGERS: [[f32; 5]; 2] = [[0.3, 0.4, 0.46, 0.5, 0.5], [0.28, 0.38, 0.46, 0.5, 0.48]];
-
-/// Each hand's turn from rest on its barrel: the palm against the outside,
-/// the wrist below, the fingers over the top and the thumb beneath, its tip
-/// back towards the eyepiece.
-fn barrel_turn(side: f32) -> Quat {
-    let palm = vec3(-side * 0.982, -0.098, -0.163);
-    let knuckles = vec3(-side * 0.163, 0.873, 0.459);
-    crate::skeleton::hand_turn(side, palm, knuckles)
-}
-
-/// Puts a third-person soldier's hands on the binoculars, at the eyes when
-/// `raised` (#723). The elbows drop and spread below the hands, so the
-/// forearms rise to the barrels in a V.
-pub fn hold(figure: &mut crate::injury::Figure, raised: bool) {
-    let at = in_arms(raised);
-    figure.raise = Vec3::ZERO;
-    figure.hold = Some([-1., 1.].map(barrel_turn));
-    for (i, side) in [-1f32, 1.].into_iter().enumerate() {
-        figure.hands[i] = at + GRASP[i];
-        figure.elbows[i] = crate::injury::shoulder(side) + vec3(side * 0.2, -0.3, -0.1);
-    }
-    figure.settle_arms();
-}
+pub use crate::injury::{GLASSES_FINGERS as FINGERS, glasses_at as in_arms, hold_glasses as hold};
 
 /// What a binocular part is made of.
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -722,6 +722,49 @@ impl Limb {
     }
 }
 
+/// Where a third-person soldier holds the binoculars, in the `Joint::Arms`
+/// frame: at the eyes when raised, else low at the chest.
+pub fn glasses_at(raised: bool) -> Vec3 {
+    if raised {
+        vec3(0., 0.6, -0.15)
+    } else {
+        vec3(0., 0.34, -0.27)
+    }
+}
+
+/// Where each hand closes round its barrel, in the pair's frame, left then
+/// right: the left hand a little further forward than the right.
+const GLASSES_GRASP: [Vec3; 2] = [vec3(-0.048, 0., -0.092), vec3(0.048, 0., -0.07)];
+
+/// How far each finger of a hand on a barrel closes, thumb first: the
+/// thumb lies along the underside, the index finger stays straightest and
+/// the others close further over the top.
+pub const GLASSES_FINGERS: [[f32; 5]; 2] =
+    [[0.3, 0.4, 0.46, 0.5, 0.5], [0.28, 0.38, 0.46, 0.5, 0.48]];
+
+/// Each hand's turn from rest on its barrel: the palm against the outside,
+/// the wrist below, the fingers over the top and the thumb beneath, its tip
+/// back towards the eyepiece.
+fn barrel_turn(side: f32) -> Quat {
+    let palm = vec3(-side * 0.982, -0.098, -0.163);
+    let knuckles = vec3(-side * 0.163, 0.873, 0.459);
+    crate::skeleton::hand_turn(side, palm, knuckles)
+}
+
+/// Puts a third-person soldier's hands on the binoculars, at the eyes when
+/// `raised` (#723). The elbows drop and spread below the hands, so the
+/// forearms rise to the barrels in a V.
+pub fn hold_glasses(figure: &mut Figure, raised: bool) {
+    let at = glasses_at(raised);
+    figure.raise = Vec3::ZERO;
+    figure.hold = Some([-1., 1.].map(barrel_turn));
+    for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+        figure.hands[i] = at + GLASSES_GRASP[i];
+        figure.elbows[i] = shoulder(side) + vec3(side * 0.2, -0.3, -0.1);
+    }
+    figure.settle_arms();
+}
+
 /// Where a knee of two `reach`-long bones sits between `hip` and `ankle`,
 /// bent towards `forward`.
 pub fn knee(hip: Vec3, ankle: Vec3, reach: f32, forward: Vec3) -> Vec3 {
@@ -1250,7 +1293,7 @@ pub const BODY_REACH: f32 = 2.;
 
 impl Body {
     pub fn player(p: &Player) -> Self {
-        Self::from_pose(
+        let mut body = Self::from_pose(
             p.feet,
             p.yaw,
             p.height,
@@ -1260,7 +1303,12 @@ impl Body {
             p.reload.max(0.),
             p.ads,
             p.pitch,
-        )
+        );
+        // The arms follow the drawn binocular hold.
+        if p.slot == crate::sim::WeaponSlot::Binoculars {
+            hold_glasses(&mut body.figure, p.ads >= 0.5);
+        }
+        body
     }
 
     /// The soldier as drawn: `speed` in the world frame, `reload` the
@@ -2469,6 +2517,26 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_soldier_glassing_is_hit_where_the_binocular_hold_draws_the_arms() {
+        let rifle = Player {
+            ads: 1.,
+            ..default()
+        };
+        let glassing = Player {
+            slot: crate::sim::WeaponSlot::Binoculars,
+            ..rifle
+        };
+        let (r, g) = (Body::player(&rifle).figure, Body::player(&glassing).figure);
+        assert!(r.hold.is_none() && g.hold.is_some());
+        for i in 0..2 {
+            // Hands at the eyes, elbows dropped below them.
+            assert!(g.hands[i].distance(glasses_at(true)) < 0.12);
+            assert!(g.elbows[i].y < g.hands[i].y - 0.15);
+            assert!(g.elbows[i].distance(r.elbows[i]) > 0.05);
+        }
+    }
+
     #[test]
     fn standing_soldiers_keep_their_feet_planted_and_step_round_through_a_turn() {
         let dt = 1. / 30.;
