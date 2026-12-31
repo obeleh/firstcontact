@@ -218,8 +218,14 @@ pub(super) fn pose(
                             Vec3::splat(2.),
                         ),
                     ));
-                    if matches!(region.as_str(), "jacket" | "trousers") {
-                        piece.insert(MeshMaterial3d(wardrobe.uniform(body.veteran)));
+                    match region.as_str() {
+                        "jacket" | "trousers" => {
+                            piece.insert(MeshMaterial3d(wardrobe.uniform(body.veteran)));
+                        }
+                        "neck" => {
+                            piece.insert(MeshMaterial3d(wardrobe.neck(body.veteran)));
+                        }
+                        _ => {}
                     }
                 }
             }

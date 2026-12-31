@@ -26,6 +26,53 @@ pub(super) struct Wardrobe {
     brown: Handle<StandardMaterial>,
     faded: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
+    /// The neck under each scanned face, helmeted then veteran.
+    necks: [Handle<StandardMaterial>; 2],
+    /// Wet eyes on the veteran's otherwise matte skin.
+    eye_gloss: Handle<Image>,
+}
+
+/// The scans' albedo, texture times vertex shading, along their cut under
+/// the jaw: the helmeted face, then the veteran's. The skinned neck carries
+/// it on so the two meet without a change of tone.
+const NECK_ALBEDO: [[f32; 3]; 2] = [[0.12, 0.047, 0.021], [0.197, 0.08, 0.039]];
+
+/// The painted eyes on the veteran's face texture, in UV: centre and half
+/// size of each lid opening.
+const VETERAN_EYES: [(Vec2, Vec2); 2] = [
+    (vec2(0.4282, 0.2807), vec2(0.0303, 0.0080)),
+    (vec2(0.5758, 0.2807), vec2(0.0303, 0.0080)),
+];
+
+/// Roughness, as a factor of the skin's, over the veteran's face texture:
+/// wet and glossy inside each lid opening, so the eyes catch a sharp
+/// highlight, matte skin everywhere else. Green holds the factor, as glTF's
+/// metallic-roughness maps do; metal (blue) is zero.
+fn eye_gloss(size: u32) -> Vec<u8> {
+    const WET: f32 = 0.2;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let uv = (vec2(x as f32, y as f32) + 0.5) / size as f32;
+            let inside = VETERAN_EYES
+                .iter()
+                .map(|(centre, half)| ((uv - *centre) / *half).length())
+                .fold(f32::INFINITY, f32::min);
+            // Wet over the eye, back to skin across the lid margin.
+            let wet = ((1.1 - inside) / 0.35).clamp(0., 1.);
+            let factor = 1. - (1. - WET) * wet * wet * (3. - 2. * wet);
+            rgba.extend([255, (factor * 255.).round() as u8, 0, 255]);
+        }
+    }
+    rgba
+}
+
+/// Skin shading shared by the scanned faces and the neck below them.
+fn skin_shading(mat: &mut StandardMaterial) {
+    // Approximate thin-tissue backlighting without a screen-space blur.
+    mat.diffuse_transmission = 0.12;
+    mat.perceptual_roughness = 0.63;
+    mat.reflectance = 0.32;
 }
 
 impl FromWorld for Wardrobe {
@@ -94,6 +141,24 @@ impl FromWorld for Wardrobe {
                 ..cloth.clone()
             });
         let cloth = world.resource_mut::<Assets<StandardMaterial>>().add(cloth);
+        const GLOSS: u32 = 512;
+        let eye_gloss = world
+            .resource_mut::<Assets<Image>>()
+            .add(surfaces::make_linear_map_image(
+                &eye_gloss(GLOSS),
+                GLOSS,
+                GLOSS,
+                bevy::image::ImageAddressMode::ClampToEdge,
+                bevy::image::ImageAddressMode::ClampToEdge,
+            ));
+        let necks = NECK_ALBEDO.map(|[r, g, b]| {
+            let mut neck = StandardMaterial {
+                base_color: Color::linear_rgb(r, g, b),
+                ..default()
+            };
+            skin_shading(&mut neck);
+            world.resource_mut::<Assets<StandardMaterial>>().add(neck)
+        });
         Self {
             hair,
             hood,
@@ -106,6 +171,8 @@ impl FromWorld for Wardrobe {
             brown,
             faded,
             cloth,
+            necks,
+            eye_gloss,
         }
     }
 }
@@ -124,6 +191,11 @@ impl Wardrobe {
         } else {
             self.cloth.clone()
         }
+    }
+
+    /// Bare skin from the scanned face's cut down into the collar.
+    pub(super) fn neck(&self, veteran: bool) -> Handle<StandardMaterial> {
+        self.necks[usize::from(veteran)].clone()
     }
 
     pub(super) fn prewarm(&self, camera: &mut ChildSpawnerCommands) {
@@ -748,19 +820,27 @@ fn skin(
     faces: Query<(&Name, &Children), Added<Name>>,
     handles: Query<&MeshMaterial3d<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    kit: Res<Wardrobe>,
 ) {
     for (name, children) in &faces {
-        if name.as_str() != "face1" {
-            continue;
-        }
+        let veteran = match name.as_str() {
+            "face1" => false,
+            "Veteran head" => true,
+            _ => continue,
+        };
         for e in children {
             if let Ok(handle) = handles.get(*e)
                 && let Some(mut mat) = materials.get_mut(&handle.0)
             {
-                // Approximate thin-tissue backlighting without a screen-space blur.
-                mat.diffuse_transmission = 0.12;
-                mat.perceptual_roughness = 0.63;
-                mat.reflectance = 0.32;
+                skin_shading(&mut mat);
+                if veteran {
+                    mat.metallic_roughness_texture = Some(kit.eye_gloss.clone());
+                    // Opening the eyes on the scan folded about 400 thin
+                    // triangles along the lids. Culled, they open holes onto
+                    // the skin behind, a jagged flap across each eye. Drawn,
+                    // they shade with the smoothed lid normals.
+                    mat.cull_mode = None;
+                }
             }
         }
     }
@@ -898,5 +978,126 @@ mod ghillie_tests {
         ] {
             assert!(near(at) >= 10, "{name}: {}", near(at));
         }
+    }
+}
+
+#[cfg(test)]
+mod face_tests {
+    use super::*;
+
+    /// A scanned head in `kit/torso.glb` by node name: its first primitive
+    /// and its decoded colour texture in linear light.
+    fn head(name: &str, check: impl Fn(gltf::Primitive, &[u8], &image::Rgb32FImage)) {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref().unwrap();
+        let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+        let part = node.mesh().unwrap().primitives().next().unwrap();
+        let texture = part
+            .material()
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .unwrap()
+            .texture();
+        let gltf::image::Source::View { view, .. } = texture.source().source() else {
+            panic!("embedded face texture");
+        };
+        let bytes = &blob[view.offset()..view.offset() + view.length()];
+        let mut color = image::load_from_memory(bytes).unwrap().into_rgb32f();
+        for c in color.pixels_mut().flat_map(|p| p.0.iter_mut()) {
+            *c = Color::srgb(*c, 0., 0.).to_linear().red;
+        }
+        check(part, blob, &color);
+    }
+
+    fn sample(color: &image::Rgb32FImage, [u, v]: [f32; 2]) -> Vec3 {
+        let (w, h) = color.dimensions();
+        let x = ((u.rem_euclid(1.) * w as f32) as u32).min(w - 1);
+        let y = ((v.rem_euclid(1.) * h as f32) as u32).min(h - 1);
+        Vec3::from_array(color.get_pixel(x, y).0)
+    }
+
+    #[test]
+    fn the_neck_carries_on_each_scans_skin_tone_below_the_jaw() {
+        for (name, neck) in [("face1", NECK_ALBEDO[0]), ("Veteran head", NECK_ALBEDO[1])] {
+            head(name, |part, blob, color| {
+                let reader = part.reader(|_| Some(blob));
+                let uvs: Vec<_> = reader.read_tex_coords(0).unwrap().into_f32().collect();
+                let tints: Vec<_> = reader.read_colors(0).unwrap().into_rgb_f32().collect();
+                let (mut sum, mut n) = (Vec3::ZERO, 0.);
+                for (i, [_, y, _]) in reader.read_positions().unwrap().enumerate() {
+                    // The scan's cut under the jaw, in metres in the head's frame.
+                    if y < 0.51 {
+                        sum += sample(color, uvs[i]) * Vec3::from_array(tints[i]);
+                        n += 1.;
+                    }
+                }
+                let cut = sum / n;
+                let neck = Vec3::from_array(neck);
+                // Within a tenth in brightness and in hue.
+                assert!(
+                    (neck.element_sum() / cut.element_sum() - 1.).abs() < 0.1,
+                    "{name}: neck {neck}, scan {cut}"
+                );
+                let hue = |c: Vec3| c / c.element_sum();
+                assert!(
+                    hue(neck).distance(hue(cut)) < 0.03,
+                    "{name}: neck {neck}, scan {cut}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn the_veterans_eyes_are_glossy_where_they_are_painted_and_his_skin_is_not() {
+        const SIZE: u32 = 256;
+        let gloss = eye_gloss(SIZE);
+        let at = |uv: Vec2| {
+            let p = (uv * SIZE as f32).as_uvec2().min(UVec2::splat(SIZE - 1));
+            gloss[((p.y * SIZE + p.x) * 4 + 1) as usize]
+        };
+        head("Veteran head", |_, _, color| {
+            for (centre, half) in VETERAN_EYES {
+                // The dark iris under the wet centre.
+                assert!(sample(color, centre.to_array()).element_sum() < 0.3);
+                assert!(at(centre) < 80);
+                // Matte lid skin and brow above, cheek below.
+                for dy in [-2.5, 2.5] {
+                    assert_eq!(at(centre + vec2(0., dy * half.y)), 255);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_veterans_eyes_and_lids_shade_as_one_smooth_surface() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let node = kit
+            .nodes()
+            .find(|n| n.name() == Some("Veteran head"))
+            .unwrap();
+        let part = node.mesh().unwrap().primitives().next().unwrap();
+        let reader = part.reader(|_| kit.blob.as_deref());
+        let normals: Vec<Vec3> = reader.read_normals().unwrap().map(Vec3::from).collect();
+        let mut eyes = 0;
+        let mut copies = std::collections::HashMap::<[i32; 3], Vec3>::new();
+        for (i, at) in reader.read_positions().unwrap().map(Vec3::from).enumerate() {
+            let n = normals[i];
+            // The front of each eye inside the lid opening, in metres in the
+            // head's frame (facing -Z), faces out like an eyeball.
+            let off = vec2(at.x.abs() - 0.0315, at.y - 0.65) / vec2(0.0135, 0.0062);
+            if off.length() < 0.7 && at.z < -0.115 {
+                eyes += 1;
+                assert!(n.z < -0.5, "eye normal {n} at {at}");
+            }
+            // Copies of a vertex split along a UV seam share its normal.
+            let key = (at / 2e-5).round().as_ivec3().to_array();
+            if let Some(other) = copies.insert(key, n) {
+                assert!(
+                    other.angle_between(n) < 0.02,
+                    "seam at {at}: {other} and {n}"
+                );
+            }
+        }
+        assert!(eyes > 100, "{eyes} eye vertices");
     }
 }
