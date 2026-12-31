@@ -33,10 +33,10 @@ use std::path::{Path, PathBuf};
 /// Seconds the arrow keys skip.
 const SKIP: f32 = 5.;
 /// Radians the camera turns per pixel of mouse travel.
-const LOOK: f32 = 0.004;
+pub(super) const LOOK: f32 = 0.004;
 /// Metres per second the free camera flies, and the factor Shift adds.
-const FLY: f32 = 6.;
-const FAST: f32 = 4.;
+pub(super) const FLY: f32 = 6.;
+pub(super) const FAST: f32 = 4.;
 /// The chase camera's distance from the player: at first, and its limits.
 const CHASE: f32 = 3.5;
 const CHASE_RANGE: (f32, f32) = (1.5, 12.);
@@ -83,7 +83,7 @@ pub fn chase(map: &Range, pose: &Pose, orbit: Vec2, distance: f32) -> Transform 
 }
 
 /// The free camera's turn for a `look` of (yaw, pitch).
-fn heading(look: Vec2) -> Quat {
+pub(super) fn heading(look: Vec2) -> Quat {
     Quat::from_euler(EulerRot::YXZ, look.x, look.y, 0.)
 }
 
@@ -94,8 +94,36 @@ pub fn fly(at: Vec3, look: Vec2, steer: Vec3, speed: f32, dt: f32) -> Vec3 {
     at + (along + Vec3::Y * steer.y) * speed * dt
 }
 
+/// The watched player's time on the ground, as far as it was searched.
+struct Down {
+    id: u64,
+    /// The ticks this holds for.
+    span: std::ops::Range<u64>,
+    /// The ticks the killcam runs, and how far back it looks in seconds.
+    cam: Option<(std::ops::Range<u64>, f32, Cam)>,
+}
+
+/// A killcam in a recording. Everything is read from before the playhead
+/// while it runs, so the sounds, shots and doors are those of that moment.
+#[derive(Clone)]
+pub struct Cam {
+    killer: u64,
+    pub name: String,
+    pub weapon: String,
+    pub progress: f32,
+}
+
 #[derive(Resource, Default)]
 pub struct Watch {
+    /// The recorded player, while a demo's free camera has left their eyes.
+    /// Their body then shows, and nothing drawn over their view does.
+    pub loose: Option<Pose>,
+    /// The killcam shows in recordings.
+    pub killcam: bool,
+    /// How the watched player last went down.
+    fall: Option<Down>,
+    /// The killcam on screen.
+    cam: Option<Cam>,
     /// A recording is being watched.
     pub open: bool,
     /// Watching ended this frame, so the key that ended it must not reach
@@ -199,6 +227,59 @@ pub fn world(replay: &Replay, path: &Path) -> Result<Range, String> {
     ))
 }
 
+impl Down {
+    /// Finds how soldier `id`, down at tick `now`, got there, and plans the
+    /// killcam as live play runs it: the death view first, then the time up
+    /// to the kill and just past it, until they are up again.
+    fn find(playback: &mut Playback, id: u64, now: u64) -> Result<Self, ReplayError> {
+        let ticks = |seconds: f32| (seconds / DT).round() as u64;
+        let (delay, lead, tail) = (
+            ticks(killcam::DELAY),
+            ticks(killcam::LEAD),
+            ticks(killcam::TAIL),
+        );
+        let whole = delay + lead + tail;
+        // Without a killcam, look again in a while.
+        let nothing = |span| Self {
+            id,
+            span,
+            cam: None,
+        };
+        let Some(fall) = playback.fall(id, whole, whole)? else {
+            return Ok(nothing(now..now + 64));
+        };
+        let first = fall.death + delay;
+        if now < first {
+            // The kill may not be reported yet.
+            return Ok(nothing(fall.death..first.min(fall.up)));
+        }
+        let Some((killer, weapon)) = fall
+            .kill
+            .as_ref()
+            .and_then(|k| Some((k.killer.as_ref()?, killcam::weapon(k)?)))
+        else {
+            return Ok(nothing(first..fall.up));
+        };
+        let start = fall.death.saturating_sub(lead).max(playback.first_tick());
+        let lag = first - start;
+        let last = (fall.death + tail + lag).min(fall.up).max(first + 1);
+        Ok(Self {
+            id,
+            span: first..fall.up.max(last),
+            cam: Some((
+                first..last,
+                lag as f32 * DT,
+                Cam {
+                    killer: killer.id,
+                    name: killer.name.clone(),
+                    weapon: weapon.to_owned(),
+                    progress: 0.,
+                },
+            )),
+        })
+    }
+}
+
 impl Watch {
     fn start(&mut self, replay: Replay) {
         self.eyes = Some(replay.header.me);
@@ -206,6 +287,7 @@ impl Watch {
         self.poses.clear();
         self.error = None;
         self.seen = None;
+        (self.fall, self.cam) = (None, None);
         self.open = true;
         self.view = View::Eyes;
         self.orbit = vec2(0., 0.35);
@@ -251,11 +333,70 @@ impl Watch {
         self.ads = killcam::ease_sights(self.ads, aiming, rifle, dt);
     }
 
+    /// Whether the camera shows something other than the player's own view.
+    pub fn replaying(&self) -> bool {
+        self.open || self.loose.is_some()
+    }
+
+    /// Whose eyes to look through: the killer's during a killcam.
+    fn viewer(&self) -> Option<u64> {
+        self.cam.as_ref().map(|cam| cam.killer).or(self.eyes)
+    }
+
+    pub fn killcam_shown(&self) -> Option<&Cam> {
+        self.cam.as_ref()
+    }
+
+    /// The killer as recorded, during a killcam.
+    pub fn killer(&self) -> Option<&Pose> {
+        let id = self.cam.as_ref()?.killer;
+        self.poses.iter().find(|p| p.id == id)
+    }
+
+    /// Starts and ends the killcam for the playhead. It depends on nothing
+    /// else, so it is right after a skip and while paused.
+    fn find_killcam(&mut self) -> Result<(), ReplayError> {
+        self.cam = None;
+        let Some(playback) = &mut self.playback else {
+            return Ok(());
+        };
+        playback.lag = 0.;
+        let Some(id) = self
+            .eyes
+            .filter(|_| self.killcam && self.view == View::Eyes)
+        else {
+            self.fall = None;
+            return Ok(());
+        };
+        let now = playback.tick();
+        if self
+            .fall
+            .as_ref()
+            .is_none_or(|f| f.id != id || !f.span.contains(&now))
+        {
+            self.fall = None;
+            let frame = playback.frame()?;
+            if frame.poses.iter().any(|p| p.id == id && !p.alive()) {
+                self.fall = Some(Down::find(playback, id, now)?);
+            }
+        }
+        if let Some((span, lag, cam)) = self.fall.as_ref().and_then(|f| f.cam.as_ref())
+            && span.contains(&now)
+        {
+            playback.lag = *lag;
+            self.cam = Some(Cam {
+                progress: (now - span.start) as f32 / (span.end - span.start) as f32,
+                ..cam.clone()
+            });
+        }
+        Ok(())
+    }
+
     fn refresh(&mut self) {
+        let mut broken = self.find_killcam().err();
         let Some(playback) = &mut self.playback else {
             return;
         };
-        let mut broken = None;
         match playback
             .sample_poses()
             .and_then(|poses| playback.frame().map(|frame| (poses, frame)))
@@ -269,7 +410,7 @@ impl Watch {
                 self.doors.clone_from(&frame.doors);
                 self.panes.clone_from(&frame.panes);
             }
-            Err(e) => broken = Some(e),
+            Err(e) => broken = broken.or(Some(e)),
         }
         let tick = playback.tick();
         if self.seen != Some(tick) {
@@ -317,9 +458,11 @@ impl Watch {
         }
         // Stay with a player who went down, to see where they fell; find
         // someone else when they leave the match.
-        if self
-            .eyes
-            .is_none_or(|id| !self.poses.iter().any(|p| p.id == id))
+        // A killcam's poses are from before, when they may not have joined.
+        if self.cam.is_none()
+            && self
+                .eyes
+                .is_none_or(|id| !self.poses.iter().any(|p| p.id == id))
         {
             self.look(0);
         }
@@ -359,7 +502,7 @@ impl Watch {
     /// Where the camera goes this frame, or `None` to leave it.
     fn camera(&self, map: &Range, orbit: f32) -> Option<Transform> {
         let pose = self
-            .eyes
+            .viewer()
             .and_then(|id| self.poses.iter().find(|p| p.id == id));
         match (self.view, pose) {
             (View::Free, _) => {
@@ -376,7 +519,7 @@ impl Watch {
     /// is hidden; `None` when nothing is being watched.
     pub fn shown(&self) -> Option<(&[Pose], Option<u64>)> {
         self.playback.as_ref()?;
-        let eyes = self.eyes.filter(|id| {
+        let eyes = self.viewer().filter(|id| {
             self.view == View::Eyes && self.poses.iter().any(|p| p.id == *id && p.alive())
         });
         Some((&self.poses, eyes))
@@ -391,7 +534,7 @@ impl Watch {
         if self.view == View::Free {
             return None;
         }
-        let id = self.eyes?;
+        let id = self.viewer()?;
         let pose = self.poses.iter().find(|p| p.id == id)?;
         let rifle = self
             .scores
@@ -405,7 +548,7 @@ impl Watch {
     /// for the minimap (#417); `None` when nothing is being watched.
     pub fn followed(&self) -> Option<(&[Pose], u64)> {
         self.playback.as_ref()?;
-        Some((&self.poses, self.eyes?))
+        Some((&self.poses, self.viewer()?))
     }
 
     /// The side `id` played on, from the scoreboard under the playhead.
@@ -423,7 +566,7 @@ impl Watch {
         {
             return None;
         }
-        self.team(self.eyes?)
+        self.team(self.viewer()?)
     }
 
     /// The kill feed under the playhead (#417); `None` when nothing is
@@ -696,8 +839,8 @@ pub fn setup(mut commands: Commands) {
             ));
             card.spawn(text(11., hud_style::TEXT_MUTED))
                 .insert(Text::new(
-                    "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  O overlay  \
-                 H hide  Click next  RMB turn  ESC leave",
+                    "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  K killcam  \
+                 O overlay  H hide  Click next  RMB turn  ESC",
                 ));
         });
     commands
@@ -846,6 +989,9 @@ pub fn update(
         {
             prefs.cycle_replay_iff();
         }
+        if keys.just_pressed(KeyCode::KeyK) {
+            prefs.toggle_playback_killcam();
+        }
         if keys.just_pressed(KeyCode::KeyO) {
             watch.overlay = !watch.overlay;
         }
@@ -901,6 +1047,7 @@ pub fn update(
     } else {
         hud_style::PANEL_BG_SUBTLE
     }));
+    watch.killcam = prefs.playback_killcam();
     watch.advance(dt);
     let crosshair = watch.crosshair();
     // Through a scope its mask replaces the rifle, as in live play.
@@ -933,7 +1080,7 @@ pub fn update(
         }
     }
     c.listener = watch
-        .eyes
+        .viewer()
         .and_then(|id| watch.poses.iter().find(|pose| pose.id == id))
         .map(killcam::soldier);
 }
@@ -1167,14 +1314,15 @@ pub fn hud(
     let header = playback.header();
     let state = if playback.paused { "PAUSED" } else { "PLAYING" };
     status.0 = format!(
-        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}{}",
+        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}{}{}",
         header.map,
         header.mode.label(),
         clock(playback.time()),
         clock(playback.duration()),
         playback.speed(),
         watch.view.label(),
-        if watch.overlay { "   OVERLAY" } else { "" }
+        if watch.overlay { "   OVERLAY" } else { "" },
+        if watch.killcam { "   KILLCAM ON" } else { "" }
     );
     if let Some(error) = &watch.error {
         caption.0.0.clone_from(error);
@@ -1182,10 +1330,10 @@ pub fn hud(
         return;
     }
     let pose = watch
-        .eyes
+        .viewer()
         .and_then(|id| watch.poses.iter().find(|p| p.id == id));
     let line = watch
-        .eyes
+        .viewer()
         .and_then(|id| watch.scores.iter().find(|s| s.id == id))
         .map(|score| spectate::caption(score, pose));
     caption.0.0 = line.unwrap_or_else(|| "Nobody in view".into());
@@ -1594,6 +1742,90 @@ mod tests {
         let (feet, marks) = seen.expect("the minimap follows the watched player");
         assert_eq!(feet.x, 3.);
         assert!(marks >= 1, "their teammate shows");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_killcam_plays_in_a_recording_only_when_asked_for() {
+        use crate::net::{Cause, Fighter};
+        let fighter = |id| Fighter {
+            id,
+            name: format!("P{id}"),
+            team: None,
+        };
+        // Down at 20 s, shot by player 9 or by their own hand, up at 37 s.
+        let record = |cause: Cause| {
+            let dir = std::env::temp_dir().join(format!("fc-cam-{}", getrandom::u64().unwrap()));
+            let (_, base) = recording();
+            let mut rec = Recorder::create(&dir, base.header.clone()).unwrap();
+            for tick in 0..40 * 64_u64 {
+                let alive = !(20 * 64..37 * 64).contains(&tick);
+                rec.record(Frame {
+                    tick: 1000 + tick,
+                    poses: vec![pose(ME, tick as f32, alive), pose(9, -5., true)],
+                    // The report comes a few ticks after the fall.
+                    kills: (tick == 20 * 64 + 5)
+                        .then(|| Kill {
+                            killer: Some(fighter(9)),
+                            cause: cause.clone(),
+                            victim: fighter(ME),
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..default()
+                })
+                .unwrap();
+            }
+            let path = rec.finish().unwrap();
+            (dir, Replay::open(&path).unwrap())
+        };
+        let look = |watch: &mut Watch, at: f32| {
+            watch.playback.as_mut().unwrap().seek(at);
+            watch.refresh();
+            let me = watch.poses.iter().find(|p| p.id == ME).unwrap();
+            (watch.shown().unwrap().1, me.feet.x / 64., me.alive())
+        };
+        let (dir, replay) = record(Cause::Rifle {
+            weapon: "M16A4".into(),
+            headshot: false,
+            wallbang: false,
+        });
+        let mut watch = Watch::default();
+        watch.start(replay);
+        assert_eq!(look(&mut watch, 25.), (None, 25., false), "off by default");
+
+        watch.killcam = true;
+        assert_eq!(look(&mut watch, 10.), (Some(ME), 10., true));
+        assert_eq!(look(&mut watch, 21.), (None, 21., false), "the fall first");
+        // Twelve seconds before the kill, through the killer's eyes.
+        assert_eq!(look(&mut watch, 21.5), (Some(9), 8., true));
+        assert_eq!(look(&mut watch, 33.), (Some(9), 19.5, true));
+        assert_eq!(look(&mut watch, 34.), (Some(9), 20.5, false));
+        let cam = watch.killcam_shown().unwrap();
+        assert_eq!((cam.name.as_str(), cam.weapon.as_str()), ("P9", "M16A4"));
+        assert_eq!(watch.killer().unwrap().id, 9);
+        // The timeline stays at the playhead.
+        assert_eq!(watch.playback.as_ref().unwrap().time(), 34.);
+        assert_eq!(look(&mut watch, 36.5), (None, 36.5, false), "over");
+        assert_eq!(
+            look(&mut watch, 30.),
+            (Some(9), 16.5, true),
+            "skipping back"
+        );
+        assert_eq!(look(&mut watch, 38.), (Some(ME), 38., true), "up again");
+        look(&mut watch, 30.);
+        watch.view = View::Free;
+        assert_eq!(look(&mut watch, 30.), (None, 30., false), "flying free");
+        watch.view = View::Eyes;
+        watch.killcam = false;
+        assert_eq!(look(&mut watch, 30.), (None, 30., false), "turned off");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (dir, replay) = record(Cause::Fall);
+        let mut watch = Watch::default();
+        watch.start(replay);
+        watch.killcam = true;
+        assert_eq!(look(&mut watch, 25.), (None, 25., false), "nobody did it");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -131,13 +131,13 @@ pub fn update(
 ) {
     // A replay shows the scope while the watched soldier aims through it,
     // and the killcam while the killer does (#561).
-    let replaying = watch.open || killcam.replay.is_some();
+    let replaying = watch.replaying() || killcam.replay.is_some();
     let scoped = if watch.open {
         watch.scoped()
     } else if killcam.replay.is_some() {
         killcam.scoped()
     } else {
-        p.health.hp > 0 && through_optic(&p)
+        !replaying && p.health.hp > 0 && through_optic(&p)
     };
     let display = if scoped { Display::Flex } else { Display::None };
     mask.1.display = display;

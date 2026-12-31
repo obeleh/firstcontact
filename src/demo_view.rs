@@ -6,13 +6,14 @@
 //! session does not know: the player's aim on every drawn frame, their
 //! goggles, light and scoreboard, and the viewer's own controls.
 use super::{
-    Controls, Stance, binoculars, flashlight, frag, grenade_audio, hud_style, killcam, main_menu,
-    muzzle_flash, night_vision, release_cursor, scene, settings, theater, watch,
+    Controls, Stance, binoculars, flashlight, frag, grenade_audio, hud_style, killcam, kit,
+    main_menu, muzzle_flash, night_vision, release_cursor, scene, settings, theater, watch,
 };
 use crate::client::hud_style::Button;
 use crate::net::{self, demo::Seat};
 use crate::replay::SPEEDS;
 use crate::sim::{Player, Range};
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::CursorOptions;
@@ -35,6 +36,16 @@ pub struct DemoView {
     /// The panel is hidden, for clean footage.
     clean: bool,
     seat: Seat,
+    /// The camera flies free of the recorded player.
+    free: bool,
+    /// Its place and (yaw, pitch), once it has left their eyes.
+    place: Option<(Vec3, Vec2)>,
+    /// This frame's flight: right, up and forward, and how far to turn.
+    steer: Vec3,
+    turn: Vec2,
+    fast: bool,
+    /// The viewer wants the killcam.
+    killcam: bool,
     /// The map and player from before, and whether the main menu was open.
     restore: Option<(Range, Player, bool)>,
     /// The viewer's real keys and buttons, away while the game sees the
@@ -55,6 +66,12 @@ impl Default for DemoView {
             speed: NORMAL,
             clean: false,
             seat: Seat::default(),
+            free: false,
+            place: None,
+            steer: Vec3::ZERO,
+            turn: Vec2::ZERO,
+            fast: false,
+            killcam: false,
             restore: None,
             away: None,
             keys: default(),
@@ -65,6 +82,12 @@ impl Default for DemoView {
 }
 
 impl DemoView {
+    /// Whether a killcam may run: always in live play. The free camera shows
+    /// the present, which a killcam would replace.
+    pub fn killcam(&self) -> bool {
+        !self.open || self.killcam && !self.free
+    }
+
     /// Plays `request` as soon as the game is up.
     pub fn starting(request: Option<Loaded>) -> Self {
         Self {
@@ -119,7 +142,8 @@ pub fn control(
         ResMut<ButtonInput<MouseButton>>,
     ),
     mut time: ResMut<Time<Virtual>>,
-    prefs: Res<settings::Settings>,
+    mut prefs: ResMut<settings::Settings>,
+    motion: Res<AccumulatedMouseMotion>,
     mut menu: ResMut<main_menu::MainMenu>,
     timeline: Single<(hud_style::PointerState, &RelativeCursorPosition), With<Timeline>>,
     mut cursor: Single<&mut CursorOptions>,
@@ -135,6 +159,7 @@ pub fn control(
         view.restore.get_or_insert(old);
         (view.open, view.paused, view.speed) = (true, false, NORMAL);
         (view.seat, view.clean) = (seat, false);
+        (view.free, view.place) = (false, None);
         forget(&mut scene);
         menu.open = false;
         time.unpause();
@@ -153,6 +178,7 @@ pub fn control(
     let Some(mut link) = playing.filter(|_| !real.just_pressed(KeyCode::Escape)) else {
         // Put the offline game back as it was.
         view.open = false;
+        (view.free, view.place) = (false, None);
         commands.remove_resource::<net::Client>();
         forget(&mut scene);
         *scene.0 = default();
@@ -190,6 +216,28 @@ pub fn control(
     if real.just_pressed(KeyCode::KeyH) {
         view.clean = !view.clean;
     }
+    if real.just_pressed(KeyCode::KeyK) {
+        prefs.toggle_playback_killcam();
+    }
+    view.killcam = prefs.playback_killcam();
+    if real.just_pressed(KeyCode::KeyC) {
+        view.free = !view.free;
+        view.place = None;
+    }
+    let axis = |minus, plus| {
+        f32::from(u8::from(real.pressed(plus))) - f32::from(u8::from(real.pressed(minus)))
+    };
+    view.steer = vec3(
+        axis(KeyCode::KeyA, KeyCode::KeyD),
+        axis(KeyCode::KeyQ, KeyCode::KeyE),
+        axis(KeyCode::KeyS, KeyCode::KeyW),
+    );
+    view.fast = real.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    view.turn = if buttons.pressed(MouseButton::Right) {
+        -motion.delta * watch::LOOK
+    } else {
+        Vec2::ZERO
+    };
     if timeline.0.just_pressed()
         && let Some(at) = timeline.1.normalized
     {
@@ -282,10 +330,8 @@ pub fn listen(
 pub fn sit(
     mut view: ResMut<DemoView>,
     link: Option<ResMut<net::Client>>,
-    map: Res<Range>,
-    p: Res<Player>,
     mut c: ResMut<Controls>,
-    mut goggles: ResMut<night_vision::NightVision>,
+    goggles: Res<night_vision::NightVision>,
     mut torch: ResMut<flashlight::Flashlight>,
     mut glasses: ResMut<binoculars::Binoculars>,
 ) {
@@ -326,9 +372,6 @@ pub fn sit(
         _ => Stance::Prone,
     };
     (c.semi, c.aim.active, c.held) = (seat.semi, seat.aim, seat.held);
-    if goggles.enabled != seat.goggles {
-        goggles.toggle(night_vision::scene_brightness(&map, p.eye()));
-    }
     (torch.on, torch.spread) = (seat.torch, seat.spread);
     glasses.zoom = seat.zoom.into();
 }
@@ -338,6 +381,8 @@ pub fn look(
     view: Res<DemoView>,
     link: Option<ResMut<net::Client>>,
     fixed: Res<Time<Fixed>>,
+    map: Res<Range>,
+    mut goggles: ResMut<night_vision::NightVision>,
     mut p: ResMut<Player>,
 ) {
     let Some(mut link) = link else {
@@ -347,12 +392,69 @@ pub fn look(
     if link.recording_demo() {
         link.note_look(overstep, vec2(p.yaw, p.pitch));
     }
+    // The goggles stay with the player when the camera leaves them.
+    if view.open && goggles.enabled != (view.seat.goggles && !view.free) {
+        goggles.toggle(night_vision::scene_brightness(&map, p.eye()));
+    }
     if view.open
         && p.health.hp > 0
         && let Some(aim) = link.demo_look(overstep)
     {
         (p.yaw, p.pitch) = (aim.x, aim.y);
     }
+}
+
+/// Flies the free camera, after the player's view and before anything reads
+/// it. It moves in real time, so it also flies while the demo is paused.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn fly(
+    mut view: ResMut<DemoView>,
+    link: Option<Res<net::Client>>,
+    p: Res<Player>,
+    c: Res<Controls>,
+    fixed: Res<Time<Fixed>>,
+    time: Res<Time<Real>>,
+    mut watch: ResMut<watch::Watch>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut rig: Query<
+        &mut Visibility,
+        (
+            Or<(With<scene::Rifle>, With<scene::Reticle>)>,
+            Without<kit::LocalShadowBody>,
+        ),
+    >,
+    mut shadow: Single<&mut Visibility, With<kit::LocalShadowBody>>,
+) {
+    let Some(link) = link.filter(|_| view.open && view.free) else {
+        if watch.loose.is_some() {
+            watch.loose = None;
+            shadow.set_if_neq(Visibility::Inherited);
+        }
+        return;
+    };
+    let (at, mut look) = view.place.unwrap_or_else(|| {
+        let (yaw, pitch, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
+        (camera.0.translation, vec2(yaw, pitch))
+    });
+    look.x += view.turn.x;
+    look.y = (look.y + view.turn.y).clamp(-1.5, 1.5);
+    let speed = watch::FLY * if view.fast { watch::FAST } else { 1. };
+    let dt = time.delta_secs().min(0.1);
+    let at = watch::fly(at, look, view.steer, speed, dt);
+    view.place = Some((at, look));
+    *camera.0 = Transform::from_translation(at).with_rotation(watch::heading(look));
+    if let Projection::Perspective(lens) = &mut *camera.1 {
+        lens.fov = 1.05;
+    }
+    for mut visibility in &mut rig {
+        visibility.set_if_neq(Visibility::Hidden);
+    }
+    // Their body casts its own shadow now.
+    shadow.set_if_neq(Visibility::Hidden);
+    let mut own = net::Pose::of(link.id, &p);
+    // As smoothly between ticks as their own view moves.
+    own.feet += c.view.eye(p.eye(), fixed.overstep_fraction()) - p.eye();
+    watch.loose = Some(own);
 }
 
 /// F10 starts and stops a demo during a match, and plays the newest one
@@ -418,6 +520,14 @@ pub struct Status;
 pub struct Timeline;
 #[derive(Component)]
 pub struct Played;
+/// The keys, which differ while the camera flies.
+#[derive(Component)]
+pub struct Keys;
+
+const KEYS: &str = "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C free camera  K killcam  \
+                    H hide  ESC leave";
+const FLY_KEYS: &str = "W A S D fly  Q/E down/up  SHIFT faster  RIGHT DRAG look  \
+                        C back to the player  ESC leave";
 
 pub fn setup(mut commands: Commands) {
     let text = |size, color| {
@@ -438,8 +548,8 @@ pub fn setup(mut commands: Commands) {
                 display: Display::None,
                 left: percent(50.),
                 bottom: px(52),
-                margin: UiRect::left(px(-300)),
-                width: px(600),
+                margin: UiRect::left(px(-350)),
+                width: px(700),
                 padding: UiRect::axes(px(hud_style::PAD_X), px(8)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(6),
@@ -470,10 +580,7 @@ pub fn setup(mut commands: Commands) {
                 },
                 BackgroundColor(Color::srgba(0.49, 0.77, 0.63, 0.55)),
             ));
-            card.spawn((
-                Text::new("SPACE pause   UP/DOWN speed   LEFT/RIGHT 5 s   H hide   ESC leave"),
-                text(11., hud_style::TEXT_MUTED),
-            ));
+            card.spawn((Keys, Text::new(KEYS), text(11., hud_style::TEXT_MUTED)));
         });
 }
 
@@ -486,7 +593,8 @@ pub fn hud(
     view: Res<DemoView>,
     link: Option<Res<net::Client>>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Played>)>,
-    mut status: Single<&mut Text, With<Status>>,
+    mut status: Single<&mut Text, (With<Status>, Without<Keys>)>,
+    mut keys: Single<&mut Text, (With<Keys>, Without<Status>)>,
     mut played: Single<&mut Node, (With<Played>, Without<Panel>)>,
 ) {
     let shown = link
@@ -511,14 +619,37 @@ pub fn hud(
         "PLAYING"
     };
     let line = format!(
-        "DEMO   {}  {}   {} / {}   {}x   {state}",
+        "DEMO   {}  {}   {} / {}   {}x   {state}{}{}",
         about.map,
         about.mode.label(),
         clock(now),
         clock(end),
         SPEEDS[view.speed],
+        if view.free { "   FREE CAMERA" } else { "" },
+        if view.killcam() { "   KILLCAM ON" } else { "" },
     );
+    let help = if view.free { FLY_KEYS } else { KEYS };
+    if keys.0 != help {
+        keys.0 = help.into();
+    }
     if status.0 != line {
         status.0 = line;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_demo_shows_the_killcam_only_when_asked_for_and_never_in_the_free_camera() {
+        let mut view = DemoView::default();
+        assert!(view.killcam(), "live play always has it");
+        view.open = true;
+        assert!(!view.killcam());
+        view.killcam = true;
+        assert!(view.killcam());
+        view.free = true;
+        assert!(!view.killcam());
     }
 }

@@ -1493,7 +1493,14 @@ fn launch(
                     (panes, shards::update).chain(),
                     (
                         (record_matches, demo_view::record, show_recording_indicator).chain(),
-                        (demo_view::look.before(display), demo_view::hud),
+                        (
+                            demo_view::look.before(display),
+                            demo_view::fly
+                                .after(killcam::camera)
+                                .after(spectate::update)
+                                .in_set(Eye),
+                            demo_view::hud,
+                        ),
                     ),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
@@ -3382,8 +3389,9 @@ fn respawn_message(
     range: Res<server_controls::Offline>,
     mut panel: Single<&mut Node, With<DownPromptPanel>>,
     mut prompt: Single<&mut Text, With<DownPrompt>>,
+    watch: Res<watch::Watch>,
 ) {
-    if p.health.hp > 0 {
+    if p.health.hp > 0 || watch.loose.is_some() {
         panel.display = Display::None;
         return;
     }

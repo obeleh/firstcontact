@@ -265,7 +265,7 @@ pub fn view(
     mut glasses: Single<(&mut Transform, &mut Visibility), With<ViewGlasses>>,
     mut sleeves: Query<(&ViewSleeve, &mut Transform), Without<ViewGlasses>>,
 ) {
-    let replaying = watch.open || killcam.replay.is_some();
+    let replaying = watch.replaying() || killcam.replay.is_some();
     let ads = c.previous_ads.lerp(p.ads, fixed.overstep_fraction());
     let shown =
         !replaying && p.health.hp > 0 && p.slot == WeaponSlot::Binoculars && ads < sim::SCOPE_ADS;
@@ -458,7 +458,7 @@ pub fn update(
         Some(link) => link.marks.clone(),
         None => state.offline_marks(c.elapsed),
     };
-    let replaying = watch.open || killcam.replay.is_some();
+    let replaying = watch.replaying() || killcam.replay.is_some();
     let up = !replaying && p.health.hp > 0 && p.binoculars_up();
     let display = if up { Display::Flex } else { Display::None };
     mask.1.display = display;

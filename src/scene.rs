@@ -974,6 +974,7 @@ fn bearing(source: Vec3, yaw: f32) -> f32 {
 pub(super) fn hit_arcs(
     player: Res<Player>,
     controls: Res<Controls>,
+    watch: Res<super::watch::Watch>,
     mut arcs: Query<(
         &HitArc,
         &mut UiTransform,
@@ -982,8 +983,8 @@ pub(super) fn hit_arcs(
     )>,
 ) {
     for (segment, mut transform, mut color, mut visible) in &mut arcs {
-        let Some((source, at)) =
-            controls.incoming[segment.0].filter(|(_, t)| controls.elapsed - t < 1.1)
+        let Some((source, at)) = controls.incoming[segment.0]
+            .filter(|(_, t)| watch.loose.is_none() && controls.elapsed - t < 1.1)
         else {
             visible.set_if_neq(Visibility::Hidden);
             continue;

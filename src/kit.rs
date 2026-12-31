@@ -862,9 +862,17 @@ pub fn remotes(
         // eyes the camera looks through.
         let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
             .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
-        // Nor the teammate being watched (#267).
-        let hidden = hidden.or_else(|| spectate.eyes(&poses));
-        (poses, hidden)
+        if let Some(own) = &watch.loose {
+            // A demo's free camera sees the recorded player too.
+            let mut poses = poses;
+            poses.retain(|p| p.id != own.id);
+            poses.push(*own);
+            (poses, None)
+        } else {
+            // Nor the teammate being watched (#267).
+            let hidden = hidden.or_else(|| spectate.eyes(&poses));
+            (poses, hidden)
+        }
     } else if let Some(parade) = parade {
         (parade, None)
     } else {

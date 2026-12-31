@@ -62,7 +62,7 @@ Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see
 
 ## Watch a recording
 
-Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes, with the crosshair where they aim. The chase and free cameras have no crosshair. When the player you watch goes down, the camera circles where they fell.
+Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes, with the crosshair where they aim. The chase and free cameras have no crosshair. When the player you watch goes down, the camera circles where they fell. With the [killcam](demos.md#killcam) turned on, it then shows the kill through the killer's eyes, until it ends or the player is up again.
 
 Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts are heard from where the watched player stands. Grenades, smoke clouds and doors follow the recording. Effects run at the playback speed and freeze while paused. After a seek they start again from the new time, without replaying the shots in between.
 
@@ -81,6 +81,7 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 | Right drag | Chase: turn around the player. Free: look around. |
 | Mouse wheel | Chase: move closer or further away. |
 | **W A S D**, **Q** / **E**, **Shift** | Free camera: fly forward, left, back and right, down and up; Shift flies faster. |
+| **K** | Turn the killcam on or off. |
 | **I** | Cycle teammate names. |
 | **O** | Show or hide the overlay. |
 | **H** | Hide every panel for clean footage, and press again to show them. The overlay stays. |

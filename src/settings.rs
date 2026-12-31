@@ -613,6 +613,8 @@ struct SavedConfig {
     #[serde(default)]
     record_matches: bool,
     /// Teammate names in recordings. Online play always uses the server rule.
+    #[serde(default)]
+    playback_killcam: bool,
     #[serde(default = "default_replay_iff")]
     replay_iff: net::Iff,
     /// Borderless fullscreen rather than a decorated window (#286).
@@ -900,6 +902,10 @@ fn to_text(cfg: &SavedConfig) -> String {
     }
     out += &format!("record_matches = {}\n", cfg.record_matches);
     out += &format!("replay_iff = {}\n", replay_iff_label(cfg.replay_iff));
+    out += &format!(
+        "# show the killcam while a demo or replay plays\nplayback_killcam = {}\n",
+        cfg.playback_killcam
+    );
     out += &format!("fullscreen = {}\n", cfg.fullscreen);
     out += &format!(
         "# msaa (default) or taa, which calms shimmering in motion\nanti_aliasing = {}\n",
@@ -975,6 +981,7 @@ fn from_text(text: &str) -> SavedConfig {
         graphics: Detail::default(),
         map_cache: None,
         record_matches: false,
+        playback_killcam: false,
         replay_iff: default_replay_iff(),
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
@@ -1024,6 +1031,7 @@ fn from_text(text: &str) -> SavedConfig {
                 "record_matches" => {
                     cfg.record_matches = value.parse().unwrap_or(cfg.record_matches)
                 }
+                "playback_killcam" => cfg.playback_killcam = value.parse().unwrap_or(false),
                 "replay_iff" => {
                     cfg.replay_iff = net::Iff::parse(value).unwrap_or_else(default_replay_iff)
                 }
@@ -1129,6 +1137,7 @@ fn load_saved() -> SavedConfig {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            playback_killcam: false,
             replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
@@ -1156,6 +1165,7 @@ fn load_saved() -> SavedConfig {
                 graphics: Detail::default(),
                 map_cache: None,
                 record_matches: false,
+                playback_killcam: false,
                 replay_iff: default_replay_iff(),
                 fullscreen: true,
                 anti_aliasing: AntiAliasing::Msaa,
@@ -1179,6 +1189,7 @@ fn load_saved() -> SavedConfig {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            playback_killcam: false,
             replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
@@ -1304,6 +1315,7 @@ fn saved_from(
         graphics,
         map_cache: None,
         record_matches: false,
+        playback_killcam: false,
         replay_iff: default_replay_iff(),
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
@@ -1347,6 +1359,9 @@ pub(super) struct Settings {
     draft_invert: bool,
     draft_raw_mouse: bool,
     draft_scroll_weapons: bool,
+    /// The killcam shows while a demo or replay plays.
+    playback_killcam: bool,
+    draft_playback_killcam: bool,
     draft_volume: f32,
     draft_bindings: Vec<Binding>,
     draft_aim: AimBinding,
@@ -1414,6 +1429,8 @@ impl Default for Settings {
             draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
+            playback_killcam: saved.playback_killcam,
+            draft_playback_killcam: saved.playback_killcam,
             replay_iff: saved.replay_iff,
             fullscreen: saved.fullscreen,
             anti_aliasing: saved.anti_aliasing,
@@ -1600,6 +1617,17 @@ impl Settings {
         self.fullscreen
     }
 
+    /// Whether demos and replays show the killcam.
+    pub(super) fn playback_killcam(&self) -> bool {
+        self.playback_killcam
+    }
+
+    pub(super) fn toggle_playback_killcam(&mut self) {
+        self.playback_killcam = !self.playback_killcam;
+        self.draft_playback_killcam = self.playback_killcam;
+        self.save_active();
+    }
+
     pub(super) fn replay_iff(&self) -> net::Iff {
         self.replay_iff
     }
@@ -1637,6 +1665,7 @@ impl Settings {
         self.invert = self.draft_invert;
         self.raw_mouse = self.draft_raw_mouse;
         self.scroll_weapons = self.draft_scroll_weapons;
+        self.playback_killcam = self.draft_playback_killcam;
         self.agent = self.draft_agent;
         self.volume = self.draft_volume;
         self.bindings = self.draft_bindings.clone();
@@ -1668,6 +1697,7 @@ impl Settings {
         );
         saved.map_cache = self.map_cache.clone();
         saved.record_matches = self.record_matches;
+        saved.playback_killcam = self.playback_killcam;
         saved.replay_iff = self.replay_iff;
         saved.fullscreen = self.fullscreen;
         saved.anti_aliasing = self.anti_aliasing;
@@ -1709,6 +1739,7 @@ impl Settings {
         self.draft_invert = self.invert;
         self.draft_raw_mouse = self.raw_mouse;
         self.draft_scroll_weapons = self.scroll_weapons;
+        self.draft_playback_killcam = self.playback_killcam;
         self.draft_agent = self.agent;
         self.draft_volume = self.volume;
         self.draft_bindings = self.bindings.clone();
@@ -1734,6 +1765,7 @@ impl Settings {
         self.draft_invert = false;
         self.draft_raw_mouse = default_raw_mouse();
         self.draft_scroll_weapons = true;
+        self.draft_playback_killcam = false;
         self.draft_agent = AgentSettings::default();
         self.draft_volume = 1.0;
         self.capturing = None;
@@ -1745,6 +1777,7 @@ impl Settings {
             || self.draft_invert != self.invert
             || self.draft_raw_mouse != self.raw_mouse
             || self.draft_scroll_weapons != self.scroll_weapons
+            || self.draft_playback_killcam != self.playback_killcam
             || self.draft_agent != self.agent
             || self.draft_volume != self.volume
             || self.draft_bindings != self.bindings
@@ -2049,6 +2082,8 @@ struct InvertLabel;
 enum MouseToggle {
     Raw,
     Scroll,
+    /// The killcam in demos and replays.
+    Killcam,
 }
 #[derive(Component)]
 struct MouseToggleLabel(MouseToggle);
@@ -2762,6 +2797,7 @@ fn build_details(body: &mut ChildSpawnerCommands) {
             build_raw_note(side);
         }
         build_mouse_toggle(side, "Scroll to switch weapons", MouseToggle::Scroll);
+        build_mouse_toggle(side, "Killcam in demos and replays", MouseToggle::Killcam);
         build_audio(side);
     });
 }
@@ -3585,6 +3621,7 @@ fn menu(
             action = match toggle {
                 MouseToggle::Raw => Action::ToggleRawMouse,
                 MouseToggle::Scroll => Action::ToggleScroll,
+                MouseToggle::Killcam => Action::ToggleKillcam,
             };
         }
         if quieter.is_some() && pressed {
@@ -3708,6 +3745,7 @@ fn menu(
             let enabled = match label.0 {
                 MouseToggle::Raw => s.draft_raw_mouse,
                 MouseToggle::Scroll => s.draft_scroll_weapons,
+                MouseToggle::Killcam => s.draft_playback_killcam,
             };
             text.0 = if enabled { "On" } else { "Off" }.into();
         }
@@ -3842,6 +3880,7 @@ enum Action {
     ToggleInvert,
     ToggleRawMouse,
     ToggleScroll,
+    ToggleKillcam,
     ToggleAimMode,
     Volume(f32),
 }
@@ -3875,6 +3914,7 @@ fn static_dispatch(s: &mut Settings, action: Action) {
             s.draft_invert = !s.draft_invert;
         }
         Action::ToggleScroll => s.draft_scroll_weapons = !s.draft_scroll_weapons,
+        Action::ToggleKillcam => s.draft_playback_killcam = !s.draft_playback_killcam,
         Action::ToggleRawMouse => {
             s.draft_raw_mouse = !s.draft_raw_mouse;
         }
@@ -3908,6 +3948,7 @@ impl Settings {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            playback_killcam: false,
             replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
@@ -3935,6 +3976,7 @@ impl Settings {
             draft_invert: false,
             draft_raw_mouse: RAW_MOUSE,
             draft_scroll_weapons: true,
+            draft_playback_killcam: false,
             draft_agent: AgentSettings::default(),
             draft_volume: 1.0,
             draft_bindings: bindings.clone(),
@@ -3953,6 +3995,7 @@ impl Settings {
             draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: None,
             record_matches: false,
+            playback_killcam: false,
             replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
@@ -4032,6 +4075,22 @@ mod tests {
         let text = to_text(&taa);
         assert!(text.contains("\nanti_aliasing = taa\n"), "{text}");
         assert_eq!(from_text(&text).anti_aliasing, AntiAliasing::Taa);
+    }
+
+    #[test]
+    fn playback_killcam_defaults_off_and_round_trips() {
+        assert!(!from_text("").playback_killcam);
+        assert!(!from_text("playback_killcam = maybe").playback_killcam);
+        let on = from_text("playback_killcam = true");
+        assert!(on.playback_killcam && from_text(&to_text(&on)).playback_killcam);
+        let mut s = Settings::fresh();
+        static_dispatch(&mut s, Action::ToggleKillcam);
+        assert!(s.draft_changed() && !s.playback_killcam());
+        s.cancel();
+        assert!(!s.draft_playback_killcam);
+        static_dispatch(&mut s, Action::ToggleKillcam);
+        s.restore_defaults();
+        assert!(!s.draft_playback_killcam);
     }
 
     #[test]

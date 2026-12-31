@@ -211,6 +211,17 @@ impl Replay {
 /// Seconds a shot kicks the first-person rifle back, as in live play.
 const FLASH: f32 = 0.07;
 
+/// The weapon named for `kill`, or `None` when nobody else made it.
+pub fn weapon(kill: &Kill) -> Option<&str> {
+    kill.killer.as_ref().filter(|k| k.id != kill.victim.id)?;
+    match &kill.cause {
+        Cause::Rifle { weapon, .. } => Some(weapon),
+        Cause::Grenade => Some("Grenade"),
+        Cause::Rocket => Some("Rocket launcher"),
+        Cause::Fall | Cause::TeamSwitch | Cause::Suicide => None,
+    }
+}
+
 /// The replay of `kill`, when someone else made it. `carried` is the
 /// weapon the scoreboard lists for the killer, which shows in their hands
 /// when a grenade made the kill.
@@ -342,6 +353,7 @@ pub fn crosshair(poses: &[Pose], killer: u64) -> Option<scene::Aim> {
 
 /// Starts, advances and ends the replay, and plays its shots as the killer
 /// heard them.
+#[allow(clippy::too_many_arguments)]
 pub fn update(
     link: Option<Res<net::Client>>,
     p: Res<Player>,
@@ -350,6 +362,7 @@ pub fn update(
     mut c: ResMut<Controls>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut grenades: ResMut<super::frag::Grenades>,
+    demo: Option<Res<super::demo_view::DemoView>>,
 ) {
     let link = link.filter(|l| l.error.is_none());
     let Some(link) = link.filter(|_| p.health.hp == 0) else {
@@ -358,6 +371,17 @@ pub fn update(
         return;
     };
     if killcam.done {
+        return;
+    }
+    if demo.is_some_and(|demo| !demo.killcam()) {
+        // The death view plays on, and spectating starts after it.
+        if killcam.replay.take().is_some() {
+            c.listener = None;
+            killcam.done = true;
+        }
+        let down = killcam.down.get_or_insert(0.);
+        *down += DT;
+        killcam.done |= *down >= DELAY;
         return;
     }
     let Some(replay) = &mut killcam.replay else {
@@ -554,6 +578,10 @@ pub fn shown(pose: &Pose, rifle: Option<RifleVariant>, own: &Player) -> Player {
     shown
 }
 
+/// The banner's place, which in the replay viewer is below its panel.
+const TOP: f32 = 56.;
+const BELOW_REPLAY: f32 = 128.;
+
 #[derive(Component)]
 pub struct Panel;
 #[derive(Component)]
@@ -563,6 +591,10 @@ pub struct Bar;
 /// The killer's health and rounds left at the replayed moment (#341).
 #[derive(Component)]
 pub struct Status;
+
+/// The keys that skip it, which do something else during playback.
+#[derive(Component)]
+pub struct SkipHint;
 
 /// The killer's health and rounds left as `pose` shows them.
 pub fn status(pose: &Pose) -> String {
@@ -578,7 +610,7 @@ pub fn setup(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 display: Display::None,
                 left: percent(50.),
-                top: px(56),
+                top: px(TOP),
                 margin: UiRect::left(px(-200)),
                 width: px(400),
                 padding: UiRect::axes(px(hud_style::PAD_X), px(10)),
@@ -638,6 +670,8 @@ pub fn setup(mut commands: Commands) {
                 BackgroundColor(color(hud_style::ALERT_RED)),
             ));
             card.spawn((
+                SkipHint,
+                Node::default(),
                 Text::new("SPACE or ESC to skip"),
                 TextFont {
                     font_size: FontSize::Px(13.),
@@ -649,7 +683,7 @@ pub fn setup(mut commands: Commands) {
 }
 
 /// Shows the banner while the replay runs and skips it on Space or Esc.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn hud(
     keys: Res<ButtonInput<KeyCode>>,
     mut killcam: ResMut<Killcam>,
@@ -658,18 +692,44 @@ pub fn hud(
     mut caption: Single<&mut Text, (With<Caption>, Without<Status>)>,
     mut bar: Single<&mut Node, (With<Bar>, Without<Panel>)>,
     mut prompt: Single<&mut Node, (With<super::DownPromptPanel>, Without<Panel>, Without<Bar>)>,
+    mut hint: Single<
+        &mut Node,
+        (
+            With<SkipHint>,
+            Without<super::DownPromptPanel>,
+            Without<Panel>,
+            Without<Bar>,
+        ),
+    >,
+    (watch, demo): (Res<super::watch::Watch>, Res<super::demo_view::DemoView>),
 ) {
+    let display = if watch.open || demo.open {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    hint.reborrow()
+        .map_unchanged(|n| &mut n.display)
+        .set_if_neq(display);
     if killcam.replay.is_some() && keys.any_just_pressed([KeyCode::Space, KeyCode::Escape]) {
         killcam.replay = None;
         killcam.done = true;
         c.listener = None;
     }
     c.killcam = killcam.replay.is_some();
+    if let Some(cam) = watch.killcam_shown() {
+        panel.display = Display::Flex;
+        panel.top = px(BELOW_REPLAY);
+        caption.0 = format!("{}   {}", cam.name, cam.weapon);
+        bar.width = percent(100. * cam.progress);
+        return;
+    }
     let Some(replay) = &killcam.replay else {
         panel.display = Display::None;
         return;
     };
     panel.display = Display::Flex;
+    panel.top = px(TOP);
     prompt.display = Display::None;
     let hits = match replay.hits {
         0 => String::new(),
@@ -685,6 +745,7 @@ pub fn status_line(
     killcam: Res<Killcam>,
     link: Option<Res<net::Client>>,
     fixed: Res<Time<Fixed>>,
+    watch: Res<super::watch::Watch>,
     mut line: Single<&mut Text, (With<Status>, Without<Caption>)>,
 ) {
     let killer = killcam
@@ -694,7 +755,8 @@ pub fn status_line(
         .and_then(|(replay, link)| {
             let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
             poses.into_iter().find(|pose| pose.id == replay.killer)
-        });
+        })
+        .or_else(|| watch.killer().cloned());
     let text = killer.as_ref().map(status).unwrap_or_default();
     if line.0 != text {
         line.0 = text;

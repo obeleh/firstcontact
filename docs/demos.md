@@ -5,7 +5,7 @@ A demo shows your match again as you played it. It differs from a [replay](repla
 | | Replay (**F9**) | Demo (**F10**) |
 | --- | --- | --- |
 | Keeps | Where every soldier was on each tick | Your input on each tick, your aim on each drawn frame and what the server sent you |
-| Shows | Any player, from several cameras | Your own view only |
+| Shows | Any player, from several cameras | Your own view, or a free camera |
 | Sounds, HUD, minimap, names | Rebuilt by the viewer | Made by the game itself, as in live play |
 | Plays on | Any version with the same replay format | Only a version with the same demo format and network protocol |
 
@@ -28,8 +28,17 @@ Demos are saved in the `replays/` folder beside the game, named like replays but
 | **Left** / **Right** | Skip 5 seconds back or forward. |
 | Click the timeline | Jump to that moment. |
 | Scoreboard key | Show the scoreboard. It also shows when you had it open. |
+| **C** | Fly free of the player, and return to their view. |
+| **W A S D**, **Q** / **E**, **Shift**, right drag | Free camera: fly, go down and up, fly faster, look around. It also flies while paused. |
+| **K** | Turn the killcam on or off. |
 | **H** | Hide or show the panel. |
 | **Esc** | Leave. |
+
+In the free camera you see the recorded player's own soldier. The scope, night vision, crosshair and hit direction belong to their view and are hidden. Sounds are still heard from where the player stands.
+
+## Killcam
+
+Demos and replays leave the killcam out, so you see the fall and what happens next. To show it, press **K** or turn on **Killcam in demos and replays** in the settings, under **CONTROLS**. The choice is kept in `settings.cfg` as `playback_killcam` and does not change live matches. The free camera never shows it.
 
 ## What it does not keep
 
