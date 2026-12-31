@@ -133,11 +133,17 @@ fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
     }
     let struck = usize::from(struck_x >= 0.);
     let away = if struck == 0 { 1. } else { -1. };
-    let shift = Vec3::new(away * 0.03, -0.04, 0.) * e;
+    let shift = Vec3::new(away * 0.055, -0.04, 0.) * e;
     figure.chest.translation += shift;
     figure.arms.translation += shift;
+    // The trunk leans out over the leg that still carries it.
+    let lean = Quat::from_rotation_z(-away * 0.09 * e);
+    let pelvis = figure.chest.translation;
+    figure.chest.rotation = lean * figure.chest.rotation;
+    figure.arms.translation = pelvis + lean * (figure.arms.translation - pelvis);
+    figure.arms.rotation = lean * figure.arms.rotation;
     for i in 0..2 {
-        let drop = if i == struck { -0.03 * e } else { 0. };
+        let drop = if i == struck { -0.05 * e } else { 0. };
         let hip = figure.thighs[i].at.translation + shift + Vec3::Y * drop;
         let ankle = figure.shins[i].end();
         let reach = figure.thighs[i].length;
