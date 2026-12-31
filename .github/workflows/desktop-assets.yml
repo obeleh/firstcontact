@@ -58,9 +58,13 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --jq .object.sha)" = "$GITHUB_SHA"
           tag="preview-$GITHUB_SHA"
           if gh release view "$tag" --json assets --jq '.assets[] | select(.state=="uploaded") | .name' > existing; then
+            missing=()
             for file in "${files[@]}"; do
-              if ! grep -Fxq "${file##*/}" existing; then gh release upload "$tag" "$file"; fi
+              if ! grep -Fxq "${file##*/}" existing; then missing+=("$file"); fi
             done
+            if (( ${#missing[@]} )); then
+              gh release upload "$tag" "${missing[@]}"
+            fi
           else
             gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --prerelease \
               --title "First Contact v$version (${GITHUB_SHA:0:8})" \
