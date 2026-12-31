@@ -1,0 +1,4 @@
+interface:
+  display_name: "First Contact MCP"
+  short_description: "Start the bridge and review live map edits"
+  default_prompt: "Use $first-contact-mcp to connect to First Contact and inspect the map without changing it."
