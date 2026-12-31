@@ -9,8 +9,8 @@
 //! sparse change from the shown map. Everything is typed so that a server
 //! and its clients rebuild byte-identical maps.
 use super::{
-    DecalData, DecalTarget, Decoration, DoorData, MapFile, MapLight, MapModel, SceneryData,
-    SolidData, TerrainMesh, TextureVariation,
+    DecalData, DecalTarget, Decoration, MapFile, MapLight, MapModel, SceneryData, SolidData,
+    TerrainMesh, TextureVariation,
     design_data::{Assembly, Finish, MeshEdit},
     invalid,
 };
@@ -170,36 +170,37 @@ struct Anchor {
     models: usize,
 }
 
-/// A live edit can only refinish an existing leaf. Doors never change
-/// slots, so neither the wire delta nor a layer needs to carry geometry.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DoorFinish {
-    index: usize,
-    color: u32,
-    painted: bool,
-}
+/// Changes to one field of a fixed list. An alternative inherits every
+/// other field from the current base, even after the base changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FieldChanges<T>(Vec<(usize, T)>);
 
-impl DoorFinish {
-    pub fn between(a: &[DoorData], b: &[DoorData]) -> Vec<Self> {
-        a.iter()
-            .zip(b)
-            .enumerate()
-            .filter(|(_, (x, y))| x.color != y.color || x.painted != y.painted)
-            .map(|(index, (_, y))| Self {
-                index,
-                color: y.color,
-                painted: y.painted,
-            })
-            .collect()
+impl<T: Copy + PartialEq> FieldChanges<T> {
+    pub fn between<R>(a: &[R], b: &[R], field: impl Fn(&R) -> T) -> Self {
+        Self(
+            a.iter()
+                .zip(b)
+                .enumerate()
+                .filter_map(|(i, (old, new))| {
+                    let value = field(new);
+                    (field(old) != value).then_some((i, value))
+                })
+                .collect(),
+        )
     }
 
-    pub fn apply(&self, doors: &mut [DoorData]) -> io::Result<()> {
-        let door = doors
-            .get_mut(self.index)
-            .ok_or_else(|| invalid("Missing door"))?;
-        door.color = self.color;
-        door.painted = self.painted;
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn apply<R>(&self, rows: &mut [R], field: impl Fn(&mut R) -> &mut T) -> io::Result<()> {
+        for &(i, value) in &self.0 {
+            let row = rows
+                .get_mut(i)
+                .ok_or_else(|| invalid("Missing edit slot"))?;
+            *field(row) = value;
+        }
         Ok(())
     }
 }
@@ -221,8 +222,10 @@ struct Layer {
     models: Fork<MapModel>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
     lights: Fork<MapLight>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    door_finishes: Vec<DoorFinish>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_colors: FieldChanges<u32>,
+    #[serde(default, skip_serializing_if = "FieldChanges::is_empty")]
+    door_painted: FieldChanges<bool>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
     variations: Fork<TextureVariation>,
     #[serde(skip_serializing_if = "Fork::unchanged")]
@@ -344,7 +347,8 @@ impl Layer {
             decals: Fork::between(&a.decals, &b.decals),
             models: Fork::between(&a.models, &b.models),
             lights: Fork::between(&a.lights, &b.lights),
-            door_finishes: DoorFinish::between(&a.doors, &b.doors),
+            door_colors: FieldChanges::between(&a.doors, &b.doors, |door| door.color),
+            door_painted: FieldChanges::between(&a.doors, &b.doors, |door| door.painted),
             variations: Fork::between(&a.texture_variations, &b.texture_variations),
             mesh_edits: Fork::between(&a.design.mesh_edits, &b.design.mesh_edits),
             tiles: diff(&a.surface_tiles, &b.surface_tiles),
@@ -386,9 +390,10 @@ impl Layer {
         self.scenery.apply(&mut f.scenery, Clone::clone);
         self.models.apply(&mut f.models, Clone::clone);
         self.lights.apply(&mut f.lights, Clone::clone);
-        for finish in &self.door_finishes {
-            finish.apply(&mut f.doors)?;
-        }
+        self.door_colors
+            .apply(&mut f.doors, |door| &mut door.color)?;
+        self.door_painted
+            .apply(&mut f.doors, |door| &mut door.painted)?;
         self.variations
             .apply(&mut f.texture_variations, Clone::clone);
         self.decals.apply(&mut f.decals, |d| r.decal(d));
@@ -644,6 +649,25 @@ mod tests {
         let back: MapFile = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(serde_json::to_vec(&back).unwrap(), bytes);
         back
+    }
+
+    #[test]
+    fn a_local_paint_choice_inherits_later_base_color_changes() {
+        let mut file = crate::sim::maps::fixture(Level::Range);
+        let original = file.doors[0];
+        create(&mut file, "Paint", false).unwrap();
+        let shared = base(&file).unwrap().unwrap();
+        file.doors[0].painted = !original.painted;
+        rebind(&mut file, &shared).unwrap();
+        switch(&mut file, BASE).unwrap();
+        file.doors[0].color ^= 0xffffff;
+        let updated = file.doors[0];
+        let mut file = reload(&file);
+        switch(&mut file, "Paint").unwrap();
+        assert_eq!(file.doors[0].color, updated.color);
+        assert_ne!(file.doors[0].painted, original.painted);
+        switch(&mut file, BASE).unwrap();
+        assert_eq!(file.doors[0], updated);
     }
 
     #[test]
