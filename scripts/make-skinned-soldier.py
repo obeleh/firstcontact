@@ -228,7 +228,8 @@ def main():
         if b.startswith(("root", "spine05", "upperleg", "lowerleg")):
             return "trousers"
         return "jacket"
-    vregion = np.array([region(b) for b in dominant])
+    arm = np.array([b.startswith(("upperarm", "lowerarm", "wrist", "finger")) for b in dominant])
+    vregion = classify(fitted, arm, np.array([region(b) for b in dominant]), rest)
 
     # Push cloth out from the skin and smooth away the anatomy under it.
     normals = vertex_normals(fitted, faces)
@@ -246,16 +247,93 @@ def main():
             offset += ease * W[:, KEEP.index(f"{bone}.{s}")] * (vregion == "jacket")
     cloth = fitted + normals * offset[:, None]
     cloth = smooth(cloth, faces, (vregion == "jacket") | (vregion == "trousers"), 4, 0.5)
+    # Cloth spans the hollows of the body under it, the seat cleft, crotch,
+    # navel and the dip between the pecs: each slice of the torso and of each
+    # thigh moves out to its convex hull.
+    y = fitted[:, 1]
+    band = lambda lo, hi, edge: np.clip((y - lo) / edge, 0, 1) * np.clip((hi - y) / edge, 0, 1)
+    drape = ~arm * ((vregion == "jacket") | (vregion == "trousers")) * band(0.6, 1.36, 0.08)
+    cloth += drape[:, None] * (hull_out(cloth, drape > 0) - cloth)
+    cloth = smooth(cloth, faces, drape > 0, 14, 0.5)
+    skin = smooth(fitted, faces, drape > 0, 20, 0.5)
+    rise = ((cloth - skin) * normals).sum(1)
+    cloth += normals * np.maximum(0.6 * offset - rise, 0)[:, None]
     cloth += normals * folds(cloth, vregion, rest)[:, None]
     cloth = smooth(cloth, faces, (vregion == "jacket") | (vregion == "trousers"), 1, 0.3)
 
-    write_glb(cloth, uvs, faces, vregion, W, rest)
+    # Straight seams: each face takes the region of its centre, and the
+    # vertices on a seam sit on the seam's plane.
+    tris = list(triangles(faces))
+    tri_v = np.array([vs for vs, _ in tris])
+    tri_arm = arm[tri_v].sum(1) >= 2
+    fregion = classify(cloth[tri_v].mean(1), tri_arm, vregion[tri_v][:, 0], rest)
+    cloth = snap_seams(cloth, tri_v, fregion, tri_arm, rest)
+
+    write_glb(cloth, uvs, tris, fregion, W, rest)
     write_rust(rest, tail, parents)
     lo, hi = cloth[vregion != "cut"].min(0), cloth[vregion != "cut"].max(0)
     print(f"wrote {OUT.relative_to(ROOT)}: bbox {lo.round(3)} {hi.round(3)}")
     for s in SIDES:
         j = out_joints[s]
         print(s, {k: v.round(3).tolist() for k, v in j.items()})
+
+
+# Seams on the body as planes y = a + b*z, bottom to top, fitted to where the
+# MakeHuman weights put them. The waist and the collar dip at the front.
+SEAMS = [
+    ("cut", "trousers", 0.074, -0.205),  # boot top
+    ("trousers", "jacket", 1.0, -0.12),  # belt line
+    ("jacket", "neck", 1.406, 0.247),  # collar
+    ("neck", "cut", 1.507, 0.861),  # under the jaw
+]
+
+
+def classify(p, arm, base, rest):
+    """Garment region of points: by height on the body, by distance past the
+    wrist on the arms."""
+    y, z = p[:, 1], p[:, 2]
+    body = np.full(len(p), "cut", dtype=object)
+    for _, upper, a, b in SEAMS:
+        body[y >= a + b * z] = upper
+    along = cuff_along(p, rest)
+    hand = (along > 0) | (base == "glove") & (along > -0.004)
+    out = np.where(arm, np.where(hand, "glove", "jacket"), body)
+    return out.astype(str)
+
+
+def cuff_along(p, rest):
+    """Distance past the wrist along the forearm, using the nearer arm."""
+    out = np.empty(len(p))
+    for s, sign in zip(SIDES, (-1.0, 1.0)):
+        e, w = rest[f"lowerarm01.{s}"], rest[f"wrist.{s}"]
+        ax = (w - e) / np.linalg.norm(w - e)
+        side = np.sign(p[:, 0]) == sign
+        out[side] = (p[side] - w) @ ax
+    return out
+
+
+def snap_seams(p, tri_v, fregion, tri_arm, rest):
+    """Move every vertex shared by faces on two sides of one seam onto it."""
+    seen = [set() for _ in range(len(p))]
+    family = np.zeros(len(p), dtype=bool)
+    for vs, r, a in zip(tri_v, fregion, tri_arm):
+        for v in vs:
+            seen[v].add(r)
+            family[v] |= a
+    planes = {frozenset((lo, hi)): (a, b) for lo, hi, a, b in SEAMS}
+    p = p.copy()
+    along = cuff_along(p, rest)
+    for v, rs in enumerate(seen):
+        if len(rs) != 2:
+            continue
+        if family[v] and rs == {"jacket", "glove"}:
+            s = SIDES[int(p[v, 0] > 0)]
+            e, w = rest[f"lowerarm01.{s}"], rest[f"wrist.{s}"]
+            p[v] -= along[v] * (w - e) / np.linalg.norm(w - e)
+        elif not family[v] and frozenset(rs) in planes:
+            a, b = planes[frozenset(rs)]
+            p[v, 1] = a + b * p[v, 2]
+    return p
 
 
 def folds(p, vregion, rest):
@@ -314,6 +392,67 @@ def vertex_normals(p, faces):
     return unit(n + 1e-12)
 
 
+CROTCH = 0.80
+
+
+def hull_out(p, mask, step=0.01):
+    """Push points out to the convex hull of their horizontal slice, the torso
+    as one slice and the legs below the crotch apart."""
+    out = p.copy()
+    idx = np.nonzero(mask)[0]
+    for y0 in np.arange(p[idx, 1].min(), p[idx, 1].max() + step, step):
+        near = idx[np.abs(p[idx, 1] - y0) <= step]
+        mine = near[np.abs(p[near, 1] - y0) <= step / 2]
+        if len(mine) == 0:
+            continue
+        groups = [near]
+        if y0 < CROTCH:
+            groups = [near[p[near, 0] < 0], near[p[near, 0] >= 0]]
+        for g in groups:
+            g_mine = np.intersect1d(g, mine)
+            if len(g) < 3 or len(g_mine) == 0:
+                continue
+            hull = convex_hull(p[g][:, [0, 2]])
+            c = p[g][:, [0, 2]].mean(0)
+            for v in g_mine:
+                d = p[v, [0, 2]] - c
+                r = np.linalg.norm(d)
+                if r < 1e-6:
+                    continue
+                reach = ray_to_polygon(c, d / r, hull)
+                if reach > r:
+                    out[v, [0, 2]] = c + d / r * reach
+    return out
+
+
+def convex_hull(pts):
+    pts = sorted(map(tuple, pts))
+    cross = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for q in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], q) <= 0:
+            lower.pop()
+        lower.append(q)
+    for q in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], q) <= 0:
+            upper.pop()
+        upper.append(q)
+    return np.array(lower[:-1] + upper[:-1])
+
+
+def ray_to_polygon(c, d, poly):
+    """Distance from c along unit d to the polygon around it."""
+    a, b = poly, np.roll(poly, -1, 0)
+    e = b - a
+    denom = d[0] * e[:, 1] - d[1] * e[:, 0]
+    w = a - c
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (w[:, 0] * e[:, 1] - w[:, 1] * e[:, 0]) / denom
+        u = (w[:, 0] * d[1] - w[:, 1] * d[0]) / denom
+    ok = (np.abs(denom) > 1e-12) & (t >= 0) & (u >= 0) & (u <= 1)
+    return t[ok].max() if ok.any() else 0.0
+
+
 def smooth(p, faces, mask, iterations, amount):
     nbrs = [set() for _ in range(len(p))]
     for vs, _ in faces:
@@ -329,7 +468,7 @@ def smooth(p, faces, mask, iterations, amount):
     return p
 
 
-def write_glb(pos, uvs, faces, vregion, W, rest):
+def write_glb(pos, uvs, tris, fregion, W, rest):
     regions = ["jacket", "trousers", "glove", "neck"]
     # Split vertices per (vertex, uv) corner and per region.
     nodes_bin = bytearray()
@@ -364,9 +503,8 @@ def write_glb(pos, uvs, faces, vregion, W, rest):
     for r in regions:
         corner = {}
         P, T, J, WW, I = [], [], [], [], []
-        for (vs, ts) in triangles(faces):
-            names = [vregion[v] for v in vs]
-            if "cut" in names or max(set(names), key=names.count) != r:
+        for (vs, ts), fr in zip(tris, fregion):
+            if fr != r:
                 continue
             tri = []
             for v, t in zip(vs, ts):
