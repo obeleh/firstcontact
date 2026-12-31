@@ -5,12 +5,62 @@ import random
 import struct
 from collections import defaultdict
 from contextlib import contextmanager
-from math import atan2, cos, pi, sin, sqrt, tau
+from dataclasses import dataclass
+from math import atan2, cos, dist, pi, sin, sqrt, tau
 from pathlib import Path
 
 from kestrel_art import Scene, cross, minus, tint, unit
 
 BRIDGES = (-67, 0, 67)
+
+
+@dataclass
+class RoundLog:
+    start: tuple
+    end: tuple
+    diameters: tuple
+    material: str
+    color: int
+    uv: tuple
+    turn: float
+    shades: tuple
+
+    @property
+    def length(self):
+        return dist(self.start, self.end)
+
+    def placement(self, length):
+        # Rotate local +Z onto the original axis, including nearly vertical posts.
+        x, y, z = unit(minus(self.end, self.start))
+        if z < -1 + 1e-12:
+            rotation = (0, 1, 0, 0)
+        else:
+            rotation = unit((-y, x, 0, 1 + z))
+        return dict(translation=self.start, rotation=rotation, scale=(1, 1, self.length / length))
+
+
+def log_groups(logs):
+    """Bound the entire group, so a chain of near matches cannot absorb a large trunk."""
+    groups = []
+    for log in sorted(logs, key=lambda t: (t.material, t.length, t.diameters)):
+        best, score = None, float("inf")
+        for group in reversed(groups):
+            first = group[0]
+            # Limit bark stretch. The first log is the shortest in each group.
+            if first.material != log.material or log.length > 1.2 * first.length:
+                break
+            spread = max(
+                abs(a - b)
+                for other in group
+                for a, b in zip(log.diameters, other.diameters)
+            )
+            if spread <= 0.05 and spread < score:
+                best, score = group, spread
+        if best is None:
+            groups.append([log])
+        else:
+            best.append(log)
+    return groups
 
 
 class Valley(Scene):
@@ -24,6 +74,7 @@ class Valley(Scene):
         self.groups = defaultdict(lambda: ([], []))
         self.object_id = None
         self.instances = {}
+        self.round_logs = []
         self.firs = 0
         self.files = {
             "stone": "granite.jpg",
@@ -88,6 +139,7 @@ class Valley(Scene):
         )
 
     def encode(self):
+        self.build_round_logs()
         base = super().encode()
         size = struct.unpack_from("<I", base, 12)[0]
         doc = json.loads(base[20 : 20 + size])
@@ -1788,15 +1840,31 @@ class Valley(Scene):
         """Barked round log from a to b with sawn end grain at both ends."""
         r0 = r * rng.uniform(0.93, 1.07)
         r = r * taper
-        sides = 10 if r0 < 0.18 else 12
-        self.tube(a, b, r0, r, col, sides, caps=False, mat=mat, uv0=(rng.uniform(0, 1), rng.uniform(0, 1)), exact=True)
-        axis = unit(minus(b, a))
-        u = unit(cross(axis, (0, 1, 0) if abs(axis[1]) < 0.9 else (0, 0, 1)))
-        v = cross(axis, u)
+        # Consume the original artwork draws here so grouping cannot move scenery.
+        uv = (rng.uniform(0, 1), rng.uniform(0, 1))
         turn = rng.uniform(0, tau)
-        for origin, rad, sign in ((a, r0, -1), (b, r, 1)):
-            # Every end weathers differently: checked grey-brown, darker with age.
-            shade = tint(rng.choice((0x8A7258, 0x7A7264, 0x8E7A62, 0x6E665A)), rng.uniform(0.45, 0.75))
+        end_colors = (0x8A7258, 0x7A7264, 0x8E7A62, 0x6E665A)
+        shades = tuple(tint(rng.choice(end_colors), rng.uniform(0.45, 0.75)) for _ in range(2))
+        assert not self.object_id and not self.lift
+        self.round_logs.append(RoundLog(a, b, (2 * r0, 2 * r), mat, col, uv, turn, shades))
+
+    def build_round_logs(self):
+        for index, group in enumerate(log_groups(self.round_logs)):
+            # Midrange minimises the maximum displacement at each end (12.5 mm).
+            radii = [(min(ds) + max(ds)) / 4 for ds in zip(*(t.diameters for t in group))]
+            length = (group[0].length + group[-1].length) / 2
+            name = f"roundlog-{index}"
+            self.instances[name] = [t.placement(length) for t in group]
+            with self.scene_object(name):
+                self.log_mesh(group[len(group) // 2], radii, length)
+
+    def log_mesh(self, sample, radii, length):
+        sides = 32
+        a, b = (0, 0, 0), (0, 0, length)
+        col, turn = sample.color, sample.turn
+        self.tube(a, b, *radii, col, sides, caps=False, mat=sample.material, uv0=sample.uv, exact=True)
+        axis, u, v = (0, 0, 1), (-1, 0, 0), (0, -1, 0)
+        for origin, rad, sign, shade in zip((a, b), radii, (-1, 1), sample.shades):
             n = tuple(sign * q for q in axis)
             scale = lambda c, f: tuple(min(255, round(q * f)) for q in c[:3]) + (255,)
             # The end grain darkens through the sapwood to a bark rim.
@@ -1805,10 +1873,9 @@ class Valley(Scene):
             for k in range(sides):
                 t = tau * k / sides
                 d = tuple(cos(t) * p + sin(t) * q for p, q in zip(u, v))
-                wob = 1 + 0.035 * sin(3 * t + turn)
                 verts.append(
                     (
-                        tuple(o + rad * 1.03 * wob * e for o, e in zip(origin, d)),
+                        tuple(o + rad * e for o, e in zip(origin, d)),
                         n,
                         rim,
                         (0.5 + 0.47 * cos(t + turn), 0.5 + 0.47 * sin(t + turn)),
@@ -1816,7 +1883,8 @@ class Valley(Scene):
                 )
             faces = []
             for j in range(sides):
-                faces += [0, 1 + j, 1 + (j + 1) % sides]
+                left, right = 1 + j, 1 + (j + 1) % sides
+                faces.extend((0, left, right) if sign > 0 else (0, right, left))
             self.add("end", verts, faces)
 
     def weather(self, ground, river, huts=(), windows=()):
