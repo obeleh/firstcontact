@@ -420,6 +420,9 @@ fn ready_stance(speed: Vec3, prone: f32) -> f32 {
     (1. - smoothstep(speed.xz().length() / 0.5)) * (1. - prone)
 }
 
+/// How far the muzzle dips at rest, in radians: a low ready.
+pub const LOW_READY: f32 = 0.2;
+
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
 
@@ -1007,18 +1010,20 @@ impl Figure {
     // after each footfall, while the elbows alternate with the opposite leg.
     fn carry(&mut self, stride: f32, speed: Vec3, aim: f32, crouch: f32) {
         let pace = speed.xz().length();
-        let weight = smoothstep(pace / 1.6)
-            * (1. - smoothstep(aim))
+        let calm = (1. - smoothstep(aim))
             * (1. - self.prone)
             * (1. - smoothstep((speed.y.abs() - 0.1) / 0.25))
             * (1. - smoothstep(self.reload.min(1. - self.reload) * 8.));
-        if weight <= 0. {
+        let weight = smoothstep(pace / 1.6) * calm;
+        // Standing or walking slowly the muzzle settles to a low ready.
+        let low = LOW_READY * (1. - smoothstep(pace / 1.6)) * calm;
+        if weight <= 0. && low <= 0. {
             return;
         }
         let run = smoothstep((-speed.z - 1.6) / 2.8) * (1. - crouch);
         let swing = (stride - 0.28).sin();
         let impact = (2. * stride - 0.65).cos();
-        let pitch = (0.045 + 0.19 * run + (0.018 + 0.038 * run) * impact) * weight;
+        let pitch = (0.045 + 0.19 * run + (0.018 + 0.038 * run) * impact) * weight + low;
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
         let shoulder_offset = self.arms.rotation * pivot;
         self.arms.rotation *= Quat::from_rotation_x(-pitch);
@@ -2596,7 +2601,8 @@ mod tests {
             );
         }
         assert_eq!(
-            body.cast(vec3(0., 1.2, -3.), Vec3::Z, 5.).map(|h| h.1),
+            // The forearms cross the chest at the low ready.
+            body.cast(vec3(0., 1.13, -3.), Vec3::Z, 5.).map(|h| h.1),
             Some(Region::Forearm)
         );
     }
