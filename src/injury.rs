@@ -2384,7 +2384,7 @@ mod tests {
 
         // Planting keeps the leg lengths and lands the turned feet.
         let mut figure = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
-        let rest = figure.clone();
+        let rest = figure;
         figure.plant([-0.4, -0.4], [0., 0.05]);
         for i in 0..2 {
             assert!((figure.thighs[i].length - rest.thighs[i].length).abs() < 0.01);
