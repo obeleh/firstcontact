@@ -104,7 +104,9 @@ impl FlinchState {
         let twist = -local.x.signum() * dir.z;
         let (lean, turn) = match self.region {
             Region::Chest | Region::Abdomen | Region::Pelvis => (0.16, 0.2),
-            Region::Head => (0.07, 0.06),
+            // The upper spine takes most of a head hit, so the neck stays
+            // within its range.
+            Region::Head => (0.12, 0.06),
             Region::UpperArm | Region::Forearm => (0.04, 0.28),
             // The leg gives: the chest folds forward over it.
             Region::Thigh | Region::Shin => (0., 0.08),
@@ -117,6 +119,39 @@ impl FlinchState {
         figure.chest.rotation = q * figure.chest.rotation;
         figure.arms.translation = pelvis + q * (figure.arms.translation - pelvis);
         figure.arms.rotation = q * figure.arms.rotation;
+        if matches!(self.region, Region::Thigh | Region::Shin) {
+            buckle(figure, local.x, e * (1. - figure.prone));
+        }
+    }
+}
+
+/// A leg hit gives the struck knee: the hips drop over it and the weight
+/// moves onto the other leg, with both boots where they stood.
+fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
+    if e <= 1e-4 {
+        return;
+    }
+    let struck = usize::from(struck_x >= 0.);
+    let away = if struck == 0 { 1. } else { -1. };
+    let shift = Vec3::new(away * 0.03, -0.04, 0.) * e;
+    figure.chest.translation += shift;
+    figure.arms.translation += shift;
+    for i in 0..2 {
+        let drop = if i == struck { -0.03 * e } else { 0. };
+        let hip = figure.thighs[i].at.translation + shift + Vec3::Y * drop;
+        let ankle = figure.shins[i].end();
+        let reach = figure.thighs[i].length;
+        let line = ankle - hip;
+        let bend = Vec3::NEG_Z
+            .reject_from_normalized(line.normalize_or_zero())
+            .normalize_or_zero();
+        let knee = hip.lerp(ankle, 0.5)
+            + bend
+                * (reach * reach - line.length_squared() * 0.25)
+                    .max(0.)
+                    .sqrt();
+        figure.thighs[i] = crate::injury::Limb::between(hip, knee);
+        figure.shins[i] = crate::injury::Limb::between(knee, ankle);
     }
 }
 
@@ -195,7 +230,7 @@ impl WoundQueue {
         }
         // The head snaps back on its own; `FlinchState::apply` moves the rest.
         match (f.region, joint) {
-            (Region::Head, kit::Joint::Head) => Quat::from_rotation_x(0.3 * a),
+            (Region::Head, kit::Joint::Head) => Quat::from_rotation_x(0.16 * a),
             _ => Quat::IDENTITY,
         }
     }
@@ -680,6 +715,33 @@ mod tests {
         // A leg hit folds the chest forward.
         let leg = flinched(Region::Thigh, vec3(0.1, 0.6, -0.1), Vec3::Z);
         assert!(top(&leg).z < top(&rest).z - 0.04);
+        // The struck right knee gives more than the left, the hips sink and
+        // move over the left boot, and the boots and bones stay put.
+        let knee_bend = |f: &Figure, i: usize| {
+            let (thigh, shin) = (
+                f.thighs[i].at.rotation * Vec3::NEG_Y,
+                f.shins[i].at.rotation * Vec3::NEG_Y,
+            );
+            thigh.angle_between(shin)
+        };
+        assert!(
+            knee_bend(&leg, 1) > knee_bend(&rest, 1) + 0.3,
+            "struck knee gives"
+        );
+        assert!(
+            knee_bend(&leg, 1) > knee_bend(&leg, 0) + 0.15,
+            "more than the other"
+        );
+        assert!(leg.chest.translation.y < rest.chest.translation.y - 0.03);
+        assert!(leg.chest.translation.x < rest.chest.translation.x - 0.02);
+        for i in 0..2 {
+            assert!(leg.shins[i].end().distance(rest.shins[i].end()) < 1e-3);
+            assert!(leg.thighs[i].end().distance(leg.shins[i].at.translation) < 1e-3);
+            assert!(
+                (leg.thighs[i].length - 0.4).abs() < 0.01
+                    && (leg.shins[i].length - 0.4).abs() < 0.01
+            );
+        }
         // It settles completely.
         let mut done = FlinchState {
             region: Region::Chest,
