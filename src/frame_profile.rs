@@ -212,6 +212,8 @@ struct Frame {
     fixed_ms: f64,
     meshes: usize,
     combat: Option<Combat>,
+    /// The `FC_SHOT` pose shown in this frame.
+    pose: Option<usize>,
     gpu: Option<GpuFrame>,
 }
 
@@ -262,6 +264,7 @@ fn extract(
         fixed_ms: log.sim_ms[sample],
         meshes: log.meshes[sample] as usize,
         combat: log.current_combat,
+        pose: log.poses.last().map(|&(_, pose)| pose),
         gpu: None,
     });
 }
@@ -448,6 +451,7 @@ mod tests {
                 fixed_ms: 0.,
                 meshes: 0,
                 combat: None,
+                pose: None,
                 gpu: None,
             });
         }

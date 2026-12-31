@@ -184,6 +184,13 @@ impl Shots {
 }
 
 impl Shots {
+    /// The pose being shown, if any is left, how many frames it has settled
+    /// so far and how many it settles in all.
+    pub(super) fn progress(&self) -> (Option<usize>, u32, u32) {
+        let pose = (self.shot < self.poses.len()).then_some(self.shot);
+        (pose, self.frame, self.settle)
+    }
+
     /// Eight soldiers seen from the side, for `FC_SHOT_GAIT`.
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
         let [speed, height, heading, distance] = self.gait?;
