@@ -142,8 +142,10 @@ fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
     figure.chest.rotation = lean * figure.chest.rotation;
     figure.arms.translation = pelvis + lean * (figure.arms.translation - pelvis);
     figure.arms.rotation = lean * figure.arms.rotation;
+    // The pelvis drops on the struck side as that knee gives.
+    figure.pelvis = Quat::from_rotation_z(away * 0.14 * e) * figure.pelvis;
     for i in 0..2 {
-        let drop = if i == struck { -0.05 * e } else { 0. };
+        let drop = if i == struck { -0.085 * e } else { 0.005 * e };
         let hip = figure.thighs[i].at.translation + shift + Vec3::Y * drop;
         let ankle = figure.shins[i].end();
         let reach = figure.thighs[i].length;
@@ -740,6 +742,12 @@ mod tests {
         );
         assert!(leg.chest.translation.y < rest.chest.translation.y - 0.03);
         assert!(leg.chest.translation.x < rest.chest.translation.x - 0.02);
+        // The pelvis drops on the struck (right) side.
+        let hip_line = |f: &crate::injury::Figure| (f.pelvis * Vec3::X).y;
+        assert!(
+            hip_line(&leg) < hip_line(&rest) - 0.05,
+            "pelvis drops right"
+        );
         for i in 0..2 {
             assert!(leg.shins[i].end().distance(rest.shins[i].end()) < 1e-3);
             assert!(leg.thighs[i].end().distance(leg.shins[i].at.translation) < 1e-3);
