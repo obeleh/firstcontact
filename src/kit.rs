@@ -1724,7 +1724,12 @@ mod tests {
     fn the_trigger_hand_works_the_m24_bolt_between_shots_and_returns_to_the_grip() {
         use super::super::rifle_models::bolt_knob;
         let mut app = App::new();
+        // Frozen time: no fixed-step overstep to blend the stroke ahead by
+        // however long the machine took between updates.
         app.add_plugins(MinimalPlugins)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::ZERO,
+            ))
             .init_resource::<watch::Watch>()
             .init_resource::<super::super::killcam::Killcam>()
             .init_resource::<Controls>()
