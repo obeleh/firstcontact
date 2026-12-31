@@ -1100,4 +1100,22 @@ mod face_tests {
         }
         assert!(eyes > 100, "{eyes} eye vertices");
     }
+
+    #[test]
+    fn the_veterans_crop_has_no_near_white_strands() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let node = kit
+            .nodes()
+            .find(|n| n.name() == Some("Veteran crop and field receiver"))
+            .unwrap();
+        let crop = node.mesh().unwrap().primitives().next().unwrap();
+        let reader = crop.reader(|_| kit.blob.as_deref());
+        let tints: Vec<_> = reader.read_colors(0).unwrap().into_rgb_f32().collect();
+        // Near-white strand cards sparkled against the shell's grey.
+        let brightest = tints
+            .iter()
+            .map(|c| c[0].max(c[1]).max(c[2]))
+            .fold(0., f32::max);
+        assert!(brightest < 0.7, "strand tint {brightest}");
+    }
 }
