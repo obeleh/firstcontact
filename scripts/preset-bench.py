@@ -19,8 +19,17 @@ ns = runpy.run_path(str(ROOT / "scripts" / "fps-bench.py"))
 glb = ns["run"].__globals__
 original = glb["launch"]
 cfg = ROOT / "settings.cfg"
-saved = cfg.read_text()
-atexit.register(cfg.write_text, saved)
+saved = cfg.read_text() if cfg.exists() else None
+
+
+def restore():
+    if saved is None:
+        cfg.unlink(missing_ok=True)
+    else:
+        cfg.write_text(saved)
+
+
+atexit.register(restore)
 BASE = "max_fps = unlimited\nanti_aliasing = msaa\ndynamic_resolution = off\nvolume = 0\n"
 MODES = {
     "performance": ("Performance", "classic"),
