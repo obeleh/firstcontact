@@ -30,10 +30,34 @@ pub(super) fn bare(
         let mut spawned = false;
         for e in children.iter_descendants(part) {
             spawned = true;
-            if let Ok(name) = names.get(e)
-                && (name.ends_with("_camo") || name.as_str() == "gusset")
-            {
+            let Ok(name) = names.get(e) else { continue };
+            if name.ends_with("_camo") || name.as_str() == "gusset" {
                 commands.entity(e).insert(Visibility::Hidden);
+                continue;
+            }
+            // The thigh gear was modelled over a looser cloth shell. The
+            // skinned trousers sit closer to the leg and further forward.
+            let Some(side) = name
+                .strip_prefix("thigh-left_")
+                .map(|rest| (-1., rest))
+                .or_else(|| name.strip_prefix("thigh-right_").map(|rest| (1., rest)))
+            else {
+                continue;
+            };
+            match side {
+                (sign, "625f40" | "232528") => super::garment::hang_pocket(
+                    &mut commands,
+                    part,
+                    e,
+                    vec3(sign * 0.114, -0.1, 0.),
+                    vec3(-sign * 0.033, 0., -0.012),
+                ),
+                (_, "43442e") => {
+                    commands
+                        .entity(e)
+                        .insert(Transform::from_xyz(0., 0., 0.).with_scale(vec3(1.15, 1., 1.)));
+                }
+                _ => {}
             }
         }
         if spawned {

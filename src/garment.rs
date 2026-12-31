@@ -346,6 +346,30 @@ impl Dangle {
     }
 }
 
+/// Hangs a thigh pocket from its top edge so it bounces against the leg as
+/// the soldier walks. `pivot` is the top of the pocket in the thigh's frame
+/// and `seat` moves it onto the trousers. It is flattened against the leg.
+pub(super) fn hang_pocket(
+    commands: &mut Commands,
+    thigh: Entity,
+    pocket: Entity,
+    pivot: Vec3,
+    seat: Vec3,
+) {
+    let hinge = commands
+        .spawn((
+            ChildOf(thigh),
+            Dangle::new(0.008, 0.14, 150., 9., 0., -1.),
+            Hang(Quat::IDENTITY),
+            Transform::from_translation(pivot + seat).with_scale(vec3(0.6, 1., 1.)),
+            Visibility::default(),
+        ))
+        .id();
+    commands
+        .entity(pocket)
+        .insert((ChildOf(hinge), Transform::from_translation(-pivot)));
+}
+
 /// Where a pose sets the dangle's resting transform.
 #[derive(Component, Clone, Copy)]
 struct Hang(Quat);
