@@ -1,22 +1,18 @@
-# First Contact server maps
+# Kestrel Pass and The Country
 
-Kestrel Pass and The Country are original maps delivered through the lobby.
-Each directory contains the playable package tree. Keeping it outside
-[assets/maps](../assets/maps) lets the client download the maps on demand.
+The game discovers both layouts in [assets/maps](../assets/maps) and loads
+their referenced GLB scenes from [assets](../assets). Start a local game
+with `--map kestrel-pass` or `--map the-country`. A staged lobby package
+with the same name still takes priority on a server.
 
-To prepare a lobby upload from the repository root, choose a map and zip
-its map file and the scene named by `visual_scene`. The archive must start
-with `assets/`.
+To prepare an optional lobby upload, run this from the repository root.
 
 ```sh
 map=kestrel-pass  # or the-country
 mkdir -p tmp
-(
-  cd "server-maps/$map" || exit 1
-  file="assets/maps/$map.map.json"
-  scene=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["visual_scene"])' "$file")
-  zip -q - "$file" "assets/$scene" > "../../tmp/$map.zip"
-)
+file="assets/maps/$map.map.json"
+scene=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["visual_scene"])' "$file")
+zip -q - "$file" "assets/$scene" > "tmp/$map.zip"
 ```
 
 ## Rebuilding from source

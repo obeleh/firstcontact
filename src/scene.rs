@@ -7967,8 +7967,7 @@ mod tests {
         use bevy::camera::primitives::Aabb;
         use bevy::gltf::GltfMaterialName;
         use bevy::world_serialization::WorldSerializationPlugin;
-        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../server-maps/the-country/assets");
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let file: crate::sim::maps::MapFile = serde_json::from_slice(
             &std::fs::read(assets.join("maps/the-country.map.json")).unwrap(),
         )
@@ -8032,8 +8031,7 @@ mod tests {
 
     #[test]
     fn country_log_piles_each_have_a_rendered_node_and_collision_box() {
-        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../server-maps/the-country/assets");
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let file: crate::sim::maps::MapFile = serde_json::from_slice(
             &std::fs::read(assets.join("maps/the-country.map.json")).unwrap(),
         )

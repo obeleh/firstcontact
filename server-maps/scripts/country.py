@@ -18,7 +18,7 @@ from kestrel_art import tint
 R = random.Random(701)
 # Density changes must not move nearby trees, terrain or spawn cover.
 understory = random.Random(978)
-root = Path(__file__).resolve().parents[1] / "the-country" / "assets"
+root = Path(__file__).resolve().parents[2] / "assets"
 (root / "maps").mkdir(parents=True, exist_ok=True)
 m = {
     "schema": 2,
@@ -3075,7 +3075,7 @@ if len(sys.argv) > 1:
     subprocess.run([sys.argv[1], "--add-minimap", "--input", str(out)], check=True)
     out.write_text(json.dumps(json.loads(out.read_bytes()), separators=(",", ":")))
     with zipfile.ZipFile(
-        root.parents[1] / "the-country.zip", "w", zipfile.ZIP_DEFLATED
+        Path(__file__).resolve().parents[1] / "the-country.zip", "w", zipfile.ZIP_DEFLATED
     ) as z:
         for f in [out, root / scene]:
             z.write(f, f.relative_to(root.parent))

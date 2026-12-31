@@ -12,7 +12,7 @@ from kestrel_art import build_art, cart_sites
 
 R = random.Random(631)
 P = M.pi
-root = Path(__file__).resolve().parents[1] / "kestrel-pass"
+root = Path(__file__).resolve().parents[2]
 m = {
     "schema": 2,
     "id": "kestrel-pass",
