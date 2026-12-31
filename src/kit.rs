@@ -500,6 +500,7 @@ pub fn local_shadow(
             figure.hands[1] = vec3(0.25, 0.45, -0.37).lerp(vec3(0.35, 0.61, -0.10), windup);
             figure.elbows[1] += vec3(0.07, 0.015, 0.10) + vec3(0.14, 0.17, 0.14) * windup;
         }
+        figure.breathe(time.elapsed_secs(), 0., p.speed.length() / 6.);
         for child in children.iter() {
             if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                 *transform = joint.pose(&figure);
@@ -922,6 +923,11 @@ pub fn remotes(
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
             }
+            figure.breathe(
+                time.elapsed_secs(),
+                (actor.id % 97) as f32 * 0.618,
+                actor.speed.length() / 6.,
+            );
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
             }

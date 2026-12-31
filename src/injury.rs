@@ -591,6 +591,24 @@ impl Figure {
     }
 
     /// Build the same moving pose for the visible soldier and hit volumes.
+    /// Breathing and a slow weight shift, drawn only: the chest and the
+    /// rifle with it turn about the pelvis by under a degree. `phase` keeps
+    /// soldiers out of step; `effort` from 0 to 1 deepens and quickens it.
+    pub fn breathe(&mut self, seconds: f32, phase: f32, effort: f32) {
+        use std::f32::consts::TAU;
+        let effort = effort.clamp(0., 1.);
+        let still = 1. - 0.6 * self.prone;
+        let breath = (TAU * (0.26 + 0.3 * effort) * seconds + phase).sin();
+        let sway = (TAU * 0.09 * seconds + 2.3 * phase).sin();
+        let q = Quat::from_rotation_y(0.012 * sway * still)
+            * Quat::from_rotation_z(0.006 * sway * still)
+            * Quat::from_rotation_x(-(0.009 + 0.012 * effort) * breath * still);
+        let pelvis = self.chest.translation;
+        self.chest.rotation = q * self.chest.rotation;
+        self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
+        self.arms.rotation = q * self.arms.rotation;
+    }
+
     pub fn with_aim(rig: &Rig, stride: f32, speed: Vec3, reload: f32, aim: f32) -> Self {
         let movement = speed.clamp_length_max(3.) / 3.;
         // On a ladder the arms reach for the rungs and the knees lift in
@@ -2575,6 +2593,31 @@ mod tests {
             0.,
         );
         assert_eq!(reloading.figure.raise, Vec3::ZERO);
+    }
+
+    #[test]
+    fn breathing_moves_the_chest_and_rifle_together_by_under_a_centimetre_and_a_half() {
+        for height in [1.75, 0.68] {
+            let still = Figure::new(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, 0.);
+            let mut furthest: f32 = 0.;
+            for i in 0..80 {
+                let mut f = still;
+                f.breathe(i as f32 * 0.1, 1.3, 1.);
+                let hand = |f: &Figure| f.arms.transform_point(f.hands[0]);
+                let head = |f: &Figure| f.chest.transform_point(vec3(0., 0.65, 0.));
+                // The hands stay where the chest carries the rifle.
+                let carried = f.chest.transform_point(
+                    still
+                        .chest
+                        .compute_affine()
+                        .inverse()
+                        .transform_point3(hand(&still)),
+                );
+                assert!(carried.distance(hand(&f)) < 2e-3);
+                furthest = furthest.max(head(&f).distance(head(&still)));
+            }
+            assert!(furthest > 2e-3 && furthest < 0.015, "{furthest}");
+        }
     }
 
     #[test]
