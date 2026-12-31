@@ -472,18 +472,10 @@ pub fn local_shadow(
         root.rotation = Quat::from_rotation_y(p.yaw);
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
-        let mut figure = Figure::with_aim(
-            &Rig::new(p.height, p.lean, 0.).looking(p.pitch),
-            p.stride,
-            root.rotation.inverse() * injury::gait_velocity(p.speed, p.yaw, p.jumped),
-            p.reload.max(0.),
-            p.ads,
-        );
+        let mut figure = injury::Body::player(&p).figure;
         if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
             super::rocket_launcher::hold(&mut figure, carry);
-        } else if p.slot == WeaponSlot::Binoculars {
-            super::binoculars::hold(&mut figure, p.ads >= 0.5);
-        } else if !rifle_in_hand(p.slot) {
+        } else if p.slot != WeaponSlot::Binoculars && !rifle_in_hand(p.slot) {
             // Only the local shadow changes pose. Keep the elbow motion
             // from crawling and draw the throwing hand back as it charges.
             let windup = p.throw_strength();
@@ -643,7 +635,7 @@ pub fn soldier(
     let veteran = variant == 2;
     // The skinned body draws the legs and arms, posed from the joints below.
     // The pockets, straps and knee protectors ride on the leg joints, and the
-    // boots stay rigid on the ankles.
+    // boot soles flex at the ball as the heel lifts.
     for sign in [-1., 1.] {
         body.spawn((
             Joint::Thigh(sign),
@@ -668,7 +660,8 @@ pub fn soldier(
             Joint::Boot(sign),
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/shin.glb"))),
             Transform::from_xyz(sign * 0.14, 0.066, 0.),
-        ));
+        ))
+        .observe(super::skin::bind_boot);
     }
     super::skin::spawn(body, assets, veteran);
     // Paired glTF scenes share the same chest and neck pivots. Choose once at
@@ -914,27 +907,20 @@ pub fn remotes(
             );
             // The same figure the server builds this soldier's damage
             // volumes from (#164).
-            let mut figure = Figure::with_aim(
-                &Rig::new(actor.height, pose.lean, 0.).looking(pose.pitch),
-                pose.stride,
-                root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
-                pose.rifle_reload(),
-                actor.ads,
-            );
+            let mut figure = fc_server::rewind::body_with_aim(pose, actor.ads).figure;
             if pose.rocket {
                 super::rocket_launcher::hold(&mut figure, super::rocket_launcher::Carry::of(pose));
-            }
-            if pose.glasses {
-                super::binoculars::hold(&mut figure, pose.aiming);
             }
             // Prone and on ladders the feet do not step round.
             let settled = figure.prone > 0. || figure.climbing;
             let pace = if settled { 9. } else { actor.speed.length() };
             let (turn, lift) = actor.footing.follow(pose.yaw, pace, dt);
-            figure.plant(turn, lift);
+            figure.plant(turn, lift, actor.footing.load());
             let phase = (actor.id % 97) as f32 * 0.618;
             figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
-            figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
+            if !pose.glasses {
+                figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
+            }
             figure.brace(root.rotation.inverse() * actor.accel);
             figure.look_around(
                 time.elapsed_secs(),
@@ -1113,22 +1099,7 @@ impl ArmJoint {
 impl Joint {
     fn pose(&self, figure: &Figure) -> Transform {
         match *self {
-            Self::Head => {
-                // Keep the eyes forward as the chest tips into crouch and
-                // prone, then turn them most of the way to where the rifle
-                // aims. Pivot about the centre of the server's head capsule.
-                let pivot = crate::injury::HEAD_PIVOT;
-                let mut head = figure.chest;
-                // Behind raised sights the cheek settles onto the stock:
-                // the head tips over towards the grip side and down a little.
-                let weld = (figure.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
-                head.rotation *= Quat::from_rotation_y(figure.glance)
-                    * Quat::from_rotation_x(figure.head_pitch())
-                    * Quat::from_rotation_z(-0.13 * weld)
-                    * Quat::from_rotation_x(-0.05 * weld);
-                head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
-                head
-            }
+            Self::Head => figure.head(),
             Self::Chest => {
                 // A small counter-turn at the hips without dragging the weapon
                 // or changing the aim or head transform.
@@ -1323,6 +1294,84 @@ mod tests {
     }
 
     #[test]
+    fn binocular_overlay_tracks_the_skinned_elbows_and_hands_even_during_sight_easing() {
+        for aiming in [false, true] {
+            let pose = crate::net::Pose::of(
+                1,
+                &Player {
+                    slot: WeaponSlot::Binoculars,
+                    ads: f32::from(aiming),
+                    feet: vec3(2., 1., -3.),
+                    yaw: 0.8,
+                    pitch: -0.2,
+                    ..default()
+                },
+            );
+            let world = Transform::from_translation(pose.feet)
+                .with_rotation(Quat::from_rotation_y(pose.yaw));
+            let drawn = fc_server::rewind::body_with_aim(&pose, f32::from(!aiming)).figure;
+            let bones = crate::skeleton::solve(&drawn.drivers());
+            let mut count = 0;
+            fc_server::rewind::body(&pose).visit_volumes(|v| {
+                if v.region == Region::Forearm {
+                    let (elbow, hand) = if v.right {
+                        (crate::skeleton::LOWERARM01_R, ArmJoint::GripHand)
+                    } else {
+                        (crate::skeleton::LOWERARM01_L, ArmJoint::SupportHand)
+                    };
+                    let at = hand.pose(&drawn).translation;
+                    assert!(at.distance(injury::glasses_at(aiming)) < 0.105);
+                    assert!(
+                        world
+                            .transform_point(bones[elbow].translation)
+                            .distance(v.a)
+                            < 0.001
+                    );
+                    assert!(
+                        world
+                            .transform_point(drawn.arms.transform_point(at))
+                            .distance(v.b)
+                            < 0.001
+                    );
+                    if aiming {
+                        assert!(v.b.y > v.a.y + 0.2);
+                    }
+                    count += 1;
+                }
+            });
+            assert_eq!(count, 2);
+        }
+    }
+
+    #[test]
+    fn prone_nod_and_cheek_weld_turn_both_ends_of_the_head_capsule() {
+        for height in [0.5, 1.25, 1.8] {
+            for pitch in [-0.5, 0., 0.5] {
+                let body = injury::Body::player(&Player {
+                    feet: Vec3::ZERO,
+                    height,
+                    pitch,
+                    ads: 1.,
+                    ..default()
+                });
+                let head = Joint::Head.pose(&body.figure);
+                let mut hit = None;
+                body.visit_volumes(|v| {
+                    if v.region == Region::Head {
+                        hit = Some(v)
+                    }
+                });
+                let v = hit.unwrap();
+                assert!(v.a.distance(head.transform_point(vec3(0., 0.60, -0.035))) < 1e-5);
+                assert!(v.b.distance(head.transform_point(vec3(0., 0.719, -0.03))) < 1e-5);
+                if height == 0.5 && pitch == 0. {
+                    assert!(v.b.z < v.a.z - 0.025, "prone crown inclines forward");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_drawn_limb_lies_on_its_damage_volume() {
         use std::f32::consts::FRAC_PI_2;
         // Height, lean, stride, speed in the soldier's frame, reload left.
@@ -1355,6 +1404,7 @@ mod tests {
                 reload,
                 0.,
                 0.,
+                false,
             );
             let mut volumes = vec![];
             body.visit_volumes(|v| volumes.push(v));
@@ -1393,7 +1443,7 @@ mod tests {
                 let forearm = volume(Region::Forearm, right);
                 near(arms(elbow), forearm.a, "forearm");
                 let hand = if right {
-                    muzzle_flash::THIRD_PERSON_RIFLE + GRIP
+                    ArmJoint::GripHand.pose(&figure).translation
                 } else {
                     ArmJoint::SupportHand.pose(&figure).translation
                 };

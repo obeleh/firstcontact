@@ -307,9 +307,10 @@ mod tests {
 
     #[test]
     fn the_breaking_shot_keeps_most_of_its_damage_and_leaves_a_clear_opening() {
-        // A soldier 3 m past the glass, chest level with the shot.
+        // Zeroing on the pane instead of the far wall changes the height
+        // at 6 m. Keep both paths inside the lowered ready stance's chest.
         let target = || Player {
-            feet: vec3(0.5, 0.5, -6.),
+            feet: vec3(0.5, 0.36, -6.),
             ..default()
         };
         // Through open air first, for the full wound.
@@ -323,6 +324,7 @@ mod tests {
             [(1, Body::player(&full), &mut full.health)].into_iter(),
         );
         assert_eq!(hit, Some(1));
+        assert_eq!(full.health.last, Some(crate::injury::Region::Chest));
         let lost_in_air = 100 - full.health.hp;
 
         let mut map = hall(1, 0.9);
@@ -335,6 +337,7 @@ mod tests {
         );
         assert_eq!(hit, Some(1), "the round passes the glass");
         assert_eq!(shot.entry.map(|h| h.name), Some(NAME));
+        assert_eq!(through.health.last, full.health.last);
         let lost_through = 100 - through.health.hp;
         assert!(
             lost_through < lost_in_air && lost_through as f32 >= lost_in_air as f32 * 0.8,

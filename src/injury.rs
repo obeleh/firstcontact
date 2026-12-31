@@ -281,6 +281,8 @@ pub fn gait_rate(speed: Vec3, height: f32) -> f32 {
 const BALL: f32 = 0.13;
 const HEEL: f32 = 0.06;
 const ANKLE: f32 = 0.066;
+/// Contact point at the ball of the foot, relative to the ankle.
+pub const BOOT_BALL: Vec3 = vec3(0., -ANKLE, -BALL);
 
 /// Where the ankle moves, `(forward, up)`, as the boot tips by `pitch` over
 /// whichever end of the sole is on the ground: the ball for a raised heel
@@ -466,11 +468,10 @@ const PRONE_POINT: f32 = 0.5;
 const PROPPED_ELBOW: f32 = 0.075;
 
 /// Turns an `elbow` between `shoulder` and `wrist` about the line through
-/// them until it is no lower than `floor` along `up`, by the shortest way
-/// round. Arm lengths and the hand stay put. Out of reach of the floor, it
-/// stops at the highest point.
+/// them to reach `floor` along `up`, by the shortest way round. Arm
+/// lengths and the hand stay put. Clamp to the reachable height range.
 fn prop_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, up: Vec3, floor: f32) -> Vec3 {
-    if elbow.dot(up) >= floor {
+    if (elbow.dot(up) - floor).abs() < 1e-5 {
         return elbow;
     }
     let axis = (wrist - shoulder).normalize_or(Vec3::NEG_Y);
@@ -518,13 +519,13 @@ impl Rig {
         let crouch = ((1.75 - height) / 0.5).clamp(0., 1.);
         let prone = prone_share(height);
         // Lying down, the hips rest on the ground and the chest rises off it
-        // onto the elbows, about 16 degrees, so the sights and magazine
+        // onto the elbows, about 18 degrees, so the sights and magazine
         // clear the ground.
         let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.365 * prone, 0.);
         let roll = Quat::from_rotation_z(-1.16 * lean);
-        // At full prone the crouch share is 1 too: 0.46 + 0.74 lifts the chest
-        // 16 degrees off the ground.
-        let torso = roll * Quat::from_rotation_x(-0.08 - 0.46 * crouch - 0.74 * prone);
+        // At full prone the crouch share is 1 too: 0.46 + 0.72 lifts the chest
+        // 18 degrees off the ground.
+        let torso = roll * Quat::from_rotation_x(-0.08 - 0.46 * crouch - 0.72 * prone);
         let pivot = vec3(0., 0.446, -0.015);
         let rotation = roll * Quat::from_rotation_x(-drop);
         Self {
@@ -578,7 +579,9 @@ impl Rig {
         let heel_up = CROUCH_HEEL * kneel * side.max(0.);
         let (ahead, up) = foot_roll(heel_up);
         let mut pitch = heel_up;
-        rest += vec3(side * 0.06, 0., -0.03 + side * 0.23) * kneel + vec3(0., up, -ahead);
+        // Open a fore-aft base under the pack instead of splaying both
+        // knees sideways. The rear knee stays off the ground.
+        rest += vec3(side * 0.045, 0., 0.05 + side * 0.31) * kneel + vec3(0., up, -ahead);
         let mut foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
             let lift = (stride.cos() * side).max(0.) * movement.length();
             let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
@@ -595,7 +598,7 @@ impl Rig {
         let longest = 0.798 + 0.032 * sideways;
         foot_stand = start + (foot_stand - start).clamp_length_max(longest);
         let line = foot_stand - start;
-        let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone) + Vec3::X * side * 0.45 * kneel)
+        let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone) + Vec3::X * side * 0.30 * kneel)
             .reject_from_normalized(line.normalize())
             .normalize_or_zero();
         let knee_stand = start.lerp(foot_stand, 0.5)
@@ -639,6 +642,8 @@ pub const RIFLE: Vec3 = Vec3::new(0.123, 0.52, 0.02);
 pub const AIM_RAISE: Vec3 = Vec3::new(-0.07, 0.13, 0.03);
 /// The support hand on the handguard, relative to [`RIFLE`].
 pub const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
+/// Third-person grasp, five centimetres back along the handguard.
+pub const CARRY_SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.485);
 /// The support hand of a prone soldier, propped on the elbow, relative to
 /// [`RIFLE`]: further back along the handguard, just ahead of the magazine.
 pub const PRONE_SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.475);
@@ -799,6 +804,16 @@ impl Footing {
     /// How far the feet trail the body at most; past it they are dragged.
     pub const LIMIT: f32 = 1.1;
 
+    /// Signed load on the supporting foot, right positive. Both feet
+    /// stay down as the weight crosses, then the free foot can lift.
+    pub fn load(&self) -> f32 {
+        let Some((foot, progress, _)) = self.step else {
+            return 0.;
+        };
+        let side = if foot == 0 { 1. } else { -1. };
+        side * smoothstep(progress / 0.3) * smoothstep((1. - progress) / 0.3)
+    }
+
     /// Advances by `dt` for a soldier facing `yaw` and moving at `speed`
     /// m/s. Returns each foot's turn from the body (for [`Figure::plant`])
     /// and how high it is lifted.
@@ -818,8 +833,11 @@ impl Footing {
         if let Some((foot, progress, from)) = self.step {
             let progress = (progress + dt / TURN_STEP_SECONDS).min(1.);
             let towards = from + wrap(yaw - from);
-            self.yaw[foot] = from + (towards - from) * smoothstep(progress);
-            lift[foot] = 0.06 * (progress * std::f32::consts::PI).sin();
+            // Spend the first fifth loading the planted foot. Land before
+            // the weight comes back to centre for the closing step.
+            let swing = ((progress - 0.2) / 0.65).clamp(0., 1.);
+            self.yaw[foot] = from + (towards - from) * smoothstep(swing);
+            lift[foot] = 0.06 * (swing * std::f32::consts::PI).sin().max(0.);
             self.step = (progress < 1.).then_some((foot, progress, from));
             if progress >= 1. {
                 // The other foot closes up behind it.
@@ -855,6 +873,8 @@ pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
 #[derive(Clone, Copy)]
 pub struct Figure {
     pub prone: f32,
+    /// Full at crouch, fading to zero both standing and prone.
+    crouch: f32,
     pub chest: Transform,
     pub arms: Transform,
     /// Left then right.
@@ -971,29 +991,30 @@ impl Figure {
             let drive = smoothstep(-movement.z / 0.72) * standing;
             let pivot = vec3(0., 0.446, -0.015);
             let shoulder = rig.chest.rotation * pivot;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.185 * drive);
+            let pace = speed.xz().length();
+            let run = smoothstep((pace - 1.5) / 1.2) * drive;
+            rig.chest.rotation *= Quat::from_rotation_x(-0.185 * drive - 0.06 * run);
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
             // A walk vaults over the planted leg. A run sinks onto it and
             // rises between steps. Both stay in the same few centimetres, so
             // the chest and head remain where players aim.
-            let pace = speed.xz().length();
-            let run = smoothstep((pace - 1.5) / 1.2) * drive;
             let vault = 0.032 * phase * phase;
-            let spring = 0.004 + 0.028 * stride.cos().powi(2);
+            let spring = 0.003 + 0.048 * stride.cos().powi(2);
             let shift = vec3(
                 -0.031 * stride.cos() * (1. - 0.4 * run),
                 // A walk carries the hips nearly as high as standing, so the
                 // planted knee is almost straight; a run sinks lower.
-                -vault.lerp(spring, run) - (0.012 + 0.023 * run) * drive,
-                0.085 * drive,
+                -vault.lerp(spring, run) - (0.012 + 0.004 * run) * drive,
+                0.085 * drive + 0.024 * run,
             ) * weight;
             rig.hips = shift.z;
             rig.pelvis = pelvis_swing(stride, speed, rig.crouch, rig.prone);
             rig.chest.translation += shift;
             rig.arms.translation += shift;
-            // The chest rolls against the pelvis; the rifle stays steady on
-            // the shoulders.
-            let roll = shoulder_roll(stride, speed, rig.crouch, rig.prone) * weight;
+            // The pack amplifies the roll against the pelvis as the stance
+            // leg loads. Translate the stock without changing the sight line.
+            let roll =
+                shoulder_roll(stride, speed, rig.crouch, rig.prone) * weight * (1.45 + 0.55 * run);
             let shoulder = rig.chest.rotation * pivot;
             rig.chest.rotation = Quat::from_rotation_z(roll) * rig.chest.rotation;
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
@@ -1002,8 +1023,8 @@ impl Figure {
             // the hips back to balance it.
             let ready = ready_stance(speed, rig.prone) * (1. - rig.crouch) * standing;
             let shoulder = rig.chest.rotation * pivot;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.06 * ready);
-            let sink = vec3(0., -0.015, 0.01) * ready;
+            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * ready);
+            let sink = vec3(0., -0.035, 0.01) * ready;
             rig.chest.translation += sink;
             rig.arms.translation += sink + rig.chest.rotation * pivot - shoulder;
         }
@@ -1018,9 +1039,9 @@ impl Figure {
             );
         }
         let reload = reload_progress(reload);
-        // Lying down, the support hand slides back along the handguard so
-        // the elbow can bend under the rifle.
-        let support = reload_pose_from(reload, SUPPORT.lerp(PRONE_SUPPORT, rig.prone)).2;
+        // Let the support elbow hang below the guard. Bring the grasp
+        // another finger-width back when propped on it.
+        let support = reload_pose_from(reload, CARRY_SUPPORT.lerp(PRONE_SUPPORT, rig.prone)).2;
         let limbs = [-1., 1.].map(|side| {
             let ([hip, knee, foot], pitch) = rig.leg(side, stride, speed);
             let (mut thigh, mut shin) = (Limb::between(hip, knee), Limb::between(knee, foot));
@@ -1035,6 +1056,7 @@ impl Figure {
         });
         let mut figure = Self {
             prone: rig.prone,
+            crouch: rig.crouch * (1. - rig.prone),
             chest: rig.chest,
             arms,
             thighs: limbs.map(|l| l.0),
@@ -1055,7 +1077,14 @@ impl Figure {
         figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
         figure.carry(stride, speed, aim, rig.crouch);
         let mut figure = figure.aimed(aim);
-        figure.settle_arms();
+        // Bring the stock under the eye in prone too, without lifting it.
+        // This shortens the cross-body reach enough to plant both elbows.
+        let tuck = Vec3::X * AIM_RAISE.x * rig.prone;
+        figure.raise += tuck;
+        for hand in &mut figure.hands {
+            *hand += tuck;
+        }
+        figure.solve_arms(1. - crawl_blend(rig.prone, movement));
         figure
     }
 
@@ -1079,23 +1108,43 @@ impl Figure {
     /// then turns most of the way to where the rifle aims.
     pub fn head_pitch(&self) -> f32 {
         let down = -(self.chest.rotation * Vec3::NEG_Z).y;
-        (down.clamp(-1., 1.).asin() - 0.08 + 0.9 * self.look).clamp(-0.7, 1.3)
+        // In prone the neck cannot fully undo the trunk's pitch. Keep
+        // some forward inclination even when looking straight ahead.
+        (down.clamp(-1., 1.).asin() - 0.08 - 0.24 * self.prone + 0.9 * self.look).clamp(-0.7, 1.3)
+    }
+
+    /// The head joint used by the face, skeleton and damage capsule.
+    /// The cheek settles onto a raised stock about the same pivot as a nod.
+    pub fn head(&self) -> Transform {
+        let weld = (self.raise.y / AIM_RAISE.y).clamp(0., 1.);
+        let rotation = self.chest.rotation
+            * Quat::from_rotation_y(self.glance)
+            * Quat::from_rotation_x(self.head_pitch())
+            * Quat::from_rotation_z(-0.13 * weld)
+            * Quat::from_rotation_x(-0.05 * weld);
+        Transform::from_translation(self.chest.transform_point(HEAD_PIVOT) - rotation * HEAD_PIVOT)
+            .with_rotation(rotation)
     }
 
     /// Plants the feet through a turn on the spot, drawn only: each leg turns
     /// about the vertical under the chest by `turn` (left positive) and its
     /// boot lifts by `lift` metres; the pelvis follows the feet and the
     /// spine twists back up to the chest.
-    pub fn plant(&mut self, turn: [f32; 2], lift: [f32; 2]) {
-        if turn == [0.; 2] && lift == [0.; 2] {
+    pub fn plant(&mut self, turn: [f32; 2], lift: [f32; 2], load: f32) {
+        if turn == [0.; 2] && lift == [0.; 2] && load == 0. {
             return;
         }
         let pivot = vec3(self.chest.translation.x, 0., self.chest.translation.z);
         let hips = Quat::from_rotation_y((turn[0] + turn[1]) * 0.5);
         self.pelvis = hips * self.pelvis;
+        // Move the hips and carried load over the supporting boot without
+        // translating the pivot that keeps the planted soles in place.
+        let shift = hips * vec3(0.043 * load, -0.016 * load.abs(), 0.);
+        self.chest.translation += shift;
+        self.arms.translation += shift;
         for i in 0..2 {
             let foot = Quat::from_rotation_y(turn[i]);
-            let hip = pivot + hips * (self.thighs[i].at.translation - pivot);
+            let hip = pivot + shift + hips * (self.thighs[i].at.translation - pivot);
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + Vec3::Y * lift[i];
             // The knee keeps the way it points, open in a crouch.
             let (from, to) = (self.thighs[i].at.translation, self.shins[i].end());
@@ -1113,15 +1162,14 @@ impl Figure {
     }
 
     /// What the skinned skeleton follows for this figure, in the soldier
-    /// frame. The client reads the same joints from the posed kit, which
-    /// adds the head's level gaze and the boots' roll.
+    /// frame. The client also reads the boots' roll from the posed kit.
     pub fn drivers(&self) -> crate::skeleton::Drivers {
         let turns = self.hand_rotations();
         let arm = |p| self.arms.transform_point(p);
         crate::skeleton::Drivers {
             chest: self.chest,
             pelvis: self.pelvis,
-            head: self.chest,
+            head: self.head(),
             arms: self.arms,
             hips: self.thighs.map(|t| t.at.translation),
             knees: self.shins.map(|s| s.at.translation),
@@ -1139,7 +1187,17 @@ impl Figure {
     /// bent the way they already point, so the arm capsules match the drawn
     /// arms.
     pub fn settle_arms(&mut self) {
+        self.solve_arms(0.);
+    }
+
+    fn solve_arms(&mut self, resting: f32) {
         let turns = self.hand_rotations();
+        // At rest load both elbows, even if the free IK solution would
+        // hover. Release the contact during a crawl, reload or steep aim.
+        let contact = resting
+            * smoothstep((self.prone - 0.85) / 0.15)
+            * smoothstep((self.reload - 0.9) / 0.1)
+            * (1. - smoothstep((self.look.abs() - 0.02) / 0.15));
         // The ground's normal and height in the arms frame.
         let up = self.arms.rotation.inverse() * Vec3::Y;
         let floor = PROPPED_ELBOW - self.arms.translation.y;
@@ -1151,7 +1209,14 @@ impl Figure {
             let hint = self.elbows[i] + (vec3(side * 0.1, 0., 0.) - up * 0.4) * self.prone;
             let elbow = crate::skeleton::elbow(from, wrist, hint);
             self.elbows[i] = if self.prone > 0. {
-                prop_elbow(from, wrist, elbow, up, floor)
+                let height = elbow.dot(up);
+                prop_elbow(
+                    from,
+                    wrist,
+                    elbow,
+                    up,
+                    height.max(floor).lerp(floor, contact),
+                )
             } else {
                 elbow
             };
@@ -1176,7 +1241,7 @@ impl Figure {
         let run = smoothstep((-speed.z - 1.6) / 2.8) * (1. - crouch);
         let swing = (stride - 0.28).sin();
         let impact = (2. * stride - 0.65).cos();
-        let pitch = (0.045 + 0.19 * run + (0.018 + 0.038 * run) * impact) * weight + low;
+        let pitch = (0.045 + 0.19 * run + (0.027 + 0.048 * run) * impact) * weight + low;
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
         let shoulder_offset = self.arms.rotation * pivot;
         self.arms.rotation *= Quat::from_rotation_x(-pitch);
@@ -1234,6 +1299,7 @@ impl Stretch {
     fn contact(self, from: DamageVolume, to: DamageVolume, limit: f32) -> Option<f32> {
         let da = to.a - from.a;
         let db = to.b - from.b;
+        let growth = to.radius - from.radius;
         let mut d = 0.;
         for _ in 0..24 {
             let time = self.at + d * self.per_metre;
@@ -1242,13 +1308,13 @@ impl Stretch {
             let p = self.start + self.ray * d - a;
             let offset = p - ab * (p.dot(ab) / ab.length_squared().max(1e-12)).clamp(0., 1.);
             let distance = offset.length();
-            let gap = distance - from.radius;
+            let gap = distance - (from.radius + growth * time);
             if gap <= 1e-5 {
                 return Some(d);
             }
             let normal = offset / distance;
-            let closing =
-                normal.dot(da).max(normal.dot(db)) * self.per_metre - normal.dot(self.ray);
+            let closing = (normal.dot(da).max(normal.dot(db)) + growth) * self.per_metre
+                - normal.dot(self.ray);
             if closing <= 0. {
                 return None;
             }
@@ -1275,7 +1341,7 @@ pub struct DamageVolume {
 #[derive(Clone, Copy)]
 pub struct Body {
     root: Transform,
-    figure: Figure,
+    pub figure: Figure,
 }
 /// Keep a jumper's legs facing forward in body space through midair
 /// turns. Leave world velocity intact for prediction and extrapolation.
@@ -1293,7 +1359,7 @@ pub const BODY_REACH: f32 = 2.;
 
 impl Body {
     pub fn player(p: &Player) -> Self {
-        let mut body = Self::from_pose(
+        Self::from_pose(
             p.feet,
             p.yaw,
             p.height,
@@ -1303,12 +1369,8 @@ impl Body {
             p.reload.max(0.),
             p.ads,
             p.pitch,
-        );
-        // The arms follow the drawn binocular hold.
-        if p.slot == crate::sim::WeaponSlot::Binoculars {
-            hold_glasses(&mut body.figure, p.ads >= 0.5);
-        }
-        body
+            p.slot == crate::sim::WeaponSlot::Binoculars,
+        )
     }
 
     /// The soldier as drawn: `speed` in the world frame, `reload` the
@@ -1324,12 +1386,21 @@ impl Body {
         reload: f32,
         aim: f32,
         pitch: f32,
+        glasses: bool,
     ) -> Self {
         let yaw = Quat::from_rotation_y(yaw);
         let rig = Rig::new(height, lean, 0.).looking(pitch);
+        // The binocular prop switches between two discrete holds. Use the
+        // same threshold as Pose::of, including during local ADS transitions.
+        let raised = aim >= 0.5;
+        let aim = if glasses { f32::from(raised) } else { aim };
+        let mut figure = Figure::with_aim(&rig, stride, yaw.inverse() * speed, reload, aim);
+        if glasses {
+            hold_glasses(&mut figure, raised);
+        }
         Self {
             root: Transform::from_translation(feet).with_rotation(yaw),
-            figure: Figure::with_aim(&rig, stride, yaw.inverse() * speed, reload, aim),
+            figure,
         }
     }
 
@@ -1443,18 +1514,12 @@ impl Body {
         };
         let chest = |x, y, z| self.figure.chest.transform_point(vec3(x, y, z));
         let arm = |p| self.figure.arms.transform_point(p);
-        // The head capsule pitches with the drawn head about its centre.
-        let nod = Quat::from_rotation_x(self.figure.head_pitch());
-        let head = |p: Vec3| {
-            self.figure
-                .chest
-                .transform_point(HEAD_PIVOT + nod * (p - HEAD_PIVOT))
-        };
+        let head = self.figure.head();
         test(
             Region::Head,
             false,
-            head(vec3(0., 0.60, -0.035)),
-            head(vec3(0., 0.719, -0.03)),
+            head.transform_point(vec3(0., 0.60, -0.035)),
+            head.transform_point(vec3(0., 0.719, -0.03)),
             0.105,
         );
         test(
@@ -1478,6 +1543,10 @@ impl Body {
             chest(0.071, 0.02, 0.),
             0.105,
         );
+        // Deep flexion exposes the round caps past the compressed sleeves
+        // and trousers. Keep the centre lines on the bones and narrow the
+        // caps through crouch, without opening seams at elbows or knees.
+        let fold = self.figure.crouch;
         for (i, side) in [-1., 1.].into_iter().enumerate() {
             let elbow = arm(self.figure.elbows[i]);
             test(
@@ -1485,14 +1554,14 @@ impl Body {
                 side > 0.,
                 arm(shoulder(side)),
                 elbow,
-                0.074,
+                0.074 - 0.010 * fold,
             );
             test(
                 Region::Forearm,
                 side > 0.,
                 elbow,
                 arm(self.figure.hands[i]),
-                0.061,
+                0.061 - 0.007 * fold,
             );
             let (thigh, shin) = (self.figure.thighs[i], self.figure.shins[i]);
             test(
@@ -1500,14 +1569,14 @@ impl Body {
                 side > 0.,
                 thigh.at.translation,
                 thigh.end(),
-                0.083,
+                0.083 - 0.009 * fold,
             );
             test(
                 Region::Shin,
                 side > 0.,
                 shin.at.translation,
                 shin.end(),
-                0.068,
+                0.068 - 0.009 * fold,
             );
         }
     }
@@ -2378,7 +2447,7 @@ mod tests {
         let bolt = crate::sim::RifleVariant::SniperBolt.specs().damage_scale;
         let heavy = crate::sim::RifleVariant::SniperHeavy.specs().damage_scale;
         let mut torso = vec![];
-        for height in [1.0, 1.15, 1.3, 1.45] {
+        for height in [0.94, 1.0, 1.15, 1.3, 1.45] {
             for power in [1., bolt, heavy] {
                 let mut map = Range::default();
                 let target = Player { feet, ..default() };
@@ -2527,14 +2596,31 @@ mod tests {
             slot: crate::sim::WeaponSlot::Binoculars,
             ..rifle
         };
-        let (r, g) = (Body::player(&rifle).figure, Body::player(&glassing).figure);
+        let (rifle_body, glass_body) = (Body::player(&rifle), Body::player(&glassing));
+        let (r, g) = (rifle_body.figure, glass_body.figure);
         assert!(r.hold.is_none() && g.hold.is_some());
         for i in 0..2 {
             // Hands at the eyes, elbows dropped below them.
             assert!(g.hands[i].distance(glasses_at(true)) < 0.12);
             assert!(g.elbows[i].y < g.hands[i].y - 0.15);
             assert!(g.elbows[i].distance(r.elbows[i]) > 0.05);
+            let forearm = glass_body
+                .root
+                .transform_point(on_arms(&g, g.elbows[i].midpoint(g.hands[i])));
+            let from_side = glass_body.root.rotation * if i == 0 { Vec3::X } else { Vec3::NEG_X };
+            assert_eq!(
+                struck_at(&glass_body, forearm, from_side),
+                Some((Region::Forearm, i == 1))
+            );
         }
+        // The support grasp used to reach forward into empty space.
+        let old_grasp = rifle_body.root.transform_point(on_arms(&r, r.hands[0]));
+        let across = rifle_body.root.rotation * Vec3::X;
+        assert_eq!(
+            struck_at(&rifle_body, old_grasp, across),
+            Some((Region::Forearm, false))
+        );
+        assert_eq!(struck_at(&glass_body, old_grasp, across), None);
     }
 
     #[test]
@@ -2568,7 +2654,7 @@ mod tests {
         // Planting keeps the leg lengths and lands the turned feet.
         let mut figure = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
         let rest = figure;
-        figure.plant([-0.4, -0.4], [0., 0.05]);
+        figure.plant([-0.4, -0.4], [0., 0.05], -1.);
         for i in 0..2 {
             assert!((figure.thighs[i].length - rest.thighs[i].length).abs() < 0.01);
             assert!(
@@ -2580,6 +2666,37 @@ mod tests {
             assert!((figure.foot_yaw[i] + 0.4).abs() < 1e-6);
         }
         assert!((figure.shins[1].end().y - rest.shins[1].end().y - 0.05).abs() < 1e-4);
+    }
+
+    #[test]
+    fn turns_load_the_support_before_liftoff_then_settle_between_steps() {
+        let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        for direction in [-1., 1.] {
+            let mut footing = Footing::default();
+            let yaw = direction * 0.5;
+            let dt = TURN_STEP_SECONDS * 0.1;
+            footing.follow(0., 0., dt);
+            footing.follow(yaw, 0., dt);
+            for frame in 1..=24 {
+                let (turn, lift) = footing.follow(yaw, 0., dt);
+                let mut pose = rest;
+                pose.plant(turn, lift, footing.load());
+                let shift = pose.chest.translation - rest.chest.translation;
+                if frame == 1 {
+                    assert_eq!(lift, [0.; 2]);
+                    assert!(direction * shift.x > 0.008 && shift.y < 0.);
+                }
+                if frame == 5 {
+                    let support = usize::from(direction > 0.);
+                    assert!(lift[1 - support] > 0.05 && direction * shift.x > 0.03);
+                    let planted = Quat::from_rotation_y(yaw) * pose.shins[support].end();
+                    assert!(planted.distance(rest.shins[support].end()) < 0.006);
+                }
+                if frame == 24 {
+                    assert_eq!(shift, Vec3::ZERO);
+                }
+            }
+        }
     }
 
     #[test]
@@ -2652,6 +2769,36 @@ mod tests {
                 "{height}: {up} vs chest {chest_up}"
             );
         }
+    }
+
+    #[test]
+    fn crouch_caps_keep_joint_hits_but_miss_the_old_outer_edge() {
+        let body = Body::player(&Player {
+            height: 1.25,
+            feet: Vec3::ZERO,
+            ..default()
+        });
+        let mut checked = 0;
+        body.visit_volumes(|v| {
+            let old = match v.region {
+                Region::UpperArm => 0.074,
+                Region::Forearm => 0.061,
+                Region::Thigh => 0.083,
+                Region::Shin => 0.068,
+                _ => return,
+            };
+            assert!(v.radius <= old - 0.006);
+            assert!(body.struck_at(v.b - Vec3::X, Vec3::X, 2.).is_some());
+            checked += 1;
+        });
+        assert_eq!(checked, 8);
+        // Straight through the gap just outside the firing ankle.
+        let ankle = body.figure.shins[1].end();
+        assert_eq!(struck_at(&body, ankle - Vec3::X * 0.064, Vec3::Z), None);
+        assert_eq!(
+            struck_at(&body, ankle - Vec3::X * 0.05, Vec3::Z),
+            Some((Region::Shin, true))
+        );
     }
 
     #[test]
@@ -2801,6 +2948,25 @@ mod tests {
             b: vec3(x, 0.1, 5.),
             radius: 0.061,
         };
+        // A stance transition changes the radius as well as the endpoints.
+        // At the instant of crossing the radius is about 56 mm.
+        let folded = DamageVolume {
+            radius: 0.051,
+            ..arm(0.058)
+        };
+        assert!(path.contact(arm(0.058), folded, 10.).is_none());
+        assert!(path.contact(folded, arm(0.058), 10.).is_none());
+        assert!(
+            path.contact(
+                arm(0.054),
+                DamageVolume {
+                    radius: 0.051,
+                    ..arm(0.054)
+                },
+                10.
+            )
+            .is_some()
+        );
         // Both frozen endpoints miss. Only the moving arm crosses at 5 m.
         let hit = path.contact(arm(-0.09), arm(0.09), 10.).unwrap();
         assert!((hit - 4.939).abs() < 0.001);
@@ -2887,6 +3053,15 @@ mod tests {
                 .distance(still.shins[i].end());
             assert!(reach < 0.79, "knees give: {reach}");
         }
+        let shoulder = still.arms.transform_point(shoulder(-1.));
+        assert!(shoulder.z < -0.08 && still.chest.translation.y <= 0.821);
+        assert!(still.hands[0].z > (RIFLE + SUPPORT).z + 0.035);
+        assert!(
+            still.elbows[0].y < still.hands[0].y - 0.13,
+            "{:?} {:?}",
+            still.hands,
+            still.elbows
+        );
         // The stance is gone by walking pace and lying down.
         for (height, speed) in [(1.75, vec3(0., 0., -0.6)), (0.68, Vec3::ZERO)] {
             let rig = Rig::new(height, 0., 0.);
@@ -2941,6 +3116,8 @@ mod tests {
             assert!((limb.length - 0.4).abs() < 1e-3);
         }
         assert!(knee.iter().all(|k| k.y > 0.11), "knees {knee:?}");
+        assert!((0.15..0.21).contains(&knee[1].y), "rear knee {:?}", knee[1]);
+        assert!(ankle[1].z > 0.26 && ankle[0].z < -0.24);
         // The support boot leads the firing boot by a stride's width.
         assert!(ankle[1].z - ankle[0].z > 0.35, "boots {ankle:?}");
         // The boots stand wider than the hips and the knees open wider still.
@@ -3062,8 +3239,20 @@ mod tests {
     #[test]
     fn a_prone_soldier_props_the_chest_on_the_elbows_with_relaxed_legs_and_feet() {
         let prone = crate::sim::PRONE_HEIGHT;
-        let body =
-            |pitch| Body::from_pose(Vec3::ZERO, 0., prone, 0., 0., Vec3::ZERO, 0., 1., pitch);
+        let body = |pitch| {
+            Body::from_pose(
+                Vec3::ZERO,
+                0.,
+                prone,
+                0.,
+                0.,
+                Vec3::ZERO,
+                0.,
+                1.,
+                pitch,
+                false,
+            )
+        };
         let figure = body(0.).figure;
         let arm = |p| figure.arms.transform_point(p);
         // The sternum rises off the ground, the chest well above the hips.
@@ -3074,15 +3263,24 @@ mod tests {
             // Each elbow is down by the ground under a raised shoulder,
             // bent, not reaching out straight.
             assert!(from.y > 0.25, "shoulder {from}");
-            assert!(elbow.y < 0.13 && from.y - elbow.y > 0.13, "{elbow}");
+            assert!(
+                (elbow.y - PROPPED_ELBOW).abs() < 0.003 && from.y - elbow.y > 0.20,
+                "{elbow}"
+            );
             let wrist = crate::skeleton::wrist(side, figure.hands[i], figure.hand_rotations()[i]);
             let reach = shoulder(side).distance(wrist);
             let arm_length = crate::skeleton::UPPER_ARM + crate::skeleton::FOREARM;
             assert!(reach < 0.86 * arm_length, "arm {side} straight");
         }
+        assert!(figure.hands[0].distance(RIFLE + figure.raise + PRONE_SUPPORT) < 1e-5);
+        assert!(figure.hands[1].distance(RIFLE + figure.raise + GRIP) < 1e-5);
         // The sights and magazine stand clear of the ground.
-        assert!(arm(RIFLE).y > 0.3, "rifle {}", arm(RIFLE));
-        assert!(arm(RIFLE + MAG).y > 0.2, "magazine {}", arm(RIFLE + MAG));
+        assert!(arm(RIFLE + figure.raise).y > 0.3, "rifle {}", arm(RIFLE));
+        assert!(
+            arm(RIFLE + figure.raise + MAG).y > 0.2,
+            "magazine {}",
+            arm(RIFLE + MAG)
+        );
         // Aiming low or high, no damage volume goes through the ground.
         for pitch in [-0.8, 0., 0.8] {
             body(pitch).visit_volumes(|v| {
@@ -3185,7 +3383,7 @@ mod tests {
             "the elbow must have moved: {} vs {rest}",
             figure.elbows[1]
         );
-        let body = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., stride, speed, 0., 0., 0.);
+        let body = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., stride, speed, 0., 0., 0., false);
         let elbow = on_arms(&figure, figure.elbows[1]);
         // Both right arm volumes meet at the drawn elbow.
         body.visit_volumes(|v| match (v.region, v.right) {
@@ -3212,8 +3410,9 @@ mod tests {
             crate::sim::RELOAD_SECONDS / 2.,
             0.,
             0.,
+            false,
         );
-        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0., 0.);
+        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0., 0., false);
         let figure = reloading.figure;
         let hand = on_arms(&figure, figure.hands[0]);
         assert!(
@@ -3230,6 +3429,27 @@ mod tests {
             struck_at(&aiming, hand, Vec3::X),
             Some((Region::Forearm, false))
         );
+    }
+
+    #[test]
+    fn run_loads_the_stance_knee_and_transfers_weight_across_the_shoulders() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let run = |phase| Figure::new(&Rig::new(1.75, 0., 0.), phase, Vec3::NEG_Z * 4., 0.);
+        let planted = run(0.);
+        let flight = run(FRAC_PI_2);
+        assert!(flight.chest.translation.y - planted.chest.translation.y > 0.045);
+        assert!((planted.chest.rotation * Vec3::Y).z < -0.31);
+        assert!(
+            planted.thighs[0]
+                .at
+                .translation
+                .distance(planted.shins[0].end())
+                < 0.74
+        );
+        let rib = |phase| run(phase).chest.transform_point(Vec3::Y * 0.44);
+        assert!(rib(PI).x - rib(0.).x > 0.08);
+        let muzzle = |phase| (run(phase).arms.rotation * Vec3::NEG_Z).y;
+        assert!(muzzle(FRAC_PI_2) - muzzle(0.) > 0.09);
     }
 
     #[test]
@@ -3264,8 +3484,8 @@ mod tests {
 
     #[test]
     fn an_aiming_soldier_raises_the_rifle_to_the_eye_and_the_arms_follow() {
-        let ready = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0., 0.);
-        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1., 0.);
+        let ready = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0., 0., false);
+        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1., 0., false);
         let (r, a) = (ready.figure, aiming.figure);
         assert_eq!(r.raise, Vec3::ZERO);
         assert_eq!(a.raise, AIM_RAISE);
@@ -3300,10 +3520,12 @@ mod tests {
             Some((Region::Forearm, true))
         );
         // Halfway up, the rifle is partway; prone and mid-reload it stays down.
-        let half = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0.5, 0.).figure;
+        let half =
+            Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0.5, 0., false).figure;
         assert!(half.raise.y > 0. && half.raise.y < AIM_RAISE.y);
-        let prone = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., 0., Vec3::ZERO, 0., 1., 0.).figure;
-        assert_eq!(prone.raise, Vec3::ZERO);
+        let prone =
+            Body::from_pose(Vec3::ZERO, 0., 0.68, 0., 0., Vec3::ZERO, 0., 1., 0., false).figure;
+        assert_eq!(prone.raise, Vec3::X * AIM_RAISE.x);
         let reloading = Body::from_pose(
             Vec3::ZERO,
             0.,
@@ -3314,6 +3536,7 @@ mod tests {
             crate::sim::RELOAD_SECONDS / 2.,
             1.,
             0.,
+            false,
         );
         assert_eq!(reloading.figure.raise, Vec3::ZERO);
     }
@@ -3365,8 +3588,8 @@ mod tests {
 
     #[test]
     fn a_soldier_aiming_up_raises_the_rifle_arms_and_their_hit_volumes() {
-        let level = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1., 0.);
-        let up = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1., 0.6);
+        let level = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1., 0., false);
+        let up = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1., 0.6, false);
         let hand = |b: &Body| on_arms(&b.figure, b.figure.hands[0]);
         assert!(
             hand(&up).y > hand(&level).y + 0.2,
@@ -3390,8 +3613,19 @@ mod tests {
     fn a_climbers_raised_arms_take_the_hit() {
         let up = vec3(0., 1., 0.);
         let stride = std::f32::consts::FRAC_PI_2;
-        let climbing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, up, 0., 0., 0.);
-        let standing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, Vec3::ZERO, 0., 0., 0.);
+        let climbing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, up, 0., 0., 0., false);
+        let standing = Body::from_pose(
+            Vec3::ZERO,
+            0.,
+            1.75,
+            0.,
+            stride,
+            Vec3::ZERO,
+            0.,
+            0.,
+            0.,
+            false,
+        );
         let figure = climbing.figure;
         let hand = on_arms(&figure, figure.hands[1]);
         let still = on_arms(&standing.figure, standing.figure.hands[1]);

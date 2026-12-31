@@ -133,7 +133,9 @@ fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
     }
     let struck = usize::from(struck_x >= 0.);
     let away = if struck == 0 { 1. } else { -1. };
-    let shift = Vec3::new(away * 0.055, -0.04, 0.) * e;
+    // Take the load through the uninjured knee before the struck side
+    // drops further. Keep the centre of the pelvis inside the stance.
+    let shift = Vec3::new(away * 0.09, -0.082, 0.) * e;
     figure.chest.translation += shift;
     figure.arms.translation += shift;
     // The trunk leans out over the leg that still carries it.
@@ -731,8 +733,22 @@ mod tests {
             knee_bend(&leg, 1) > knee_bend(&leg, 0) + 0.15,
             "more than the other"
         );
-        assert!(leg.chest.translation.y < rest.chest.translation.y - 0.03);
-        assert!(leg.chest.translation.x < rest.chest.translation.x - 0.02);
+        for (pose, support, side) in [
+            (leg, 0, -1.),
+            (flinched(Region::Shin, vec3(-0.1, 0.3, 0.), Vec3::Z), 1, 1.),
+        ] {
+            let shift = pose.chest.translation - rest.chest.translation;
+            assert!(shift.y < -0.075 && shift.x * side > 0.08);
+            assert!(knee_bend(&pose, support) > knee_bend(&rest, support) + 0.3);
+            assert!(
+                pose.shins[support]
+                    .end()
+                    .distance(rest.shins[support].end())
+                    < 1e-4
+            );
+            let stock = |f: &Figure| f.arms.transform_point(crate::injury::RIFLE);
+            assert!(stock(&pose).distance(stock(&rest)) > 0.12);
+        }
         // The pelvis drops on the struck (right) side.
         let hip_line = |f: &crate::injury::Figure| (f.pelvis * Vec3::X).y;
         assert!(

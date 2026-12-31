@@ -76,7 +76,9 @@ impl Held {
     }
 }
 
-pub use crate::injury::{GLASSES_FINGERS as FINGERS, glasses_at as in_arms, hold_glasses as hold};
+#[cfg(test)]
+pub use crate::injury::hold_glasses as hold;
+pub use crate::injury::{GLASSES_FINGERS as FINGERS, glasses_at as in_arms};
 
 /// What a binocular part is made of.
 #[derive(Clone, Copy, PartialEq, Debug)]

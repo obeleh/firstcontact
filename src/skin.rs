@@ -66,6 +66,115 @@ pub(super) fn bare(
     }
 }
 
+/// Counter-rotate the toe box about the gait's ball contact. Two linear
+/// morphs weighted by sin(pitch) and 1-cos(pitch) describe an exact arc,
+/// so the sole stays flat at intermediate angles too. The GLB nodes have
+/// non-uniform scale. Work in boot space, then return mesh-local deltas.
+fn toe_shapes(
+    position: Vec3,
+    normal: Vec3,
+    node: &Transform,
+) -> [bevy::mesh::morph::MorphAttributes; 2] {
+    use bevy::mesh::morph::MorphAttributes;
+    let offset = node.transform_point(position) - crate::injury::BOOT_BALL;
+    // Leave the ankle and laces alone. Ease the leather into the crease
+    // over a wider band than the rubber outsole.
+    let width = 0.01 + offset.y.max(0.) * 0.6;
+    let bend = (-offset.z / width).clamp(0., 1.);
+    let n = normal / node.scale;
+    let tangent = |v: Vec3| Vec3::X.cross(v) * bend;
+    let radial = |v: Vec3| -v.with_x(0.) * bend;
+    [
+        MorphAttributes::new(
+            tangent(offset) / node.scale,
+            tangent(n) * node.scale,
+            Vec3::ZERO,
+        ),
+        MorphAttributes::new(
+            radial(offset) / node.scale,
+            radial(n) * node.scale,
+            Vec3::ZERO,
+        ),
+    ]
+}
+
+/// Build the two shared shapes once per boot mesh. Each boot supplies
+/// its own weights to the leather upper and the outsole.
+pub(super) fn bind_boot(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    children: Query<&Children>,
+    nodes: Query<(&Name, &Transform)>,
+    parts: Query<&Mesh3d>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    use bevy::mesh::{
+        VertexAttributeValues::Float32x3,
+        morph::{MeshMorphWeights, MorphWeights},
+    };
+    for entity in children.iter_descendants(ready.entity) {
+        let Ok((name, node)) = nodes.get(entity) else {
+            continue;
+        };
+        if !matches!(name.as_str(), "shin_493e32" | "shin_272821") {
+            continue;
+        }
+        for child in children.iter_descendants(entity) {
+            let Ok(part) = parts.get(child) else { continue };
+            let Some(mesh) = meshes.get(part.id()) else {
+                continue;
+            };
+            if !mesh.has_morph_targets() {
+                let (Some(Float32x3(positions)), Some(Float32x3(normals))) = (
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+                    mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+                ) else {
+                    continue;
+                };
+                let (mut sin, cos): (Vec<_>, Vec<_>) = positions
+                    .iter()
+                    .zip(normals)
+                    .map(|(&p, &n)| {
+                        let [a, b] = toe_shapes(p.into(), n.into(), node);
+                        (a, b)
+                    })
+                    .unzip();
+                sin.extend(cos);
+                meshes.get_mut(part.id()).unwrap().set_morph_targets(sin);
+            }
+            commands
+                .entity(child)
+                .insert(MeshMorphWeights::Reference(ready.entity));
+        }
+    }
+    commands
+        .entity(ready.entity)
+        .insert(MorphWeights::new(vec![0.; 2], None).unwrap());
+}
+
+fn toe_weights(boot: &Transform) -> [f32; 2] {
+    // Release the bend as the sole leaves the ground. A boot rolled onto
+    // its side in prone cannot take load across the ball.
+    let clearance = boot.transform_point(crate::injury::BOOT_BALL).y;
+    let load = (1. - clearance.abs() / 0.05).clamp(0., 1.);
+    let up = (boot.rotation * Vec3::Y).y;
+    let sin = (boot.rotation * Vec3::Z).y.max(0.);
+    let pitch = sin.atan2(up.max(0.)) * load * ((up - 0.25) / 0.25).clamp(0., 1.);
+    let (sin, cos) = pitch.sin_cos();
+    [sin, 1. - cos]
+}
+
+pub(super) fn flex_boots(
+    mut boots: Query<(&Transform, &mut bevy::mesh::morph::MorphWeights), With<kit::Joint>>,
+) {
+    for (boot, mut weights) in &mut boots {
+        let next = toe_weights(boot);
+        if weights.weights() != next {
+            weights.weights_mut().copy_from_slice(&next);
+        }
+    }
+}
+
 /// Adds the skinned body to a soldier spawned by `kit::soldier`.
 pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, veteran: bool) {
     body.spawn((
@@ -262,11 +371,11 @@ pub(super) fn pose(
 /// `Joint::Arms` frame: wrapped round the handguard at rest, cupping the
 /// magazine when it holds it through a reload, half open between.
 fn support_fingers(hand: Vec3, magazine: Vec3, rifle: Vec3) -> [f32; 5] {
-    use crate::injury::{PRONE_SUPPORT, RIFLE, SUPPORT};
+    use crate::injury::{CARRY_SUPPORT, PRONE_SUPPORT, RIFLE};
     const OPEN: [f32; 5] = [0.3, 0.35, 0.4, 0.45, 0.5];
     const CUP: [f32; 5] = [0.5, 0.7, 0.75, 0.8, 0.85];
     let near = |at: Vec3| 1. - ((hand.distance(at) - 0.015) / 0.06).clamp(0., 1.);
-    let guard = near(rifle + RIFLE + SUPPORT).max(near(rifle + RIFLE + PRONE_SUPPORT));
+    let guard = near(rifle + RIFLE + CARRY_SUPPORT).max(near(rifle + RIFLE + PRONE_SUPPORT));
     let cup = near(magazine - Vec3::Y * 0.055);
     std::array::from_fn(|f| {
         let at_rest = OPEN[f] + (skeleton::RIFLE_FINGERS[0][f] - OPEN[f]) * guard;
@@ -385,6 +494,49 @@ fn lod_due(distance: f32, frame: u32, body: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::lod_due;
+
+    #[test]
+    fn crouched_boot_keeps_the_actual_toe_box_on_the_ground_with_the_heel_up() {
+        use bevy::prelude::*;
+        let f =
+            crate::injury::Figure::new(&crate::injury::Rig::new(1.25, 0., 0.), 0., Vec3::ZERO, 0.);
+        let glb = gltf::Gltf::from_slice(include_bytes!("../assets/kit/shin.glb")).unwrap();
+        let sole = glb
+            .scenes()
+            .nth(1)
+            .unwrap()
+            .nodes()
+            .find(|n| n.name() == Some("shin_272821"))
+            .unwrap();
+        let node = Transform::from_matrix(Mat4::from_cols_array_2d(&sole.transform().matrix()));
+        let mesh = sole.mesh().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        let reader = primitive.reader(|_| glb.blob.as_deref());
+        let positions: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        for share in [0., 0.25, 0.5, 0.75, 1.] {
+            let rotation = Quat::from_rotation_x(-f.boots[1] * share);
+            let ankle = -(rotation * crate::injury::BOOT_BALL).y;
+            let boot = Transform::from_xyz(0., ankle, 0.).with_rotation(rotation);
+            let [sin, cos] = super::toe_weights(&boot);
+            let mut toes = 0;
+            for &p in &positions {
+                let [a, b] = super::toe_shapes(p, Vec3::NEG_Y, &node);
+                let at = boot
+                    .transform_point(node.transform_point(p + sin * a.position + cos * b.position));
+                assert!(at.y > -0.003, "buried sole {at}");
+                let rest = node.transform_point(p);
+                if rest.z < -0.16 && rest.y < -0.065 {
+                    assert!(at.y.abs() < 0.002, "floating toe {at}");
+                    toes += 1;
+                }
+                if rest.z > 0. && share == 1. {
+                    assert!(at.y > 0.08, "heel {at}");
+                }
+            }
+            assert!(toes > 10);
+            assert_eq!(super::toe_weights(&boot.with_translation(Vec3::Y)), [0.; 2]);
+        }
+    }
 
     #[test]
     fn soldiers_blink_briefly_every_few_seconds_out_of_step() {

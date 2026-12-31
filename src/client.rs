@@ -1474,6 +1474,10 @@ fn launch(
                 (
                     kit::react,
                     skin::bare,
+                    skin::flex_boots
+                        .after(kit::remotes)
+                        .after(kit::local_shadow)
+                        .after(kit::react),
                     skin::pose
                         .after(kit::remotes)
                         .after(kit::local_shadow)

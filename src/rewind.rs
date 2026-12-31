@@ -339,6 +339,12 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
 }
 
 pub fn body(p: &Pose) -> Body {
+    body_with_aim(p, f32::from(p.aiming))
+}
+
+/// Playback eases the rifle onto the sights. Binoculars always follow the
+/// snapshot flag, just like the held prop and the server's rewind.
+pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
     Body::from_pose(
         p.feet,
         p.yaw,
@@ -347,8 +353,13 @@ pub fn body(p: &Pose) -> Body {
         p.stride,
         injury::gait_velocity(p.speed, p.yaw, p.jumped),
         p.rifle_reload(),
-        if p.aiming { 1. } else { 0. },
+        if p.glasses {
+            f32::from(p.aiming)
+        } else {
+            rifle_aim
+        },
         p.pitch,
+        p.glasses,
     )
 }
 
@@ -388,6 +399,57 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+        }
+    }
+
+    #[test]
+    fn replay_and_live_shots_follow_both_binocular_holds_across_the_wire() {
+        for ads in [0., 0.49, 0.5, 1.] {
+            let player = Player {
+                feet: vec3(3., 1., -7.),
+                yaw: 0.73,
+                pitch: 0.28,
+                slot: crate::sim::WeaponSlot::Binoculars,
+                ads,
+                ..default()
+            };
+            let sent = Pose::of(7, &player);
+            let mut history = History::default();
+            history.record(1, &[sent]);
+            let received = history.frames[0].1[0];
+            assert!(received.glasses);
+            assert_eq!(received.aiming, ads >= 0.5);
+            // The later snapshot has switched back to the rifle. Playback
+            // and rewind retain the earlier equipment until that tick.
+            let shown = blend_pose(
+                &received,
+                &Pose {
+                    glasses: false,
+                    ..received
+                },
+                0.75,
+            );
+            let live = Body::player(&player);
+            let rewound = body(&shown);
+            let mut arms = 0;
+            rewound.visit_volumes(|v| {
+                if !matches!(v.region, injury::Region::Forearm | injury::Region::UpperArm) {
+                    return;
+                }
+                live.visit_volumes(|expected| {
+                    if v.region == expected.region && v.right == expected.right {
+                        // Only the wire's pitch quantization may separate them.
+                        assert!(
+                            v.a.distance(expected.a) < 0.005,
+                            "{ads} {:?} start",
+                            v.region
+                        );
+                        assert!(v.b.distance(expected.b) < 0.005, "{ads} {:?} end", v.region);
+                        arms += 1;
+                    }
+                });
+            });
+            assert_eq!(arms, 4);
         }
     }
 
