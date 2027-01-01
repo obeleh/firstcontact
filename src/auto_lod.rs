@@ -7,7 +7,7 @@
 //! distant shadows get cheaper too. Results are cached per mesh asset and
 //! built on the async compute pool.
 use bevy::camera::primitives::Aabb;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues, morph::MeshMorphWeights};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use std::collections::HashMap;
@@ -112,9 +112,17 @@ pub(super) fn build(
             Changed<Mesh3d>,
             Without<AutoLod>,
             Without<super::scene::MeshDetail>,
+            Without<MeshMorphWeights>,
         ),
     >,
-    all: Query<(Entity, &Mesh3d), (Without<AutoLod>, Without<super::scene::MeshDetail>)>,
+    all: Query<
+        (Entity, &Mesh3d),
+        (
+            Without<AutoLod>,
+            Without<super::scene::MeshDetail>,
+            Without<MeshMorphWeights>,
+        ),
+    >,
 ) {
     let pool = AsyncComputeTaskPool::get();
     let cache = &mut *cache;
@@ -189,7 +197,14 @@ pub(super) fn select(
     cache: Res<LodCache>,
     camera: Single<(&GlobalTransform, &Projection, &Camera), With<Camera3d>>,
     mut parts: Query<
-        (Entity, &mut Mesh3d, &Aabb, &GlobalTransform, &mut AutoLod),
+        (
+            Entity,
+            &mut Mesh3d,
+            &Aabb,
+            &GlobalTransform,
+            &mut AutoLod,
+            Has<MeshMorphWeights>,
+        ),
         Without<super::scene::MeshDetail>,
     >,
 ) {
@@ -202,8 +217,18 @@ pub(super) fn select(
         .map_or(1440., |s| s.y as f32);
     let pixels_per_radian = height / lens.fov;
     let eye = eye.translation();
-    for (entity, mut mesh, aabb, xf, lod) in &mut parts {
+    for (entity, mut mesh, aabb, xf, lod, morphs) in &mut parts {
         let mut lod = lod;
+        // Morph targets added after loading, such as the boots' toe bend,
+        // live on the base mesh only: a reduced copy made before them would
+        // draw the part unbent.
+        if morphs {
+            if mesh.0 != lod.base {
+                mesh.0 = lod.base.clone();
+            }
+            commands.entity(entity).remove::<AutoLod>();
+            continue;
+        }
         let Some(levels) = cache.done.get(&lod.base.id()) else {
             continue;
         };
@@ -307,5 +332,47 @@ mod tests {
         let face = Sphere::new(1.).mesh().ico(20).unwrap();
         let shapes = vec![bevy::mesh::morph::MorphAttributes::default(); face.count_vertices()];
         assert!(source(&face.with_morph_targets(shapes)).is_none());
+    }
+
+    #[test]
+    fn a_part_given_morph_targets_after_loading_goes_back_to_its_full_mesh() {
+        // The boots get their toe bend once their scene is ready, after the
+        // reduced copies may already have been made without it.
+        let mut app = App::new();
+        app.insert_resource(LodCache::default())
+            .add_systems(Update, select);
+        let base = Handle::<Mesh>::Uuid(bevy::asset::uuid::Uuid::from_u128(1), default());
+        let reduced = Handle::<Mesh>::Uuid(bevy::asset::uuid::Uuid::from_u128(2), default());
+        app.world_mut()
+            .resource_mut::<LodCache>()
+            .done
+            .insert(base.id(), [Some(reduced.clone()), None, None]);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Projection::Perspective(PerspectiveProjection::default()),
+            Camera::default(),
+            GlobalTransform::default(),
+        ));
+        let part = || {
+            (
+                Mesh3d(reduced.clone()),
+                Aabb::from_min_max(Vec3::splat(-0.1), Vec3::splat(0.1)),
+                GlobalTransform::from_translation(Vec3::Z * -40.),
+                AutoLod {
+                    base: base.clone(),
+                    level: 1,
+                },
+            )
+        };
+        let boot = app
+            .world_mut()
+            .spawn((part(), MeshMorphWeights::Reference(Entity::PLACEHOLDER)))
+            .id();
+        let plain = app.world_mut().spawn(part()).id();
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<Mesh3d>(boot).unwrap().0, base);
+        assert!(world.get::<AutoLod>(boot).is_none());
+        assert_eq!(world.get::<Mesh3d>(plain).unwrap().0, reduced);
     }
 }
