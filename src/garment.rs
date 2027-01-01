@@ -27,6 +27,7 @@ pub(super) struct Wardrobe {
     brown: Handle<StandardMaterial>,
     faded: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
+    knit: Handle<StandardMaterial>,
     /// The neck under each scanned face, helmeted then veteran.
     necks: [Handle<StandardMaterial>; 2],
     /// Wet eyes on the veteran's otherwise matte skin.
@@ -92,6 +93,15 @@ impl FromWorld for Wardrobe {
             .add(StandardMaterial {
                 base_color: Color::srgb(0.03, 0.03, 0.028),
                 perceptual_roughness: 0.55,
+                ..default()
+            });
+        let knit = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::srgb(0.2, 0.21, 0.15),
+                cull_mode: None,
+                double_sided: true,
+                perceptual_roughness: 0.97,
                 ..default()
             });
         let brown = world
@@ -166,6 +176,7 @@ impl FromWorld for Wardrobe {
             brown,
             faded,
             cloth,
+            knit,
             necks,
             eye_gloss,
         }
@@ -174,7 +185,7 @@ impl FromWorld for Wardrobe {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Wardrobe>()
-        .add_systems(Update, (detail, swing, skin));
+        .add_systems(Update, (detail, swing, skin, collar_neck));
 }
 
 // A close opponent adds the dithered variant of each uniform material.
@@ -488,6 +499,91 @@ fn hood_shell() -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
         .with_computed_smooth_normals()
+}
+
+/// How high the veteran's undershirt collar reaches up the skinned neck, in
+/// the body model's rest frame: to the base of the neck, so the sloping
+/// skin over the shoulders is covered.
+const COLLAR_TOP: f32 = 1.445;
+/// How far the knit stands off the skin.
+const COLLAR_LOFT: f32 = 0.007;
+
+/// The collar as a shell over the lower skinned neck: the same vertices and
+/// joint weights lifted off the skin and cut level at the top, so it
+/// deforms with the neck.
+fn collar_from(neck: &Mesh) -> Option<Mesh> {
+    use bevy::mesh::{Indices, VertexAttributeValues::Float32x3};
+    let (Some(Float32x3(positions)), Some(Float32x3(normals)), Some(indices)) = (
+        neck.attribute(Mesh::ATTRIBUTE_POSITION),
+        neck.attribute(Mesh::ATTRIBUTE_NORMAL),
+        neck.indices(),
+    ) else {
+        return None;
+    };
+    let lifted: Vec<[f32; 3]> = positions
+        .iter()
+        .zip(normals)
+        .map(|(&p, &n)| {
+            let p = Vec3::from(p) + Vec3::from(n) * COLLAR_LOFT;
+            p.with_y(p.y.min(COLLAR_TOP)).to_array()
+        })
+        .collect();
+    let all: Vec<usize> = indices.iter().collect();
+    let kept: Vec<u32> = all
+        .chunks(3)
+        .filter(|t| t.iter().any(|&i| positions[i][1] < COLLAR_TOP - 0.004))
+        .flatten()
+        .map(|&i| i as u32)
+        .collect();
+    let mut collar = neck.clone();
+    collar.insert_attribute(Mesh::ATTRIBUTE_POSITION, lifted);
+    collar.insert_indices(Indices::U32(kept));
+    Some(collar)
+}
+
+/// Gives the veteran's bare neck a knit collar that follows it, so no more
+/// than the neck itself shows above the open field shirt.
+#[allow(clippy::type_complexity)]
+fn collar_neck(
+    mut commands: Commands,
+    necks: Query<
+        (
+            &Mesh3d,
+            &bevy::mesh::skinning::SkinnedMesh,
+            &MeshMaterial3d<StandardMaterial>,
+            &ChildOf,
+            &Transform,
+        ),
+        Changed<MeshMaterial3d<StandardMaterial>>,
+    >,
+    kit: Res<Wardrobe>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut made: Local<std::collections::HashMap<AssetId<Mesh>, Handle<Mesh>>>,
+) {
+    for (mesh, skin, material, parent, place) in &necks {
+        if material.0 != kit.necks[1] {
+            continue;
+        }
+        let collar = if let Some(done) = made.get(&mesh.id()) {
+            done.clone()
+        } else {
+            let Some(collar) = meshes.get(mesh.id()).and_then(collar_from) else {
+                continue;
+            };
+            let handle = meshes.add(collar);
+            made.insert(mesh.id(), handle.clone());
+            handle
+        };
+        commands.spawn((
+            ChildOf(parent.parent()),
+            Mesh3d(collar),
+            MeshMaterial3d(kit.knit.clone()),
+            skin.clone(),
+            *place,
+            bevy::camera::visibility::NoAutoAabb,
+            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-2.), Vec3::splat(2.)),
+        ));
+    }
 }
 
 /// A tuft of strips tied on together: one dye with a few strays, one
@@ -1449,5 +1545,43 @@ mod face_tests {
             .map(|c| c[0].max(c[1]).max(c[2]))
             .fold(0., f32::max);
         assert!(brightest < 0.7, "strand tint {brightest}");
+    }
+}
+
+#[cfg(test)]
+mod collar_tests {
+    use super::*;
+
+    #[test]
+    fn the_veterans_collar_covers_the_neck_base_and_stops_level_below_the_chin() {
+        use bevy::mesh::VertexAttributeValues::Float32x3;
+        // A neck-like tube from the shoulders up past the collar line.
+        let neck = Mesh::from(Cylinder::new(0.065, 0.2).mesh().resolution(24).segments(10))
+            .translated_by(Vec3::Y * 1.46);
+        let collar = collar_from(&neck).unwrap();
+        let Some(Float32x3(skin)) = neck.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!()
+        };
+        let Some(Float32x3(knit)) = collar.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!()
+        };
+        let Some(Float32x3(normals)) = neck.attribute(Mesh::ATTRIBUTE_NORMAL) else {
+            panic!()
+        };
+        let used: Vec<usize> = collar.indices().unwrap().iter().collect();
+        assert!(!used.is_empty());
+        let mut lowest_skin_covered = false;
+        for &i in &used {
+            let (s, k) = (Vec3::from(skin[i]), Vec3::from(knit[i]));
+            assert!(k.y <= COLLAR_TOP + 1e-5, "{k}");
+            // The knit stands off the side of the neck.
+            if s.y < COLLAR_TOP - 0.01 && normals[i][1].abs() < 0.5 {
+                assert!(k.xz().length() > s.xz().length() + 0.005);
+            }
+            lowest_skin_covered |= s.y < 1.37;
+        }
+        assert!(lowest_skin_covered);
+        // Nothing of the neck above the collar line is clad.
+        assert!(used.iter().all(|&i| skin[i][1] < COLLAR_TOP + 0.03));
     }
 }
