@@ -2883,9 +2883,12 @@ dependencies = [
  "gltf",
  "image",
  "meshopt-pure",
+ "objc2 0.6.5",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
+ "sysinfo",
  "thread_local",
  "tracing",
 ]

@@ -5,13 +5,15 @@ use std::path::Path;
 #[cfg(feature = "client")]
 pub const PALE_STONE: u32 = 0xd6d0c2;
 #[cfg(feature = "client")]
+pub const COBBLESTONE: u32 = 0x999890;
+#[cfg(feature = "client")]
 pub const PALETTE: &[(u32, &str)] = &[
     (0xd6b997, "clay_plaster.jpg"),
     (0xc39f7c, "clay_plaster.jpg"),
     (0xffffff, "marble_tiles.jpg"),
     (0x8f4a35, "red_brick_03.jpg"),
     (0x5e3523, "large_red_bricks.jpg"),
-    (0x999890, "cobblestone_square.jpg"),
+    (COBBLESTONE, "cobblestone_square.jpg"),
     (0x909090, "cracked_concrete_wall.jpg"),
     (0x42484a, "painted_metal_shutter.jpg"),
     (0x3d4248, "grey_roof_tiles.jpg"),

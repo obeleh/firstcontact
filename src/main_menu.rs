@@ -11,7 +11,8 @@ use bevy::render::view::ColorGrading;
 
 /// A preview must not make a missing optional map prevent startup.
 pub(super) fn preview(seed: u64) -> (Range, Player) {
-    let levels = [Level::Range, Level::Embassy, Level::Castle];
+    // The converted Castle does not hold up as a backdrop.
+    let levels = [Level::Range, Level::Embassy];
     let level = levels[seed as usize % levels.len()];
     if let Ok(world) = maps::load(level) {
         return (world, level.spawn(0));
@@ -36,6 +37,8 @@ pub(super) fn hide_hud(
             Without<settings::Root>,
             Without<theater::Root>,
             Without<host::Root>,
+            Without<super::loading_screen::Root>,
+            Without<super::loading_screen::Veil>,
         ),
     >,
     mut hidden: Local<Vec<Entity>>,
@@ -562,6 +565,28 @@ mod tests {
             app.world().get::<Visibility>(hud),
             Some(&Visibility::Inherited)
         );
+    }
+
+    #[test]
+    fn the_menu_leaves_the_loading_screen_over_the_world() {
+        let mut app = App::new();
+        app.insert_resource(MainMenu { open: true })
+            .add_systems(Update, hide_hud);
+        let screen = app
+            .world_mut()
+            .spawn((Node::default(), super::super::loading_screen::Root))
+            .id();
+        let veil = app
+            .world_mut()
+            .spawn((Node::default(), super::super::loading_screen::Veil))
+            .id();
+        app.update();
+        for node in [screen, veil] {
+            assert_eq!(
+                app.world().get::<Visibility>(node),
+                Some(&Visibility::Inherited)
+            );
+        }
     }
 
     fn app() -> App {

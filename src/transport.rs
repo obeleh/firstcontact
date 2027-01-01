@@ -81,6 +81,9 @@ pub(super) enum Request {
     /// Proof of knowing a private game's password or join code.
     Unlock([u8; 32]),
     MapAck,
+    /// The client has built the map and is ready to enter the world. Until
+    /// then the server keeps it out of the simulation (#183).
+    Spawn,
 }
 
 #[derive(Serialize, Deserialize)]
