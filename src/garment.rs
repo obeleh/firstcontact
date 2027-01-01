@@ -378,22 +378,23 @@ fn hood_strips() -> Vec<Strip> {
             let angle = (centre + rng.range(-0.2, 0.2)).clamp(-2.42, 2.42);
             let (s, c) = angle.sin_cos();
             let normal = vec3(s, 0., c);
-            // Tied at odd angles: some splay sideways, some point up.
+            // Tied at odd angles, a few splaying sideways, but the weight
+            // of the jute lays them against the hood.
             let out = (normal
-                + vec3(c, 0., -s) * rng.range(-0.45, 0.45)
-                + Vec3::Y * rng.range(-0.1, 0.35))
+                + vec3(c, 0., -s) * rng.range(-0.35, 0.35)
+                + Vec3::Y * rng.range(-0.1, 0.2))
             .normalize();
-            let radius = 0.173 - 0.038 * h - 0.059 * h.powi(9);
+            let radius = 0.126 - 0.02 * h - 0.05 * h.powi(9);
             // Longer down the back, where the hood meets the cape, and
             // short beside the face.
             let back = 0.65 + 0.55 * c.max(0.);
             strips.push(Strip {
                 root: normal * radius + Vec3::Y * (0.50 + 0.32 * h),
                 out,
-                reach: 0.028 + 0.03 * rng.next() + 0.046 * h.powi(8),
-                lift: 0.01 + 0.025 * rng.next().powi(3),
-                fall: 0.075 * back * tuft.length * rng.range(0.65, 1.3),
-                drift: rng.range(-0.06, 0.06),
+                reach: 0.012 + 0.018 * rng.next() + 0.03 * h.powi(8),
+                lift: 0.005 + 0.015 * rng.next().powi(3),
+                fall: 0.21 * back * tuft.length * rng.range(0.65, 1.3),
+                drift: rng.range(-0.035, 0.035),
                 width: 0.004 + rng.next().powi(2) * 0.014,
                 twist: rng.next() - 0.5,
                 flat: false,
@@ -418,9 +419,9 @@ fn hood_strips() -> Vec<Strip> {
                 out,
                 reach: rng.range(0.018, 0.05) * tuft.length.sqrt(),
                 lift: if upright {
-                    rng.range(0.03, 0.065)
+                    rng.range(0.027, 0.045)
                 } else {
-                    rng.range(0.012, 0.03)
+                    rng.range(0.008, 0.02)
                 },
                 fall: if upright {
                     rng.range(0., 0.03)
@@ -459,7 +460,7 @@ fn cape_strips() -> Vec<Strip> {
     // The hem: deepest down the spine, short over the shoulders, uneven.
     let hem = |angle: f32| {
         let back = angle.cos().max(0.);
-        0.07 + 0.2 * back.powf(1.5) + 0.035 * (angle * 5.3).sin() + 0.025 * (angle * 11.7).cos()
+        0.09 + 0.3 * back.powf(1.5) + 0.035 * (angle * 5.3).sin() + 0.025 * (angle * 11.7).cos()
     };
     for _ in 0..46 {
         let tuft = Tuft::new(&mut rng);
@@ -482,7 +483,7 @@ fn cape_strips() -> Vec<Strip> {
                 out: (normal + side * rng.range(-0.5, 0.5)).normalize(),
                 reach: rng.range(0.012, 0.035),
                 lift: 0.006 + 0.02 * rng.next().powi(3),
-                fall: 0.08 * (1. - 0.25 * shoulder) * tuft.length * rng.range(0.6, 1.3),
+                fall: 0.12 * (1. - 0.25 * shoulder) * tuft.length * rng.range(0.6, 1.3),
                 drift: rng.range(-0.05, 0.05),
                 width: 0.004 + rng.next().powi(2) * 0.015,
                 twist: rng.next() - 0.5,
