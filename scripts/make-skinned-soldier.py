@@ -259,7 +259,13 @@ def main():
     rise = ((cloth - skin) * normals).sum(1)
     cloth += normals * np.maximum(0.6 * offset - rise, 0)[:, None]
     cloth += normals * folds(cloth, vregion, rest)[:, None]
+    cloth += normals * inner_thigh(cloth, vregion)[:, None]
     cloth += back_profile(cloth, arm, vregion)
+    cloth[:, 2] += crotch_back(cloth, vregion)
+    # Round the filled crotch into the thighs over about 7 cm.
+    cx, cy = cloth[:, 0], cloth[:, 1]
+    crotch = (vregion == "trousers") & (np.abs(cx) < 0.07) & (cy > 0.69) & (cy < 0.82)
+    cloth = smooth(cloth, faces, crotch, 6, 0.5)
     cloth = smooth(cloth, faces, (vregion == "jacket") | (vregion == "trousers"), 1, 0.3)
 
     # Straight seams: each face takes the region of its centre, and the
@@ -311,6 +317,37 @@ def back_profile(p, arm, vregion):
     return out
 
 
+def inner_thigh(p, vregion):
+    """Cloth volume at the inner thigh under the crotch. Spread prone, the
+    bare inner thighs met the crotch in a narrow 3-4 cm crease. Up to 1.5 cm
+    more cloth there, fading out over 8 cm down the thigh and stopping short
+    of the other leg where they nearly touch."""
+    x, y = p[:, 0], p[:, 1]
+    near = np.exp(-(((np.abs(x) - 0.05) / 0.035) ** 2)) * np.exp(-(((y - 0.72) / 0.045) ** 2))
+    room = np.clip(np.abs(x) - 0.004, 0, None)
+    return (vregion == "trousers") * np.minimum(0.015 * near, room)
+
+
+def crotch_back(p, vregion):
+    """Fill the V between the thighs under the seat. Each thigh below the
+    crotch is its own hull, so from behind they met the midline in a
+    triangle 4 cm deep, which a spread prone leg opened into a hard crease.
+    The cloth there comes out to 1-2 cm under the thighs either side,
+    rounding across about 7 cm."""
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    trousers = vregion == "trousers"
+    # How far back the thighs reach beside the midline, slice by slice.
+    bins = np.arange(0.68, 0.84, 0.01)
+    side = trousers & (np.abs(x) > 0.035) & (np.abs(x) < 0.06)
+    edge = np.array([z[side & (np.abs(y - b) < 0.008)].max(initial=-1.0) for b in bins])
+    ok = edge > -1.0
+    level = np.interp(y, bins[ok], edge[ok])
+    target = level - 0.012 - 0.25 * np.clip(0.045 - np.abs(x), 0, None)
+    band = np.exp(-(((y - 0.765) / 0.028) ** 2))
+    back = np.clip(z / 0.03, 0, 1) * (np.abs(x) < 0.045)
+    return trousers * back * band * np.clip(target - z, 0, None)
+
+
 def smoothstep(t):
     t = np.clip(t, 0, 1)
     return t * t * (3 - 2 * t)
@@ -356,8 +393,9 @@ def seat_band(W, p, vregion):
     depth = np.interp(below, [-0.12, -0.06, 0.0, 0.08, 0.16, 0.21], [1.0, 0.88, 0.65, 0.47, 0.08, 0.0])
     reach = np.clip((below + 0.14) / 0.04, 0, 1) * np.clip((0.26 - below) / 0.04, 0, 1)
     share(reach * np.clip(z / 0.04, 0, 1) * trousers, depth, left)
-    # The crotch midline, split evenly across the thighs.
-    midline = np.exp(-((x / 0.035) ** 2)) * np.clip((y - 0.6) / 0.04, 0, 1) * np.clip((0.8 - y) / 0.04, 0, 1)
+    # The crotch midline, split evenly across the thighs and blending into
+    # them over 7 cm, so a leg spread prone rounds the crotch, not creases it.
+    midline = np.exp(-((x / 0.05) ** 2)) * np.clip((y - 0.6) / 0.04, 0, 1) * np.clip((0.83 - y) / 0.06, 0, 1)
     share(midline * trousers, 0.58, left)
     across = np.clip(0.5 - x / 0.08, 0, 1)
     thigh = W[:, thighs[0]] + W[:, thighs[1]]
