@@ -4547,6 +4547,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         glasses: false,
         torch: false,
         rocket: false,
+        limp: crate::injury::Limp::None,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -4586,6 +4587,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: crate::injury::Limp::None,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -4626,6 +4628,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         glasses: false,
         torch: false,
         rocket: false,
+        limp: crate::injury::Limp::None,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);
