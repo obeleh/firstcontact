@@ -1236,6 +1236,9 @@ impl Collapse {
                     // descending elbow forward for one more frame.
                     let brace = if side == self.rest_roll.signum() {
                         side * 0.038 * self.upright()
+                    } else if !self.broadside && !self.supine {
+                        // Leave the far palm clear of the supported waist.
+                        side * 0.035 * self.upright()
                     } else {
                         0.
                     };
@@ -1452,8 +1455,11 @@ impl Collapse {
         } else {
             self.run * ease(self.elapsed / 0.35)
         };
+        // Yield over the time it takes the loaded ankle to roll onto
+        // its edge. An abrupt sideways buckle drives the sole through
+        // the ground before the knee can fold within its speed limit.
         let give = if buckle {
-            ease(self.elapsed / 0.045) * (1. - ease((self.elapsed - 0.11) / 0.24))
+            0.5 * ease(self.elapsed / 0.17) * (1. - ease((self.elapsed - 0.17) / 0.24))
         } else {
             0.
         };
@@ -1461,7 +1467,7 @@ impl Collapse {
         let drop_time = (self.elapsed - 0.035).max(0.) * 10.;
         let sink = low * (1. - (1. + drop_time) * (-drop_time).exp());
         let roll = self.rest_roll
-            * (if buckle { 1.24 } else { 0.49 - 0.33 * self.run })
+            * (if buckle { 0.64 } else { 0.49 - 0.33 * self.run })
             * (1. - 0.89 * low)
             * (contact - 0.16 * relax)
             + self.roll * 0.14
@@ -1496,6 +1502,10 @@ impl Collapse {
         let hips_give = self.compress(SETTLE_HIPS);
         hip.y -= 0.025 * hips_give;
         hip.x += side * 0.03 * hips_give;
+        // On the stomach the belt and folded webbing support the hips.
+        if !self.broadside {
+            hip.y += 0.048 * chest_down * self.upright();
+        }
         let pelvis = *hip;
         let shoulder_turn = if self.region == Some(Region::Head) {
             low * ease(self.elapsed / 0.045) * (1. - 0.15 * ease((self.elapsed - 0.07) / 0.18))
@@ -2162,6 +2172,57 @@ pub(super) fn dressed(c: &Collapse, f: &Figure) -> impl Fn(&super::Joint) -> Tra
 #[cfg(test)]
 pub(in crate::client) mod tests {
     use super::*;
+    #[test]
+    fn falling_boot_keeps_the_tread_out_of_the_ground() {
+        use super::super::Joint;
+        let kit = gltf::Gltf::open("assets/kit/shin.glb").unwrap();
+        let boot = kit.scenes().nth(1).unwrap();
+        let mut points = Vec::new();
+        for node in boot.nodes() {
+            if !matches!(node.name(), Some("shin_272821" | "shin_493e32")) {
+                continue;
+            }
+            let at = Mat4::from_cols_array_2d(&node.transform().matrix());
+            for part in node.mesh().unwrap().primitives() {
+                let reader = part.reader(|_| kit.blob.as_deref());
+                for p in reader.read_positions().unwrap() {
+                    let p = at.transform_point3(p.into());
+                    if p.y <= 0.015 {
+                        points.push(p);
+                    }
+                }
+            }
+        }
+        assert!(points.len() > 1000);
+        let mut worst = (f32::INFINITY, String::new());
+        for dir in [Vec3::X, Vec3::NEG_Z, Vec3::Z, Vec3::NEG_X] {
+            for seed in 0..5 {
+                let mut c =
+                    Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+                for frame in 0..90 {
+                    c.step(1. / 60.);
+                    c.step(1. / 60.);
+                    let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                    c.limp(&mut f, 1. / 30.);
+                    let pose = dressed(&c, &f);
+                    for side in [-1., 1.] {
+                        let at = pose(&Joint::Boot(side));
+                        let up = at.rotation.inverse() * Vec3::Y;
+                        let bottom = points
+                            .iter()
+                            .map(|p| at.translation.y + up.dot(*p))
+                            .fold(f32::INFINITY, f32::min);
+                        if bottom < worst.0 {
+                            worst = (bottom, format!("{dir} {seed} {frame} {side}"));
+                        }
+                    }
+                }
+            }
+        }
+        println!("Tread minimum {worst:?}");
+        assert!(worst.0 >= -0.0001, "{worst:?}");
+    }
+
     #[test]
     fn fallen_belt_follows_the_limited_seat_through_the_arch() {
         use super::super::{Joint, belt_turns, belt_weights};

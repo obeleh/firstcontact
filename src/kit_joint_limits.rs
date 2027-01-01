@@ -293,7 +293,7 @@ fn frame(d: &Drivers) -> Frame {
     }
 }
 
-/// Rebuilds the drivers from `t`, keeping the hips, shoulders and chest.
+/// Rebuilds the drivers from `t`, preserving the limited angles and bone lengths.
 fn apply(d: &mut Drivers, f: &Frame, t: &Turns) {
     let chest = f.chest;
     d.pelvis = chest * t.pelvis * chest.inverse();
@@ -311,6 +311,13 @@ fn apply(d: &mut Drivers, f: &Frame, t: &Turns) {
         d.feet[i] = pelvis * Quat::from_rotation_arc(thigh, shin_dir) * swing * boot;
 
         let side = [-1., 1.][i];
+        // Any remaining load when the joints reach their rate limits
+        // pushes back through the whole chain. Moving just the ankle
+        // would stretch the shin and undo the knee and ankle limits.
+        let lift = (boot_depth(side, d.feet[i]) - d.ankles[i].y).max(0.);
+        d.hips[i].y += lift;
+        d.knees[i].y += lift;
+        d.ankles[i].y += lift;
         let arm = t.arms[i];
         let forearm = chest * arm.forearm_frame(side);
         let elbow = d.shoulders[i] + chest * arm.upper * UPPER_ARM;
@@ -370,6 +377,57 @@ pub(super) fn leg_angles(side: f32, (thigh, shin, _): (Vec3, Vec3, Quat)) -> [f3
     Reach::of(side, (thigh, shin)).0
 }
 
+/// Distance below the ankle of the lowest part of shin.glb. Its
+/// outsole narrows towards the toe and heel. Include the top of
+/// the toe box when a boot rolls onto its instep.
+fn boot_depth(side: f32, foot: Quat) -> f32 {
+    let up = (foot * Quat::from_rotation_y(-side * 0.08)).inverse() * Vec3::Y;
+    let width = up.x.abs();
+    let sole = (0.066 * up.y).max(-0.016 * up.y);
+    let toe = (0.238 * up.z + 0.03 * width)
+        .max(0.226 * up.z + 0.05 * width)
+        .max(0.2 * up.z + 0.06 * width);
+    let heel = (-0.085 * up.z + 0.03 * width)
+        .max(-0.073 * up.z + 0.045 * width)
+        .max(-0.05 * up.z + 0.06 * width);
+    sole + toe.max(heel).max(0.064 * width + 0.15 * up.z.max(0.))
+}
+
+/// Find the ankle turn that clears the sole before asking the knee
+/// to lift it. Work inside the same angular budget as the other joints.
+fn support_boot(side: f32, shin: Quat, height: f32, from: Quat, goal: Quat, max: f32) -> Quat {
+    let cost = |q: Quat| {
+        let below = (boot_depth(side, shin * q) - height + 0.003).max(0.);
+        below * below + 0.00015 * q.angle_between(goal).powi(2)
+    };
+    let (mut best, mut loss) = (goal, cost(goal));
+    if loss == 0. {
+        return goal;
+    }
+    let mut h = max.min(0.3);
+    while h > 0.004 {
+        for axis in Vec3::AXES {
+            for sign in [-1., 1.] {
+                let q = best * Quat::from_axis_angle(axis, sign * h);
+                let q = clamp_euler(
+                    q,
+                    (-ANKLE_TURN, ANKLE_TURN),
+                    ANKLE_PITCH,
+                    (-ANKLE_ROLL, ANKLE_ROLL),
+                );
+                let q = toward(from, q, max);
+                let next = cost(q);
+                if next < loss {
+                    best = q;
+                    loss = next;
+                }
+            }
+        }
+        h *= 0.5;
+    }
+    best
+}
+
 /// What turning a leg away from where it was costs, per radian squared,
 /// against the square metres it misses the pose by.
 const LEG_STIFFNESS: f32 = 0.02;
@@ -393,6 +451,22 @@ fn reach(t: &Turns, f: &Frame, from: &Turns, max: f32) -> Turns {
     for (i, side) in [-1f32, 1.].into_iter().enumerate() {
         let (upper, lower) = f.hip_lengths[i];
         let start = Reach::of(side, (from.legs[i].0, from.legs[i].1));
+        // Start with the shin from the rate-limited pose. Let the knee
+        // carry the boot where the ankle alone cannot clear the dirt.
+        let (thigh, shin, goal) = t.legs[i];
+        let swing = leg_swing(thigh);
+        let frame = pelvis * Quat::from_rotation_arc(thigh, swing * shin) * swing;
+        t.legs[i].2 = support_boot(
+            side,
+            frame,
+            f.ankles[i].y.clamp(0.066, 0.09),
+            from.legs[i].2,
+            goal,
+            max,
+        );
+        let sole = boot_depth(side, frame * t.legs[i].2)
+            .max(0.066)
+            .min(f.hips[i].y);
         let cost = |r: Reach| {
             let (thigh, shin) = r.leg(side);
             let knee = f.hips[i] + pelvis * thigh * upper;
@@ -402,12 +476,17 @@ fn reach(t: &Turns, f: &Frame, from: &Turns, max: f32) -> Turns {
             let boot = pelvis * Quat::from_rotation_arc(thigh, dir) * swing * t.legs[i].2;
             let foot = [skeleton::FOOT_L, skeleton::FOOT_R][i];
             let toe = ankle + boot * (skeleton::BONES[foot].tail - skeleton::BONES[foot].head);
-            let high = (toe.y.max(ankle.y) - f.hips[i].y).max(0.);
+            let depth = boot_depth(side, boot);
+            let sink = (depth - ankle.y).max(0.);
+            let penetration = (sole - ankle.y).max(0.);
+            let high = (toe.y.max(ankle.y) + sink - (f.hips[0].y + f.hips[1].y) * 0.5).max(0.);
             let turned: f32 = (0..4).map(|k| (r.0[k] - start.0[k]).powi(2)).sum();
             miss(knee, f.knees[i])
                 + miss(ankle, f.ankles[i])
                 + LEG_STIFFNESS * turned
-                + 70. * high * high
+                + 180. * high * high
+                + 70. * penetration * penetration
+                + 150. * sink * sink
         };
         // A pattern search from where the leg was, each joint on its own.
         let (mut r, mut best) = (start, cost(start));
@@ -430,7 +509,14 @@ fn reach(t: &Turns, f: &Frame, from: &Turns, max: f32) -> Turns {
                 h *= 0.5;
             }
         }
-        (t.legs[i].0, t.legs[i].1) = r.leg(side);
+        // The leg search has moved the shin. Refit the foot against the
+        // same previous frame so it only spends one frame of rotation.
+        let (thigh, shin) = r.leg(side);
+        let swing = leg_swing(thigh);
+        let frame = pelvis * Quat::from_rotation_arc(thigh, swing * shin) * swing;
+        let y = f.hips[i].y + (pelvis * (thigh * upper + swing * shin * lower)).y;
+        let boot = support_boot(side, frame, y.min(f.hips[i].y), from.legs[i].2, goal, max);
+        t.legs[i] = (thigh, shin, boot);
     }
     t
 }
