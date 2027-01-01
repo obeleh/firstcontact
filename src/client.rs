@@ -73,6 +73,9 @@ mod security_gate;
 mod shards;
 #[path = "sign.rs"]
 mod sign;
+#[path = "character_profile_client.rs"]
+mod character_profile;
+use character_profile::Profiles;
 #[path = "skin.rs"]
 mod skin;
 #[path = "vitals.rs"]
@@ -1292,6 +1295,7 @@ fn launch(
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<minimap::Drawn>()
+        .init_resource::<Profiles>()
         .init_resource::<minimap::Contacts>()
         .init_resource::<minimap::KillerView>()
         .init_resource::<frag::Grenades>()

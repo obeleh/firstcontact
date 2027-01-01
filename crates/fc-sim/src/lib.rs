@@ -4,6 +4,8 @@
 //! game re-exports these modules at its crate root, so `crate::sim` and
 //! `crate::injury` paths read the same in both crates.
 
+#[path = "../../../src/character_profile.rs"]
+pub mod character_profile;
 #[path = "../../../src/injury.rs"]
 pub mod injury;
 #[path = "../../../src/reference.rs"]

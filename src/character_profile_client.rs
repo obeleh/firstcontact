@@ -1,0 +1,200 @@
+//! The three network looks keep their original order. Additional profiles
+//! are addressed by file stem, never by directory order or a wire value.
+use super::skin;
+use bevy::prelude::*;
+use fc_sim::character_profile::{Profile, ShapeSet, standard};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
+
+const STOCK: [&str; 3] = ["rifleman", "ghillie", "veteran"];
+
+#[derive(Resource)]
+pub(super) struct Profiles {
+    pub all: Vec<Profile>,
+    parade: Option<usize>,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        let root = Path::new("assets");
+        let assets = if root.is_dir() {
+            root.to_owned()
+        } else {
+            bevy::asset::io::file::FileAssetReader::get_base_path().join(root)
+        };
+        let parade = std::env::var("FC_PARADE_PROFILE").ok();
+        Self::load(&assets, parade.as_deref())
+            .unwrap_or_else(|e| panic!("loading character profiles from {}: {e}", assets.display()))
+    }
+}
+
+impl Profiles {
+    fn load(assets: &Path, parade: Option<&str>) -> Result<Self, String> {
+        let torso = torso_metadata(&assets.join("kit/torso.glb"))
+            .map_err(|e| format!("kit/torso.glb: {e}"))?;
+        let dir = assets.join("characters");
+        let mut files = BTreeMap::new();
+        for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| format!("invalid profile name {}", path.display()))?;
+            let fail = |e: String| format!("{}: {e}", path.display());
+            let json = fs::read_to_string(&path).map_err(|e| fail(e.to_string()))?;
+            let p = Profile::parse(&json).map_err(&fail)?;
+            check_nodes(&torso, &p).map_err(&fail)?;
+            if STOCK.contains(&name) && (p.body != standard().body || p.gait != standard().gait) {
+                return Err(fail(
+                    "live body and gait must match the simulation fit".into(),
+                ));
+            }
+            files.insert(name.to_owned(), p);
+        }
+        let mut all = Vec::new();
+        let mut selected = None;
+        for name in STOCK {
+            let profile = files
+                .remove(name)
+                .ok_or_else(|| format!("missing characters/{name}.json"))?;
+            if parade == Some(name) {
+                selected = Some(all.len());
+            }
+            all.push(profile);
+        }
+        for (name, p) in files {
+            if parade == Some(&name) {
+                selected = Some(all.len());
+            }
+            all.push(p);
+        }
+        if let Some(name) = parade
+            && selected.is_none()
+        {
+            return Err(format!("unknown FC_PARADE_PROFILE {name:?}"));
+        }
+        Ok(Self {
+            all,
+            parade: selected,
+        })
+    }
+
+    pub fn index(&self, appearance: usize, parade: bool) -> usize {
+        if parade && let Some(id) = self.parade {
+            return id;
+        }
+        appearance % STOCK.len()
+    }
+}
+
+// Read only the glTF JSON chunk. A typo in a scene, face or carrier name
+// must fail at startup, before a soldier can spawn with missing parts.
+fn torso_metadata(path: &Path) -> Result<serde_json::Value, std::io::Error> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0; 20];
+    file.read_exact(&mut header)?;
+    let len = u32::from_le_bytes(header[12..16].try_into().unwrap());
+    if &header[..4] != b"glTF" || &header[16..] != b"JSON" {
+        return Err(std::io::Error::other("expected glTF metadata"));
+    }
+    let mut json = Vec::new();
+    file.take(u64::from(len)).read_to_end(&mut json)?;
+    Ok(serde_json::from_slice(&json)?)
+}
+
+fn check_nodes(torso: &serde_json::Value, p: &Profile) -> Result<(), String> {
+    let node = |scene: usize, name: &str| {
+        torso["scenes"][scene]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| torso["nodes"].get(n.as_u64()? as usize))
+            .find(|n| n["name"] == name)
+            .ok_or_else(|| format!("scene {scene} has no node {name:?}"))
+    };
+    node(p.kit.vest_scene, &p.kit.carrier)?;
+    let h = &p.head;
+    for name in &h.eyes {
+        node(h.scene, name)?;
+    }
+    let shapes = match h.shapes {
+        ShapeSet::Arkit52 => &skin::ARKIT[..],
+    };
+    for (name, expected) in [(&h.face, shapes), (&h.mouth, &["jawOpen"][..])] {
+        let mesh = node(h.scene, name)?["mesh"]
+            .as_u64()
+            .ok_or_else(|| format!("no mesh for {name}"))?;
+        let names = torso["meshes"][mesh as usize]["extras"]["targetNames"].as_array();
+        if !names.is_some_and(|names| {
+            names.ends_with(
+                &expected
+                    .iter()
+                    .map(|n| serde_json::Value::from(*n))
+                    .collect::<Vec<_>>(),
+            )
+        }) {
+            return Err(format!("wrong morph targets on {name}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fc_sim::reference::{Paths, Reference};
+
+    #[test]
+    fn character_profiles_match_rig_and_motion_sources() {
+        let profiles = Profiles::load(Path::new("assets"), None).unwrap();
+        let references = Reference::load().unwrap();
+        let paths = Paths::load().unwrap();
+        for name in ["pelvis", "head", "left_ankle", "right_ankle"] {
+            assert!(paths.joint(name).is_some());
+        }
+        for p in &profiles.all {
+            for source in &p.sources {
+                assert!(references.sources.iter().any(|s| &s.name == source));
+                let clip = references
+                    .clips
+                    .iter()
+                    .find(|c| &c.source == source)
+                    .unwrap();
+                assert!((p.body.leg_length_m / clip.body.leg_length_m).is_normal());
+            }
+        }
+        for (i, p) in profiles.all.iter().take(3).enumerate() {
+            assert_eq!(profiles.index(i + 3, false), i);
+            assert_eq!((p.kit.vest_scene, p.head.scene), (2 * i, 2 * i + 1));
+            assert_eq!(p.kit.ghillie.legs, i == 1);
+            assert_eq!(p.kit.knit_collar, i == 2);
+            assert_eq!(p.idle, standard().idle);
+            assert_eq!(p.turn, standard().turn);
+            assert_eq!(p.face_driver, standard().face_driver);
+        }
+    }
+
+    #[test]
+    fn character_profiles_reject_bad_ranges_nodes_and_typos() {
+        let json = include_str!("../assets/characters/rifleman.json");
+        for bad in [
+            json.replace("step_s", "steps"),
+            json.replace("0.66", "0.0"),
+            json.replace("arkit52", "arkit25"),
+        ] {
+            assert!(Profile::parse(&bad).is_err());
+        }
+        let mut p = Profile::parse(json).unwrap();
+        p.head.scene = 0;
+        assert!(
+            check_nodes(
+                &torso_metadata(Path::new("assets/kit/torso.glb")).unwrap(),
+                &p
+            )
+            .is_err()
+        );
+        assert!(Profiles::load(Path::new("assets"), Some("missing")).is_err());
+    }
+}
