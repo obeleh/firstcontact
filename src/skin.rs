@@ -556,6 +556,7 @@ const LID_SHAPES: [[usize; 6]; 2] = [
     ],
 ];
 const CHEEK: [usize; 2] = pair("cheekSquintLeft", "cheekSquintRight");
+const SMILE: [usize; 2] = pair("mouthSmileLeft", "mouthSmileRight");
 const BROW_DOWN: [usize; 2] = pair("browDownLeft", "browDownRight");
 const BROW_OUTER: [usize; 2] = pair("browOuterUpLeft", "browOuterUpRight");
 const SNEER: [usize; 2] = pair("noseSneerLeft", "noseSneerRight");
@@ -588,6 +589,17 @@ impl FaceRig {
         self.0[l] += w;
         self.0[r] += w;
     }
+    /// A smile raises the cheek pads 3-5 mm and lifts the lower lids, as
+    /// `cheekSquint` and a little `eyeSquint` on its side; the smile shapes
+    /// alone barely move them.
+    fn lift_cheeks(&mut self) {
+        for side in 0..2 {
+            let smile = self.0[SMILE[side]];
+            self.0[CHEEK[side]] = self.0[CHEEK[side]].max(0.8 * smile);
+            self.0[SQUINT[side]] = self.0[SQUINT[side]].max(0.35 * smile);
+        }
+    }
+
     /// As a lid shuts past half way the other lid shapes give way to the
     /// blink, so the margins meet in one seam: added on a closed lid they
     /// pull it back open over the eye or fold it into a mound.
@@ -634,7 +646,8 @@ fn drive(cue: &Cue<'_>) -> FaceRig {
         rig.add(JAW_OPEN, 0.12);
         return rig;
     }
-    idle(&mut rig, cue.seconds, cue.id);
+    let calm = 1. - cue.flinch.max(cue.ads).clamp(0., 1.);
+    idle(&mut rig, cue.seconds, cue.id, calm);
     let blink = blink(cue.seconds, cue.id).max(0.8 * cue.shot);
     let shut = blink.max(cue.flinch);
     let lid = cue.rest_lid + 0.1 * lid_drift(cue.seconds, cue.id);
@@ -645,6 +658,7 @@ fn drive(cue: &Cue<'_>) -> FaceRig {
             rig.add(arkit_index(name), w * (1. - shut));
         }
     }
+    brows_follow(&mut rig, cue.gaze);
     pain(&mut rig, cue.flinch.max(0.4 * cue.shot));
     aim(&mut rig, cue.ads);
     breathe(&mut rig, cue.seconds, cue.id, cue.speed);
@@ -658,6 +672,7 @@ fn drive(cue: &Cue<'_>) -> FaceRig {
     for w in &mut rig.0 {
         *w = w.clamp(0., 1.);
     }
+    rig.lift_cheeks();
     rig.shut_lids();
     rig
 }
@@ -713,26 +728,37 @@ fn breathe(rig: &mut FaceRig, seconds: f32, id: u64, speed: f32) {
 
 /// Small, slow, lopsided changes round the eyes, brows and mouth, each
 /// channel on its own beat, so a face never holds a fixed stare:
-/// TalkingHead's idle `mouth` and `misc` animations, scaled down to 1-2 mm
-/// of brow and about 1 mm of lid and cheek.
-fn idle(rig: &mut FaceRig, seconds: f32, id: u64) {
+/// TalkingHead's idle `mouth` and `misc` animations, scaled to read at a
+/// few metres: 2-4 mm of brow and 1-2 mm of lid and cheek, each eased over
+/// half a second. `calm`, 0 to 1, scales it: pain and aiming hold the face.
+fn idle(rig: &mut FaceRig, seconds: f32, id: u64, calm: f32) {
     let channels: [(usize, f32); 12] = [
-        (BROW_OUTER[0], 0.4),
-        (BROW_OUTER[1], 0.4),
-        (arkit("browInnerUp"), 0.35),
-        (BROW_DOWN[0], 0.2),
-        (BROW_DOWN[1], 0.2),
-        (SQUINT[0], 0.3),
-        (SQUINT[1], 0.3),
-        (CHEEK[0], 0.15),
-        (CHEEK[1], 0.15),
+        (BROW_OUTER[0], 0.8),
+        (BROW_OUTER[1], 0.8),
+        (arkit("browInnerUp"), 0.6),
+        (BROW_DOWN[0], 0.35),
+        (BROW_DOWN[1], 0.35),
+        (SQUINT[0], 0.5),
+        (SQUINT[1], 0.5),
+        (CHEEK[0], 0.4),
+        (CHEEK[1], 0.4),
         (arkit("mouthRollLower"), 0.2),
         (PRESS[0], 0.15),
         (PRESS[1], 0.15),
     ];
     for (k, (shape, most)) in channels.into_iter().enumerate() {
         let seed = id.wrapping_mul(31).wrapping_add(k as u64 * 0x9E37);
-        rig.add(shape, most * wander(seconds, seed, 2.5, 0.4));
+        rig.add(shape, calm * most * wander(seconds, seed, 2.5, 0.5));
+    }
+}
+
+/// The brows go with the eyes: each outer brow lifts as its eye looks up,
+/// up to 2-3 mm at the lids' full travel, and the inner brows a little.
+fn brows_follow(rig: &mut FaceRig, gaze: [Vec2; 2]) {
+    for (side, eye) in gaze.into_iter().enumerate() {
+        let up = ((eye.y - REST_PITCH) / 0.45).clamp(0., 1.);
+        rig.add(BROW_OUTER[side], 0.35 * up);
+        rig.add(arkit("browInnerUp"), 0.1 * up);
     }
 }
 
@@ -922,6 +948,7 @@ pub(super) fn face(
         for &(k, w) in held_shapes() {
             rig.0[k] = w;
         }
+        rig.lift_cheeks();
         rig.shut_lids();
         face.rig = rig;
         let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
@@ -1419,6 +1446,17 @@ mod rig_tests {
         assert!(half.get("eyeSquintLeft") > 0.3);
         assert!((0.15..0.25).contains(&rig.get("jawOpen")));
         assert_eq!(rig.get("mouthSmileLeft") + rig.get("mouthSmileRight"), 0.);
+    }
+
+    #[test]
+    fn a_smile_lifts_its_cheek_and_lower_lid() {
+        let mut rig = FaceRig::default();
+        rig.0[SMILE[1]] = 1.;
+        rig.0[CHEEK[0]] = 0.2;
+        rig.lift_cheeks();
+        assert!(rig.get("cheekSquintRight") > 0.7 && rig.get("eyeSquintRight") > 0.3);
+        assert_eq!(rig.get("cheekSquintLeft"), 0.2);
+        assert_eq!(rig.get("eyeSquintLeft"), 0.);
     }
 
     #[test]
