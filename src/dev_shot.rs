@@ -46,6 +46,8 @@
 //! `FC_PARADE_FLINCH` holds them at the peak of a hit reaction (see `flinch`).
 //! `FC_PARADE_DEATH` kills them that many frames before each capture.
 //! `FC_PARADE_SPIN` turns them on the spot at that many degrees a second.
+//! `FC_PARADE_REFERENCE`, as in `m_turn_left_90` or `m_turn_left_90,0.9`,
+//! stands a reference clip's stick figure beside them (see [`Ghost`]).
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -291,6 +293,22 @@ impl Shots {
             * self.walked()
     }
 
+    /// How fast `FC_PARADE_SPIN` turns the paraded soldiers, in radians a
+    /// second.
+    fn spin(&self) -> f32 {
+        std::env::var("FC_PARADE_SPIN")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.)
+            .to_radians()
+    }
+
+    /// How far `FC_PARADE_SPIN` has turned them by this frame: zero at the
+    /// picture.
+    fn spun(&self) -> f32 {
+        self.spin() * (self.frame as f32 - self.settle as f32) / RECORDING_RATE
+    }
+
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
         let [speed, height, heading, distance] = self.gait?;
         let view = self.poses.get(self.shot).or(self.poses.last())?;
@@ -313,11 +331,7 @@ impl Shots {
         let shift: f32 = env("FC_PARADE_X")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.);
-        let spin: f32 = env("FC_PARADE_SPIN")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.);
-        let spun = spin * (self.frame as f32 - self.settle as f32) / RECORDING_RATE;
-        let yaw = view.yaw + (turn + spun).to_radians();
+        let yaw = view.yaw + turn.to_radians() + self.spun();
         let moving = Quat::from_rotation_y(yaw + heading.to_radians()) * Vec3::NEG_Z;
         let middle = (count as f32 - 1.) / 2.;
         let walked = self.walked();
@@ -609,6 +623,99 @@ pub(super) fn fixed_view(
     }
 }
 
+/// A reference clip drawn as a stick figure for `FC_PARADE_REFERENCE`:
+/// the clip's name from `tests/fixtures/motion/paths.json` and optionally
+/// how many seconds into it the picture falls (half way by default). It
+/// stands one place beyond the last paraded soldier, facing the way they
+/// faced when the clip began (as `FC_PARADE_SPIN` turns them), at the
+/// clip's own size, and plays on through an `FC_SHOT_FRAMES`
+/// recording, starting over at the end. The trunk is white, the left side
+/// blue and the right side orange.
+#[derive(Default)]
+pub(super) struct Ghost(Option<Option<(crate::reference::Paths, usize, f32)>>);
+
+impl Ghost {
+    fn load() -> Option<(crate::reference::Paths, usize, f32)> {
+        let spec = std::env::var("FC_PARADE_REFERENCE").ok()?;
+        let mut parts = spec.split(',');
+        let name = parts.next()?.trim();
+        let paths = crate::reference::Paths::load()
+            .inspect_err(|e| warn!("FC_PARADE_REFERENCE: {e}"))
+            .ok()?;
+        let Some(clip) = paths.clips.iter().position(|c| c.clip == name) else {
+            let known: Vec<_> = paths.clips.iter().map(|c| c.clip.as_str()).collect();
+            warn!("FC_PARADE_REFERENCE: no clip {name}; try one of {known:?}");
+            return None;
+        };
+        let at = parts
+            .next()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(paths.clips[clip].duration() / 2.);
+        Some((paths, clip, at))
+    }
+
+    fn draw(&mut self, shots: &Shots, gizmos: &mut Gizmos, commands: &mut Commands) {
+        let Some((paths, clip, at)) = self
+            .0
+            .get_or_insert_with(|| {
+                let ghost = Self::load();
+                if ghost.is_some() {
+                    // Thick enough to read at the parade's distance.
+                    commands.queue(|world: &mut World| {
+                        let mut store = world.resource_mut::<GizmoConfigStore>();
+                        store.config_mut::<DefaultGizmoConfigGroup>().0.line.width = 4.;
+                    });
+                }
+                ghost
+            })
+            .as_ref()
+        else {
+            return;
+        };
+        let (Some(parade), Some(view)) = (
+            shots.parade(),
+            shots.poses.get(shots.shot).or(shots.poses.last()),
+        ) else {
+            return;
+        };
+        let Some(last) = parade.last() else {
+            return;
+        };
+        let path = &paths.clips[*clip];
+        let played = (shots.frame as f32 - shots.settle as f32) / RECORDING_RATE;
+        let length = path.duration().max(1e-3);
+        let pose = path.pose((at + played).rem_euclid(length + 1. / path.fps));
+        let place = Transform::from_translation(
+            last.feet + Quat::from_rotation_y(view.yaw) * vec3(-1.3, 0., 0.),
+        )
+        // Facing where the soldiers faced when the clip began.
+        .with_rotation(Quat::from_rotation_y(
+            last.yaw - shots.spun() - shots.spin() * at,
+        ));
+        let side = |joint: usize| {
+            let name = &paths.joints[joint];
+            if name.starts_with("left_") {
+                Color::srgb(0.35, 0.7, 1.)
+            } else if name.starts_with("right_") {
+                Color::srgb(1., 0.55, 0.2)
+            } else {
+                Color::WHITE
+            }
+        };
+        for &[a, b] in &paths.bones {
+            gizmos.line(
+                place.transform_point(pose[a]),
+                place.transform_point(pose[b]),
+                side(b),
+            );
+        }
+        if let (Some(head), Some(top)) = (paths.joint("head"), paths.joint("head_top")) {
+            let centre = place.transform_point(pose[head].lerp(pose[top], 0.5));
+            gizmos.sphere(Isometry3d::from_translation(centre), 0.1, Color::WHITE);
+        }
+    }
+}
+
 /// Frames a second of game time while `FC_SHOT_FRAMES` records a video.
 pub const RECORDING_RATE: f32 = 30.;
 
@@ -619,11 +726,14 @@ pub(super) fn update(
     shots: Option<ResMut<Shots>>,
     mut exit: MessageWriter<AppExit>,
     pending: Query<(), With<Screenshot>>,
+    mut ghost: Local<Ghost>,
+    mut gizmos: Gizmos,
 ) {
     let Some(mut shots) = shots else {
         return;
     };
     shots.frame += 1;
+    ghost.draw(&shots, &mut gizmos, &mut commands);
     if shots.shot == shots.poses.len() {
         // Files are written some frames after the request, later on a busy
         // GPU: wait until every screenshot has been read back.
