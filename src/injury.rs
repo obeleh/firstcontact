@@ -330,6 +330,12 @@ const PLANTED: f32 = 0.04;
 /// drawn trunk leaves them. Walking slopes to 20 deg needs no more; a
 /// boot that can reach no further (stairs, steeper slopes) stays short.
 const MAX_HIP_DROP: f32 = 0.08;
+/// The most a boot standing on its ball tips up from the ground under it,
+/// radians: as far as its sole bends at the ball. The gait tips a boot
+/// 0.66 rad at a walk and 0.89 at a sprint on level ground; people's toes
+/// take 50 to 60 deg at push-off. Past it, the toe box would go into a
+/// rising slope.
+const MAX_TOE_ROLL: f32 = 0.9;
 
 /// Ankle to the ball of the foot and to the back of the heel, along the sole.
 const BALL: f32 = 0.13;
@@ -1593,6 +1599,7 @@ impl Figure {
             return;
         }
         let mut ankles = [Vec3::ZERO; 2];
+        let mut normals = [Vec3::Y; 2];
         // How far each boot is already off its heel on level ground.
         let heel_off = self.boots.map(|pitch| smoothstep(pitch / 0.2));
         for i in 0..2 {
@@ -1617,6 +1624,7 @@ impl Figure {
             } else {
                 under[1].1
             };
+            normals[i] = n;
             let ankle = self.shins[i].end();
             // A boot flat on the ground tips with the slope; one landing or
             // swinging keeps its own pitch, heel first.
@@ -1663,6 +1671,21 @@ impl Figure {
             self.boots[i] = pitch + long * weight;
             ankles[i] = ball - self.boot(side) * BOOT_BALL;
         }
+        // A boot on its ball tips up from the ground under it no further
+        // than its sole bends, turning down about the ball: up a slope the
+        // ground rises under the toes.
+        for i in 0..2 {
+            let side = [-1., 1.][i];
+            for _ in 0..2 {
+                let over = self.toe_roll(side, normals[i]) - MAX_TOE_ROLL;
+                if over <= 0. {
+                    break;
+                }
+                let ball = ankles[i] + self.boot(side) * BOOT_BALL;
+                self.boots[i] -= over;
+                ankles[i] = ball - self.boot(side) * BOOT_BALL;
+            }
+        }
         let drop = (0..2)
             .map(|i| {
                 let hip = self.thighs[i].at.translation;
@@ -1689,6 +1712,13 @@ impl Figure {
             self.thighs[i] = Limb::between(hip, knee);
             self.shins[i] = Limb::between(knee, ankles[i]);
         }
+    }
+
+    /// How far a boot tips up onto its ball from ground with normal `n`,
+    /// in the soldier frame: the bend its sole takes at the ball.
+    fn toe_roll(&self, side: f32, n: Vec3) -> f32 {
+        let boot = self.boot(side);
+        (boot * Vec3::Z).dot(n).atan2((boot * Vec3::Y).dot(n))
     }
 
     /// How far a soldier standing at ease rests on one boot, for
@@ -6389,11 +6419,13 @@ mod gait_bounds {
         }
     }
 
-    /// 2.8: on slopes up to 30 deg and 18 cm stairs no boot is buried in
-    /// the ground and the drawn hips drop no more than `MAX_HIP_DROP`. No
-    /// knee bends past 100 deg on a slope; on stairs a swinging boot lifted
-    /// over the next tread bends it to at most 120 deg, inside the knee's
-    /// active range but past a level walk's. Up to 20 deg every planted boot stands on
+    /// 2.8: on slopes up to 30 deg and 18 cm stairs, walking and jogging,
+    /// no boot is buried in the ground and the drawn hips drop no more than
+    /// `MAX_HIP_DROP`. A boot on its ball tips up from the ground under it
+    /// no further than its sole bends (`MAX_TOE_ROLL`), so the toe box lies
+    /// on a rising slope. No walking knee bends past 100 deg on a slope; on
+    /// stairs, and jogging, a swinging boot bends it to at most 120 deg,
+    /// inside the knee's active range but past a level walk's. Up to 20 deg every planted boot stands on
     /// its slope too, the whole sole standing still and at least the ball
     /// walking. Steeper and on stairs a boot the capped hips cannot bring
     /// down stays short: the test prints how far, for a stair gait.
@@ -6427,7 +6459,7 @@ mod gait_bounds {
             let feet = ground.feet();
             let slope = matches!(ground, Ground::Slope { .. });
             let reached = matches!(ground, Ground::Slope { deg, .. } if deg <= 20.);
-            for (pace, frames) in [(0f32, 1), (1.4, 48)] {
+            for (pace, frames) in [(0f32, 1), (1.4, 48), (2.0, 48)] {
                 let speed = Vec3::NEG_Z * pace;
                 for k in 0..frames {
                     let stride = k as f32 / frames as f32 * std::f32::consts::TAU;
@@ -6452,11 +6484,20 @@ mod gait_bounds {
                             within("planted sole to ground m", &at, low, -0.01..=0.01);
                         }
                         within("sole above ground m", &at, gap[0].min(gap[1]), -0.01..=1.);
+                        // A boot on its ball bends its sole no further than
+                        // it takes, so its toe box lies on the ground ahead.
+                        if gap[1] < 0.01 {
+                            let n = ground.at(f.soles()[i][1], feet).1;
+                            let roll = f.toe_roll([-1., 1.][i], n);
+                            within("toe roll rad", &at, roll, -1.0..=MAX_TOE_ROLL + 1e-3);
+                        }
                         let bend = 180.
                             - (f.thighs[i].at.translation - f.shins[i].at.translation)
                                 .angle_between(f.shins[i].end() - f.shins[i].at.translation)
                                 .to_degrees();
-                        let most = if slope { 100. } else { 120. };
+                        // A jog's swing knee folds 90-110 deg on the level
+                        // (Novacheck 1998), more up a slope.
+                        let most = if slope && pace < 1.8 { 100. } else { 120. };
                         within("knee bend deg", &at, bend, 0.0..=most);
                     }
                     let drop = flat.chest.translation.y - f.chest.translation.y;

@@ -1093,17 +1093,20 @@ impl Range {
     /// above their feet, and its normal, in their frame. Where there is no
     /// ground within a step up or down it is level with their feet.
     pub fn footing(&self, root: &Transform, soles: [[Vec3; 2]; 2]) -> [[(Vec3, Vec3); 2]; 2] {
-        soles.map(|sole| {
-            sole.map(|p| {
-                let under = p.with_y(0.);
-                let top = root.transform_point(under) + Vec3::Y * MAX_STEP_UP;
-                self.ray(top, Vec3::NEG_Y, 2. * MAX_STEP_UP)
-                    .map_or((under, Vec3::Y), |hit| {
-                        let rise = hit.point.y - root.translation.y;
-                        (under.with_y(rise), root.rotation.inverse() * hit.normal)
-                    })
+        soles.map(|sole| sole.map(|p| self.ground_under(root, p)))
+    }
+    /// The ground under `p`, a point in the frame of a soldier standing at
+    /// `root`: the point below it, its height above their feet, and its
+    /// normal, in their frame; level with their feet where there is no
+    /// ground within a step up or down. One ray.
+    pub fn ground_under(&self, root: &Transform, p: Vec3) -> (Vec3, Vec3) {
+        let under = p.with_y(0.);
+        let top = root.transform_point(under) + Vec3::Y * MAX_STEP_UP;
+        self.ray(top, Vec3::NEG_Y, 2. * MAX_STEP_UP)
+            .map_or((under, Vec3::Y), |hit| {
+                let rise = hit.point.y - root.translation.y;
+                (under.with_y(rise), root.rotation.inverse() * hit.normal)
             })
-        })
     }
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
