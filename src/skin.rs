@@ -65,44 +65,58 @@ pub(super) fn bare(
     }
 }
 
-/// Counter-rotate the toe box about the gait's ball contact. Two linear
-/// morphs weighted by sin(pitch) and 1-cos(pitch) describe an exact arc,
-/// so the sole stays flat at intermediate angles too. The GLB nodes have
+/// How many terms of the rotation's power series the toe shapes carry:
+/// morph `k` is weighted by pitch^(k+1). Six terms keep the arc within
+/// 0.1 mm of exact up to 70 degrees.
+const TOE_TERMS: usize = 6;
+
+/// Counter-rotate the toe box about the gait's ball contact. Each vertex
+/// turns through its own share of the pitch, so the crease bends in an arc:
+/// a share of a chord pulled the vamp down and in towards the ball, and the
+/// leather bulged over the outsole. A rotation by `share * pitch` is a power
+/// series in the pitch, one morph per term. The front of the boot, the
+/// 10 cm of toe box past the ball, turns rigidly and lies flat; the sole
+/// bends over 1.6 cm behind the ball, the vamp over about 4 cm across it,
+/// so nothing ahead of the ball goes into the ground. The GLB nodes have
 /// non-uniform scale. Work in boot space, then return mesh-local deltas.
 fn toe_shapes(
     position: Vec3,
     normal: Vec3,
     node: &Transform,
-) -> [bevy::mesh::morph::MorphAttributes; 2] {
+) -> [bevy::mesh::morph::MorphAttributes; TOE_TERMS] {
     use bevy::mesh::morph::MorphAttributes;
     let offset = node.transform_point(position) - crate::injury::BOOT_BALL;
-    // Leave the ankle and laces alone. Ease the leather into the crease
-    // over a wider band than the rubber outsole.
-    // Centre the leather crease over the ball. A crease entirely in
-    // front of it shortens the upper as the heel lifts. Keep the final
-    // nine centimetres of the cap rigid with the outsole.
+    // Leave the ankle and laces alone. The leather creases over a wider
+    // band than the rubber outsole, starting a little ahead of the ball.
     let leather = (offset.y / 0.05).clamp(0., 1.);
-    let behind = 0.018 * leather;
-    let ahead = 0.01 + 0.007 * leather;
-    let bend = ((behind - offset.z) / (behind + ahead)).clamp(0., 1.);
+    let ahead = -0.012 * leather;
+    let behind = 0.016 + 0.012 * leather;
+    let t = ((behind - offset.z) / (behind - ahead)).clamp(0., 1.);
+    let share = t * t * (3. - 2. * t);
     let n = normal / node.scale;
-    let tangent = |v: Vec3| Vec3::X.cross(v) * bend;
-    let radial = |v: Vec3| -v.with_x(0.) * bend;
-    [
+    // sin(a) and 1 - cos(a) with a = share * pitch, term by term.
+    let mut factorial = 1.;
+    std::array::from_fn(|k| {
+        let power = k as i32 + 1;
+        factorial *= power as f32;
+        let sign = if (k / 2) % 2 == 0 { 1. } else { -1. };
+        let c = sign * share.powi(power) / factorial;
+        let shape = |v: Vec3| {
+            if k % 2 == 0 {
+                Vec3::X.cross(v) * c
+            } else {
+                -v.with_x(0.) * c
+            }
+        };
         MorphAttributes::new(
-            tangent(offset) / node.scale,
-            tangent(n) * node.scale,
+            shape(offset) / node.scale,
+            shape(n) * node.scale,
             Vec3::ZERO,
-        ),
-        MorphAttributes::new(
-            radial(offset) / node.scale,
-            radial(n) * node.scale,
-            Vec3::ZERO,
-        ),
-    ]
+        )
+    })
 }
 
-/// Build the two shared shapes once per boot mesh. Each boot supplies
+/// Build the shared shapes once per boot mesh. Each boot supplies
 /// its own weights to the leather upper and the outsole.
 pub(super) fn bind_boot(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
@@ -135,16 +149,18 @@ pub(super) fn bind_boot(
                 ) else {
                     continue;
                 };
-                let (mut sin, cos): (Vec<_>, Vec<_>) = positions
+                let shapes: Vec<_> = positions
                     .iter()
                     .zip(normals)
-                    .map(|(&p, &n)| {
-                        let [a, b] = toe_shapes(p.into(), n.into(), node);
-                        (a, b)
-                    })
-                    .unzip();
-                sin.extend(cos);
-                meshes.get_mut(part.id()).unwrap().set_morph_targets(sin);
+                    .map(|(&p, &n)| toe_shapes(p.into(), n.into(), node))
+                    .collect();
+                let targets = (0..TOE_TERMS)
+                    .flat_map(|k| shapes.iter().map(move |s| s[k].clone()))
+                    .collect();
+                meshes
+                    .get_mut(part.id())
+                    .unwrap()
+                    .set_morph_targets(targets);
             }
             commands
                 .entity(child)
@@ -153,13 +169,13 @@ pub(super) fn bind_boot(
     }
     commands
         .entity(ready.entity)
-        .insert(MorphWeights::new(vec![0.; 2], None).unwrap());
+        .insert(MorphWeights::new(vec![0.; TOE_TERMS], None).unwrap());
 }
 
 /// How far the toe box reaches past the ball of the boot, metres.
 const TOE: f32 = 0.107;
 
-fn toe_weights(boot: &Transform) -> [f32; 2] {
+fn toe_weights(boot: &Transform) -> [f32; TOE_TERMS] {
     // The toe tip stays on the ground while the ball lifts, until the ball
     // is a toe's length up. A boot rolled onto its side in prone cannot take
     // load across the ball.
@@ -168,8 +184,7 @@ fn toe_weights(boot: &Transform) -> [f32; 2] {
     let sin = (boot.rotation * Vec3::Z).y.max(0.);
     let toe = (clearance.abs() / TOE).min(1.).asin();
     let pitch = (sin.atan2(up.max(0.)) - toe).max(0.) * ((up - 0.25) / 0.25).clamp(0., 1.);
-    let (sin, cos) = pitch.sin_cos();
-    [sin, 1. - cos]
+    std::array::from_fn(|k| pitch.powi(k as i32 + 1))
 }
 
 pub(super) fn flex_boots(
@@ -2016,6 +2031,20 @@ mod tests {
         }
     }
 
+    /// A boot vertex with the toe shapes applied at `weights`.
+    fn flexed(
+        p: bevy::math::Vec3,
+        node: &bevy::transform::components::Transform,
+        weights: &[f32; super::TOE_TERMS],
+    ) -> bevy::math::Vec3 {
+        let shapes = super::toe_shapes(p, bevy::math::Vec3::NEG_Y, node);
+        p + shapes
+            .iter()
+            .zip(weights)
+            .map(|(s, w)| s.position * *w)
+            .sum::<bevy::math::Vec3>()
+    }
+
     #[test]
     fn crouched_boot_keeps_the_actual_toe_box_on_the_ground_with_the_heel_up() {
         use bevy::prelude::*;
@@ -2038,12 +2067,10 @@ mod tests {
             let rotation = Quat::from_rotation_x(-f.boots[1] * share);
             let ankle = -(rotation * crate::injury::BOOT_BALL).y;
             let boot = Transform::from_xyz(0., ankle, 0.).with_rotation(rotation);
-            let [sin, cos] = super::toe_weights(&boot);
+            let weights = super::toe_weights(&boot);
             let mut toes = 0;
             for &p in &positions {
-                let [a, b] = super::toe_shapes(p, Vec3::NEG_Y, &node);
-                let at = boot
-                    .transform_point(node.transform_point(p + sin * a.position + cos * b.position));
+                let at = boot.transform_point(node.transform_point(flexed(p, &node, &weights)));
                 assert!(at.y > -0.003, "buried sole {at}");
                 let rest = node.transform_point(p);
                 if rest.z < -0.16 && rest.y < -0.065 {
@@ -2055,7 +2082,10 @@ mod tests {
                 }
             }
             assert!(toes > 10);
-            assert_eq!(super::toe_weights(&boot.with_translation(Vec3::Y)), [0.; 2]);
+            assert_eq!(
+                super::toe_weights(&boot.with_translation(Vec3::Y)),
+                [0.; super::TOE_TERMS]
+            );
         }
     }
 
@@ -2066,12 +2096,11 @@ mod tests {
         for pitch in [0.54, 0.84] {
             let rotation = Quat::from_rotation_x(-pitch);
             let boot = Transform::from_translation(-(rotation * ball)).with_rotation(rotation);
-            let [sin, cos] = super::toe_weights(&boot);
+            let weights = super::toe_weights(&boot);
             for z in [0.017, 0.027, 0.055, 0.107] {
                 let cap = vec3(0., 0.065, -z);
                 let p = ball + cap;
-                let [a, b] = super::toe_shapes(p, Vec3::Y, &Transform::IDENTITY);
-                let posed = boot.transform_point(p + sin * a.position + cos * b.position);
+                let posed = boot.transform_point(flexed(p, &Transform::IDENTITY, &weights));
                 assert!(posed.distance(cap) < 0.001, "{posed} vs {cap}");
             }
         }
@@ -2101,23 +2130,20 @@ mod tests {
                 let f = crate::injury::Figure::new(&rig, phase, Vec3::NEG_Z * speed, 0.);
                 let boot = Transform::from_translation(f.shins[1].end())
                     .with_rotation(Quat::from_rotation_x(-f.boots[1]));
-                let [sin, cos] = super::toe_weights(&boot);
-                bent = bent.max(sin.asin());
+                let weights = super::toe_weights(&boot);
+                bent = bent.max(weights[0]);
                 // Only the toe box, past the ball.
                 for &p in positions
                     .iter()
                     .filter(|&&p| node.transform_point(p).z < crate::injury::BOOT_BALL.z)
                 {
-                    let [a, b] = super::toe_shapes(p, Vec3::NEG_Y, &node);
-                    let at = boot.transform_point(
-                        node.transform_point(p + sin * a.position + cos * b.position),
-                    );
+                    let at = boot.transform_point(node.transform_point(flexed(p, &node, &weights)));
                     assert!(
                         at.y > -0.004,
                         "{speed} m/s at {phase}: buried toe {at}, pitch {}, ball {}, bend {}",
                         f.boots[1],
                         boot.transform_point(crate::injury::BOOT_BALL).y,
-                        sin.asin()
+                        weights[0]
                     );
                 }
             }
