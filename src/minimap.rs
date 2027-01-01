@@ -1004,7 +1004,11 @@ pub(super) fn contacts(
                     feet: pose.feet,
                     speed: pose.speed.xz().length(),
                     alive: pose.alive(),
-                    shots: flashes.remotes.get(&pose.id).map(|f| f.shots()),
+                    shots: flashes
+                        .remotes
+                        .get(&pose.id)
+                        .filter(|f| !f.suppressed())
+                        .map(|f| f.shots()),
                 });
             }
             contacts.observe(now, &listeners, &enemies, |e| {
@@ -1277,6 +1281,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            pistol: false,
         };
         let red = scene::color(hud_style::ALERT_RED);
         for (mine, opponent) in [

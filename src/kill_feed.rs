@@ -128,7 +128,7 @@ impl Icon {
 /// The silhouette for a rifle's label, if it has one.
 pub fn weapon_icon(label: &str) -> Option<Icon> {
     match label {
-        "M16A4" | "M4A1" | "MK12" => Some(Icon::Rifle),
+        "M16A4" | "M4A1" | "M4A1 SOPMOD" | "MK12" => Some(Icon::Rifle),
         "M24 SWS" | "M82A1" => Some(Icon::Sniper),
         _ => None,
     }

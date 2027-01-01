@@ -3,6 +3,14 @@
 Bots plan routes over the walkable ground of any map: the bundled native maps and maps converted
 from other formats. The code is in `src/nav.rs` and `src/bot.rs` (#177).
 
+## Weapons
+
+Bots always bring a mix. The server measures once per map how far a soldier sees around its spawns.
+Where that is short, as on Embassy, most carry the M4A1, its suppressed version or the M16A4.
+The more open the map, the more bring the MK12 and the sniper rifles, which they fire from farther
+away. A bot takes another weapon from the mix each time it spawns. With an empty rifle, or a bolt
+action at arm's length, it draws the pistol.
+
 ## Objectives and squad decisions
 
 During live team rounds the server assigns objective posts in living bot seat order.

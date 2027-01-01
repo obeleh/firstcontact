@@ -254,6 +254,10 @@ impl Shots {
                         ..default()
                     };
                     soldier.health.hp = 100;
+                    if let Some(&rifle) = self.rifles.get(self.shot % self.rifles.len().max(1)) {
+                        draw(&mut soldier, rifle);
+                        soldier.ads = f32::from(self.ads);
+                    }
                     self.arm(&mut soldier);
                     soldier.torch = self.lights.iter().any(|&l| l > 0.);
                     crate::net::Pose::of(1 + 3 * i, &soldier)
@@ -263,13 +267,24 @@ impl Shots {
     }
 }
 
+/// Puts `rifle`, or the pistol, in `p`'s hands.
+fn draw(p: &mut Player, rifle: RifleVariant) {
+    if rifle == RifleVariant::Pistol {
+        p.slot = crate::sim::WeaponSlot::Pistol;
+        p.equip = 0.;
+    } else {
+        p.rifle = rifle;
+        p.slot = crate::sim::WeaponSlot::Rifle;
+    }
+}
+
 /// Holds the player at the current pose after each simulation step.
 pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
     let Some(shots) = shots else {
         return;
     };
     if let Some(&rifle) = shots.rifles.get(shots.shot % shots.rifles.len().max(1)) {
-        p.rifle = rifle;
+        draw(&mut p, rifle);
     }
     if shots.binoculars {
         p.slot = crate::sim::WeaponSlot::Binoculars;

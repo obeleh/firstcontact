@@ -9,7 +9,7 @@
 //! (#561): the gun they carried, raised or aimed as they were, through the
 //! scope when they looked through it, with their recoil and reload.
 use super::rifle_models::Look;
-use super::{Controls, Sound, hud_style, muzzle_flash, rifle_report, scene};
+use super::{Controls, Sound, WeaponSlot, hud_style, muzzle_flash, scene};
 use crate::injury::Health;
 use crate::net::{self, Cause, DT, Kill, Pose};
 use crate::playback::Recording;
@@ -74,7 +74,8 @@ impl Killcam {
     /// so the live view keeps the player's own kit.
     pub fn view_weapon(&self) -> Option<(Look, &Player)> {
         let replay = self.replay.as_ref()?;
-        Some((replay.look, replay.held.as_ref()?))
+        let held = replay.held.as_ref()?;
+        Some((in_hand(replay.look, held), held))
     }
 
     /// Whether the replay looks through the killer's scope.
@@ -222,6 +223,10 @@ pub fn replay(
 ) -> Option<Replay> {
     let killer = kill.killer.as_ref().filter(|k| k.id != me)?;
     let (weapon, gun) = match &kill.cause {
+        // The pistol shows from the pose; behind it is the rifle carried.
+        Cause::Rifle { weapon, .. } if weapon == RifleVariant::Pistol.specs().label => {
+            (weapon.clone(), carried)
+        }
         Cause::Rifle { weapon, .. } => (weapon.clone(), Some(weapon.as_str())),
         Cause::Grenade => ("Grenade".to_owned(), carried),
         Cause::Rocket => ("Rocket launcher".to_owned(), carried),
@@ -234,7 +239,7 @@ pub fn replay(
     let (mut hits, mut damage) = (0, 0);
     let mut rifle = None;
     for e in recording.events(start, death) {
-        if e.shooter == killer.id {
+        if e.shooter == killer.id && e.rifle != RifleVariant::Pistol {
             rifle = Some(e.rifle);
         }
         if e.landed
@@ -295,7 +300,21 @@ pub fn soldier(pose: &Pose) -> Player {
         pitch: pose.pitch,
         height: pose.height,
         lean: pose.lean,
+        slot: if pose.pistol {
+            WeaponSlot::Pistol
+        } else {
+            WeaponSlot::Rifle
+        },
         ..default()
+    }
+}
+
+/// `look`, or the pistol while `player` has it drawn.
+pub fn in_hand(look: Look, player: &Player) -> Look {
+    if player.slot == WeaponSlot::Pistol {
+        Look::Pistol
+    } else {
+        look
     }
 }
 
@@ -410,13 +429,13 @@ pub fn update(
     replay.launcher_effects(tick, listener.eye(), &mut c, &mut grenades);
     for e in link.recording.events(tick - 1, tick).filter(|e| !e.landed) {
         if e.shooter == replay.killer {
-            flashes.trigger_local();
-            c.sounds
-                .push(Sound::distant(rifle_report(e.rifle, map.3), now, 0., 1.));
+            flashes.trigger_local(e.rifle);
+            c.sounds.push(Sound::report(e.rifle, map.3, now, 0., 1.));
         } else {
-            flashes.trigger_remote(e.shooter);
-            let mut report = Sound::distant(
-                rifle_report(e.rifle, map.3),
+            flashes.trigger_remote(e.shooter, e.rifle);
+            let mut report = Sound::report(
+                e.rifle,
+                map.3,
                 now,
                 listener.eye().distance(e.shot.eye),
                 0.8,
@@ -728,6 +747,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            pistol: false,
         }
     }
 

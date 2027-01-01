@@ -302,6 +302,7 @@ impl Input {
         p.rechamber &= self.aim;
         let raise = match p.slot {
             WeaponSlot::Rifle => !p.rechamber && p.reload <= 0.,
+            WeaponSlot::Pistol => p.ready() && p.reload <= 0.,
             // Binoculars come up to the eyes once they are in hand (#680).
             WeaponSlot::Binoculars => p.ready(),
             WeaponSlot::Rocket => p.ready() && p.rocket_reload <= 0.,
@@ -311,7 +312,7 @@ impl Input {
         let handling = if p.slot == WeaponSlot::Rocket {
             crate::sim::rocket::ADS_SPEED
         } else {
-            p.rifle.specs().ads_speed
+            p.arm().specs().ads_speed
         };
         let step = DT * 6. * p.health.steadiness() * handling;
         p.ads += (zoom - p.ads).clamp(-step, step);
@@ -425,6 +426,8 @@ pub struct Pose {
     /// The rocket launcher in hand. `ammo` then says whether it is loaded
     /// and `reload` how much of changing the round is left.
     pub rocket: bool,
+    /// The pistol in hand instead of the rifle.
+    pub pistol: bool,
 }
 impl Pose {
     /// Seconds left on the rifle's own reload; `reload` times the rocket
@@ -457,6 +460,7 @@ impl Pose {
             glasses: p.slot == WeaponSlot::Binoculars,
             torch: p.torch && p.can_light(),
             rocket: p.slot == WeaponSlot::Rocket,
+            pistol: p.slot == WeaponSlot::Pistol,
         }
     }
 }
@@ -488,8 +492,8 @@ struct WirePose {
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
-    /// Rounds in bits 0 to 5 (no magazine holds more than 63), the flashlight
-    /// in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
+    /// Rounds in bits 0 to 4 (no magazine holds more than 31), the pistol in
+    /// bit 5, the flashlight in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
     /// flags clear. A light needs a rifle in hand, so both flags together
     /// mean the rocket launcher.
     ammo: u8,
@@ -510,7 +514,8 @@ impl From<Pose> for WirePose {
                 | u8::from(p.shuffle) << 1
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
-            ammo: p.ammo.min(63)
+            ammo: p.ammo.min(31)
+                | u8::from(p.pistol) << 5
                 | u8::from(p.torch || p.rocket) << 6
                 | u8::from(p.glasses || p.rocket) << 7,
         }
@@ -531,7 +536,8 @@ impl From<WirePose> for Pose {
             jumped: w.flags & 1 != 0,
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
-            ammo: w.ammo & 63,
+            ammo: w.ammo & 31,
+            pistol: w.ammo & 32 != 0,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
             glasses: w.ammo & 192 == 128,
@@ -3379,7 +3385,7 @@ fn stagger_reloads(bots: &[Computer], peers: &[Peer], actions: &mut [Input]) {
     for (i, b) in bots.iter().enumerate() {
         let Some(team) = b.team else { continue };
         if !actions[i].reload
-            || b.player.ammo < 5
+            || b.player.ammo < b.player.arm().specs().capacity / 4
             || b.player.health.hp == 0
             || b.player.reload > 0.
         {
@@ -3393,7 +3399,7 @@ fn stagger_reloads(bots: &[Computer], peers: &[Peer], actions: &mut [Input]) {
                 && close(&m.player)
                 && (m.player.reload > 0.
                     || (actions[j].reload
-                        && m.player.ammo < m.player.rifle.specs().capacity
+                        && m.player.ammo < m.player.arm().specs().capacity
                         && (m.player.ammo, j) < (b.player.ammo, i)))
         }) || peers.iter().any(|m| {
             m.team == Some(team) && !m.player.noclip && m.player.reload > 0. && close(&m.player)
@@ -3712,13 +3718,20 @@ impl Computer {
         ) else {
             return;
         };
-        self.place(map.3, tick, feet);
+        self.place(map, tick, feet);
         println!("bot {} respawned at {:?}", self.id, feet);
     }
-    fn place(&mut self, level: Level, tick: u64, feet: Vec3) {
+    /// Takes the weapons that suit the map for a new life.
+    fn outfit(&mut self, map: &Range, tick: u64) {
+        let (role, rifle) = crate::bot::kit::kit_for(map.sight_line(), self.index, tick);
+        let _ = self.player.select_kit(role, rifle);
+    }
+
+    fn place(&mut self, map: &Range, tick: u64, feet: Vec3) {
         let team = self.team;
-        *self = Self::new(level, self.index, self.skill, tick);
+        *self = Self::new(map.3, self.index, self.skill, tick);
         self.team = team;
+        self.outfit(map, tick);
         self.spawn_feet = feet;
         self.player.feet = feet;
         self.player.yaw = feet.x.atan2(feet.z);
@@ -3737,6 +3750,7 @@ fn spread_new_bot(map: &Range, peers: &[Peer], bots: &mut [Computer], tick: u64)
     let Some((bot, others)) = bots.split_last_mut() else {
         return;
     };
+    bot.outfit(map, tick);
     let occupied = alive_feet(peers, others);
     let exposed = occupied.iter().any(|&(feet, team)| {
         (bot.team.is_none() || bot.team != team) && spawn_danger(map, bot.player.feet, &[feet]).1
@@ -3751,7 +3765,7 @@ fn spread_new_bot(map: &Range, peers: &[Peer], bots: &mut [Computer], tick: u64)
             bot.team,
         )
     {
-        bot.place(map.3, tick, feet);
+        bot.place(map, tick, feet);
     }
 }
 
@@ -3811,7 +3825,7 @@ fn seat_bot(peers: &[Peer], bots: &mut [Computer], at: usize, map: &Range, tick:
         None,
         bot.team,
     ) {
-        bot.place(map.3, tick, feet);
+        bot.place(map, tick, feet);
     }
     println!("bot {} plays for {:?}", bot.id, bot.team);
 }
@@ -3919,7 +3933,7 @@ fn start_match(
         let feet = respawn_site(map, b.player.feet, b.player.feet, &occupied, None, b.team)
             .unwrap_or(b.spawn_feet);
         occupied.push((feet, b.team));
-        b.place(map.3, tick, feet);
+        b.place(map, tick, feet);
     }
 }
 
@@ -4478,7 +4492,7 @@ fn serve_hosted(
                             seq: peer.ack,
                             shot,
                             landed: false,
-                            rifle: peer.player.rifle,
+                            rifle: peer.player.arm(),
                             rewind: combat.history.clock(tick, peer.shown),
                         });
                     }
@@ -5473,6 +5487,7 @@ fn serve_hosted(
             for (i, b) in bots.iter_mut().enumerate() {
                 let skill = b.brain.skill();
                 *b = Computer::new(level, i, skill, tick);
+                b.outfit(&map, tick);
             }
             for peer in peers.drain(..) {
                 let mut pending = map_join::Joining::new(peer.wire, peer.slot);
@@ -5711,7 +5726,7 @@ fn serve_hosted(
                         seq: tick,
                         shot,
                         landed: false,
-                        rifle: b.player.rifle,
+                        rifle: b.player.arm(),
                         rewind: Default::default(),
                     });
                 }
@@ -5754,7 +5769,8 @@ fn serve_hosted(
             .chain(bots.iter().map(|b| (b.id, b.team)))
             .collect();
         if game.is_some() && !bots.is_empty() {
-            for event in &events {
+            // A suppressed shot does not give its place away on the map.
+            for event in events.iter().filter(|e| !e.rifle.suppressed()) {
                 combat.map_shots.insert(event.shooter, event.id as u32);
             }
         }
@@ -5770,7 +5786,9 @@ fn serve_hosted(
                 .iter()
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
             {
-                b.brain.hear(&map, &b.player, e.shooter, e.shot.muzzle);
+                let carries = e.rifle.specs().loudness;
+                b.brain
+                    .hear_shot(&map, &b.player, e.shooter, e.shot.muzzle, carries);
             }
         }
         let messages: Vec<_> = peers
@@ -5816,11 +5834,10 @@ fn serve_hosted(
                         .filter(|b| b.id != event.shooter)
                         .map(|b| (b.id, &b.player)),
                 );
-            let power = event.rifle.specs().damage_scale;
             let flight = combat
                 .history
                 .launch(&map, tick, event.rewind, event.shot, others)
-                .with_power(power);
+                .with_rifle(event.rifle);
             event.shot = flight.shot;
             combat.flights.push((*event, flight));
         }
@@ -6232,7 +6249,7 @@ fn serve_hosted(
                     .map(|p| (p.id, &p.player))
                     .chain(bots.iter().map(|b| (b.id, &b.player)))
                     .find(|(shooter, _)| *shooter == id)
-                    .map(|(_, player)| player.rifle.specs().label)
+                    .map(|(_, player)| player.arm().specs().label)
             };
             let feed: Vec<_> = ended
                 .into_iter()
@@ -10941,6 +10958,7 @@ mod tests {
                 glasses: false,
                 torch: false,
                 rocket: false,
+                pistol: false,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
@@ -10985,6 +11003,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            pistol: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -12197,8 +12216,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC82"),
-            "expected FC82 tag, got {:?}",
+            encoded.starts_with(b"FC83"),
+            "expected FC83 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

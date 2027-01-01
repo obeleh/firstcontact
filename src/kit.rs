@@ -55,11 +55,13 @@ fn forearm(hand: Transform, side: f32, elbow_shift: Vec3) -> Transform {
         hand.transform_point(vec3(side * 0.07, -0.04, 0.06)),
     )
 }
-const MODULAR_RIFLES: [(Look, &str, &str); 4] = [
+const MODULAR_RIFLES: [(Look, &str, &str); 6] = [
     (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
     (Look::Carbon, "rifle-carbon", "magazine-charcoal"),
     (Look::Coyote, "rifle-coyote", "magazine-coyote"),
     (Look::Midnight, "rifle-midnight", "magazine-midnight"),
+    (Look::Sopmod, "rifle-sopmod", "magazine-sopmod"),
+    (Look::Pistol, "pistol-m18", "magazine-m18"),
 ];
 const GLOVES: &str = "kit/hands-view.glb";
 /// Where the M4A1's reflex sight lights its dot: on the sight line, just
@@ -163,6 +165,8 @@ fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
         Look::Midnight => (vec3(0.003, -0.084, -0.485), 0.),
         Look::Bolt => (vec3(0.013, -0.099, -0.455), -0.34),
         Look::Heavy => (vec3(0.012, -0.072, -0.475), -0.18),
+        Look::Sopmod => (vec3(0.003, -0.090, -0.47), 0.),
+        Look::Pistol => return super::pistol::support(progress),
     };
     let (mag, mag_tilt, hand, tilt) = injury::reload_pose_from(progress, rest);
     let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt).max(0.));
@@ -183,7 +187,8 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
     let [stock, rail, launcher] = match look {
         Look::Charcoal => [0., 0., 0.], // The base pose fits the round handguard.
         Look::Bolt | Look::Heavy => [resting, 0., 0.],
-        Look::Coyote | Look::Midnight => [0., resting, 0.],
+        Look::Coyote | Look::Midnight | Look::Sopmod => [0., resting, 0.],
+        Look::Pistol => return super::pistol::fingers(progress),
         Look::Carbon => [0., 0., resting],
     };
     [
@@ -242,6 +247,7 @@ pub fn animate(
     let grip = Transform::from_translation(match look {
         Look::Bolt => GRIP + vec3(0.026, -0.024, 0.),
         Look::Heavy => GRIP + vec3(0.021, -0.026, 0.),
+        Look::Pistol => super::pistol::GRIP,
         _ => GRIP,
     });
     // Between M24 shots the trigger hand works the bolt (#853).
@@ -279,7 +285,7 @@ pub fn animate(
         ads_tuck + (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
     };
     // Keep contact with the scaled receiver, but measure limb lengths in metres.
-    let length = p.rifle.specs().barrel_scale;
+    let length = p.arm().specs().barrel_scale;
     let reach = |mut pose: Transform| {
         pose.translation.z *= length;
         pose
@@ -492,6 +498,8 @@ pub fn local_shadow(
             super::rocket_launcher::hold(&mut figure, carry);
         } else if p.slot == WeaponSlot::Binoculars {
             hold_glasses(&mut figure, p.ads >= 0.5);
+        } else if p.slot == WeaponSlot::Pistol {
+            super::pistol::hold(&mut figure);
         } else if !rifle_in_hand(p.slot) {
             // Only the local shadow changes pose. Keep the elbow motion
             // from crawling and draw the throwing hand back as it charges.
@@ -835,10 +843,11 @@ pub fn remotes(
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     (time, fixed, map): (Res<Time>, Res<Time<Fixed>>, Res<Range>),
-    (mut held, mut launchers, mut lit): (
+    (mut held, mut launchers, mut lit, mut pistols): (
         ResMut<super::binoculars::Held>,
         ResMut<super::rocket_launcher::Held>,
         ResMut<super::flashlight::Lit>,
+        ResMut<super::pistol::Held>,
     ),
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
@@ -881,6 +890,11 @@ pub fn remotes(
         .iter()
         .filter(|p| p.alive() && p.glasses)
         .map(|p| (p.id, p.aiming))
+        .collect();
+    pistols.0 = poses
+        .iter()
+        .filter(|p| p.alive() && p.pistol)
+        .map(|p| p.id)
         .collect();
     lit.0 = poses
         .iter()
@@ -940,6 +954,9 @@ pub fn remotes(
             }
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
+            }
+            if pose.pistol {
+                super::pistol::hold(&mut figure);
             }
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
@@ -1065,6 +1082,12 @@ impl ArmJoint {
         match *self {
             Self::Upper(side) => segment(shoulder(side), figure.elbows[side_index(side)]),
             Self::Magazine => {
+                let (mag, mag_tilt) = if figure.pistol {
+                    let (mag, tilt, _) = super::pistol::support(figure.reload);
+                    (mag, tilt)
+                } else {
+                    (mag, mag_tilt)
+                };
                 Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + figure.raise + mag)
                     .with_rotation(Quat::from_rotation_x(mag_tilt))
             }
@@ -1782,6 +1805,7 @@ mod tests {
         for look in MODULAR_RIFLES
             .map(|(look, _, _)| look)
             .into_iter()
+            .filter(|&look| look != Look::Pistol)
             .chain(Look::SNIPERS)
         {
             let rest = finger_weights(look, 0.);
@@ -1802,6 +1826,7 @@ mod tests {
         for look in MODULAR_RIFLES
             .map(|(look, _, _)| look)
             .into_iter()
+            .filter(|&look| look != Look::Pistol)
             .chain(Look::SNIPERS)
         {
             assert_eq!(support_pose(look, 0.), support_pose(look, 1.));

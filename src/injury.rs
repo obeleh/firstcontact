@@ -558,6 +558,8 @@ pub struct Figure {
     /// Where the rifle has moved from [`RIFLE`], in the arms frame: zero at
     /// the ready and [`AIM_RAISE`] once the sights are up (#717).
     pub raise: Vec3,
+    /// Both hands hold the pistol instead of the rifle.
+    pub pistol: bool,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -638,6 +640,7 @@ impl Figure {
             hands: [RIFLE + support, RIFLE + GRIP],
             reload,
             raise: Vec3::ZERO,
+            pistol: false,
         };
         figure.carry(stride, speed, aim, rig.crouch);
         figure.aimed(aim)
@@ -1059,14 +1062,35 @@ pub struct Flight {
     in_barrel: bool,
     /// Share of the muzzle energy left after the surfaces passed so far.
     energy: f32,
-    /// The rifle's wound multiplier.
-    power: f32,
+    /// The rifle that fired it, which scales the wound by distance.
+    rifle: crate::sim::RifleVariant,
+    /// A wound multiplier set by a test in place of the rifle's.
+    #[cfg(test)]
+    power: Option<f32>,
 }
 impl Flight {
     /// Scales the wound this bullet deals by the rifle's damage scale.
+    #[cfg(test)]
     pub fn with_power(mut self, power: f32) -> Self {
-        self.power = power;
+        self.power = Some(power);
         self
+    }
+
+    /// Deals the damage of `rifle`.
+    pub fn with_rifle(mut self, rifle: crate::sim::RifleVariant) -> Self {
+        self.rifle = rifle;
+        self
+    }
+
+    /// The wound multiplier where the bullet strikes `point`.
+    fn power(&self, point: Vec3) -> f32 {
+        #[cfg(test)]
+        if let Some(power) = self.power {
+            return power;
+        }
+        self.rifle
+            .specs()
+            .power_at(self.shot.muzzle.distance(point))
     }
 
     /// Where the bullet will be after `dt`, ignoring what it strikes.
@@ -1127,7 +1151,9 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
         travelled: 0.,
         in_barrel: true,
         energy: 1.,
-        power: 1.,
+        rifle: default(),
+        #[cfg(test)]
+        power: None,
     }
 }
 
@@ -1202,7 +1228,7 @@ pub fn fly_moving<'a>(
             None => (None, &mut map.2[stations[i - players.len()].0]),
         };
         let previous = health.hp;
-        health.wound_with(region, right, energy * flight.power);
+        health.wound_with(region, right, energy * flight.power(point));
         flight.shot.hit = None;
         flight.shot.end = point;
         flight.shot.strike = Some(Strike {
@@ -1224,7 +1250,7 @@ pub fn fly_moving<'a>(
     // Spinners it met before any body turn (#851).
     for &(spinner, before, point, ray, energy) in &path.spins {
         if before <= reached {
-            map.strike_spinner(spinner, point, ray, energy * flight.power);
+            map.strike_spinner(spinner, point, ray, energy * flight.power(point));
         }
     }
     if victim.is_some() {

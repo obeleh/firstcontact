@@ -8,6 +8,8 @@
 //! patrol from spawn to spawn. While a route is being planned, or when there
 //! is none, it falls back to walking straight and turning away from walls.
 
+#[path = "bot_kit.rs"]
+pub mod kit;
 use crate::nav::{Nav, Pending, Route, SAFE_DROP};
 use crate::net::{DT, Input};
 use crate::sim::{
@@ -1300,7 +1302,8 @@ impl Bot {
         opponents: &[(u64, &Player)],
     ) -> Input {
         self.tick = self.tick.wrapping_add(1);
-        let params = params_for(self.skill);
+        let params = kit::params_with(self.skill, me.arm());
+        let magazine = me.arm().specs().capacity;
 
         self.update_memories(map, me, opponents);
         self.check_doorway(map, me);
@@ -1423,7 +1426,7 @@ impl Bot {
                     && self.mates.iter().any(|m| m.flanking == Some(t.id))
                     && pins_cover(map, me.eye(), t)
             })
-            && me.ammo >= 10
+            && me.ammo >= magazine / 2
             && me.reload <= 0.0
             && aim_err < params.fire_cone * 2.;
         let fire = self.burst_tick(want_fire || suppress, &params)
@@ -1436,7 +1439,8 @@ impl Bot {
         }
 
         let aim = matches!(target.as_ref(), Some(m) if m.visible) && me.reload <= 0.0;
-        let reload = me.reload <= 0.0 && me.ammo < 20 && (me.ammo == 0 || (!los && !suppress));
+        let reload =
+            me.reload <= 0.0 && me.ammo < magazine.min(20) && (me.ammo == 0 || (!los && !suppress));
 
         let wounded = me.health.hits > self.hits;
         self.hits = me.health.hits;
@@ -1542,14 +1546,18 @@ impl Bot {
             let d = t.feet + Vec3::Y * t.height * 0.55 - from;
             duck = map.ray(from, d.normalize(), d.length()).is_none();
         }
-        let aim = aim && !jog;
-        let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
+        // A bolt stroke drops the scope; let go of the aim to raise it again.
+        let aim = aim && !jog && !me.rechamber;
+        let reload = reload || (holding && me.ammo < magazine * 3 / 5 && me.reload <= 0.);
         let fire = fire && !holding && !jog;
         self.held = if fire { self.held + DT } else { 0. };
         // Open a shut door the bot walks towards and looks at, as the server
         // checks a player's use of a door (#270).
         let interact = movement.y < 0. && map.door_for(me).is_some_and(|d| !map.doors()[d].opening);
         self.last_aim = Some(Vec2::new(yaw, pitch));
+        let threat = target.as_ref().filter(|t| t.visible).map(|_| dist);
+        let switch = kit::weapon_choice(me, threat);
+        let reload = reload && switch.is_none();
 
         Input {
             respawn: false,
@@ -1568,7 +1576,7 @@ impl Bot {
             reload,
             calibration: false,
             throw: false,
-            switch: None,
+            switch,
             // Bots act on the live server state: nothing to rewind.
             shown: None,
             interact,
@@ -1581,7 +1589,13 @@ impl Bot {
     /// it came from, never an exact target: bearing and range errors grow with
     /// distance and through solid cover, which also halves how far it carries.
     pub fn hear(&mut self, map: &Range, me: &Player, shooter: u64, source: Vec3) {
-        self.hear_sound(map, me, shooter, source, HEARING_RANGE);
+        self.hear_shot(map, me, shooter, source, 1.);
+    }
+
+    /// A gunshot that carries `share` of the usual distance, less for a
+    /// suppressed rifle.
+    pub fn hear_shot(&mut self, map: &Range, me: &Player, shooter: u64, source: Vec3, share: f32) {
+        self.hear_sound(map, me, shooter, source, HEARING_RANGE * share);
     }
 
     pub(crate) fn hear_step(

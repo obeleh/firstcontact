@@ -60,6 +60,8 @@ mod muzzle_flash;
 mod night_vision;
 #[path = "pale_stone.rs"]
 mod pale_stone;
+#[path = "pistol.rs"]
+mod pistol;
 #[path = "plume.rs"]
 mod plume;
 #[path = "rocket_launcher.rs"]
@@ -540,7 +542,10 @@ fn breath_audio(
 /// under the rifle, so holding it keeps the rifle up (#210); a grenade puts
 /// the rifle away.
 fn rifle_in_hand(slot: WeaponSlot) -> bool {
-    matches!(slot, WeaponSlot::Rifle | WeaponSlot::Launcher)
+    matches!(
+        slot,
+        WeaponSlot::Rifle | WeaponSlot::Launcher | WeaponSlot::Pistol
+    )
 }
 
 fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
@@ -570,6 +575,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "shot-embassy.ogg",
         "shot-m24.ogg",
         "shot-m82.ogg",
+        "shot-sopmod.ogg",
+        "shot-m18.ogg",
         "metal.ogg",
         "dirt.ogg",
         "wood.ogg",
@@ -666,6 +673,8 @@ fn rifle_report(rifle: RifleVariant, level: Level) -> &'static str {
     match rifle {
         RifleVariant::SniperBolt => "shot-m24.ogg",
         RifleVariant::SniperHeavy => "shot-m82.ogg",
+        RifleVariant::Suppressed => "shot-sopmod.ogg",
+        RifleVariant::Pistol => "shot-m18.ogg",
         _ if level == Level::Embassy => "shot-embassy.ogg",
         _ => "shot.ogg",
     }
@@ -720,12 +729,20 @@ fn shot_sounds(
     let report = Sound {
         source,
         speed,
-        ..Sound::distant(rifle_report(rifle, level), now, distance, volume)
+        ..Sound::report(rifle, level, now, distance, volume)
     };
     std::iter::once(report).chain(bolt_cycle(rifle, now, distance, source))
 }
 
 impl Sound {
+    /// The report of a round fired `distance` away. A suppressed rifle's
+    /// fades over a much shorter way.
+    fn report(rifle: RifleVariant, level: Level, now: f32, distance: f32, volume: f32) -> Self {
+        let loudness = rifle.specs().loudness;
+        let fade = (1. + distance / 22.) / (1. + distance / (22. * loudness));
+        Self::distant(rifle_report(rifle, level), now, distance, volume * fade)
+    }
+
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
             damp_metal: false,
@@ -1264,6 +1281,7 @@ fn launch(
         .init_resource::<binoculars::Binoculars>()
         .init_resource::<binoculars::Held>()
         .init_resource::<rocket_launcher::Held>()
+        .init_resource::<pistol::Held>()
         .init_resource::<rocket_launcher::Flying>()
         .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
@@ -2103,7 +2121,7 @@ fn input(
         // Turn as slowly as the view is narrow, so a mark lands where aimed.
         (binoculars::fov(1.05, glasses.magnification(), 1.) / (1.05 - 0.51)).clamp(0.05, 1.15)
     } else if c.aim.active {
-        ((1.05 - p.rifle.specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
+        ((1.05 - p.arm().specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
     } else {
         1.0
     };
@@ -2134,6 +2152,8 @@ fn input(
         Some(WeaponSlot::Smoke)
     } else if prefs.just_pressed(&keys, Digit5) {
         Some(WeaponSlot::Sensor)
+    } else if prefs.just_pressed(&keys, Digit6) {
+        Some(WeaponSlot::Pistol)
     } else if prefs.just_pressed(&keys, KeyB) {
         // B raises the binoculars and puts them away again (#680).
         Some(if p.slot == WeaponSlot::Binoculars {
@@ -2176,6 +2196,8 @@ fn input(
             Some(RifleVariant::SniperBolt)
         } else if keys.just_pressed(Digit5) {
             Some(RifleVariant::SniperHeavy)
+        } else if keys.just_pressed(Digit9) {
+            Some(RifleVariant::Suppressed)
         } else {
             None
         };
@@ -2205,7 +2227,7 @@ fn input(
     {
         c.hits += launch_offline(&mut map, blast, &mut c.launched);
     }
-    if prefs.just_pressed(&keys, KeyF) {
+    if prefs.just_pressed(&keys, KeyF) && p.slot != WeaponSlot::Pistol {
         if p.rifle.specs().auto_capable {
             c.semi = !c.semi;
         } else {
@@ -2221,9 +2243,11 @@ fn input(
     let single = match p.slot {
         WeaponSlot::Rifle => c.semi,
         WeaponSlot::Frag | WeaponSlot::Smoke => false,
-        WeaponSlot::Launcher | WeaponSlot::Rocket | WeaponSlot::Sensor | WeaponSlot::Binoculars => {
-            true
-        }
+        WeaponSlot::Pistol
+        | WeaponSlot::Launcher
+        | WeaponSlot::Rocket
+        | WeaponSlot::Sensor
+        | WeaponSlot::Binoculars => true,
     };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
@@ -2474,7 +2498,7 @@ fn simulate(
                                 reports += 1;
                             }
                         } else {
-                            flashes.trigger_remote(e.shooter);
+                            flashes.trigger_remote(e.shooter, e.rifle);
                             remote_reports.push((e.shot.eye, e.rifle));
                         }
                         continue;
@@ -2562,8 +2586,7 @@ fn simulate(
             c.shots_fired += 1;
             let seq = c.shots_fired;
             c.fire_tracer((0, seq), shot);
-            let flight = injury::launch(&map, shot, std::iter::empty())
-                .with_power(p.rifle.specs().damage_scale);
+            let flight = injury::launch(&map, shot, std::iter::empty()).with_rifle(p.arm());
             c.flights.push((seq, flight));
         }
         let mut flights = std::mem::take(&mut c.flights);
@@ -2745,7 +2768,7 @@ fn simulate(
     }
     c.reload_view.step(
         p.reload,
-        p.rifle,
+        p.arm(),
         p.cooldown,
         p.health.hp == 0 || (reports > 0 && p.reload <= 0.),
     );
@@ -2773,10 +2796,10 @@ fn simulate(
         c.reload_stage = 0;
     }
     for _ in 0..reports {
-        flashes.trigger_local();
+        flashes.trigger_local(p.arm());
         let speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
         c.sounds
-            .extend(shot_sounds(p.rifle, map.3, now, None, speed));
+            .extend(shot_sounds(p.arm(), map.3, now, None, speed));
     }
     for (eye, rifle) in remote_reports {
         let heard = Some((eye, p.eye().distance(eye)));
@@ -3415,7 +3438,7 @@ fn position_rifle(
         // Clockwise in first person brings the well towards the support hand.
         -0.46 * reload + 0.38 * work,
     );
-    rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
+    rifle.scale = vec3(1.0, 1.0, p.arm().specs().barrel_scale);
 }
 
 /// Whether the player looks through the M4A1's reflex sight, so its red dot
@@ -3480,7 +3503,7 @@ fn display(
         } else if p.slot == WeaponSlot::Rocket {
             binoculars::fov(1.05, sim::rocket::SIGHT_POWER, raised)
         } else {
-            1.05 - p.rifle.specs().ads_zoom * raised
+            1.05 - p.arm().specs().ads_zoom * raised
         };
         lens.near = 0.025;
     }
@@ -3805,6 +3828,8 @@ mod tests {
             RifleVariant::Marksman,
             RifleVariant::SniperBolt,
             RifleVariant::SniperHeavy,
+            RifleVariant::Suppressed,
+            RifleVariant::Pistol,
         ] {
             let duration = rifle.specs().reload_seconds;
             for fps in [60, 120, 144, 240] {
@@ -4194,14 +4219,21 @@ mod tests {
             let m82 = rifle_report(SniperHeavy, level);
             assert!(service != m24 && service != m82 && m24 != m82);
             assert_eq!(rifle_report(Carbine, level), service);
+            assert!(![service, m24, m82].contains(&rifle_report(Suppressed, level)));
+            assert!(![service, m24, m82].contains(&rifle_report(Pistol, level)));
         }
+        // The suppressor takes more away the farther off it is heard.
+        let heard = |rifle, away| Sound::report(rifle, Level::Range, 0., away, 1.).volume;
+        assert_eq!(heard(Suppressed, 0.), heard(Carbine, 0.));
+        assert!(heard(Suppressed, 20.) < heard(Carbine, 20.) * 0.6);
+        assert!(heard(Suppressed, 150.) < heard(Carbine, 150.) * 0.4);
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<AudioSource>()
             .add_systems(Startup, preload_audio);
         app.update();
         let audio = app.world().resource::<RangeAudio>();
-        for rifle in [Service, SniperBolt, SniperHeavy] {
+        for rifle in [Service, SniperBolt, SniperHeavy, Suppressed, Pistol] {
             let path = rifle_report(rifle, Level::Range);
             assert!(audio.0.contains_key(path), "{path} is preloaded");
             let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4528,6 +4560,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         glasses: false,
         torch: false,
         rocket: false,
+        pistol: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -4567,6 +4600,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             glasses: false,
             torch: false,
             rocket: false,
+            pistol: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -4607,6 +4641,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         glasses: false,
         torch: false,
         rocket: false,
+        pistol: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);
