@@ -43,6 +43,7 @@ impl Anchor {
 /// Shared across all observers. The middle control is the fold at t=0.68.
 pub(super) struct Guide {
     joint: usize,
+    sheltered: bool,
     root: Anchor,
     spans: [Anchor; 2],
     out: Vec3,
@@ -73,6 +74,12 @@ pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
             let light = (i as f32 * 0.618_034).fract();
             Guide {
                 joint,
+                // Overlapping chest tufts break the gust hitting the
+                // finer, shorter strips behind them.
+                sheltered: matches!(s.lie, Lie::Hood | Lie::Pleat)
+                    && root.z < -0.07
+                    && root.y < 0.56
+                    && s.reach < 0.03,
                 root: anchor(root),
                 spans: [anchor(mid), anchor(end)],
                 out: s.out,
@@ -128,6 +135,7 @@ struct Frame<'a> {
     obstacles: &'a [Capsule],
     floor: f32,
     wind: Vec3,
+    lee: Vec3,
     dt: f32,
     ticks: usize,
 }
@@ -153,7 +161,12 @@ impl Strand {
         // or a prone body the unbalanced component pulls the cloth down.
         let gravity = (turn * Vec3::Y - Vec3::Y) * 9.81;
         let give = guide.length.min(0.24);
-        let air = frame.wind * 0.075 - velocity.with_y(0.) * 0.066;
+        let wind = if guide.sheltered {
+            frame.lee
+        } else {
+            frame.wind
+        };
+        let air = wind * 0.075 - velocity.with_y(0.) * 0.066;
         let target = air.clamp_length_max(0.29) * give;
         let kick = self.pending.clamp_length_max(1.25) / frame.ticks.max(1) as f32;
         if frame.ticks > 0 {
@@ -320,6 +333,7 @@ pub(super) fn simulate(
             obstacles: &obstacles,
             floor: body.translation().y,
             wind: breeze(time.elapsed_secs(), world.translation()),
+            lee: breeze(time.elapsed_secs() - 0.12, world.translation()) * 0.65,
             dt,
             ticks: drape.clock.ticks(dt),
         };
@@ -354,6 +368,7 @@ mod ghillie_motion {
             obstacles: &[],
             floor: -2.,
             wind: Vec3::ZERO,
+            lee: Vec3::ZERO,
             dt,
             ticks: clock.ticks(dt),
         }

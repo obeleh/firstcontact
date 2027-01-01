@@ -115,9 +115,11 @@ impl FromWorld for Wardrobe {
             include_bytes!("../assets/kit/twill-normal.png"),
             include_bytes!("../assets/kit/twill-orm.png"),
         );
+        let net = world.resource_mut::<Assets<Image>>().add(jute_net());
         let brown = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
+                base_color_texture: Some(net),
                 normal_map_texture: Some(normal.clone()),
                 occlusion_texture: Some(orm.clone()),
                 cull_mode: None,
@@ -629,10 +631,14 @@ fn cape_top(around: f32) -> f32 {
     0.44 - 0.2 * (around / CAPE_AROUND).powi(2)
 }
 
-/// The cape's lower edge: below mid-thigh behind, a little higher round
-/// the outer thighs.
+/// Raise the middle between the two thigh panels. Stagger the outer
+/// scallops so that the trailing edge breaks up in profile.
 fn cape_hem(around: f32) -> f32 {
-    -0.29 + 0.07 * (around / CAPE_AROUND).powi(2)
+    let middle = (1. - around.abs() / 0.65).max(0.);
+    -0.29
+        + 0.125 * (around / CAPE_AROUND).powi(2)
+        + 0.036 * middle
+        + 0.021 * (around * 7.).sin() * (1. - middle)
 }
 
 /// How much each cape bone carries a point, chest frame: the chest over
@@ -689,13 +695,14 @@ fn cape_shell() -> Mesh {
             let around = (2. * u - 1.) * CAPE_AROUND;
             let h = |k: usize| ((col * k + 7) * 2_654_435_761 % 1000) as f32 / 1000.;
             // A frayed hem with tongues of 1-4 cm.
+            let fray = if h(13) > 0.7 {
+                0.03 * h(17)
+            } else {
+                0.008 * h(5)
+            };
             let bottom = cape_hem(around)
-                - 0.012 * (around * 9. + 0.7).sin().max(0.)
-                - if h(13) > 0.7 {
-                    0.03 * h(17)
-                } else {
-                    0.008 * h(5)
-                };
+                - (fray + 0.012 * (around * 9. + 0.7).sin().max(0.))
+                    * (0.32 + around.abs()).min(1.);
             let top = cape_top(around);
             let y = bottom + (top - bottom) * v;
             // Folds 2-4 cm wide and of uneven depth, each lapping over the
@@ -732,7 +739,7 @@ fn cape_shell() -> Mesh {
                 .zip(JUTE[4])
                 .map(|(a, b)| a + (b - a) * patch)
                 .collect::<Vec<_>>();
-            let value = 0.55 + 0.22 * grain;
+            let value = 0.68 + 0.26 * grain;
             colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
         }
     }
@@ -749,7 +756,7 @@ fn cape_shell() -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
-        .with_computed_smooth_normals();
+        .with_computed_area_weighted_normals();
     mesh.generate_tangents().expect("cape has woven UVs");
     mesh
 }
@@ -759,6 +766,32 @@ fn cape_shell() -> Mesh {
 fn hem(col: usize) -> f32 {
     let h = |k: usize| ((col * k + 11) * 2_654_435_761 % 1000) as f32 / 1000.;
     0.01 + 0.012 * h(7) + if h(13) > 0.65 { 0.05 * h(17) } else { 0. }
+}
+
+/// Coarse interlaced jute over the twill backing. Keep the gaps dark
+/// and opaque so the soldier's head never shows through the net. One
+/// repeat spans roughly 11 cm on the cape and 15 cm on the hood.
+fn jute_net() -> Image {
+    const SIZE: u32 = 128;
+    let mut rng = Lcg(573);
+    let texels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
+        let u = x as f32 / SIZE as f32;
+        let v = y as f32 / SIZE as f32;
+        let yarn = |along: f32, across: f32| {
+            let wave = (std::f32::consts::TAU * along).sin();
+            let cell = across * 12. + wave * 0.13;
+            let d = cell - cell.round();
+            let ridge = (1. - d.abs() * 3.8).max(0.);
+            let twist = (std::f32::consts::TAU * (along * 38. + d)).sin();
+            ridge.sqrt() * (0.63 + 0.15 * twist)
+        };
+        let warp = yarn(v, u + v);
+        let weft = yarn(u, v - u);
+        let value = (0.31 + warp.max(weft) + 0.2 * warp.min(weft)) * rng.range(0.86, 1.12);
+        let c = (255. * value) as u8;
+        image::Rgba([c, c, c, 255])
+    });
+    surfaces::make_linear_map_image(&texels, SIZE, SIZE, Repeat, Repeat)
 }
 
 /// The observer's woven hood under the strips: smooth, fitted, with an oval
@@ -794,7 +827,7 @@ fn hood_shell() -> Mesh {
             // Where the skirt lies over the upper chest, in front of the
             // shoulders, it creases in shallow folds about 4 cm apart.
             let chest = ((0.53 - y) / 0.05).clamp(0., 1.) * (-around.cos()).max(0.).sqrt();
-            let crease = 0.0055 * chest * (around * 41. + 9. * (y * 31.).sin()).sin();
+            let crease = 0.009 * chest * (around * 41. + 9. * (y * 31.).sin()).sin();
             let fold = (0.009 * gather * (around * 13. + y * 22.).sin()
                 + 0.0045 * bias.sin()
                 + 0.003 * (around * 16. - y * 38.).sin())
@@ -812,7 +845,7 @@ fn hood_shell() -> Mesh {
                 .zip(JUTE[4])
                 .map(|(a, b)| a + (b - a) * patch)
                 .collect::<Vec<_>>();
-            let value = 0.62 + 0.22 * grain;
+            let value = 0.78 + 0.26 * grain + chest * (grain - 0.5) * 0.16;
             colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
         }
     }
@@ -829,7 +862,7 @@ fn hood_shell() -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
-        .with_computed_smooth_normals();
+        .with_computed_area_weighted_normals();
     mesh.generate_tangents().expect("hood has woven UVs");
     mesh
 }
@@ -1165,6 +1198,16 @@ fn hood_strips() -> Vec<Strip> {
                 }
                 last_end = Some(y - fall);
             }
+            let bend = rng.range(0., 0.012);
+            let width = 0.003 + rng.next().powi(2) * 0.009;
+            let twist = rng.next() - 0.5;
+            let jute = tuft.jute(&mut rng);
+            // Keep the straw edging off the cheek. Fan the longest pale
+            // ends back towards the ear instead of tracing the face rim.
+            if cheek && around < -1. && jute >= 6 && drift < -0.065 && y > 0.56 {
+                drift *= 0.36;
+                fall = (fall - 0.036).max(0.04);
+            }
             strips.push(Strip {
                 root,
                 out,
@@ -1172,12 +1215,12 @@ fn hood_strips() -> Vec<Strip> {
                 lift,
                 fall,
                 drift,
-                bend: rng.range(0., 0.012),
-                width: 0.003 + rng.next().powi(2) * 0.009,
-                twist: rng.next() - 0.5,
+                bend,
+                width,
+                twist,
                 flat: false,
                 lie: Lie::Hood,
-                jute: tuft.jute(&mut rng),
+                jute,
                 value: rng.range(0.78, 1.22),
             });
         }
@@ -1234,6 +1277,10 @@ fn hood_strips() -> Vec<Strip> {
         for j in 0..n {
             let a = ((j as f32 + rng.range(0.25, 0.75)) / n as f32 - 0.5)
                 * if row == 0 { 2. * PI } else { 4.3 };
+            // Lay the highest folded bands closer together across the
+            // exposed back of the hood. The brow has its own tufts.
+            let crown = row >= 3;
+            let a = if crown { a * 0.65 } else { a };
             let y = height + rng.range(-0.014, 0.014);
             let bias = if (row + j) % 2 == 0 { 1. } else { -1. };
             strips.push(Strip {
@@ -1244,7 +1291,11 @@ fn hood_strips() -> Vec<Strip> {
                 fall: rng.range(0.061, 0.151) + if row == 0 && j % 2 == 0 { 0.032 } else { 0. },
                 drift: bias * rng.range(0.041, 0.075),
                 bend: rng.range(0.004, 0.012),
-                width: rng.range(0.004, 0.007),
+                width: if crown {
+                    rng.range(0.006, 0.010)
+                } else {
+                    rng.range(0.004, 0.007)
+                },
                 twist: bias * rng.range(0.14, 0.36),
                 flat: false,
                 lie: Lie::Pleat,
@@ -1290,6 +1341,13 @@ fn hood_strips() -> Vec<Strip> {
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.8, 1.25),
             });
+        }
+    }
+    // Above the firing hand, keep long hanging ends off the receiver.
+    for strip in &mut strips {
+        let tip = strip.at(1.);
+        if tip.x > 0. && tip.z < -0.14 && tip.y < 0.395 {
+            strip.fall = (strip.fall - 0.04).max(0.018);
         }
     }
     strips
@@ -1357,7 +1415,7 @@ fn cape_strips() -> Vec<Strip> {
                 drift: rng.range(-0.037, 0.037),
                 bend: rng.range(0.003, 0.011),
                 width: 0.003 + rng.next().powi(2) * 0.011,
-                twist: rng.next() - 0.5,
+                twist: (rng.next() - 0.5) * (1. + 0.42 * shoulder),
                 flat: false,
                 lie: Lie::Pack,
                 jute: tuft.jute(&mut rng),
@@ -1381,14 +1439,21 @@ fn cape_strips() -> Vec<Strip> {
             for strand in 0..3 + (rng.next() * 2.) as usize {
                 let angle = (centre + rng.range(-0.1, 0.1)).clamp(-1.3, 1.3);
                 // Longer tufts hang a few centimetres past the hem.
-                let hem = cape_hem(angle) - rng.range(0., 0.02) - 0.03 * (tuft.length - 1.).max(0.);
-                let y = (y0 + rng.range(-0.025, 0.025)).min(cape_top(angle) - 0.03);
+                let fray = rng.range(0., 0.02) + 0.03 * (tuft.length - 1.).max(0.);
+                let hem = cape_hem(angle) - fray * (0.22 + angle.abs()).min(1.);
+                let y = (y0 + rng.range(-0.025, 0.025)).clamp(hem + 0.045, cape_top(angle) - 0.03);
                 let (s, c) = angle.sin_cos();
-                let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt()).clamp(0.06, y - hem);
+                let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt())
+                    .max(0.06)
+                    .min(y - hem);
                 let strip = Strip {
                     root: cape_at(y, angle),
                     out: vec3(s, 0., c).normalize(),
-                    reach: rng.range(0.004, 0.012),
+                    reach: if y < 0. && angle.abs() < 0.88 && strand % 2 == 0 {
+                        rng.range(0.013, 0.017)
+                    } else {
+                        rng.range(0.004, 0.012)
+                    },
                     lift: 0.002,
                     fall,
                     drift: rng.range(-0.02, 0.02),
@@ -1462,7 +1527,13 @@ fn cape_strips() -> Vec<Strip> {
             let tuft = Tuft::new(&mut rng);
             let u = (j as f32 + rng.range(0.2, 0.8)) / count as f32;
             let centre = (2. * u - 1.) * 0.95;
-            let y0 = 0.36 - 0.055 * row as f32 + rng.range(-0.01, 0.01);
+            // The last row laps over the transition to the hanging net.
+            let overlap = if row == 2 {
+                0.023 + 0.012 * (j as f32 * 2.4).sin()
+            } else {
+                0.
+            };
+            let y0 = 0.36 - 0.055 * row as f32 + rng.range(-0.01, 0.01) - overlap;
             for _ in 0..2 + (rng.next() * 3.) as usize {
                 let angle = centre + rng.range(-0.09, 0.09);
                 let y = y0 + rng.range(-0.012, 0.012);
@@ -1504,7 +1575,8 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         // About half the strips end torn: blunt, with the fold frayed back
         // into a notch, rather than cut to a point.
         let panel = strip.lie == Lie::Pleat;
-        let torn = strip.width > 0.006;
+        let shoulder = strip.lie == Lie::Pack && strip.root.x.abs() > 0.19;
+        let torn = strip.width > 0.006 || (shoulder && phase > 0.42);
         let root = strip.at(0.);
         let section = |t: f32, w: f32| {
             // Average over a few centimetres of the path to turn
@@ -1516,6 +1588,8 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             let edge = (side + fold * (strip.twist * (3. * t - 1.5))) * (strip.width * w);
             let slant = if panel {
                 Vec3::Y * (strip.twist * 0.036 * t)
+            } else if shoulder {
+                Vec3::Y * (strip.twist * 0.018 * t.powi(3))
             } else {
                 Vec3::ZERO
             };
