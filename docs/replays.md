@@ -6,6 +6,8 @@ First Contact can record the online matches you play. A recording holds what you
 - kills, grenades, smoke and doors;
 - the match state and the scoreboard.
 
+To record your own view exactly as you saw it, make a [demo](demos.md) instead.
+
 ## Record a match
 
 - Press **F9** during an online match to start recording. Press it again to stop. The chat confirms each step.
@@ -60,13 +62,13 @@ Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see
 
 ## Watch a recording
 
-Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes, with the crosshair where they aim. The chase and free cameras have no crosshair. When the player you watch goes down, the camera circles where they fell.
+Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes, with the crosshair where they aim. The chase and free cameras have no crosshair. When the player you watch goes down, the camera circles where they fell. With the [killcam](demos.md#killcam) turned on, it then shows the kill through the killer's eyes, until it ends or the player is up again.
 
 Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts are heard from where the watched player stands. Grenades, smoke clouds and doors follow the recording. Effects run at the playback speed and freeze while paused. After a seek they start again from the new time, without replaying the shots in between.
 
 Click **IFF** or press **I** to cycle teammate names for the player you follow. **Always** is the default and shows names through cover. **Line of sight** hides names behind walls, camouflage nets and smoke. **Reticle** shows only a visible teammate under the crosshair in first person. **Off** hides teammate names. The viewer remembers this choice across recordings and restarts. The server controls names during live play.
 
-The overlay (**O**) shows each living soldier's name, health bar and weapon over their head, and outlines them in their team colour through walls. Soldiers without a team are outlined in orange. The player whose eyes you look through has no overlay.
+The overlay (**O**) shows each living player's name and health over their head, such as `Player (33hp)`, also through walls. The followed player's own side is blue and enemies are gold, whichever team they play for; without teams everyone else is an enemy. The health is green from 70, amber from 35 and red below, as on the scoreboard. The player whose eyes you look through has no overlay.
 
 | Control | Action |
 | --- | --- |
@@ -76,12 +78,15 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 | Click the timeline | Jump to that moment. Green marks are your kills, red your deaths, orange round starts. Yellow marks a bomb plant, blue a defuse, deep orange a detonation and violet a zone capture. |
 | Left / right click in the view | First person: look through the next or previous living player. Chase: a left click moves to the next player. |
 | **C** | Change the camera: first person, chase, free. |
-| Right drag | Chase: turn around the player. Free: look around. |
+| Mouse | Free: look around. Hold the right button to show the pointer. |
+| Right drag | Chase: turn around the player. |
 | Mouse wheel | Chase: move closer or further away. |
 | **W A S D**, **Q** / **E**, **Shift** | Free camera: fly forward, left, back and right, down and up; Shift flies faster. |
+| **K** | Turn the killcam on or off. |
 | **I** | Cycle teammate names. |
 | **O** | Show or hide the overlay. |
-| **H** | Hide every panel for clean footage, and press again to show them. The overlay stays. |
+| **H** | Hide or show the whole HUD, this viewer's panel included. The crosshair and the view through a scope or goggles stay, and so does the overlay. |
+| **X** | Hide or show the crosshair. A scope keeps its own. |
 | **Esc** | Stop watching and return to the offline map. |
 
 ## Playback

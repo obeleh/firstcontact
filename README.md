@@ -53,7 +53,7 @@ The High preset adds HDR colour and bloom. Shaded areas and interiors pick up li
 
 ## Screenshots
 
-Press **F12** at any time to save a picture of the screen as you see it, HUD and menus included. Pictures go to the `screenshots/` folder beside the game as `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.bmp`, like [recordings](docs/replays.md). The time is in UTC. Without a server the game mode is `Offline`.
+Press **F12** at any time to save a picture of the screen as you see it, HUD and menus included. Pictures go to the `screenshots/` folder beside the game as `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.bmp`, like [recordings](docs/replays.md) and [demos](docs/demos.md) of your own game, which **F10** records. The time is in UTC. Without a server the game mode is `Offline`.
 
 ## Design maps with an agent
 

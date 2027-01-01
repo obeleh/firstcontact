@@ -331,7 +331,7 @@ pub(super) fn update(
     mut link: Option<ResMut<net::Client>>,
     mut p: ResMut<Player>,
     prefs: Res<settings::Settings>,
-    browser: Res<browser::Browser>,
+    (browser, watch): (Res<browser::Browser>, Option<Res<super::watch::Watch>>),
     controls: Res<Controls>,
     keys: Res<ButtonInput<KeyCode>>,
     mut root: Single<&mut Node, With<Root>>,
@@ -349,6 +349,8 @@ pub(super) fn update(
         .is_none_or(|l| l.error.is_none() && !l.retrying());
     let occluded = prefs.open
         || browser.open
+        // A recording has its own use for the key.
+        || watch.is_some_and(|watch| watch.open)
         || controls.feedback
         || controls.draft.is_some()
         || controls.console.is_some()

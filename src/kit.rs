@@ -617,6 +617,8 @@ pub fn local_shadow(
 #[derive(Component)]
 pub struct Remote {
     id: u64,
+    /// As last drawn, for the overlay of a demo.
+    pose: net::Pose,
     height: f32,
     stride: f32,
     speed: Vec3,
@@ -628,8 +630,25 @@ pub struct Remote {
     ads: f32,
 }
 impl Remote {
+    fn new(pose: &net::Pose) -> Self {
+        Self {
+            id: pose.id,
+            pose: *pose,
+            height: pose.height,
+            stride: pose.stride,
+            speed: pose.speed,
+            alive: true,
+            collapse: None,
+            rest_feet: pose.feet,
+            rest_yaw: pose.yaw,
+            ads: 0.,
+        }
+    }
     pub fn id(&self) -> u64 {
         self.id
+    }
+    pub fn pose(&self) -> &net::Pose {
+        &self.pose
     }
     pub fn height(&self) -> f32 {
         self.height
@@ -934,9 +953,17 @@ pub fn remotes(
         // eyes the camera looks through.
         let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
             .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
-        // Nor the teammate being watched (#267).
-        let hidden = hidden.or_else(|| spectate.eyes(&poses));
-        (poses, hidden)
+        if let Some(own) = &watch.loose {
+            // A demo's free camera sees the recorded player too.
+            let mut poses = poses;
+            poses.retain(|p| p.id != own.id);
+            poses.push(*own);
+            (poses, None)
+        } else {
+            // Nor the teammate being watched (#267).
+            let hidden = hidden.or_else(|| spectate.eyes(&poses));
+            (poses, hidden)
+        }
     } else if let Some(parade) = parade {
         (parade, None)
     } else {
@@ -976,6 +1003,7 @@ pub fn remotes(
             commands.entity(entity).despawn();
             continue;
         };
+        actor.pose = *pose;
         if pose.alive() {
             if !actor.alive || actor.collapse.is_some() {
                 // Respawn: clear any collapse, wound marks, and flinch cleanly.
@@ -1089,17 +1117,7 @@ pub fn remotes(
         }
         commands
             .spawn((
-                Remote {
-                    id: pose.id,
-                    height: pose.height,
-                    stride: pose.stride,
-                    speed: pose.speed,
-                    alive: true,
-                    collapse: None,
-                    rest_feet: pose.feet,
-                    rest_yaw: pose.yaw,
-                    ads: 0.,
-                },
+                Remote::new(pose),
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
                 Visibility::default(),

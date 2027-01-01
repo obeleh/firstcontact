@@ -170,6 +170,8 @@ fn main() -> std::io::Result<()> {
             )
         }
         #[cfg(feature = "client")]
+        Some("--demo") => client::play_demo(std::path::Path::new(&address)),
+        #[cfg(feature = "client")]
         // Started by the menu to run a game the player hosts.
         Some("--host") => net::hosting::main(),
         #[cfg(feature = "client")]

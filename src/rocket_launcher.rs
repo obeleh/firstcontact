@@ -277,7 +277,7 @@ pub fn show(
         (Without<Launcher>, Without<Round>, Without<Hand>),
     >,
 ) {
-    let replaying = watch.open || killcam.replay.is_some();
+    let replaying = watch.replaying() || killcam.replay.is_some();
     let ads = c.previous_ads.lerp(p.ads, fixed.overstep_fraction());
     let mut view = None;
     for (launcher, mut pose, mut visibility) in &mut launchers {
@@ -613,7 +613,7 @@ pub fn hud(
     mut mask: Single<(&mut ImageNode, &mut Node), (With<SightMask>, Without<Status>)>,
     mut text: Single<(&mut Text, &mut Node), (With<Status>, Without<SightMask>)>,
 ) {
-    let replaying = watch.open || killcam.replay.is_some();
+    let replaying = watch.replaying() || killcam.replay.is_some();
     let up = !replaying && p.health.hp > 0 && p.rocket_sight_up();
     let show = |on| if on { Display::Flex } else { Display::None };
     if mask.1.display != show(up) {

@@ -399,9 +399,9 @@ pub(super) fn flow_water(
 
 /// The systems that place the world camera each frame: the player's view,
 /// then the menu flythrough, killcam, spectator or replay view that may
-/// replace it. Detail chosen from the camera must wait for all of them, or
-/// on some frames it follows the player's eye while the picture comes from
-/// the other view, and trees and hedges swap models back and forth.
+/// replace it. Shadows and detail chosen from the camera must wait for all
+/// of them, or on some frames they follow the player's eye while the picture
+/// comes from the other view, and trees and hedges swap models back and forth.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PlaceCamera;
 
@@ -1000,6 +1000,7 @@ fn bearing(source: Vec3, yaw: f32) -> f32 {
 pub(super) fn hit_arcs(
     player: Res<Player>,
     controls: Res<Controls>,
+    watch: Res<super::watch::Watch>,
     mut arcs: Query<(
         &HitArc,
         &mut UiTransform,
@@ -1008,8 +1009,8 @@ pub(super) fn hit_arcs(
     )>,
 ) {
     for (segment, mut transform, mut color, mut visible) in &mut arcs {
-        let Some((source, at)) =
-            controls.incoming[segment.0].filter(|(_, t)| controls.elapsed - t < 1.1)
+        let Some((source, at)) = controls.incoming[segment.0]
+            .filter(|(_, t)| watch.loose.is_none() && controls.elapsed - t < 1.1)
         else {
             visible.set_if_neq(Visibility::Hidden);
             continue;

@@ -147,6 +147,30 @@ pub(super) enum Reply {
     Respawns(super::respawns::Respawns, Option<u8>),
 }
 
+#[cfg(feature = "client")]
+impl Reply {
+    /// Whether a demo keeps this message. Snapshots are kept separately.
+    /// Console output may hold addresses, and the rest set up the connection.
+    fn in_demo(&self) -> bool {
+        !matches!(
+            self,
+            Self::Frame(_)
+                | Self::Delta(_)
+                | Self::Console(_)
+                | Self::Challenge(_)
+                | Self::Welcome(..)
+                | Self::Locked(_)
+                | Self::Refused(_)
+                | Self::SwitchMap(_)
+                | Self::Maps(..)
+                | Self::Editing(_)
+                | Self::EditDenied(_)
+                | Self::Edited(..)
+                | Self::Capture(_)
+        )
+    }
+}
+
 pub(super) struct Route {
     pub key: Token,
     challenge: Token,
@@ -350,12 +374,76 @@ pub(super) struct Channel {
     pub map_switching: Option<String>,
     /// The server's switchable maps and its current one, once it has said (#204).
     pub maps: Option<(Vec<String>, String)>,
+    /// The match state as last sent, for a demo's opening.
+    state: Option<super::Match>,
+    /// While a demo is recorded, this update's messages.
+    pub kept: Option<Vec<Vec<u8>>>,
+    /// The time in the demo being played.
+    pub clock: Option<Instant>,
     /// The match state last printed to stdout (#287).
     logged: Option<super::game_log::Headline>,
 }
 
 #[cfg(feature = "client")]
 impl Channel {
+    /// Now, or the time in the demo being played.
+    pub fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
+    pub fn since(&self, then: Instant) -> Duration {
+        self.now().saturating_duration_since(then)
+    }
+    /// Sets the time in a demo.
+    pub fn set_clock(&mut self, now: Instant) {
+        self.clock = Some(now);
+        self.log.clock = Some(now);
+    }
+    /// The newest snapshot, without the connection's key.
+    pub fn newest(&self) -> Option<Vec<u8>> {
+        let (_, body) = self.history.iter().max_by_key(|(tick, _)| *tick)?;
+        let mut state: Snapshot = postcard::from_bytes(body).ok()?;
+        state.key = Token::default();
+        postcard::to_stdvec(&state).ok()
+    }
+    /// Messages that bring a new session to where this one stands.
+    pub fn standing(&self, map: &crate::sim::Range) -> Vec<Vec<u8>> {
+        let mut replies = vec![
+            Reply::Admin {
+                granted: self.admin,
+                password_verified: false,
+            },
+            Reply::Scores(self.scores.clone()),
+            Reply::EnemyMap(self.enemy_map),
+            Reply::Respawns(self.respawns, self.respawns_left),
+            Reply::Tuning(self.tuning, self.endless),
+            Reply::Supplies(self.supplies.clone()),
+            Reply::Marks(self.marks.clone()),
+            Reply::Panes(map.pane_states()),
+            Reply::Spins(map.spin_states()),
+            Reply::Environment(self.environment, self.environment.sun),
+        ];
+        replies.extend(self.name.clone().map(Reply::Identity));
+        replies.extend(self.state.map(Reply::Match));
+        replies.extend(self.iff.map(Reply::Iff));
+        replies
+            .iter()
+            .filter_map(|r| postcard::to_stdvec(r).ok())
+            .collect()
+    }
+    /// Takes in a demo's messages for one tick as if they had just arrived.
+    pub fn play(&mut self, tick: super::demo::Tick) -> io::Result<Vec<Snapshot>> {
+        self.cues.clear();
+        self.tick += 1;
+        for bytes in &tick.replies {
+            let reply = postcard::from_bytes(bytes).map_err(io::Error::other)?;
+            self.incoming.push_back((self.tick, false, reply));
+        }
+        let mut frames = self.take_due();
+        for bytes in &tick.frames {
+            frames.push(postcard::from_bytes(bytes).map_err(io::Error::other)?);
+        }
+        Ok(frames)
+    }
     pub fn print(&mut self, text: &str) {
         for line in text.lines() {
             if self.console.len() == 200 {
@@ -472,12 +560,30 @@ impl Channel {
                 }
             }
         }
+        frames.extend(self.take_due());
+        frames.sort_by_key(|s: &Snapshot| s.tick);
+        if let Some(e) = tcp_err {
+            return Err(e);
+        }
+        Ok(frames)
+    }
+
+    /// Applies every message due by now and returns the snapshots.
+    fn take_due(&mut self) -> Vec<Snapshot> {
+        let mut frames = vec![];
         while self
             .incoming
             .front()
             .is_some_and(|(due, _, _)| *due <= self.tick)
         {
-            match self.incoming.pop_front().unwrap() {
+            let next = self.incoming.pop_front().unwrap();
+            if let Some(kept) = &mut self.kept
+                && next.2.in_demo()
+                && let Ok(bytes) = postcard::to_stdvec(&next.2)
+            {
+                kept.push(bytes);
+            }
+            match next {
                 (_, false, Reply::Editing(enabled)) => self.editing = enabled,
                 (_, false, Reply::Edited(rev, data, editor, step)) => {
                     self.edits.push((rev, data, editor, step))
@@ -548,17 +654,19 @@ impl Channel {
                     self.environment = crate::weather::Environment { sun, ..env };
                 }
                 (_, false, Reply::Scores(rows)) => {
+                    let now = self.now();
                     self.downed = rows
                         .iter()
                         .filter(|row| !row.alive)
                         .map(|row| {
                             let known = self.downed.iter().find(|(id, _)| *id == row.id);
-                            (row.id, known.map_or_else(Instant::now, |(_, at)| *at))
+                            (row.id, known.map_or(now, |(_, at)| *at))
                         })
                         .collect();
                     self.scores = rows;
                 }
                 (_, false, Reply::Match(state)) => {
+                    self.state = Some(state);
                     if let Some(text) = game_log::match_change(self.logged, &state) {
                         game_log::emit(Tag::Match, &text);
                     }
@@ -575,10 +683,11 @@ impl Channel {
                     if self.kills.len() == 16 {
                         self.kills.remove(0);
                     }
-                    self.kills.push((Instant::now(), kill));
+                    self.kills.push((self.now(), kill));
                 }
                 (_, false, Reply::Identity(name)) => {
-                    if self.identified(name) {
+                    // A demo must not change the name this player uses.
+                    if self.identified(name) && self.clock.is_none() {
                         super::identity::save_nickname(self.name.as_deref().unwrap_or_default());
                     }
                 }
@@ -614,11 +723,7 @@ impl Channel {
                 _ => (),
             }
         }
-        frames.sort_by_key(|s| s.tick);
-        if let Some(e) = tcp_err {
-            return Err(e);
-        }
-        Ok(frames)
+        frames
     }
     /// Keep a decoded snapshot as a baseline and acknowledge it.
     fn remember(&mut self, state: &Snapshot, body: Option<Vec<u8>>) {

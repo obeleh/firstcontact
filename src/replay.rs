@@ -123,6 +123,8 @@ pub enum ReplayError {
     Format(u16),
     /// The file is damaged.
     Broken(&'static str),
+    /// A demo plays only on the version that recorded it.
+    OtherVersion,
 }
 
 impl fmt::Display for ReplayError {
@@ -139,6 +141,10 @@ impl fmt::Display for ReplayError {
                 "recorded by a newer game (replay format {found}); update to play it"
             ),
             Self::Broken(why) => write!(f, "damaged replay: {why}"),
+            Self::OtherVersion => write!(
+                f,
+                "another version of the game recorded this demo, and only that version can play it"
+            ),
         }
     }
 }
@@ -520,11 +526,22 @@ pub enum MarkerKind {
     ZoneCaptured,
 }
 
+/// A soldier's time on the ground.
+pub struct Fall {
+    pub death: u64,
+    /// When they were up again, or how far the search went.
+    pub up: u64,
+    pub kill: Option<Kill>,
+}
+
 /// A replay being watched: the playhead, its speed and whether it moves.
 pub struct Playback {
     replay: Replay,
     /// Seconds from the start of the recording.
     time: f32,
+    /// Seconds before the playhead that everything is read from, for a
+    /// killcam. The timeline stays at the playhead.
+    pub lag: f32,
     speed: usize,
     pub paused: bool,
     loaded: Option<(usize, Vec<Frame>)>,
@@ -538,6 +555,7 @@ impl Playback {
         Self {
             replay,
             time: 0.,
+            lag: 0.,
             speed: 2,
             paused: false,
             loaded: None,
@@ -548,6 +566,10 @@ impl Playback {
 
     pub fn header(&self) -> &Header {
         &self.replay.header
+    }
+
+    pub fn first_tick(&self) -> u64 {
+        self.replay.ticks().0
     }
 
     pub fn duration(&self) -> f32 {
@@ -608,9 +630,14 @@ impl Playback {
         self.time = time.clamp(0., self.duration());
     }
 
-    /// The server tick under the playhead.
+    /// Ticks from the start of the recording to the moment being read.
+    fn read_at(&self) -> f32 {
+        (self.time - self.lag).max(0.) / DT
+    }
+
+    /// The server tick being read: the one under the playhead, less the lag.
     pub fn tick(&self) -> u64 {
-        self.replay.ticks().0 + (self.time / DT).floor() as u64
+        self.replay.ticks().0 + self.read_at().floor() as u64
     }
 
     fn load(&mut self, tick: u64) -> Result<&[Frame], ReplayError> {
@@ -629,7 +656,7 @@ impl Playback {
     /// hold across stalls longer than 125 ms instead of inventing movement.
     pub fn sample_poses(&mut self) -> Result<Vec<Pose>, ReplayError> {
         let tick = self.tick();
-        let fraction = (self.time / DT).fract();
+        let fraction = self.read_at().fract();
         self.load(tick)?;
         let (chunk, frames) = self.loaded.as_ref().unwrap();
         let i = frames.partition_point(|f| f.tick <= tick).saturating_sub(1);
@@ -670,7 +697,11 @@ impl Playback {
     /// Every frame after tick `after` up to the playhead, oldest first, for
     /// the shots fired since the last look.
     pub fn frames_since(&mut self, after: u64) -> Result<Vec<Frame>, ReplayError> {
-        let upto = self.tick();
+        self.frames_between(after, self.tick())
+    }
+
+    /// Every frame after tick `after`, up to and including tick `upto`.
+    fn frames_between(&mut self, after: u64, upto: u64) -> Result<Vec<Frame>, ReplayError> {
         let mut found = vec![];
         let mut at = after.saturating_add(1);
         while at <= upto {
@@ -689,6 +720,32 @@ impl Playback {
             }
         }
         Ok(found)
+    }
+
+    /// How soldier `id`, who is down under the playhead, got there. `back`
+    /// and `ahead` are how many ticks to search each way.
+    pub fn fall(&mut self, id: u64, back: u64, ahead: u64) -> Result<Option<Fall>, ReplayError> {
+        let now = self.tick();
+        let alive = |f: &Frame| f.poses.iter().any(|p| p.id == id && p.alive());
+        let past = self.frames_between(now.saturating_sub(back + 1), now)?;
+        let Some(last) = past.iter().rposition(alive) else {
+            return Ok(None);
+        };
+        let Some(death) = past.get(last + 1).map(|f| f.tick) else {
+            return Ok(None);
+        };
+        // The report can come a moment after the soldier drops.
+        let kill = past[last..]
+            .iter()
+            .flat_map(|f| &f.kills)
+            .find(|k| k.victim.id == id)
+            .cloned();
+        let up = self
+            .frames_between(now, now + ahead)?
+            .iter()
+            .find(|f| alive(f))
+            .map_or(now + ahead, |f| f.tick);
+        Ok(Some(Fall { death, up, kill }))
     }
 
     /// The scoreboard as it stood under the playhead.
@@ -807,19 +864,24 @@ pub fn summary(path: &Path) -> Result<Summary, ReplayError> {
     })
 }
 
-/// Every `.replay` file in `dir`, newest first, with its summary or why it
-/// cannot be played.
-pub fn list(dir: &Path) -> Vec<(PathBuf, Result<Summary, ReplayError>)> {
+/// The files in `dir` with this extension, newest first.
+pub fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return vec![];
     };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == EXTENSION))
+        .filter(|p| p.extension().is_some_and(|x| x == extension))
         .collect();
     // Names start with the time recorded, so they sort by age.
     paths.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     paths
+}
+
+/// Every `.replay` file in `dir`, newest first, with its summary or why it
+/// cannot be played.
+pub fn list(dir: &Path) -> Vec<(PathBuf, Result<Summary, ReplayError>)> {
+    files(dir, EXTENSION)
         .into_iter()
         .map(|p| {
             let summary = summary(&p);

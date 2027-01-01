@@ -184,6 +184,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use sim::*;
+#[path = "demo_view.rs"]
+mod demo_view;
 #[path = "escape_menu.rs"]
 mod escape_menu;
 #[path = "frame_log.rs"]
@@ -331,6 +333,8 @@ struct Controls {
     sink: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
+    /// A grenade's pin was pulled since the last tick, for a demo.
+    pin: bool,
     last_grenade_contact: Option<(f32, Vec3)>,
     /// Who hears positioned sounds instead of the player: the killer while
     /// the killcam replays (#252), or the teammate being watched (#267).
@@ -1189,11 +1193,18 @@ mod host;
 mod pick_list;
 /// `menu` opens the main menu over the offline range (#339).
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, menu: bool) {
-    launch(link, lobby, latency, level, menu, false);
+    launch(link, lobby, latency, level, menu, false, None);
+}
+
+/// Plays the demo at `path`, then opens the main menu.
+pub fn play_demo(path: &std::path::Path) -> std::io::Result<()> {
+    let demo = demo_view::load(path).map_err(std::io::Error::other)?;
+    launch(None, false, 0, Level::Range, true, false, Some(demo));
+    Ok(())
 }
 
 pub fn practice(link: net::Client, level: Level) {
-    launch(Some(link), false, 0, level, false, true);
+    launch(Some(link), false, 0, level, false, true, None);
 }
 
 fn launch(
@@ -1203,6 +1214,7 @@ fn launch(
     level: Level,
     menu: bool,
     practice: bool,
+    demo: Option<demo_view::Loaded>,
 ) {
     let mut app = App::new();
     let plugins = DefaultPlugins;
@@ -1282,7 +1294,7 @@ fn launch(
     app.insert_resource(main_menu::MainMenu { open: menu });
     app.add_systems(
         PostUpdate,
-        main_menu::hide_hud
+        (main_menu::hide_hud, watch::veil)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
     app.add_systems(
@@ -1303,9 +1315,17 @@ fn launch(
     app.add_systems(Last, decals::resolve_imported);
     app.init_resource::<auto_lod::LodCache>()
         .init_resource::<escape_menu::EscapeMenu>()
+        .init_resource::<watch::Veiled>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
-        .add_systems(First, level_editor::design::release_capture)
+        .add_systems(
+            First,
+            (
+                level_editor::design::release_capture,
+                demo_view::give_back,
+                watch::unveil,
+            ),
+        )
         .add_systems(
             PostUpdate,
             level_editor::design::hold_capture.before(bevy::transform::TransformSystems::Propagate),
@@ -1401,6 +1421,7 @@ fn launch(
         .init_resource::<kit_menu::KitMenu>()
         .init_resource::<theater::Theater>()
         .init_resource::<watch::Watch>()
+        .insert_resource(demo_view::DemoView::starting(demo))
         .init_resource::<level_editor::LevelEditor>()
         .insert_resource(hud_style::picking_settings())
         .add_plugins(
@@ -1484,7 +1505,7 @@ fn launch(
                 server_controls::setup,
                 kit_menu::setup,
                 theater::setup,
-                watch::setup,
+                (watch::setup, demo_view::setup),
                 frag::setup,
                 (level_editor::setup, level_editor::design::setup),
                 kit::setup_bands,
@@ -1498,6 +1519,7 @@ fn launch(
         .add_systems(
             PreUpdate,
             (
+                (demo_view::listen, demo_view::control).chain(),
                 level_editor::design::update,
                 level_editor::design::capture_keyboard,
                 escape_menu::update,
@@ -1518,6 +1540,7 @@ fn launch(
         .add_systems(
             FixedUpdate,
             (
+                demo_view::sit,
                 simulate,
                 dev_shot::pin,
                 dev_shot::smoke,
@@ -1562,9 +1585,7 @@ fn launch(
                         flashlight::mount,
                         flashlight::light_body,
                         dev_shot::torch,
-                        flashlight::update
-                            .after(killcam::camera)
-                            .after(watch::update),
+                        flashlight::update.after(scene::PlaceCamera),
                     )
                         .chain()
                         .after(rifle_models::show),
@@ -1583,7 +1604,17 @@ fn launch(
                     doors,
                     spinners,
                     (panes, shards::update).chain(),
-                    (record_matches, show_recording_indicator).chain(),
+                    (
+                        (record_matches, demo_view::record, show_recording_indicator).chain(),
+                        (
+                            demo_view::look.before(display),
+                            demo_view::fly
+                                .after(killcam::camera)
+                                .after(spectate::update)
+                                .in_set(scene::PlaceCamera),
+                            demo_view::hud,
+                        ),
+                    ),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
                     killcam::camera.after(display).in_set(scene::PlaceCamera),
@@ -1597,7 +1628,7 @@ fn launch(
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 (scene::fps, callout::update, scene::diagnostics),
-                scene::reticle.after(killcam::camera).after(watch::update),
+                scene::reticle.after(scene::PlaceCamera),
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,
@@ -1634,7 +1665,7 @@ fn launch(
                             .in_set(scene::PlaceCamera),
                         watch::effects,
                         watch::hud,
-                        watch::overlay,
+                        watch::overlay.after(kit::remotes),
                     )
                         .chain(),
                     level_editor::update,
@@ -1648,8 +1679,8 @@ fn launch(
                         (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
-                        frag::smoke.after(display),
-                        frag::zone_haze.after(display),
+                        frag::smoke.after(scene::PlaceCamera),
+                        frag::zone_haze.after(scene::PlaceCamera),
                         frag::sensors,
                     ),
                     iff::update.after(kit::remotes),
@@ -1663,10 +1694,12 @@ fn launch(
                 pale_stone::apply.before(foliage::enhance_foliage),
                 foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::find_oats,
-                foliage::sway.after(display),
-                (rustle::rustle, rustle::drift, flag::wave).after(display),
-                (fountain::animate, plume::animate).after(display),
-                security_gate::watch.after(kit::remotes).after(display),
+                foliage::sway.after(scene::PlaceCamera),
+                (rustle::rustle, rustle::drift, flag::wave).after(scene::PlaceCamera),
+                (fountain::animate, plume::animate).after(scene::PlaceCamera),
+                security_gate::watch
+                    .after(kit::remotes)
+                    .after(scene::PlaceCamera),
                 (
                     (
                         far_shadow::fit,
@@ -1675,7 +1708,7 @@ fn launch(
                     ),
                     (auto_lod::build, auto_lod::select)
                         .chain()
-                        .after(display)
+                        .after(scene::PlaceCamera)
                         .run_if(auto_lod::enabled),
                 ),
                 meadow::stream
@@ -1696,7 +1729,6 @@ fn launch(
             ),
         );
     debug_geometry::configure(&mut app);
-    watch::configure(&mut app);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
     if loader {
@@ -1852,6 +1884,7 @@ type Overlays<'w> = (
     Res<'w, watch::Watch>,
     Res<'w, main_menu::MainMenu>,
     Res<'w, escape_menu::EscapeMenu>,
+    Res<'w, demo_view::DemoView>,
 );
 
 // Pixel scrolling includes touch and momentum events. Treat a burst as
@@ -1900,6 +1933,16 @@ fn release_cursor(cursor: &mut Mut<CursorOptions>) {
     }
 }
 
+/// Gives the mouse to a free camera, or the pointer back.
+fn capture_cursor(cursor: &mut Mut<CursorOptions>, capture: bool) {
+    if !capture {
+        release_cursor(cursor);
+    } else if cursor.visible || cursor.grab_mode != CursorGrabMode::Locked {
+        cursor.visible = false;
+        cursor.grab_mode = CursorGrabMode::Locked;
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn input(
     mut detail: ResMut<scene::Detail>,
@@ -1930,6 +1973,11 @@ fn input(
     overlays: Overlays,
 ) {
     use KeyCode::*;
+    // A demo brings its own input.
+    if overlays.8.open {
+        keyboard.clear();
+        return;
+    }
     // Track bursts even in menus so their momentum cannot select a weapon.
     let wheel_step = wheel.step(&scroll, std::time::Instant::now());
     let look = look_motion(
@@ -2131,7 +2179,7 @@ fn input(
         || overlays.5.just_closed
         || overlays.7.open
     {
-        release_cursor(&mut cursor);
+        capture_cursor(&mut cursor, window.focused && overlays.5.steering());
         c.active = false;
         c.fire = false;
         c.held = false;
@@ -2159,7 +2207,7 @@ fn input(
     if p.health.hp == 0 {
         c.aim.block();
         if mouse.just_pressed(MouseButton::Left)
-            && respawn_wait(c.down_since) == 0
+            && respawn_wait(c.down_since, clock(link.as_deref())) == 0
             && !c.killcam
             && !c.spectating
         {
@@ -2828,7 +2876,8 @@ fn simulate(
         t.finish(&c.view, old_offset, shift, was_alive != (p.health.hp > 0));
     }
     if p.health.hp == 0 {
-        c.down_since.get_or_insert_with(std::time::Instant::now);
+        let now = clock(link.as_deref());
+        c.down_since.get_or_insert(now);
     } else {
         c.down_since = None;
     }
@@ -3107,10 +3156,15 @@ impl DeathView {
     }
 }
 
-fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
+/// Now, or the time in the demo being played.
+fn clock(link: Option<&net::Client>) -> std::time::Instant {
+    link.map_or_else(std::time::Instant::now, net::Client::clock)
+}
+
+fn respawn_wait(start: Option<std::time::Instant>, now: std::time::Instant) -> u64 {
     net::RESPAWN_DELAY
         .as_secs()
-        .saturating_sub(start.map_or(0, |t| t.elapsed().as_secs()))
+        .saturating_sub(start.map_or(0, |t| now.saturating_duration_since(t).as_secs()))
 }
 #[derive(Component)]
 struct DownPrompt;
@@ -3217,16 +3271,26 @@ fn setup_recording_indicator(mut commands: Commands) {
 
 fn show_recording_indicator(
     link: Option<Res<net::Client>>,
-    mut indicator: Single<&mut Visibility, With<RecordingIndicator>>,
+    mut indicator: Single<(&mut Visibility, &mut Text), With<RecordingIndicator>>,
 ) {
-    let recording = link.is_some_and(|link| {
-        link.id != 0 && link.error.is_none() && !link.retrying() && link.recording().is_some()
-    });
-    indicator.set_if_neq(if recording {
+    let label = link
+        .filter(|link| link.id != 0 && link.error.is_none() && !link.retrying())
+        .and_then(
+            |link| match (link.recording().is_some(), link.recording_demo()) {
+                (true, true) => Some("Recording replay and demo"),
+                (true, false) => Some("Recording replay"),
+                (false, true) => Some("Recording demo"),
+                (false, false) => None,
+            },
+        );
+    indicator.0.set_if_neq(if label.is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
+    if let Some(label) = label.filter(|label| indicator.1.0 != *label) {
+        indicator.1.0 = label.into();
+    }
 }
 
 /// Records online matches to `replays/` beside the game (#255): each one
@@ -3245,7 +3309,7 @@ fn record_matches(
     if keys.just_pressed(KeyCode::F9) {
         *by_hand = Some(link.recording().is_none());
     }
-    if link.id == 0 || link.error.is_some() {
+    if link.id == 0 || link.error.is_some() || link.demo_ticks().is_some() {
         return;
     }
     let wanted = by_hand.unwrap_or(prefs.record_matches());
@@ -3462,8 +3526,9 @@ fn respawn_message(
     range: Res<server_controls::Offline>,
     mut panel: Single<&mut Node, With<DownPromptPanel>>,
     mut prompt: Single<&mut Text, With<DownPrompt>>,
+    watch: Res<watch::Watch>,
 ) {
-    if p.health.hp > 0 {
+    if p.health.hp > 0 || watch.loose.is_some() {
         panel.display = Display::None;
         return;
     }
@@ -3476,7 +3541,11 @@ fn respawn_message(
         .as_ref()
         .map_or_else(|| range.left(), |l| l.respawns_left());
     let mode = link.as_ref().and_then(|l| l.game()).map(|g| g.mode);
-    prompt.0 = down_prompt(respawn_wait(c.down_since), left, mode);
+    prompt.0 = down_prompt(
+        respawn_wait(c.down_since, clock(link.as_deref())),
+        left,
+        mode,
+    );
 }
 
 /// What a downed player reads: `left` respawns remain, `None` for no limit.

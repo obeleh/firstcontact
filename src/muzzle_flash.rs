@@ -517,6 +517,8 @@ pub fn update(
 
     // Local first-person flash.
     let replay = watch.as_deref().filter(|w| w.open);
+    // A demo's free camera sees the player's own shots from outside.
+    let loose = watch.as_ref().and_then(|w| w.loose.as_ref()).map(|p| p.id);
     // The killcam fires the killer's rifle in front of their eyes (#561).
     let killer = killcam
         .as_deref()
@@ -525,7 +527,7 @@ pub fn update(
     let visible = match (replay, killer) {
         (Some(watch), _) => watch.crosshair(),
         (None, Some(_)) => true,
-        (None, None) => p.health.hp > 0,
+        (None, None) => p.health.hp > 0 && loose.is_none(),
     };
     let local_intensity = if !visible {
         0.
@@ -559,7 +561,11 @@ pub fn update(
     let mut glare = local_intensity * OWN_FLASH_GLARE * light;
     let mut visible_intensity: HashMap<u64, f32> = HashMap::new();
     for (remote, global, mut vis, mut transform) in &mut remote_flashes {
-        let timer = flashes.remotes.get(&remote.0).copied();
+        let timer = if loose == Some(remote.0) {
+            Some(flashes.local)
+        } else {
+            flashes.remotes.get(&remote.0).copied()
+        };
         let intensity = timer.map_or(0., |t| t.intensity());
         if intensity > 0. && flash_visible_from(&map, observer, global.translation()) {
             let t = timer.unwrap();

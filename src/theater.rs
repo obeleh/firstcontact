@@ -4,7 +4,7 @@
 //! the main menu or the match bar and reads the folder again each time.
 //! Up/Down or the mouse pick a row, whose scoreboard shows below the list;
 //! Enter or WATCH plays it in the game world, and Esc closes it.
-use super::{Controls, browser, hud_style, scene, settings, watch};
+use super::{Controls, browser, demo_view, hud_style, scene, settings, watch};
 use crate::client::hud_style::Button;
 use crate::net;
 use crate::net::Score;
@@ -115,11 +115,12 @@ pub fn entry(path: &Path, summary: &Result<Summary, ReplayError>) -> Entry {
             let (y, mo, d, h, mi, _) = replay::utc(s.header.started);
             Entry {
                 row: format!(
-                    "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}  {:<10} {:<17} {:>7}  {}",
+                    "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}  {:<10} {:<17} {:>7}  {}{}",
                     s.header.map,
                     s.mode.label(),
                     clock(s.duration),
-                    result(s)
+                    result(s),
+                    if is_demo(path) { "   DEMO" } else { "" }
                 ),
                 detail: scoreboard(s),
                 playable: true,
@@ -137,10 +138,24 @@ pub fn entry(path: &Path, summary: &Result<Summary, ReplayError>) -> Entry {
 
 /// Every file in `dir`, newest first.
 pub fn entries(dir: &Path) -> Vec<Entry> {
-    replay::list(dir)
+    let mut found = replay::list(dir);
+    found.extend(net::demo::list(dir));
+    // Names start with the time recorded, so they sort by age.
+    found.sort_by(|(a, _), (b, _)| b.file_name().cmp(&a.file_name()));
+    found
         .iter()
         .map(|(path, summary)| entry(path, summary))
         .collect()
+}
+
+fn is_demo(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x == net::demo::EXTENSION)
+}
+
+/// A file opened from the menu, ready to play.
+pub(super) enum Chosen {
+    Replay(Box<(Replay, crate::sim::Range)>),
+    Demo(demo_view::Loaded),
 }
 
 #[derive(Resource, Default)]
@@ -172,27 +187,37 @@ impl Theater {
 
     /// Opens the chosen recording to watch and closes the menu, or says
     /// why it cannot be watched. Online, the match keeps the world.
-    pub fn watch(&mut self, online: bool) -> Option<(Replay, crate::sim::Range)> {
+    pub fn watch(&mut self, online: bool) -> Option<Chosen> {
         let entry = self.entries.get(self.highlight)?;
         let opened = if online {
             Err("Leave the server to watch a recording.".into())
         } else if !entry.playable {
             Err(entry.detail.clone())
+        } else if is_demo(&entry.path) {
+            demo_view::load(&entry.path).map(Chosen::Demo)
         } else {
             Replay::open(&entry.path)
                 .map_err(|e| format!("Cannot play this recording: {e}."))
                 .and_then(|replay| watch::world(&replay, &entry.path).map(|world| (replay, world)))
+                .map(|opened| Chosen::Replay(Box::new(opened)))
         };
         match opened {
-            Ok(replay) => {
+            Ok(chosen) => {
                 self.close();
-                Some(replay)
+                Some(chosen)
             }
             Err(why) => {
                 self.notice = Some(why);
                 None
             }
         }
+    }
+
+    /// Highlights the newest demo. False when there is none.
+    pub fn choose_newest_demo(&mut self) -> bool {
+        let found = self.entries.iter().position(|e| is_demo(&e.path));
+        self.step(found.unwrap_or(0) as isize);
+        found.is_some()
     }
 
     fn close(&mut self) {
@@ -357,7 +382,7 @@ pub(super) fn update(
     browser: Res<browser::Browser>,
     controls: Res<Controls>,
     link: Option<Res<net::Client>>,
-    mut watch: ResMut<watch::Watch>,
+    (mut watch, mut demo): (ResMut<watch::Watch>, ResMut<demo_view::DemoView>),
     keys: Res<ButtonInput<KeyCode>>,
     mut root: Single<&mut Node, (With<Root>, Without<Slot>)>,
     mut texts: ParamSet<(
@@ -390,8 +415,10 @@ pub(super) fn update(
         theater.close();
     } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || !watchers.is_empty()
     {
-        if let Some(replay) = theater.watch(link.is_some()) {
-            watch.request = Some(replay);
+        match theater.watch(link.is_some()) {
+            Some(Chosen::Replay(replay)) => watch.request = Some(*replay),
+            Some(Chosen::Demo(loaded)) => demo.request = Some(loaded),
+            None => (),
         }
     } else {
         if keys.just_pressed(KeyCode::ArrowUp) {
@@ -457,8 +484,8 @@ pub(super) fn update(
         ),
         (None, Some(dir)) => (
             format!("No recordings in {}.", dir.display()),
-            "Press F9 in an online match to record it, or add record_matches = true \
-             to settings.cfg. Esc to close."
+            "In an online match, press F9 to record a replay or F10 to record a demo of \
+             your own game. Esc to close."
                 .into(),
         ),
         (None, None) => (
@@ -587,7 +614,10 @@ mod tests {
         );
         assert!(theater.open);
         // Offline it hands over the opened recording and closes.
-        let (replay, world) = theater.watch(false).unwrap();
+        let Some(Chosen::Replay(opened)) = theater.watch(false) else {
+            panic!("the recording opens");
+        };
+        let (replay, world) = *opened;
         assert_eq!(replay.header.map, "Embassy");
         assert_eq!(world.3, crate::sim::Level::Embassy);
         assert!(!theater.open && theater.just_closed);
