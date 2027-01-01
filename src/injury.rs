@@ -1883,10 +1883,18 @@ impl Body {
             0.105,
         );
         // Crouching compresses the sleeves and shins but bunches the
-        // trousers over the knee. Keep the centre lines on the bones.
+        // trousers over the knee. Keep the centre lines on the bones, with
+        // small endpoint fits where the flexed cloth hangs past the joint.
         let fold = self.figure.crouch;
+        let crouch_only = fold * (1. - self.figure.prone);
+        let rifle = f32::from(self.figure.hold.is_none());
         for (i, side) in [-1., 1.].into_iter().enumerate() {
-            let elbow = arm(self.figure.elbows[i]);
+            let mut elbow = arm(self.figure.elbows[i]);
+            // Crouched on the rifle, the draped left sleeve and elbow tip sit
+            // 25 mm below the skeletal hinge; lower both meeting endpoints.
+            if i == 0 {
+                elbow -= Vec3::Y * (0.025 * crouch_only * rifle);
+            }
             test(
                 Region::UpperArm,
                 side > 0.,
@@ -1894,10 +1902,17 @@ impl Body {
                 elbow,
                 0.074 - 0.010 * fold,
             );
+            // Prone, the planted left forearm sleeve projects ~22 mm forward
+            // near the elbow while the wrist stays aligned with the handguard.
+            let forearm_start = if i == 0 {
+                elbow + Vec3::NEG_Z * (0.022 * self.figure.prone * rifle)
+            } else {
+                elbow
+            };
             test(
                 Region::Forearm,
                 side > 0.,
-                elbow,
+                forearm_start,
                 arm(self.figure.hands[i]),
                 0.061 - 0.007 * fold,
             );
@@ -1939,8 +1954,8 @@ impl Body {
             test(
                 Region::Shin,
                 side > 0.,
-                sole(HEEL_BACK - FOOT_RADIUS, 0.014),
-                sole(FOOT_RADIUS + 0.018 - TOE_TIP - 0.027 * flat, -0.006),
+                sole(HEEL_BACK - FOOT_RADIUS, 0.026),
+                sole(FOOT_RADIUS + 0.018 - TOE_TIP - 0.048 * flat, -0.008),
                 FOOT_RADIUS,
             );
         }
@@ -2443,6 +2458,63 @@ mod tests {
         for limb in f.thighs.into_iter().chain(f.shins) {
             assert!((limb.length - 0.4).abs() < 0.008, "{}", limb.length);
         }
+    }
+
+    #[test]
+    fn crouched_elbow_prone_forearm_and_crouched_boot_volumes_fit_their_sleeves_and_toe() {
+        let crouch = Body::from_pose(Vec3::ZERO, 0., 1.25, 0., 0., Vec3::ZERO, 0., 0., 0., false);
+        let bone_elbow = crouch.figure.arms.transform_point(crouch.figure.elbows[0]);
+        let bone_hand = crouch.figure.arms.transform_point(crouch.figure.hands[0]);
+        let mut upper = None;
+        let mut fore = None;
+        let mut boot = None;
+        crouch.visit_volumes(|v| match (v.region, v.right) {
+            (Region::UpperArm, false) => upper = Some(v),
+            (Region::Forearm, false) => fore = Some(v),
+            (Region::Shin, false) if (v.radius - FOOT_RADIUS).abs() < 1e-5 => boot = Some(v),
+            _ => {}
+        });
+        let (upper, fore, boot) = (upper.unwrap(), fore.unwrap(), boot.unwrap());
+        // Upper-arm and forearm share the 25 mm lowered crouched left elbow
+        // junction, with radii and wrist endpoint unchanged.
+        assert!(upper.b.distance(fore.a) < 1e-5, "{} vs {}", upper.b, fore.a);
+        assert!(
+            ((bone_elbow.y - upper.b.y) - 0.025).abs() < 1e-4,
+            "crouched left elbow drop {}",
+            bone_elbow.y - upper.b.y
+        );
+        assert!(fore.b.distance(bone_hand) < 1e-5);
+        assert!((upper.radius - 0.064).abs() < 1e-5 && (fore.radius - 0.054).abs() < 1e-5);
+        // Crouched left forward boot reaches the toe cap and pitches along the instep.
+        let ankle = crouch.figure.shins[0].end();
+        let toe_forward = -(crouch.figure.boot(-1.).inverse() * (boot.b - ankle)).z;
+        assert!(toe_forward > 0.188, "crouched boot toe reach {toe_forward}");
+        let instep_pitch = (boot.a.y - boot.b.y)
+            .atan2((boot.a.z - boot.b.z).abs())
+            .to_degrees();
+        assert!(
+            (6.0..12.0).contains(&instep_pitch),
+            "crouched boot instep pitch {instep_pitch} deg"
+        );
+
+        // Prone left support forearm shifts 22 mm forward at the elbow end
+        // while keeping the wrist aligned with the handguard.
+        let prone = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., 0., Vec3::ZERO, 0., 0., 0., false);
+        let prone_elbow = prone.figure.arms.transform_point(prone.figure.elbows[0]);
+        let prone_hand = prone.figure.arms.transform_point(prone.figure.hands[0]);
+        let mut prone_fore = None;
+        prone.visit_volumes(|v| {
+            if v.region == Region::Forearm && !v.right {
+                prone_fore = Some(v);
+            }
+        });
+        let prone_fore = prone_fore.unwrap();
+        assert!(
+            ((prone_elbow.z - prone_fore.a.z) - 0.022).abs() < 1e-4,
+            "prone left forearm forward shift {}",
+            prone_elbow.z - prone_fore.a.z
+        );
+        assert!(prone_fore.b.distance(prone_hand) < 1e-5);
     }
 
     #[test]
