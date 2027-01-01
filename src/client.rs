@@ -592,6 +592,19 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "grenade-land.ogg",
         "grenade-rebound.ogg",
         "shot-embassy.ogg",
+        "shot-m4.ogg",
+        "shot-mk12.ogg",
+        "shot-hall.ogg",
+        "shot-far.ogg",
+        "dry-fire.ogg",
+        "weapon-draw.ogg",
+        "bolt-out.ogg",
+        "bolt-in.ogg",
+        "bolt-lock.ogg",
+        "pistol-out.ogg",
+        "pistol-in.ogg",
+        "pistol-lock.ogg",
+        "zing-alt.ogg",
         "shot-m24.ogg",
         "shot-m82.ogg",
         "shot-sopmod.ogg",
@@ -693,6 +706,8 @@ struct Sound {
 /// switching kits is heard by the shooter and everyone nearby (#240).
 fn rifle_report(rifle: RifleVariant, level: Level) -> &'static str {
     match rifle {
+        RifleVariant::Carbine => "shot-m4.ogg",
+        RifleVariant::Marksman => "shot-mk12.ogg",
         RifleVariant::SniperBolt => "shot-m24.ogg",
         RifleVariant::SniperHeavy => "shot-m82.ogg",
         RifleVariant::Suppressed => "shot-sopmod.ogg",
@@ -753,7 +768,18 @@ fn shot_sounds(
         speed,
         ..Sound::report(rifle, level, now, distance, volume)
     };
-    std::iter::once(report).chain(bolt_cycle(rifle, now, distance, source))
+    // Keep the weapon-specific crack. Let the low tail emerge over distance.
+    let tail = (distance > 35. && !rifle.suppressed()).then(|| Sound {
+        path: "shot-far.ogg",
+        source,
+        speed: 0.87,
+        damp_metal: false,
+        at: report.at + 0.035,
+        volume: report.volume * 0.55 * ((distance - 35.) / 65.).min(1.),
+    });
+    std::iter::once(report)
+        .chain(tail)
+        .chain(bolt_cycle(rifle, now, distance, source))
 }
 
 impl Sound {
@@ -1061,7 +1087,7 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     Some(Sound {
         damp_metal: false,
         source: Some(closest),
-        path: "zing.ogg",
+        path: ["zing.ogg", "zing-alt.ogg"][index % 2],
         at: now,
         speed: pitch,
         volume,
@@ -2407,6 +2433,10 @@ fn input(
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
         // A fixed step may run several display frames after this press.
+        if p.holds_firearm() && p.health.hp > 0 && p.ready() && p.ammo == 0 && p.reload <= 0. {
+            let now = c.elapsed;
+            c.sounds.push(Sound::distant("dry-fire.ogg", now, 0., 0.58));
+        }
         if p.can_throw_in_hand() {
             grenade_audio::pin(&mut c);
         }
@@ -2574,6 +2604,7 @@ fn simulate(
     let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
     let previous_hits = p.health.hits;
+    let previous_slot = p.slot;
     let previous_height = p.height;
     let previous_hop = (p.jumped, p.recovery);
     let first_blast = grenades.blasts.len();
@@ -2903,6 +2934,10 @@ fn simulate(
     }
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
+    if was_alive && p.health.hp > 0 && p.slot != previous_slot {
+        c.sounds
+            .push(Sound::distant("weapon-draw.ogg", now, 0., 0.46));
+    }
     for &blast in &grenades.blasts[first_blast..] {
         c.sounds.push(blast_sound(blast, p.eye(), now));
     }
@@ -2940,11 +2975,14 @@ fn simulate(
     }
     if let Some(elapsed) = c.reload_view.elapsed {
         // Match the hand reaching, seating the magazine and returning to the grip.
-        let cues = [
-            (1.22, "reload-out.ogg"),
-            (0.56, "reload-in.ogg"),
-            (0.37, "reload-bolt.ogg"),
-        ];
+        let clips = match p.arm() {
+            RifleVariant::Pistol => ["pistol-out.ogg", "pistol-in.ogg", "pistol-lock.ogg"],
+            RifleVariant::SniperBolt | RifleVariant::SniperHeavy => {
+                ["bolt-out.ogg", "bolt-in.ogg", "bolt-lock.ogg"]
+            }
+            _ => ["reload-out.ogg", "reload-in.ogg", "reload-bolt.ogg"],
+        };
+        let cues = [(1.22, clips[0]), (0.56, clips[1]), (0.37, clips[2])];
         while let Some(&(remaining, path)) = cues.get(c.reload_stage) {
             if 1. - c.reload_view.magazine(elapsed) > remaining / RELOAD_SECONDS {
                 break;
@@ -3098,6 +3136,39 @@ fn play_sounds(
         let settings = PlaybackSettings::DESPAWN
             .with_volume(bevy::audio::Volume::Linear(sound.volume))
             .with_speed(sound.speed);
+        // A short reflected tail follows the direct report in covered rooms.
+        let origin = sound.source.unwrap_or_else(|| listener.eye());
+        if matches!(
+            sound.path,
+            "shot.ogg"
+                | "shot-embassy.ogg"
+                | "shot-m4.ogg"
+                | "shot-mk12.ogg"
+                | "shot-m24.ogg"
+                | "shot-m82.ogg"
+                | "shot-m18.ogg"
+        ) && listener.eye().distance_squared(origin) < 35. * 35.
+            && map
+                .ray(origin, Vec3::Y, 8.)
+                .is_some_and(|h| h.normal.y < -0.5)
+            && (sound.source.is_none() || clips.get(&audio.0[sound.path]).is_some())
+        {
+            let reflected = PlaybackSettings::DESPAWN
+                .with_volume(bevy::audio::Volume::Linear(sound.volume * 0.32));
+            if let Some(pos) = sound.source {
+                if let Some(clip) = clips.get(&audio.0["shot-hall.ogg"]) {
+                    let route = routes.get(map, listener.eye(), pos);
+                    let (voice, emitter) =
+                        directional::Voice::routed(clip.clone(), pos, &listener, route);
+                    commands.spawn((AudioPlayer(voices.add(voice)), reflected, emitter));
+                }
+            } else {
+                commands.spawn((
+                    AudioPlayer::new(audio.0["shot-hall.ogg"].clone()),
+                    reflected,
+                ));
+            }
+        }
         let clip = &audio.0[sound.path];
         if let Some(source) = sound.source {
             let Some(data) = clips.get(clip) else {
@@ -4433,7 +4504,8 @@ mod tests {
             let m24 = rifle_report(SniperBolt, level);
             let m82 = rifle_report(SniperHeavy, level);
             assert!(service != m24 && service != m82 && m24 != m82);
-            assert_eq!(rifle_report(Carbine, level), service);
+            assert_ne!(rifle_report(Carbine, level), service);
+            assert_ne!(rifle_report(Marksman, level), service);
             assert!(![service, m24, m82].contains(&rifle_report(Suppressed, level)));
             assert!(![service, m24, m82].contains(&rifle_report(Pistol, level)));
         }
