@@ -336,6 +336,10 @@ const MAX_HIP_DROP: f32 = 0.08;
 /// take 50 to 60 deg at push-off. Past it, the toe box would go into a
 /// rising slope.
 const MAX_TOE_ROLL: f32 = 0.9;
+/// How far below the feet the ground under every heel and ball lies when a
+/// soldier is in the air. Standing, the player capsule rests on the ground,
+/// so some of it is within a few centimetres even on stairs and slopes.
+const OFF_THE_GROUND: f32 = 0.1;
 
 /// Ankle to the ball of the foot and to the back of the heel, along the sole.
 const BALL: f32 = 0.13;
@@ -1632,11 +1636,16 @@ impl Figure {
     /// rests on the highest ground under it and a flat one tips with the
     /// slope, the knee bending to meet it. A trailing boot short of its
     /// ground rises onto the ball, and the hips drop only as far as the
-    /// lower leg still needs to reach.
+    /// lower leg still needs to reach. A soldier with no ground within
+    /// `OFF_THE_GROUND` under any heel or ball is in the air: the legs hang.
     pub fn stand_on(&mut self, ground: [[(Vec3, Vec3); 2]; 2]) {
         let weight = (1. - self.prone) * f32::from(!self.climbing);
         let flat = |(at, n): (Vec3, Vec3)| at.y == 0. && n == Vec3::Y;
-        if weight <= 0. || ground.iter().flatten().all(|&g| flat(g)) {
+        let flying = |(at, _): (Vec3, Vec3)| at.y < -OFF_THE_GROUND;
+        if weight <= 0.
+            || ground.iter().flatten().all(|&g| flat(g))
+            || ground.iter().flatten().all(|&g| flying(g))
+        {
             return;
         }
         let mut ankles = [Vec3::ZERO; 2];
@@ -2506,6 +2515,16 @@ impl Body {
         }
     }
 
+    /// This soldier standing on the ground under their boots in `map`, as
+    /// they are drawn (2.8): the same footing and [`Figure::stand_on`], so
+    /// the legs and trunk are hit where they are seen on slopes and
+    /// stairs. Four rays.
+    pub fn on(mut self, map: &Range) -> Self {
+        let ground = map.footing(&self.root, self.figure.soles());
+        self.figure.stand_on(ground);
+        self
+    }
+
     pub fn dummy(pos: [f32; 2], health: Health) -> Self {
         Self {
             root: station(pos),
@@ -2518,13 +2537,19 @@ impl Body {
         self.cast(origin, dir, limit)
             .map(|(distance, _, _)| distance)
     }
+    /// Whether a ray from `origin` along `dir` passes within
+    /// [`BODY_REACH`] of the feet before `limit`.
+    fn within_reach(&self, origin: Vec3, dir: Vec3, limit: f32) -> bool {
+        let start = origin - self.root.translation;
+        (start + dir * (-start.dot(dir)).clamp(0., limit)).length() <= BODY_REACH
+    }
     fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region, bool)> {
+        if !self.within_reach(origin, dir, limit) {
+            return None;
+        }
         let inv = self.root.rotation.inverse();
         let start = inv * (origin - self.root.translation);
         let ray = inv * dir;
-        if (start + ray * (-start.dot(ray)).clamp(0., limit)).length() > BODY_REACH {
-            return None;
-        }
         let mut region = None;
         self.visit_local(|volume| {
             let DamageVolume {
@@ -2553,7 +2578,9 @@ impl Body {
     /// Such a part is not hit; the bullet carries on into the wall.
     fn through_wall(&self, map: &Range, point: Vec3) -> bool {
         let feet = self.root.translation;
-        let origin = vec3(feet.x, point.y, feet.z);
+        // A boot down a slope or stair is below the feet, where the axis
+        // is in the ground: look from no lower than the feet.
+        let origin = vec3(feet.x, point.y.max(feet.y), feet.z);
         let reach = origin.distance(point);
         reach > 1e-3
             && map
@@ -2863,6 +2890,12 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
     let stations = map.2.iter().zip(&map.5.stations).filter(|(h, _)| h.hp > 0);
     let stations = stations.map(|(h, &pos)| Body::dummy(pos, *h));
     for body in bodies.chain(stations) {
+        // Only a body the sight line reaches is stood on the ground.
+        let body = if body.within_reach(shot.eye, sight, range) {
+            body.on(map)
+        } else {
+            body
+        };
         if let Some((distance, _, _)) = body.cast(shot.eye, sight, range) {
             range = distance;
         }
@@ -2908,7 +2941,11 @@ pub fn fly_moving<'a>(
     dt: f32,
 ) -> Option<Option<u64>> {
     let path = trace(map, flight, dt);
-    let mut players: Vec<_> = players.filter(|(_, _, _, h)| h.hp > 0).collect();
+    let ground = &*map;
+    let mut players: Vec<_> = players
+        .filter(|(_, _, _, h)| h.hp > 0)
+        .map(|(id, body, end, h)| (id, body.on(ground), end.map(|e| e.on(ground)), h))
+        .collect();
     // Stations are copied out so the map stays free for the wall test;
     // the struck one's health is borrowed once the victim is known.
     let stations: Vec<_> = map
@@ -4347,6 +4384,94 @@ mod tests {
         );
         (victim.map(|_| shot.strike.unwrap().damage), shot)
     }
+    /// 2.8: on a 20 deg slope and on 18 cm stairs the hit volumes stand on
+    /// the ground as the drawn soldier does. A bullet from the side at the
+    /// drawn right boot or mid-shin strikes that leg, and one from behind
+    /// at the drawn pelvis strikes it, at every step of a walk and a jog,
+    /// where the level volumes lie up to 9 cm off.
+    #[test]
+    fn bullets_strike_the_legs_where_they_are_drawn_on_slopes_and_stairs() {
+        let slope = |map: &mut Range| {
+            map.block("ground", vec3(0., -1., 0.), vec3(12., 2., 12.), 0);
+            let tilt = Quat::from_rotation_x(20f32.to_radians());
+            map.solids_mut().last_mut().unwrap().pose.rotation = tilt;
+        };
+        let stairs = |map: &mut Range| {
+            let (rise, tread) = (0.18, 0.28);
+            for k in -8..8 {
+                let top = rise * k as f32;
+                let z = -tread * (k as f32 + 0.5);
+                map.block("stair", vec3(0., top - 1., z), vec3(4., 2., tread), 0);
+            }
+            map.solids_mut();
+        };
+        let builds: [(&str, &dyn Fn(&mut Range)); 2] = [("20 deg", &slope), ("stairs", &stairs)];
+        for (ground, build) in builds {
+            let mut map = Range::default();
+            build(&mut map);
+            // The soldier's feet rest on the ground under them.
+            let under = map.ray(vec3(0., 3., -0.1), Vec3::NEG_Y, 6.).unwrap();
+            let feet = under.point + Vec3::Y * 0.25 * (1. / under.normal.y - 1.);
+            let root = Transform::from_translation(feet);
+            let mut off = 0f32;
+            for pace in [1.4f32, 2.0] {
+                for k in 0..16 {
+                    let stride = k as f32 / 16. * std::f32::consts::TAU;
+                    let speed = Vec3::NEG_Z * pace;
+                    let level =
+                        Body::from_pose(feet, 0., 1.75, 0., stride, speed, 0., 0., 0., false);
+                    let mut drawn = level.figure;
+                    drawn.stand_on(map.footing(&root, drawn.soles()));
+                    let (shin, boot) = (drawn.shins[1], drawn.boot(1.));
+                    let sole = shin.end() + boot * vec3(0., FOOT_RADIUS + 0.01 - ANKLE, -0.05);
+                    let mid = shin.at.translation.lerp(shin.end(), 0.5);
+                    for part in [sole, mid] {
+                        let target = root.transform_point(part);
+                        let at = format!("{ground} {pace} m/s stride {k}: {target}");
+                        let mut nearest = f32::MAX;
+                        level.visit_volumes(|v| {
+                            if v.region == Region::Shin && v.right {
+                                let gap = segment_distance(target, v.a, v.b) - v.radius;
+                                nearest = nearest.min(gap);
+                            }
+                        });
+                        off = off.max(nearest);
+                        let eye = target + Vec3::X * 6.;
+                        let mut shot = map.shoot(
+                            eye,
+                            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+                            MUZZLE,
+                        );
+                        shot.muzzle = eye;
+                        shot.aim = target;
+                        let mut health = Health::default();
+                        let victim =
+                            resolve(&mut map, &mut shot, [(9, level, &mut health)].into_iter());
+                        assert_eq!(victim, Some(9), "missed {at}");
+                        assert_eq!(health.last, Some(Region::Shin), "{at}");
+                        assert_eq!(health.limp, Limp::Right, "{at}");
+                    }
+                    // The trunk drops with the hips: a bullet from behind at
+                    // the drawn pelvis strikes it.
+                    let pelvis = root.transform_point(drawn.chest.transform_point(Vec3::Y * 0.02));
+                    let eye = pelvis + Vec3::Z * 6.;
+                    let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+                    shot.muzzle = eye;
+                    shot.aim = pelvis;
+                    let mut health = Health::default();
+                    resolve(&mut map, &mut shot, [(9, level, &mut health)].into_iter());
+                    assert_eq!(
+                        health.last,
+                        Some(Region::Pelvis),
+                        "{ground} {pace} {k} pelvis"
+                    );
+                }
+            }
+            // Level, the volumes would have missed some of these.
+            assert!(off > 0.02, "{ground}: level volumes within {off} m");
+        }
+    }
+
     #[test]
     fn spawn_protection_absorbs_bullets_falls_and_blasts() {
         let mut health = Health {
