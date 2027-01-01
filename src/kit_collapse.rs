@@ -586,12 +586,31 @@ impl Collapse {
         ease(t) + 0.12 * (std::f32::consts::PI * t).sin() * (1. - t)
     }
 
+    // Compress quickly, give back part of the travel, then settle under load.
+    fn compress(&self, from: f32) -> f32 {
+        let t = (self.elapsed - from) / SETTLE_TIME;
+        1.32 * ease(t / 0.46) - 0.5 * ease((t - 0.46) / 0.28) + 0.18 * ease((t - 0.74) / 0.26)
+    }
+
+    fn leg_roll(&self, side: f32) -> f32 {
+        if self.buckles() || side != self.rest_roll.signum() {
+            return 0.;
+        }
+        ease((self.elapsed - 1.25) / 0.85)
+    }
+
     fn reaction(&self) -> f32 {
         ease(self.elapsed / 0.16) * (1. - ease((self.elapsed - 0.16) / 0.32))
     }
 
     pub(super) fn pose(&self, joint: &super::Joint, figure: &Figure) -> Transform {
         let mut pose = joint.pose(figure);
+        if let super::Joint::Boot(side) = *joint {
+            let shin = figure.shins[usize::from(side > 0.)];
+            let axis = (shin.at.translation - shin.end()).normalize_or(Vec3::NEG_Z);
+            pose.rotation =
+                Quat::from_axis_angle(axis, -side * 0.35 * self.leg_roll(side)) * pose.rotation;
+        }
         if matches!(joint, super::Joint::Head) {
             let neck = vec3(0., 0.55, -0.02);
             let pivot = pose.transform_point(neck);
@@ -736,7 +755,7 @@ impl Collapse {
                 }
             }
         }
-        limp.weight = (limp.weight + dt / 0.33).min(1.);
+        limp.weight = (limp.weight + dt / 0.39).min(1.);
         let w = ease(limp.weight);
         let settled = [0, 1].map(|limb| {
             [0, 1].map(|i| {
@@ -758,7 +777,17 @@ impl Collapse {
             })
         });
         for i in 0..2 {
-            let [knee, ankle] = settled[0][i];
+            let [knee, mut ankle] = settled[0][i];
+            // Let the loaded leg fold in the floor plane. Turning about the
+            // knee preserves both the contact height and the shin length.
+            let roll = self.leg_roll(sides[i]);
+            if roll > 0. {
+                let thigh = (knee - hips[i]).with_y(0.);
+                let shin = ankle - knee;
+                let target = Quat::from_rotation_y(-sides[i] * 0.31) * thigh;
+                let angle = shin.cross(target).y.atan2(shin.dot(target));
+                ankle = knee + Quat::from_rotation_y(angle * roll) * shin;
+            }
             f.thighs[i] = Limb::between(hips[i], knee);
             f.shins[i] = Limb::between(knee, ankle);
             let [elbow, hand] = settled[1][i];
@@ -774,6 +803,7 @@ impl Collapse {
             + self.slide.length() * crate::injury::gait_rate(self.gait, self.start_height);
         let last_step = self.gait * (1. - ease(self.elapsed / 0.36));
         let mut f = Figure::new(rig, phase, last_step, 0.);
+        f.shoulders = [-1., 1.].map(shoulder);
         let p = self.progress();
         let side = self.rest_roll.signum();
         let low = self.prone_share();
@@ -812,7 +842,7 @@ impl Collapse {
             + self.roll * 0.14
             + side * (0.045 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give)
             // A body already lying on its side has no further to roll.
-            + if buckle { 0. } else { side * 0.12 * self.settle(SETTLE_SHOULDERS) };
+            + if buckle { 0. } else { side * 0.12 * self.compress(SETTLE_SHOULDERS) };
         // Where the live stride's pelvis turn left each hip.
         let hips = [0, 1].map(|i| f.thighs[i].at.translation - f.chest.translation);
         let hip = &mut f.chest.translation;
@@ -827,7 +857,7 @@ impl Collapse {
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
         hip.y = hip.y.min(hip.y.lerp(HIPS_REST, hips_down));
-        let hips_give = self.settle(SETTLE_HIPS);
+        let hips_give = self.compress(SETTLE_HIPS);
         hip.y -= 0.025 * hips_give;
         hip.x += side * 0.03 * hips_give;
         let pelvis = *hip;
@@ -873,6 +903,12 @@ impl Collapse {
                 * Quat::from_rotation_y(side * 0.12 * sink);
             f.chest.rotation = f.chest.rotation.slerp(relaxed, low);
         }
+        // The pack carries the shoulders a little farther across the
+        // grounded side before the belt follows. Release the live back arch.
+        let sway =
+            self.compress(SETTLE_SHOULDERS) - ease((self.elapsed - SETTLE_SHOULDERS) / SETTLE_TIME);
+        f.chest.rotation = Quat::from_rotation_y(-side * 0.094 * sway) * f.chest.rotation;
+        f.pelvis = f.pelvis.slerp(Quat::IDENTITY, release);
         let pivot = vec3(0., 0.446, -0.015);
         let shoulders = f.chest.transform_point(pivot);
         f.arms.rotation =
@@ -1254,7 +1290,10 @@ mod tests {
         };
         let landed = pelvis(&mut c, 1.2);
         assert!(c.settled(), "the body is still falling at 1.2 s");
+        let compressed = pelvis(&mut c, 1.94);
+        let rebound = pelvis(&mut c, 2.18);
         let rested = pelvis(&mut c, 2.5);
+        assert!(rebound.y - compressed.y > 0.009 && rebound.y > rested.y + 0.003);
         let give = rested - landed;
         assert!(
             give.y < -0.02,
@@ -1553,6 +1592,51 @@ mod tests {
                 "seed {seed}: palm slides back {} m",
                 back[near]
             );
+        }
+    }
+
+    #[test]
+    fn the_pack_yields_before_the_hips_and_one_boot_rolls_off_the_toe() {
+        for region in [Region::Chest, Region::Head, Region::Pelvis, Region::Thigh] {
+            let mut c = Collapse::new(Some(region), Vec3::ZERO, 0.);
+            let side = c.rest_roll.signum();
+            let i = usize::from(side > 0.);
+            let mut loaded = Vec3::ZERO;
+            let mut compressed = Vec3::ZERO;
+            for frame in 1..=180 {
+                c.step(1. / 60.);
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                let shoulder_at = f.arms.transform_point(shoulder(side)) - f.chest.translation;
+                match frame {
+                    84 => loaded = shoulder_at,
+                    108 => compressed = shoulder_at,
+                    124 => {
+                        assert!(
+                            compressed.distance(loaded) > 0.026
+                                && (compressed.x - loaded.x) * side > 0.018
+                                && (compressed.x - shoulder_at.x) * side > 0.012,
+                            "{region:?} {loaded} {compressed} {shoulder_at}"
+                        );
+                    }
+                    180 if !c.buckles() => {
+                        let knee = f.shins[i].at.translation;
+                        let shin = f.shins[i].end() - knee;
+                        let bend = (knee - f.thighs[i].at.translation)
+                            .angle_between(shin)
+                            .to_degrees();
+                        assert!((15.0..25.).contains(&bend), "{region:?} {bend}");
+                        let boot = c.pose(&super::super::Joint::Boot(side), &f);
+                        let roll = boot.rotation.angle_between(f.boot(side)).to_degrees();
+                        assert!(
+                            (18.0..22.).contains(&roll) && (boot.rotation * Vec3::NEG_Z).y > -0.08,
+                            "{roll}"
+                        );
+                        assert!(f.pelvis.angle_between(Quat::IDENTITY) < 0.001);
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 

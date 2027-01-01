@@ -79,7 +79,8 @@ fn toe_shapes(
     let offset = node.transform_point(position) - crate::injury::BOOT_BALL;
     // Leave the ankle and laces alone. Ease the leather into the crease
     // over a wider band than the rubber outsole.
-    let width = 0.01 + offset.y.max(0.) * 0.6;
+    // Keep the last 80 mm of the toe cap rigid with the outsole.
+    let width = (0.01 + offset.y.max(0.) * 0.6).min(TOE - 0.08);
     let bend = (-offset.z / width).clamp(0., 1.);
     let n = normal / node.scale;
     let tangent = |v: Vec3| Vec3::X.cross(v) * bend;
@@ -235,6 +236,7 @@ fn drivers(
         match *joint {
             kit::Joint::Head => d.head = *at,
             kit::Joint::Chest => d.chest = *at,
+            kit::Joint::Pelvis => d.pelvis = at.rotation,
             kit::Joint::Arms => {
                 d.arms = *at;
                 arms = children;
@@ -248,6 +250,7 @@ fn drivers(
         }
     }
     let mut on_glasses = false;
+
     for child in arms?.iter() {
         on_glasses |= glasses.get(child).is_ok_and(|v| *v != Visibility::Hidden);
         let Ok((part, at)) = arm_joints.get(child) else {
@@ -257,24 +260,20 @@ fn drivers(
             kit::ArmJoint::Upper(s) => uppers[usize::from(s > 0.)] = Some(ends(at)),
             kit::ArmJoint::SupportHand => hands[0] = *at,
             kit::ArmJoint::Magazine => magazine = Some(at.translation),
-            kit::ArmJoint::Rifle => {
-                // Where an unturned rifle would sit with the same pistol grip.
-                let grip = crate::injury::RIFLE + crate::injury::GRIP;
-                rifle = Some(at.transform_point(grip) - grip);
-            }
+            kit::ArmJoint::Rifle => rifle = Some(*at),
             kit::ArmJoint::GripHand => hands[1] = *at,
             _ => {}
         }
     }
     if let (Some(magazine), Some(rifle)) = (magazine, rifle) {
-        d.fingers = hand_fingers(
-            [hands[0].translation, hands[1].translation],
-            magazine,
-            rifle,
-        );
+        let palm = rifle.transform_point(crate::injury::RIFLE + crate::injury::PALM);
+        if hands[1].translation.distance(palm) < 0.01 {
+            d.rifle = Some(d.arms.rotation * rifle.rotation);
+        }
+        d.fingers = hand_fingers(hands.map(|h| h.translation), magazine, rifle);
     }
     if on_glasses {
-        d.fingers = super::binoculars::FINGERS;
+        d.fingers = crate::injury::glasses_fingers(hands[0].translation.y > 0.);
     }
     for (i, side) in [-1., 1.].into_iter().enumerate() {
         let (shoulder, elbow) = uppers[i]?;
@@ -284,6 +283,27 @@ fn drivers(
         d.hands[i] = d.arms.rotation * hands[i].rotation * skeleton::grip_rotation(side);
     }
     Some(d)
+}
+
+/// Linear skinning rounds away the elbow point as the arm folds. Push
+/// the two sleeve weights either side of the crease out along the bend
+/// bisector. Keep the shoulder, cuff and solved hand fixed.
+fn shape_sleeves(bones: &mut [Transform; BONES.len()]) {
+    use skeleton::*;
+    for (upper, sleeve, elbow, wrist) in [
+        (UPPERARM01_L, UPPERARM02_L, LOWERARM01_L, WRIST_L),
+        (UPPERARM01_R, UPPERARM02_R, LOWERARM01_R, WRIST_R),
+    ] {
+        let at = bones[elbow].translation;
+        let arm = (at - bones[upper].translation).normalize_or_zero();
+        let fore = (bones[wrist].translation - at).normalize_or_zero();
+        // Reach full projection a little beyond 60 degrees of flexion.
+        let bend = ((0.95 - arm.dot(fore)) / 0.5).clamp(0., 1.);
+        let clearance = (at.y - 0.05).clamp(0., 0.015);
+        let point = (arm - fore).normalize_or_zero() * (clearance * bend);
+        bones[sleeve].translation += point;
+        bones[elbow].translation += point;
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -362,7 +382,9 @@ pub(super) fn pose(
         let Some(d) = drivers(soldier, &joints, &arm_joints, &glasses) else {
             continue;
         };
-        let posed = skeleton::local(&skeleton::solve(&d));
+        let mut solved = skeleton::solve(&d);
+        shape_sleeves(&mut solved);
+        let posed = skeleton::local(&solved);
         for (bone, at) in body.bones.iter().zip(posed) {
             if let Ok(mut transform) = bones.get_mut(*bone) {
                 *transform = at;
@@ -376,13 +398,14 @@ pub(super) fn pose(
 /// magazine when it holds it through a reload, half open between.
 fn support_fingers(hand: Vec3, magazine: Vec3, rifle: Vec3) -> [f32; 5] {
     use crate::injury::{CARRY_SUPPORT, PRONE_SUPPORT, RIFLE};
-    const OPEN: [f32; 5] = [0.3, 0.35, 0.4, 0.45, 0.5];
+    const OPEN: [f32; 5] = [0.25, 0.07, 0.18, 0.18, 0.18];
     const CUP: [f32; 5] = [0.5, 0.7, 0.75, 0.8, 0.85];
-    let near = |at: Vec3| 1. - ((hand.distance(at) - 0.015) / 0.06).clamp(0., 1.);
+    let near = |at: Vec3| 1. - ((hand.distance(at) - 0.019) / 0.04).clamp(0., 1.);
     let guard = near(rifle + RIFLE + CARRY_SUPPORT).max(near(rifle + RIFLE + PRONE_SUPPORT));
     let cup = near(magazine - Vec3::Y * 0.055);
     std::array::from_fn(|f| {
-        let at_rest = OPEN[f] + (skeleton::RIFLE_FINGERS[0][f] - OPEN[f]) * guard;
+        let grip = skeleton::RIFLE_FINGERS[0][f];
+        let at_rest = grip + (OPEN[f] - grip) * (1. - guard);
         at_rest + (CUP[f] - at_rest) * cup
     })
 }
@@ -391,16 +414,21 @@ fn support_fingers(hand: Vec3, magazine: Vec3, rifle: Vec3) -> [f32; 5] {
 /// rifle they grip it (the support hand as in [`support_fingers`]); once the
 /// firing hand leaves the pistol grip to hold something else, such as
 /// binoculars, both close round it.
-fn hand_fingers(hands: [Vec3; 2], magazine: Vec3, rifle: Vec3) -> [[f32; 5]; 2] {
-    use crate::injury::{GRIP, RIFLE};
+fn hand_fingers(hands: [Vec3; 2], magazine: Vec3, rifle: Transform) -> [[f32; 5]; 2] {
+    use crate::injury::{PALM, RIFLE};
     const WRAP: [f32; 5] = [0.55, 0.65, 0.75, 0.8, 0.85];
-    let off = ((hands[1].distance(rifle + RIFLE + GRIP) - 0.03) / 0.08).clamp(0., 1.);
+    let off =
+        ((hands[1].distance(rifle.transform_point(RIFLE + PALM)) - 0.03) / 0.08).clamp(0., 1.);
     let mix = |a: [f32; 5], t: f32| std::array::from_fn(|f| a[f] + (WRAP[f] - a[f]) * t);
     let cupping =
         1. - ((hands[0].distance(magazine - Vec3::Y * 0.055) - 0.015) / 0.06).clamp(0., 1.);
     [
         mix(
-            support_fingers(hands[0], magazine, rifle),
+            support_fingers(
+                hands[0],
+                magazine,
+                rifle.transform_point(RIFLE + crate::injury::GRIP) - RIFLE - crate::injury::GRIP,
+            ),
             off * (1. - cupping),
         ),
         mix(skeleton::RIFLE_FINGERS[1], off),
@@ -649,6 +677,48 @@ mod tests {
     use super::lod_due;
 
     #[test]
+    fn a_folded_sleeve_keeps_its_elbow_point_inside_the_damage_capsule() {
+        use crate::injury::{Figure, Rig};
+        use crate::skeleton::*;
+        use bevy::prelude::*;
+        let model = gltf::Gltf::from_slice(include_bytes!("../assets/kit/soldier.glb")).unwrap();
+        let jacket = model.meshes().next().unwrap().primitives().next().unwrap();
+        let read = jacket.reader(|_| model.blob.as_deref());
+        let points = read
+            .read_positions()
+            .unwrap()
+            .zip(read.read_joints(0).unwrap().into_u16())
+            .zip(read.read_weights(0).unwrap().into_f32());
+        let sleeve: Vec<_> = points
+            .filter(|((_, joints), _)| {
+                joints[..2].contains(&(UPPERARM02_L as u16))
+                    && joints[..2].contains(&(LOWERARM01_L as u16))
+            })
+            .collect();
+        for aim in [0., 1.] {
+            let d = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., aim).drivers();
+            let mut bones = solve(&d);
+            let e = d.elbows[0];
+            let out = ((e - d.shoulders[0]).normalize()
+                + (e - bones[WRIST_L].translation).normalize())
+            .normalize();
+            super::shape_sleeves(&mut bones);
+            let mut point = 0f32;
+            for &((p, joints), weights) in &sleeve {
+                let mut v = Vec3::ZERO;
+                for (j, w) in joints.into_iter().zip(weights) {
+                    let i = usize::from(j);
+                    v += bones[i].transform_point(Vec3::from(p) - BONES[i].head) * w;
+                }
+                if v.distance(e) < 0.08 {
+                    point = point.max((v - e).dot(out));
+                }
+            }
+            assert!((0.055..0.074).contains(&point), "{aim} projects {point} m");
+        }
+    }
+
+    #[test]
     fn crouched_boot_keeps_the_actual_toe_box_on_the_ground_with_the_heel_up() {
         use bevy::prelude::*;
         let f =
@@ -682,12 +752,30 @@ mod tests {
                     assert!(at.y.abs() < 0.002, "floating toe {at}");
                     toes += 1;
                 }
-                if rest.z > 0. && share == 1. {
-                    assert!(at.y > 0.08, "heel {at}");
+                if rest.z > 0.04 && share == 1. {
+                    assert!((0.08..0.14).contains(&at.y), "heel {at}");
                 }
             }
             assert!(toes > 10);
             assert_eq!(super::toe_weights(&boot.with_translation(Vec3::Y)), [0.; 2]);
+        }
+    }
+
+    #[test]
+    fn the_leather_cap_keeps_its_length_and_height_over_the_flat_sole() {
+        use bevy::prelude::*;
+        let ball = crate::injury::BOOT_BALL;
+        for pitch in [0.54, 0.84] {
+            let rotation = Quat::from_rotation_x(-pitch);
+            let boot = Transform::from_translation(-(rotation * ball)).with_rotation(rotation);
+            let [sin, cos] = super::toe_weights(&boot);
+            for z in [0.027, 0.055, 0.107] {
+                let cap = vec3(0., 0.065, -z);
+                let p = ball + cap;
+                let [a, b] = super::toe_shapes(p, Vec3::Y, &Transform::IDENTITY);
+                let posed = boot.transform_point(p + sin * a.position + cos * b.position);
+                assert!(posed.distance(cap) < 0.001, "{posed} vs {cap}");
+            }
         }
     }
 
@@ -780,7 +868,7 @@ mod tests {
         let least = (1..20)
             .map(|i| fingers(i as f32 / 20.)[4])
             .fold(1., f32::min);
-        assert!(least < 0.7, "{least}");
+        assert!(least < rest[4] - 0.1, "{least}");
     }
 
     #[test]
@@ -790,7 +878,11 @@ mod tests {
         let rig = Rig::new(1.75, 0., 0.);
         let on_rifle = |left: f32| {
             let f = Figure::new(&rig, 0., Vec3::ZERO, left);
-            super::hand_fingers(f.hands, crate::injury::reload_magazine(&f), f.raise)
+            let pivot = crate::injury::RIFLE + crate::injury::GRIP;
+            let turn = crate::injury::reload_cant(f.reload);
+            let rifle = bevy::prelude::Transform::from_translation(f.raise + pivot - turn * pivot)
+                .with_rotation(turn);
+            super::hand_fingers(f.hands, crate::injury::reload_magazine(&f), rifle)
         };
         // At the ready and through a reload, the firing hand keeps its grip
         // and the support hand does what `support_fingers` says.
@@ -805,7 +897,7 @@ mod tests {
         let f = super::hand_fingers(
             glasses.hands,
             crate::injury::RIFLE + crate::injury::MAG,
-            Vec3::ZERO,
+            bevy::prelude::Transform::IDENTITY,
         );
         for hand in f {
             assert!(hand[1] > 0.6 && hand[4] > 0.8, "wrapped {hand:?}");

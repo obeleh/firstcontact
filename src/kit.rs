@@ -29,6 +29,7 @@ pub enum ArmJoint {
     Magazine,
     SupportHand,
     GripHand,
+    Binoculars,
     /// Carries the rifle bodies, the rifle slot and the muzzle flash, so
     /// they rise to the eye with the hands when the soldier aims (#717).
     Rifle,
@@ -564,6 +565,7 @@ impl Remote {
 pub enum Joint {
     Head,
     Chest,
+    Pelvis,
     Arms,
     Thigh(f32),
     Shin(f32),
@@ -684,6 +686,7 @@ pub fn soldier(
     } else if variant == 1 {
         head.insert(garment::Ghillie);
     }
+    body.spawn((Joint::Pelvis, Transform::default()));
     let mut vest = body.spawn((
         Joint::Chest,
         part(chest),
@@ -737,7 +740,8 @@ pub fn soldier(
         upper
             .spawn((
                 super::binoculars::InHand(owner),
-                Transform::from_translation(super::binoculars::in_arms(false)),
+                ArmJoint::Binoculars,
+                Transform::default(),
                 Visibility::Hidden,
             ))
             .with_children(|pair| super::binoculars::model(pair, assets, false));
@@ -898,7 +902,7 @@ pub fn remotes(
                 actor.accel = actor.accel.lerp(change, 1. - (-dt * 6.).exp());
                 let turned = (pose.yaw - actor.rest_yaw + PI).rem_euclid(TAU) - PI;
                 let rate = (turned / dt).clamp(-8., 8.);
-                actor.spin += (rate - actor.spin) * (1. - (-dt * 10.).exp());
+                actor.spin = scan_rate(actor.spin, rate, dt);
             }
             actor.speed = pose.speed;
             actor.stride = pose.stride;
@@ -940,7 +944,9 @@ pub fn remotes(
                 phase,
                 (1. - actor.ads) * (1. - actor.speed.length() / 3.),
             );
-            figure.lead(actor.spin);
+            if !pose.glasses {
+                figure.lead(actor.spin);
+            }
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
             }
@@ -1043,6 +1049,16 @@ pub fn remotes(
     }
 }
 
+/// Pick up a scan in two frames at 30 Hz, then ease back onto the stock.
+fn scan_rate(previous: f32, rate: f32, dt: f32) -> f32 {
+    let response = if rate.abs() > previous.abs() {
+        26.
+    } else {
+        14.
+    };
+    previous.lerp(rate, 1. - (-dt * response).exp())
+}
+
 /// Turns a posed joint by a hit's snap about the base of the skull, where
 /// the head meets the neck, so the head does not slide off its neck. Only
 /// the head joint gets a snap; the origin of every joint's scene is down at
@@ -1078,7 +1094,7 @@ impl ArmJoint {
     /// Where this part of the arms is drawn, in the `Joint::Arms` frame.
     fn pose(&self, figure: &Figure) -> Transform {
         let side_index = |side: f32| usize::from(side > 0.);
-        let (mag, mag_tilt, _, support_tilt) = reload_pose(figure.reload);
+        let (mag, mag_tilt, _, _) = reload_pose(figure.reload);
         // Turn the rifle and magazine about the pistol grip with the reload.
         let cant = |t: Transform| {
             let pivot = muzzle_flash::THIRD_PERSON_RIFLE + injury::GRIP + figure.raise;
@@ -1089,27 +1105,26 @@ impl ArmJoint {
                 ..t
             }
         };
-        // Off the rifle the skin adds the grip turn back onto each hand.
-        if let (Self::SupportHand | Self::GripHand, Some(hold)) = (self, figure.hold) {
-            let (i, side) = match self {
-                Self::SupportHand => (0, -1.),
-                _ => (1, 1.),
-            };
-            return Transform::from_translation(figure.hands[i])
-                .with_rotation(hold[i] * crate::skeleton::grip_rotation(side).inverse());
-        }
         match *self {
-            Self::Upper(side) => segment(shoulder(side), figure.elbows[side_index(side)]),
+            Self::Upper(side) => segment(
+                figure.shoulders[side_index(side)],
+                figure.elbows[side_index(side)],
+            ),
             Self::Magazine => cant(
                 Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + figure.raise + mag)
                     .with_rotation(Quat::from_rotation_x(mag_tilt)),
             ),
             Self::Rifle => cant(Transform::from_translation(figure.raise)),
-            Self::SupportHand => Transform::from_translation(figure.hands[0]).with_rotation(
-                injury::reload_cant(figure.reload) * Quat::from_rotation_x(support_tilt),
-            ),
-            Self::GripHand => Transform::from_translation(figure.hands[1])
-                .with_rotation(injury::reload_cant(figure.reload)),
+            Self::Binoculars => figure.hold.map_or(Transform::IDENTITY, |h| h.pair),
+            Self::SupportHand | Self::GripHand => {
+                let i = usize::from(matches!(self, Self::GripHand));
+                let side = [-1., 1.][i];
+                // Skin adds the bind grip back. Include the IK wrist roll
+                // here so the glove and the hit-volume elbow agree.
+                Transform::from_translation(figure.hands[i]).with_rotation(
+                    figure.hand_rotations()[i] * crate::skeleton::grip_rotation(side).inverse(),
+                )
+            }
             Self::Forearm(side) => {
                 let i = side_index(side);
                 segment(
@@ -1125,6 +1140,7 @@ impl Joint {
     fn pose(&self, figure: &Figure) -> Transform {
         match *self {
             Self::Head => figure.head(),
+            Self::Pelvis => Transform::from_rotation(figure.pelvis),
             Self::Chest => {
                 // A small counter-turn at the hips without dragging the weapon
                 // or changing the aim or head transform.
@@ -1303,6 +1319,87 @@ mod tests {
     }
 
     #[test]
+    fn the_head_finds_the_scan_in_two_frames_and_returns_to_the_stock() {
+        let dt = 1. / 30.;
+        let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
+        let at_rest = f.head().rotation * Vec3::NEG_Z;
+        let rate = 40f32.to_radians();
+        let mut spin = scan_rate(scan_rate(0., rate, dt), rate, dt);
+        f.lead(spin);
+        let turn = at_rest
+            .angle_between(f.head().rotation * Vec3::NEG_Z)
+            .to_degrees();
+        assert!((7.0..10.).contains(&turn), "{turn} degrees");
+        for _ in 0..6 {
+            spin = scan_rate(spin, 0., dt);
+        }
+        f.glance = 0.;
+        f.lead(spin);
+        assert!(
+            at_rest
+                .angle_between(f.head().rotation * Vec3::NEG_Z)
+                .to_degrees()
+                < 1.
+        );
+    }
+
+    #[test]
+    fn skinned_wrists_follow_ik_and_the_index_clears_the_trigger_guard() {
+        use crate::skeleton::*;
+        for (height, aim, reload) in [
+            (1.75, 0., 0.),
+            (1.75, 1., 0.),
+            (1.25, 0., 0.),
+            (0.68, 1., 0.),
+            (1.75, 0., crate::sim::RELOAD_SECONDS * 0.5),
+        ] {
+            let f = Figure::with_aim(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, reload, aim);
+            let mut d = f.drivers();
+            let rifle = f.arms * ArmJoint::Rifle.pose(&f);
+            for (i, joint) in [ArmJoint::SupportHand, ArmJoint::GripHand]
+                .into_iter()
+                .enumerate()
+            {
+                let t = f.arms * joint.pose(&f);
+                d.hands[i] = t.rotation * grip_rotation([-1., 1.][i]);
+                d.held[i] = t.translation;
+            }
+            let bones = solve(&d);
+            for (i, (el, wr)) in [(LOWERARM01_L, WRIST_L), (LOWERARM01_R, WRIST_R)]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(bones[el].translation.distance(d.elbows[i]) < 0.001);
+                if reload == 0. {
+                    let bend = (bones[wr].translation - bones[el].translation)
+                        .angle_between(bones[wr].rotation * forearm([-1., 1.][i]));
+                    assert!(bend.to_degrees() < 49., "wrist {i} bends {bend} rad");
+                }
+            }
+            let local = |v| rifle.rotation.inverse() * (v - rifle.translation) - injury::RIFLE;
+            let base = local(bones[FINGER2_1_R].translation);
+            let last = bones[FINGER2_3_R];
+            let tip =
+                local(last.transform_point(BONES[FINGER2_3_R].tail - BONES[FINGER2_3_R].head));
+            let middle = local(bones[FINGER3_2_R].translation);
+            assert!(
+                base.z - tip.z > 0.075 && tip.y > middle.y + 0.018,
+                "{base} {tip} {middle}"
+            );
+            assert!(
+                (0.035..0.048).contains(&tip.x) && (-0.105..-0.085).contains(&tip.y),
+                "{tip}"
+            );
+            if reload == 0. {
+                // Fingers and thumb bracket the charcoal fore-end.
+                let thumb = local(bones[FINGER1_3_L].translation);
+                let fingers = local(bones[FINGER3_3_L].translation);
+                assert!(thumb.x < -0.025 && fingers.x > 0.025, "{thumb} {fingers}");
+            }
+        }
+    }
+
+    #[test]
     fn binocular_overlay_tracks_the_skinned_elbows_and_hands_even_during_sight_easing() {
         for aiming in [false, true] {
             let pose = crate::net::Pose::of(
@@ -1330,7 +1427,10 @@ mod tests {
                     };
                     let at = hand.pose(&drawn).translation;
                     let carried = aiming || v.right;
-                    assert_eq!(at.distance(injury::glasses_at(aiming)) < 0.13, carried);
+                    assert_eq!(
+                        at.distance(drawn.hold.unwrap().pair.translation) < 0.13,
+                        carried
+                    );
                     assert!(
                         world
                             .transform_point(bones[elbow].translation)
@@ -1375,7 +1475,10 @@ mod tests {
                 assert!(v.a.distance(head.transform_point(vec3(0., 0.60, -0.035))) < 1e-5);
                 assert!(v.b.distance(head.transform_point(vec3(0., 0.719, -0.03))) < 1e-5);
                 if height == 0.5 && pitch == 0. {
-                    assert!(v.b.z < v.a.z - 0.025, "prone crown inclines forward");
+                    assert!(
+                        (v.b.z - v.a.z).abs() < 0.02,
+                        "prone eyes look along the sights"
+                    );
                 }
             }
         }

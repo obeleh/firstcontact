@@ -158,9 +158,13 @@ fn grasp(i: usize) -> Vec3 {
 /// under the handguard.
 pub fn grip_rotation(side: f32) -> Quat {
     if side > 0. {
-        hand_turn(side, vec3(-0.92, 0.05, 0.38), vec3(-0.18, -0.42, -0.89))
+        hand_turn(
+            side,
+            vec3(-0.625, -0.195, 0.756),
+            vec3(-0.754, 0.403, -0.519),
+        )
     } else {
-        hand_turn(side, vec3(0.42, 0.9, 0.08), vec3(0.32, 0.1, -0.94))
+        hand_turn(side, vec3(-0.038, 0.972, 0.232), vec3(0.855, 0.152, -0.496))
     }
 }
 
@@ -213,10 +217,15 @@ pub struct Drivers {
     pub hands: [Quat; 2],
     /// How far each finger closes, thumb first, from 0 open to 1.
     pub fingers: [[f32; 5]; 2],
+    /// Orientation of the receiver while the firing hand holds it.
+    pub rifle: Option<Quat>,
 }
 
 /// A rifle hold: the firing index finger lies along the trigger guard.
-pub const RIFLE_FINGERS: [[f32; 5]; 2] = [[1.0, 0.85, 0.9, 0.95, 1.0], [0.9, 0.25, 0.95, 1.0, 1.0]];
+pub const RIFLE_FINGERS: [[f32; 5]; 2] = [
+    [1.0, 0.205, 0.41, 0.455, 0.41],
+    [0.51, 0., 0.32, 0.38, 0.35],
+];
 
 /// Each bone's pose in the soldier frame.
 pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
@@ -225,12 +234,10 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         Transform::from_translation(frame.transform_point(head(bone) - PELVIS))
             .with_rotation(frame.rotation)
     };
-    for bone in [SPINE03, SPINE01] {
-        out[bone] = on(&d.chest, bone);
-    }
+    out[SPINE01] = on(&d.chest, SPINE01);
     // The pelvis swings with the stride and the lower spine takes half of
     // it back, so the chest stays square to the rifle.
-    for (bone, share) in [(ROOT, 1.), (SPINE05, 0.5)] {
+    for (bone, share) in [(ROOT, 1.), (SPINE05, 0.8), (SPINE03, 0.5)] {
         let turn = Quat::IDENTITY.slerp(d.pelvis, share);
         let mut frame = d.chest;
         frame.rotation = turn * d.chest.rotation;
@@ -303,11 +310,13 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         )
         .with_rotation(upper);
         out[arm.lower[0]] = Transform::from_translation(elbow_at).with_rotation(fore);
+        // Let the distal forearm take most of the pronation so the
+        // narrow cuff is not twisted against a rigid sleeve.
         let turn = twist(fore.inverse() * d.hands[i], rest_fore.normalize());
         out[arm.lower[1]] = Transform::from_translation(
             elbow_at + fore * (head(arm.lower[1]) - head(arm.lower[0])),
         )
-        .with_rotation(fore * Quat::IDENTITY.slerp(turn, 0.5));
+        .with_rotation(fore * Quat::IDENTITY.slerp(turn, 0.72));
         let wrist_pose = elbow_at + fore * rest_fore;
         out[arm.wrist] = Transform::from_translation(wrist_pose).with_rotation(d.hands[i]);
 
@@ -335,12 +344,23 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
             let mut at = wrist_pose + d.hands[i] * (head(joints[0]) - head(arm.wrist));
             for (j, &bone) in joints.iter().enumerate() {
                 rot *= Quat::from_axis_angle(axis, bends[j] * curl);
-                out[bone] = Transform::from_translation(at).with_rotation(rot);
                 let next = if j < 2 {
                     head(joints[j + 1])
                 } else {
                     BONES[bone].tail
                 };
+                // Index along the receiver above the guard. Counter the
+                // rest curl of each phalanx, retaining a soft distal bend.
+                if i == 1
+                    && f == 1
+                    && let Some(rifle) = d.rifle
+                {
+                    let along =
+                        rifle * vec3([0.24, 0.05, 0.][j], [0.24, 0.08, -0.07][j], -1.).normalize();
+                    let rest = d.hands[i] * (next - head(bone)).normalize();
+                    rot = Quat::from_rotation_arc(rest, along) * d.hands[i];
+                }
+                out[bone] = Transform::from_translation(at).with_rotation(rot);
                 at += rot * (next - head(bone));
             }
         }
@@ -381,12 +401,24 @@ pub fn rest_drivers() -> Drivers {
         held: [0, 1].map(|i| head(ARMS[i].wrist) + grasp(i)),
         hands: [Quat::IDENTITY; 2],
         fingers: [[0.; 5]; 2],
+        rifle: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cuff_takes_most_of_the_roll_before_the_wrist() {
+        let mut d = rest_drivers();
+        let roll = Quat::from_axis_angle(forearm(-1.), 1.);
+        d.hands[0] = roll;
+        d.held[0] = head(WRIST_L) + roll * grasp(0);
+        let bones = solve(&d);
+        let remaining = bones[LOWERARM02_L].rotation.angle_between(roll);
+        assert!((0.2..0.35).contains(&remaining), "{remaining} rad");
+    }
 
     #[test]
     fn the_rest_pose_solves_to_the_rest_skeleton() {

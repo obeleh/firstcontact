@@ -78,7 +78,6 @@ impl Held {
 
 #[cfg(test)]
 pub use crate::injury::hold_glasses as hold;
-pub use crate::injury::{GLASSES_FINGERS as FINGERS, glasses_at as in_arms};
 
 /// What a binocular part is made of.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -216,21 +215,14 @@ fn holding(owner: rifle_models::Owner, p: &Player, held: &Held) -> Option<bool> 
 }
 
 /// Shows each soldier's binoculars while they hold them, raised or low.
-pub fn in_hand(
-    p: Res<Player>,
-    held: Res<Held>,
-    mut glasses: Query<(&InHand, &mut Transform, &mut Visibility)>,
-) {
-    for (owner, mut at, mut visibility) in &mut glasses {
+pub fn in_hand(p: Res<Player>, held: Res<Held>, mut glasses: Query<(&InHand, &mut Visibility)>) {
+    for (owner, mut visibility) in &mut glasses {
         let state = holding(owner.0, &p, &held);
         visibility.set_if_neq(if state.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
-        if let Some(raised) = state {
-            at.translation = in_arms(raised);
-        }
     }
 }
 
@@ -498,6 +490,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn eyecups_follow_the_face_and_the_gloves_clear_the_wheel() {
+        use crate::injury::{Figure, Rig};
+        use crate::skeleton::*;
+        for height in [1.75, 1.25, 0.68] {
+            for pitch in [-0.45, 0., 0.45] {
+                let mut f = Figure::with_aim(
+                    &Rig::new(height, 0., 0.).looking(pitch),
+                    0.,
+                    Vec3::ZERO,
+                    0.,
+                    1.,
+                );
+                hold(&mut f, true);
+                let pair = f.arms * f.hold.unwrap().pair;
+                let local = |v| pair.rotation.inverse() * (v - pair.translation);
+                let eye = local(f.head().transform_point(vec3(0., 0.65, -0.114)));
+                assert!(
+                    eye.xy().length() < 0.005 && (0.025..0.035).contains(&eye.z),
+                    "{eye}"
+                );
+                let d = f.drivers();
+                let bones = solve(&d);
+                let wheel = vec3(0., 0.0125, -0.033);
+                for i in [FINGER2_1_L, FINGER2_1_R] {
+                    let knuckle = local(bones[i].translation);
+                    assert!(knuckle.y < 0.018 && knuckle.z < -0.032, "{knuckle}");
+                    for b in i..i + 12 {
+                        let tip = local(bones[b].transform_point(BONES[b].tail - BONES[b].head));
+                        assert!(tip.distance(wheel) > 0.022, "{tip} on wheel");
+                        assert!(tip.x * knuckle.x > 0., "{tip} across bridge");
+                    }
+                }
+                if height > 1.5 && pitch == 0. {
+                    let [left, right] = d.elbows.map(local);
+                    assert!((0.03..0.05).contains(&(left.y - right.y)), "{left} {right}");
+                    assert!(left.x.abs() - right.x > 0.04);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_soldier_glasses_with_dropped_spread_elbows_and_thumbs_under_the_barrels() {
         use crate::injury::{Figure, Rig};
         use crate::skeleton::*;
@@ -518,13 +552,18 @@ mod tests {
             ],
         ];
         for raised in [true, false] {
-            let mut f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+            let mut f = Figure::with_aim(
+                &Rig::new(1.75, 0., 0.),
+                0.,
+                Vec3::ZERO,
+                0.,
+                f32::from(raised),
+            );
             hold(&mut f, raised);
-            let mut d = f.drivers();
-            d.fingers = FINGERS;
+            let d = f.drivers();
             let posed = solve(&d);
             // Everything in the binoculars' own frame: barrels along -Z.
-            let pair = (f.arms * Transform::from_translation(in_arms(raised))).to_matrix();
+            let pair = (f.arms * f.hold.unwrap().pair).to_matrix();
             let local = |v: Vec3| pair.inverse().transform_point3(v);
             for (i, side) in [-1f32, 1.].into_iter().enumerate() {
                 if !raised && i == 0 {
@@ -554,6 +593,9 @@ mod tests {
                     "{raised} {side}: forearm rises inwards"
                 );
                 assert!(wrist.y < -0.03, "{raised} {side}: wrist under the barrel");
+                let bend = (wrist - elbow)
+                    .angle_between(pair.inverse().transform_vector3(d.hands[i] * forearm(side)));
+                assert!(bend.to_degrees() < 45., "{raised} wrist bends {bend} rad");
                 let barrel = vec2(side * 0.034, 0.);
                 for (finger, &bone) in tips[i].iter().enumerate() {
                     let t = posed[bone];
@@ -561,8 +603,8 @@ mod tests {
                         local(t.translation + t.rotation * (BONES[bone].tail - BONES[bone].head));
                     let off_axis = tip.xy().distance(barrel);
                     assert!(
-                        off_axis > 0.028,
-                        "{raised} {side} {finger}: in the barrel {tip}"
+                        (0.029..0.039).contains(&off_axis),
+                        "{raised} {side} {finger}: off the barrel {tip}"
                     );
                     // Fingertips may reach the back of the objective bell
                     // but not its hood, which starts at -0.126.
@@ -671,10 +713,12 @@ mod tests {
         assert_eq!(holding(Owner::Remote(9), &p, &held), Some(false));
         assert_eq!(holding(Owner::Remote(8), &p, &held), None);
         assert_eq!(holding(Owner::Fixed, &p, &held), None);
-        assert!(
-            in_arms(true).y > in_arms(false).y + 0.2,
-            "raised to the eyes"
-        );
+        let at = |raised| {
+            let mut f = crate::injury::Body::player(&Player::default()).figure;
+            hold(&mut f, raised);
+            f.hold.unwrap().pair.translation
+        };
+        assert!(at(true).y > at(false).y + 0.2, "raised to the eyes");
     }
 
     #[test]
