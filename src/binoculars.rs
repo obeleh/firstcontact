@@ -270,22 +270,32 @@ fn view_hand_state(side: f32, raise: f32) -> (Transform, bool) {
     (hand_pose(side), side > 0. || raise >= 1.)
 }
 
-/// The local shadow has continuous ADS. A network snapshot only carries
-/// the two endpoints, which must stay identical to the rewind capsules.
-pub(super) fn local(p: &Player) -> crate::injury::Figure {
-    use crate::injury::{self, Figure, Rig};
-    let rig = Rig::new(p.height, p.lean, 0.)
+/// The reach takes half a second in either direction. Follow local ADS
+/// or the remote flag without moving the scope threshold or the rewind.
+pub(super) fn travel(current: f32, target: f32, dt: f32) -> f32 {
+    let step = dt / 0.5;
+    current + (target - current).clamp(-step, step)
+}
+
+pub(super) fn local(p: &Player, raise: f32) -> crate::injury::Figure {
+    let rig = crate::injury::Rig::new(p.height, p.lean, 0.)
         .looking(p.pitch)
         .limping(p.health.limp);
-    let speed = injury::gait_velocity(p.speed, p.yaw, p.jumped);
-    let mut f = Figure::with_aim(
-        &rig,
-        p.stride,
-        Quat::from_rotation_y(-p.yaw) * speed,
-        0.,
-        p.ads,
-    );
-    lift(&mut f, p.ads);
+    let speed = crate::injury::gait_velocity(p.speed, p.yaw, p.jumped);
+    pose(rig, p.stride, Quat::from_rotation_y(-p.yaw) * speed, raise)
+}
+
+pub(super) fn remote(p: &crate::net::Pose, raise: f32) -> crate::injury::Figure {
+    let rig = crate::injury::Rig::new(p.height, p.lean, 0.)
+        .looking(p.pitch)
+        .limping(p.limp);
+    let speed = crate::injury::gait_velocity(p.speed, p.yaw, p.jumped);
+    pose(rig, p.stride, Quat::from_rotation_y(-p.yaw) * speed, raise)
+}
+
+fn pose(rig: crate::injury::Rig, stride: f32, speed: Vec3, raise: f32) -> crate::injury::Figure {
+    let mut f = crate::injury::Figure::with_aim(&rig, stride, speed, 0., raise);
+    lift(&mut f, raise);
     f
 }
 
@@ -309,43 +319,48 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     .with_rotation(a.rotation.slerp(b.rotation, t));
     f.hold.as_mut().unwrap().pair = pair;
     let turns = f.hand_rotations();
-    for (i, side) in [-1., 1.].into_iter().enumerate() {
-        let start = low.hand_rotations()[i];
-        let end = high.hand_rotations()[i];
-        let mut turn = start.slerp(end, t);
-        let point = if i == 1 {
-            // Roll around the right barrel, never through its centre.
-            let axis = vec3(0.034, 0., 0.);
-            let offset = |pair: Transform, at: Vec3| {
-                pair.rotation.inverse() * (at - pair.translation) - axis
-            };
-            let x = offset(a, low.hands[i]);
-            let y = offset(b, high.hands[i]);
-            let radial = x.with_z(0.).slerp(y.with_z(0.), t);
-            pair.transform_point(axis + radial.with_z(x.z.lerp(y.z, t)))
-        } else {
-            // Come up outside the vest, closing the last hand width only
-            // once the cups have reached the face. Reverse on lowering.
-            let close = ((ads - sim::SCOPE_ADS) / (1. - sim::SCOPE_ADS)).max(0.);
-            low.hands[i].lerp(high.hands[i], t)
-                + vec3(-0.09, 0., -0.22) * (4. * t * (1. - t))
-                + vec3(-0.085, -0.03, 0.) * (t * (1. - close))
-        };
-        let shoulder = low.shoulders[i].lerp(high.shoulders[i], t);
-        let pole = low.elbows[i].lerp(high.elbows[i], t);
-        let wrist = skeleton::wrist(side, point, turn);
-        let elbow = skeleton::elbow(shoulder, wrist, pole);
-        if i == 0 {
-            let along = turn * skeleton::forearm(side);
-            let forearm = (wrist - elbow).normalize();
-            let straighten = Quat::from_rotation_arc(along, forearm);
-            turn = Quat::IDENTITY.slerp(straighten, 4. * t * (1. - t)) * turn;
-        }
-        f.shoulders[i] = shoulder;
-        f.elbows[i] = elbow;
-        f.hands[i] = wrist - skeleton::wrist(side, Vec3::ZERO, turn);
-        f.rolls[i] = turn * turns[i].inverse();
-    }
+    let start = low.hand_rotations();
+    let end = high.hand_rotations();
+    // Roll the carrying hand around the barrel as the cups come up.
+    let axis = vec3(0.034, 0., 0.);
+    let offset =
+        |pair: Transform, at: Vec3| pair.rotation.inverse() * (at - pair.translation) - axis;
+    let x = offset(a, low.hands[1]);
+    let y = offset(b, high.hands[1]);
+    let radial = x.with_z(0.).slerp(y.with_z(0.), t);
+    f.hands[1] = pair.transform_point(axis + radial.with_z(x.z.lerp(y.z, t)));
+    f.shoulders[1] = low.shoulders[1].lerp(high.shoulders[1], t);
+    let turn = start[1].slerp(end[1], t);
+    let wrist = skeleton::wrist(1., f.hands[1], turn);
+    f.elbows[1] = skeleton::elbow(f.shoulders[1], wrist, low.elbows[1].lerp(high.elbows[1], t));
+    f.rolls[1] = turn * turns[1].inverse();
+
+    // Carry the elbow's hinge around with the upper arm, then open
+    // or close the elbow in that plane. Interpolating the two grasps
+    // directly passes too near the elbow and flips the forearm.
+    let arm = |p: &crate::injury::Figure, turn: Quat| {
+        let upper = (p.elbows[0] - p.shoulders[0]).normalize();
+        let lower = (skeleton::wrist(-1., p.hands[0], turn) - p.elbows[0]).normalize();
+        let hinge = upper
+            .cross(lower)
+            .try_normalize()
+            .unwrap_or_else(|| upper.any_orthonormal_vector());
+        let shoulder = Quat::from_mat3(&Mat3::from_cols(upper, hinge.cross(upper), hinge));
+        let bend = upper.angle_between(lower);
+        let wrist = (shoulder * Quat::from_rotation_z(bend)).inverse() * turn;
+        (shoulder, bend, wrist)
+    };
+    let (a, flex, hand) = arm(&low, start[0]);
+    let (b, bend, grip) = arm(&high, end[0]);
+    let v = ads;
+    let upper = a.slerp(b, v);
+    let lower = upper * Quat::from_rotation_z(flex.lerp(bend, v));
+    let turn = lower * hand.slerp(grip, v);
+    f.shoulders[0] = low.shoulders[0].lerp(high.shoulders[0], v);
+    f.elbows[0] = f.shoulders[0] + upper * Vec3::X * skeleton::UPPER_ARM;
+    let wrist = f.elbows[0] + lower * Vec3::X * skeleton::FOREARM;
+    f.hands[0] = wrist - skeleton::wrist(-1., Vec3::ZERO, turn);
+    f.rolls[0] = turn * turns[0].inverse();
 }
 
 /// Holds the first-person binoculars below the view, then lifts them to the
@@ -967,16 +982,73 @@ mod tests {
     }
 
     #[test]
+    fn binocular_reach_and_reversal_are_continuous() {
+        use crate::skeleton::*;
+        let mut peak = 0f32;
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            for snapshot in [false, true] {
+                let mut p = Player {
+                    slot: WeaponSlot::Binoculars,
+                    ..default()
+                };
+                let mut progress = 0.;
+                let mut previous: Option<[Vec3; 2]> = None;
+                // Reverse once part way through a raise, then do a full cycle.
+                for (target, frames) in [
+                    (0., 1),
+                    (1., hz / 5),
+                    (0., hz / 4),
+                    (1., hz / 2),
+                    (0., hz / 2),
+                ] {
+                    for _ in 0..frames {
+                        p.ads = if snapshot {
+                            target
+                        } else {
+                            p.ads + (target - p.ads).clamp(-5. * dt, 5. * dt)
+                        };
+                        progress = travel(progress, p.ads, dt);
+                        let figure = if snapshot {
+                            super::remote(&crate::net::Pose::of(1, &p), progress)
+                        } else {
+                            super::local(&p, progress)
+                        };
+                        kit::collapse::tests::check_action(&figure);
+                        let b = solve(&figure.drivers());
+                        let forearms = [[LOWERARM01_L, WRIST_L], [LOWERARM01_R, WRIST_R]]
+                            .map(|[a, w]| b[w].translation - b[a].translation);
+                        if let Some(old) = previous {
+                            for (a, b) in old.into_iter().zip(forearms) {
+                                peak = peak.max(a.angle_between(b).to_degrees() / dt);
+                            }
+                        }
+                        previous = Some(forearms);
+                    }
+                    if frames == hz / 2 {
+                        assert!((progress - target).abs() < 1e-5);
+                    }
+                }
+            }
+        }
+        println!("Binocular forearm peak {peak:.1}°/s");
+        assert!(peak < 400.);
+    }
+
+    #[test]
     fn raising_the_pair_keeps_both_wrists_within_human_range() {
         use crate::skeleton::*;
         let mut worst = [0f32; 2];
         for step in (0..=100).chain((0..100).rev()) {
             let ads = step as f32 / 100.;
-            let f = super::local(&Player {
+            let f = super::local(
+                &Player {
+                    ads,
+                    slot: WeaponSlot::Binoculars,
+                    ..default()
+                },
                 ads,
-                slot: WeaponSlot::Binoculars,
-                ..default()
-            });
+            );
             kit::collapse::tests::check_action(&f);
             let d = f.drivers();
             let b = solve(&d);

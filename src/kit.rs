@@ -318,6 +318,7 @@ pub fn animate(
 
 #[derive(Component)]
 pub struct LocalShadowBody {
+    optics: f32,
     windup: f32,
     alive: bool,
     pub(super) collapse: Option<Collapse>,
@@ -328,6 +329,7 @@ pub struct LocalShadowBody {
 impl Default for LocalShadowBody {
     fn default() -> Self {
         Self {
+            optics: 0.,
             windup: 0.,
             alive: true,
             collapse: None,
@@ -482,8 +484,10 @@ pub fn local_shadow(
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
         let mut figure = if p.slot == WeaponSlot::Binoculars {
-            super::binoculars::local(&p)
+            actor.optics = super::binoculars::travel(actor.optics, p.ads, dt);
+            super::binoculars::local(&p, actor.optics)
         } else {
+            actor.optics = 0.;
             injury::Body::player(&p).figure
         };
         if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
@@ -511,6 +515,7 @@ pub fn local_shadow(
         }
     } else {
         if actor.alive || actor.collapse.is_none() {
+            actor.optics = 0.;
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
             actor.collapse = Some(
@@ -928,6 +933,7 @@ pub fn remotes(
         };
         if pose.alive() {
             if !actor.alive || actor.collapse.is_some() {
+                actor.ads = 0.;
                 actor.lag = AimSpring {
                     pitch: pose.pitch,
                     ..default()
@@ -954,17 +960,20 @@ pub fn remotes(
             actor.rest_feet = pose.feet;
             actor.rest_yaw = pose.yaw;
             actor.reload = pose.rifle_reload();
-            // The sights come up and go down over the time the server
-            // takes to raise them (#717).
-            actor.ads = super::killcam::ease_sights(
-                actor.ads,
-                pose.aiming,
-                crate::sim::RifleVariant::default(),
-                dt,
-            );
-            // The same figure the server builds this soldier's damage
-            // volumes from (#164).
-            let mut figure = fc_server::rewind::body_with_aim(pose, actor.ads).figure;
+            // The network only carries the binocular endpoints. Time the
+            // reach here so a reversal starts at the current drawn pose.
+            let mut figure = if pose.glasses {
+                actor.ads = super::binoculars::travel(actor.ads, f32::from(pose.aiming), dt);
+                super::binoculars::remote(pose, actor.ads)
+            } else {
+                actor.ads = super::killcam::ease_sights(
+                    actor.ads,
+                    pose.aiming,
+                    crate::sim::RifleVariant::default(),
+                    dt,
+                );
+                fc_server::rewind::body_with_aim(pose, actor.ads).figure
+            };
             if pose.rocket {
                 super::rocket_launcher::hold(&mut figure, super::rocket_launcher::Carry::of(pose));
             }
@@ -1078,7 +1087,7 @@ pub fn remotes(
                     collapse: None,
                     rest_feet: pose.feet,
                     rest_yaw: pose.yaw,
-                    ads: 0.,
+                    ads: f32::from(pose.glasses && pose.aiming),
                     reload: 0.,
                     surge: default(),
                     lag: AimSpring {
