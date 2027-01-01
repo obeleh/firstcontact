@@ -2605,8 +2605,8 @@ fn simulate(
     let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
     let previous_hits = p.health.hits;
-    let previous_slot = p.slot;
     let previous_height = p.height;
+    let previous_slot = p.slot;
     let previous_hop = (p.jumped, p.recovery);
     let first_blast = grenades.blasts.len();
     let input = net::Input {
@@ -2935,12 +2935,12 @@ fn simulate(
     }
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
+    for &blast in &grenades.blasts[first_blast..] {
+        c.sounds.push(blast_sound(blast, p.eye(), now));
+    }
     if was_alive && p.health.hp > 0 && p.slot != previous_slot {
         c.sounds
             .push(Sound::distant("weapon-draw.ogg", now, 0., 0.46));
-    }
-    for &blast in &grenades.blasts[first_blast..] {
-        c.sounds.push(blast_sound(blast, p.eye(), now));
     }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
