@@ -189,20 +189,6 @@ def seen_from_front(v, tris, cell=0.0001):
     return ~inside_box | (v[:, 2] <= near + 0.0008), near
 
 
-def relax(v, edges, weight, rounds):
-    """Move each weighted vertex part way to the mean of its neighbours."""
-    count = np.zeros(len(v))
-    np.add.at(count, edges.ravel(), 1)
-    out = v.copy()
-    for _ in range(rounds):
-        total = np.zeros_like(out)
-        np.add.at(total, edges[:, 0], out[edges[:, 1]])
-        np.add.at(total, edges[:, 1], out[edges[:, 0]])
-        mean = total / np.maximum(count, 1)[:, None]
-        out += 0.5 * weight[:, None] * (mean - out)
-    return out
-
-
 def vertex_normals(v, tris):
     face = np.cross(v[tris[:, 1]] - v[tris[:, 0]], v[tris[:, 2]] - v[tris[:, 0]])
     n = np.zeros_like(v)

@@ -41,7 +41,6 @@ scripts/add-mouth-interior.py after it (the mouth follows `jawOpen`).
 """
 
 import importlib.util
-import json
 from pathlib import Path
 
 import numpy as np
@@ -60,7 +59,6 @@ MODEL = ROOT / "assets" / "kit" / "torso.glb"
 SOURCE = ROOT / "assets-src" / "makehuman"
 FACES = ("face1", "Veteran head")
 ARKIT = sources.ARKIT
-ARRAY_BUFFER = 34962
 # Each face's eyeball nodes (give-veteran-eyeballs.py, give-face1-eyeballs.py).
 EYES = {"face1": "face1 eye", "Veteran head": "Veteran eye"}
 EYE_RADIUS = 0.012
@@ -146,15 +144,10 @@ def symmetrise(v, targets):
             out[name] = left
             out[other] = left[mirror] * flip
         elif not name.endswith("Right"):
-            # Sideways shapes (jawLeft, mouthLeft) are their own business.
             if name in ("jawForward", "jawOpen", "mouthClose", "mouthFunnel", "mouthPucker",
                         "mouthRollLower", "mouthRollUpper", "mouthShrugLower", "mouthShrugUpper",
                         "browInnerUp", "cheekPuff", "tongueOut"):
                 out[name] = 0.5 * (targets[name] + targets[name][mirror] * flip)
-    # jawLeft/jawRight and mouthLeft/mouthRight mirror each other.
-    for a, b in (("jawLeft", "jawRight"), ("mouthLeft", "mouthRight")):
-        left = 0.5 * (targets[a] + targets[b][mirror] * flip)
-        out[a], out[b] = left, left[mirror] * flip
     return out
 
 
@@ -305,12 +298,10 @@ def fit(mh, mh_tris, scan, scan_tris):
     picks = farthest(moved[face], 40, rng)
     samples = face[picks]
     warp = RBFInterpolator(src, dst - src, kernel="thin_plate_spline", smoothing=1e-6)
-    scan_normals = vertex_normals(scan, scan_tris)
     for round_ in range(6):
         at = moved[samples] + warp(moved[samples])
         t, b, dist = closest_on_triangles(at, scan, scan_tris)
         hit = (b[:, :, None] * scan[scan_tris[t]]).sum(1)
-        n = (b[:, :, None] * scan_normals[scan_tris[t]]).sum(1)
         ok = dist < 0.012
         ctrl_src = np.concatenate([src, moved[samples][ok]])
         ctrl_dst = np.concatenate([dst, hit[ok]])

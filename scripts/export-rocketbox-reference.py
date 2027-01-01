@@ -83,7 +83,6 @@ for _s in ("left", "right"):
     BONES += [("neck", f"{_s}_clavicle"), (f"{_s}_clavicle", f"{_s}_shoulder"), (f"{_s}_shoulder", f"{_s}_elbow"),
               (f"{_s}_elbow", f"{_s}_wrist"), (f"{_s}_wrist", f"{_s}_knuckles"), (f"{_s}_hip", f"{_s}_knee"),
               (f"{_s}_knee", f"{_s}_ankle"), (f"{_s}_ankle", f"{_s}_ball"), (f"{_s}_ball", f"{_s}_toe")]
-NAMES = dict(JOINTS)
 
 
 class Clip:
