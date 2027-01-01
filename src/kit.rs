@@ -947,7 +947,7 @@ pub fn remotes(
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&figure);
-                    posed.rotation *= wound_queue.flinch_for(actor.id, joint);
+                    snap(&mut posed, wound_queue.flinch_for(actor.id, joint));
                     *transform = posed;
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
@@ -1041,6 +1041,16 @@ pub fn remotes(
                 )
             });
     }
+}
+
+/// Turns a posed joint by a hit's snap about the base of the skull, where
+/// the head meets the neck, so the head does not slide off its neck. Only
+/// the head joint gets a snap; the origin of every joint's scene is down at
+/// the chest.
+fn snap(posed: &mut Transform, turn: Quat) {
+    let pivot = posed.transform_point(injury::HEAD_PIVOT);
+    posed.rotation *= turn;
+    posed.translation = pivot - posed.rotation * injury::HEAD_PIVOT;
 }
 
 fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
@@ -1768,6 +1778,34 @@ mod tests {
             assert!(samples > 0, "missing eyelid surface");
             assert!(light / samples as f32 > 0.7, "visor shadow on exposed skin");
         }
+    }
+
+    #[test]
+    fn a_head_hit_snaps_the_head_back_on_its_neck_without_sliding_it_off() {
+        use wounds::{FLINCH_DURATION, FlinchState, WoundQueue};
+        let mut figure = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let mut queue = WoundQueue::default();
+        let hit = FlinchState {
+            region: Region::Head,
+            elapsed: 0.18 * FLINCH_DURATION,
+            last_trigger: 0.,
+            point: Vec3::new(0., 1.62, -0.1),
+            dir: Vec3::Z,
+        };
+        queue.flinches.insert(7, hit);
+        hit.apply(&Transform::IDENTITY, &mut figure);
+        let neck = Joint::Head.pose(&figure);
+        let mut head = neck;
+        snap(&mut head, queue.flinch_for(7, &Joint::Head));
+        let skull = |t: &Transform| t.transform_point(injury::HEAD_PIVOT);
+        assert!(
+            skull(&head).distance(skull(&neck)) < 1e-4,
+            "the head left its neck"
+        );
+        // The chin comes up and forward, clear of the collar.
+        let chin = injury::HEAD_PIVOT + Vec3::new(0., -0.09, -0.09);
+        let lift = head.transform_point(chin) - neck.transform_point(chin);
+        assert!(lift.y > 0.005 && lift.z < 0., "the chin moved by {lift}");
     }
 
     #[test]
