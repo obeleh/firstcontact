@@ -1267,6 +1267,7 @@ pub fn effects(
         c.tracers.clear();
         c.walkers.clear();
         c.rocket_cues.clear();
+        c.unmatched_blasts.clear();
         c.jolt = 0.;
         flashes.clear_all_remotes();
         flashes.clear_local();

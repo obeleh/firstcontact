@@ -905,6 +905,10 @@ pub fn sounds(c: &mut Controls, eye: Vec3, cue: net::GrenadeCue) {
             at, armed: true, ..
         } => {
             c.jolt = c.jolt.max(jolt(at.distance(eye)));
+            if !super::first_blast_event(c, at, super::BlastEvent::Rocket) {
+                c.rocket_cues.push(cue);
+                return;
+            }
             (at, &[("rocket-impact.ogg", 1., 1.)])
         }
         net::GrenadeCue::RocketHit { at, .. } => (

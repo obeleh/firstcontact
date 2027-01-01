@@ -33,7 +33,17 @@ pub(super) fn play(c: &mut Controls, map: &Range, eye: Vec3, cue: GrenadeCue) {
                 "grenade-land.ogg"
             };
             use crate::sim::material::Base;
-            let clip = match map.ground_hit(pos).map(|h| h.material.face()) {
+            // Bounce sends the point of contact, including vertical faces.
+            let contact = [Vec3::X, Vec3::Y, Vec3::Z]
+                .into_iter()
+                .flat_map(|axis| [axis, -axis])
+                .filter_map(|dir| map.ray(pos - dir * 0.08, dir, 0.09))
+                .min_by(|a, b| {
+                    a.point
+                        .distance_squared(pos)
+                        .total_cmp(&b.point.distance_squared(pos))
+                });
+            let clip = match contact.map(|h| h.material.face()) {
                 Some(Base::Steel) => "grenade-steel.ogg",
                 Some(Base::Wood) => "grenade-wood.ogg",
                 Some(Base::Turf | Base::Earth) => "grenade-soil.ogg",
@@ -98,17 +108,18 @@ pub(super) fn sync(
         let Some(clip) = clips.get(&audio.0["smoke-hiss.ogg"]) else {
             continue;
         };
-        let (voice, emitter) = directional::Voice::routed(
+        let (mut voice, emitter) = directional::Voice::routed(
             clip.clone(),
             pos,
             listener,
             directional::route(&map, listener.eye(), pos),
         );
+        voice.looped = true;
         commands.spawn((
             Hiss(pos),
             emitter,
             AudioPlayer(voices.add(voice)),
-            PlaybackSettings::LOOP.with_volume(gain(cloud)),
+            PlaybackSettings::ONCE.with_volume(gain(cloud)),
         ));
     }
 }
@@ -179,4 +190,13 @@ fn separate_contacts_drive_the_rebound() {
         assert_eq!(c.sounds.pop().unwrap().path, expected);
         assert!(c.sounds.is_empty());
     }
+}
+
+#[test]
+fn bounce_on_a_steel_wall_uses_the_contact_face() {
+    let mut map = Range::default();
+    map.block("metal", vec3(0.5, 2., 0.), vec3(1., 4., 5.), 0);
+    let mut c = Controls::default();
+    play(&mut c, &map, Vec3::NEG_X, GrenadeCue::Bounce(Vec3::Y * 2.));
+    assert_eq!(c.sounds[0].path, "grenade-steel.ogg");
 }
