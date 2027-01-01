@@ -705,17 +705,19 @@ impl SkyMaps {
 }
 
 /// Width of a face of a room's reflections.
-const ROOM: usize = 32;
+const ROOM: usize = 64;
 /// Rays per texel along each side of the finest level.
 const ROOM_RAYS: usize = 2;
 /// Mip levels of a room's reflections, from mirror (`ROOM` texels) to 1.
-const ROOM_MIPS: usize = 6;
+const ROOM_MIPS: usize = 7;
 
 /// Marks a reflection probe whose specular map the bake should fill in. Its
 /// transform's translation is where the rays start, and its scale is the box
 /// that parallax correction projects the reflections onto: the room's walls,
 /// floor and ceiling. The probe's own maps stay until the first trace lands,
-/// and on presets that do not bake.
+/// and on presets that do not bake. A probe without maps starts to work when
+/// its first trace lands. It adds no diffuse light: that comes from the grid,
+/// or in Classic from the flat ambient light indoors.
 #[derive(Component, Default)]
 pub(super) struct RoomReflections {
     /// The bake that the specular map shows.
@@ -723,10 +725,28 @@ pub(super) struct RoomReflections {
     task: Option<(u32, Task<Image>)>,
 }
 
+/// The reflection intensity of a probe that starts without maps.
+const ROOM_INTENSITY: f32 = 1650.;
+
+/// A reflection probe for a room that has no lamps to sample beforehand.
+/// `lo` and `hi` are the corners of the room.
+pub(super) fn room_probe(lo: Vec3, hi: Vec3) -> impl Bundle {
+    (
+        RoomReflections::default(),
+        Transform::from_translation((lo + hi) * 0.5).with_scale(hi - lo),
+    )
+}
+
 /// Traces each room's reflections once per bake, on a background thread.
 fn reflect_rooms(
+    mut commands: Commands,
     lit: Res<Lit>,
-    mut rooms: Query<(&Transform, &mut RoomReflections, &mut EnvironmentMapLight)>,
+    mut rooms: Query<(
+        Entity,
+        &Transform,
+        &mut RoomReflections,
+        Option<&mut EnvironmentMapLight>,
+    )>,
     mut images: ResMut<Assets<Image>>,
     mut off: Local<Option<bool>>,
 ) {
@@ -735,11 +755,11 @@ fn reflect_rooms(
     let Some(lit) = lit.0.as_ref().filter(|_| !off) else {
         return;
     };
-    for (transform, mut room, mut light) in &mut rooms {
+    for (entity, transform, mut room, light) in &mut rooms {
         if room.task.is_none() && room.shown != Some(lit.generation) {
             let (scene, grid, cubes) = (lit.scene.clone(), lit.grid, lit.cubes.clone());
-            let (centre, scale, intensity) =
-                (transform.translation, transform.scale, light.intensity);
+            let (centre, scale) = (transform.translation, transform.scale);
+            let intensity = light.as_ref().map_or(ROOM_INTENSITY, |l| l.intensity);
             room.task = Some((
                 lit.generation,
                 AsyncComputeTaskPool::get().spawn(async move {
@@ -758,7 +778,20 @@ fn reflect_rooms(
         {
             room.shown = Some(*generation);
             room.task = None;
-            light.specular_map = images.add(image);
+            let specular = images.add(image);
+            if let Some(mut light) = light {
+                light.specular_map = specular;
+            } else {
+                commands.entity(entity).insert((
+                    LightProbe::new(),
+                    EnvironmentMapLight {
+                        diffuse_map: images.add(cube_image(1, 1, vec![0; 6 * 8])),
+                        specular_map: specular,
+                        intensity: ROOM_INTENSITY,
+                        ..default()
+                    },
+                ));
+            }
         }
     }
 }
@@ -787,7 +820,8 @@ fn room_radiance(
             let bounce = grid
                 .containing(hit.point + normal * grid.cell * 0.5)
                 .map_or(Vec3::ZERO, |cell| sample(&cubes[cell], normal));
-            scene.albedo(hit.surface) * (scene.direct(hit.point + normal * 0.03, normal) + bounce)
+            scene.reflected_albedo(hit.surface)
+                * (scene.direct(hit.point + normal * 0.03, normal) + bounce)
         })
         .collect();
     let mut level = traced;
@@ -820,7 +854,7 @@ fn room_specular(
         let a2 = perceptual.powi(4);
         let reach = (2. * (10. * perceptual * perceptual).atan()).min(std::f32::consts::FRAC_PI_2);
         let min_cos = reach.cos();
-        let from = (m - 1).min(2);
+        let from = m.min(3);
         specular.push(convolve(&levels[from], ROOM >> from, ROOM >> m, |n, l| {
             let nl = n.dot(l);
             if nl <= min_cos.max(0.) {
@@ -1112,6 +1146,18 @@ impl Scene {
                 scene::surface_albedo(&self.map, s).clamp(Vec3::splat(0.03), Vec3::splat(0.6))
             }
             _ => vec3(0.30, 0.28, 0.24),
+        }
+    }
+
+    /// A mirror shows a wall's colour plainly, so brick takes the average of
+    /// brick.jpg under its tint instead of the map's much redder marker.
+    fn reflected_albedo(&self, surface: usize) -> Vec3 {
+        match self.map.0.get(surface) {
+            Some(s) if !s.collision_only && s.name == "brick" => {
+                let tint = scene::soft_surface_tint(s.color).to_linear().to_vec3();
+                vec3(0.1518, 0.0965, 0.08) * tint
+            }
+            _ => self.albedo(surface),
         }
     }
 
