@@ -497,7 +497,6 @@ pub fn local_shadow(
             super::rocket_launcher::hold(&mut figure, carry);
         } else if rifle_in_hand(p.slot) {
             AimSpring::default().pose(&mut figure, 0.);
-            seat_stock(&mut figure);
         } else if p.slot == WeaponSlot::Sensor {
             actions::toss(&mut figure, 0., 0.);
         } else if matches!(p.slot, WeaponSlot::Frag | WeaponSlot::Smoke) {
@@ -1016,9 +1015,11 @@ pub fn remotes(
             if pose.rocket {
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
             } else if !pose.glasses {
-                actor.lag.pose(&mut figure, actor.footing.turning());
-                relax_support(&mut figure, phase, actor.speed.length());
-                seat_stock(&mut figure);
+                actor.lag.pose_with(
+                    &mut figure,
+                    actor.footing.turning(),
+                    Some((phase, actor.speed.length())),
+                );
             }
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
@@ -1397,6 +1398,19 @@ impl AimSpring {
     }
 
     fn pose(&self, f: &mut Figure, held: f32) {
+        self.pose_with(f, held, None);
+    }
+
+    fn pose_with(&self, f: &mut Figure, held: f32, habit: Option<(f32, f32)>) {
+        self.grip(f, held);
+        if let Some((phase, pace)) = habit {
+            relax_support(f, phase, pace);
+        }
+        seat_stock(f);
+        contact::carry(f);
+    }
+
+    fn grip(&self, f: &mut Figure, held: f32) {
         // A loaded clavicle follows the rifle. Retain a little of the
         // opposing shoulder swing before adding the reach into a turn.
         if f.hold.is_none() && !f.climbing && f.prone == 0. {
@@ -1708,11 +1722,12 @@ pub fn react(
             },
             |_| 1.,
         );
-        let figure = dummy
+        let mut figure = dummy
             .collapse
             .as_mut()
             .map_or_else(|| Figure::new(&rig, 0., Vec3::ZERO, 0.), |c| c.figure(&rig));
         if dummy.collapse.is_none() {
+            AimSpring::default().pose(&mut figure, 0.);
             dummy.motion.sample(&figure, 0., dt);
         }
         let dressed = dummy

@@ -2,7 +2,7 @@
 #[path = "ragdoll.rs"]
 mod ragdoll;
 pub use ragdoll::{Collapse, collapsed_rig};
-pub(super) use ragdoll::{History, dressed};
+pub(super) use ragdoll::{History, chest_capsules, dressed};
 
 #[path = "kit_joint_limits.rs"]
 pub(super) mod limits;

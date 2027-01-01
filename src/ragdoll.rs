@@ -17,6 +17,7 @@ mod rig;
 mod solver;
 #[path = "trace_ragdoll.rs"]
 mod trace;
+pub(in crate::client::kit) use collision::chest_capsules;
 use collision::{Contact, Shape, contacts};
 use rig::*;
 

@@ -6,6 +6,114 @@ use crate::{injury, skeleton::*};
 use bevy::prelude::*;
 use std::sync::LazyLock;
 
+/// Signed surface gap in the jacket frame. Use the same segment query as
+/// the death solver, without constructing bodies or skinning the hands.
+fn carrier_gap(a: Vec3, b: Vec3, radius: f32) -> f32 {
+    use avian3d::parry::{
+        math::Pose, query::details::closest_points_segment_segment_with_locations, shape::Segment,
+    };
+    let arm = Segment::new(a.into(), b.into());
+    super::collapse::chest_capsules().fold(f32::INFINITY, |best, ([p, q], r)| {
+        let trunk = Segment::new(p.into(), q.into());
+        let (u, v) = closest_points_segment_segment_with_locations(&Pose::IDENTITY, &arm, &trunk);
+        let x: Vec3 = arm.point_at(&u).into();
+        let y: Vec3 = trunk.point_at(&v).into();
+        best.min(x.distance(y) - radius - r)
+    })
+}
+
+// Only the distal part of the upper arm collides with its own jacket.
+// Death physics trims 52% of the sleeve after the first 60 mm.
+fn sleeve_start(shoulder: Vec3, elbow: Vec3) -> Vec3 {
+    shoulder.lerp(elbow, (0.06 / UPPER_ARM).lerp(1., 0.52))
+}
+
+/// The upper arm and forearm meet on a circle about the line of reach.
+/// Choose the lower intersection with a plane beside the vest. Blend back
+/// to the original pole when releasing the grip or planting a prone elbow.
+fn outside_elbow(shoulder: Vec3, wrist: Vec3, hint: Vec3, x: f32, weight: f32) -> Vec3 {
+    let axis = (wrist - shoulder).normalize_or(Vec3::NEG_Z);
+    let centre = shoulder + axis * (hint - shoulder).dot(axis);
+    let side = Vec3::X.reject_from_normalized(axis);
+    let across = side.normalize_or(Vec3::X);
+    let radius = hint.distance(centre);
+    let offset = ((x - centre.x) / side.length().max(0.001)).clamp(-radius, radius);
+    let down = axis.cross(across);
+    let lower =
+        centre + across * offset + down * (radius * radius - offset * offset).max(0.).sqrt();
+    elbow(shoulder, wrist, hint.lerp(lower, weight))
+}
+
+/// Seat the stock above the plate and wrap the loaded sleeve around its
+/// outside edge. Move the rifle and both gloves as a unit, then solve both
+/// arms from the jacket. The shooting ray belongs to the simulation.
+pub(super) fn carry(f: &mut injury::Figure) {
+    // Give the original shoulder pivot back to steep vertical shots.
+    let level = (1. - f.look.abs() / 0.65).clamp(0., 1.);
+    let grip = (1. - injury::reload_phases(f.reload).0)
+        * (1. - f.prone)
+        * level
+        * level
+        * (3. - 2. * level);
+    if grip <= 0. || f.hold.is_some() || f.climbing {
+        return;
+    }
+    let chest = super::Joint::Chest.pose(f);
+    let local = |v| chest.rotation.inverse() * (f.arms.transform_point(v) - chest.translation);
+    let mut shoulders = f.shoulders.map(local);
+    let elbows = f.elbows.map(local);
+    let aim = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
+    let low = (1. - aim) * grip;
+    // At low ready angle the fore-end slightly across the body. Keep
+    // some gait motion, and give the sights the full turn at aim.
+    let stock = injury::RIFLE + f.raise + vec3(0., -0.079, -0.045);
+    let mut butt = local(stock).lerp(vec3(0.112, 0.529, -0.099), low);
+    let q = chest.rotation.inverse() * f.arms.rotation;
+    let forward = q * Vec3::NEG_Z;
+    let turn = Quat::from_rotation_y((0.24 + forward.x * 0.81) * low)
+        * Quat::from_rotation_x((-0.09 - forward.y * 0.68) * low)
+        * q;
+    // Follow the rounded lip rather than the highest point of a box.
+    // The second projection accounts for a slanted stock.
+    let start = butt.y;
+    for _ in 0..2 {
+        let gap = carrier_gap(butt, butt + turn * Vec3::NEG_Z * 0.855, 0.047);
+        butt.y = (butt.y + (0.003 - gap).max(0.)).min(start + 0.035);
+    }
+    butt.y = start.lerp(butt.y, grip);
+    f.arms.rotation = chest.rotation * turn;
+    f.arms.translation = chest.transform_point(butt) - f.arms.rotation * stock;
+
+    // Leave room under the clavicle until the plate is below the arm.
+    let reach = (1. - aim.powi(3)) * grip;
+    let left = &mut shoulders[0];
+    left.x = left.x.lerp(-0.215, reach);
+    left.z = left.z.lerp(-0.066 + (left.z + 0.03) * 0.12, reach);
+    let to_arm = |p| stock + turn.inverse() * (p - butt);
+    f.shoulders = shoulders.map(to_arm);
+    let hands = f.hand_rotations();
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let goal = wrist(side, f.hands[i], hands[i]);
+        let wrist = butt + turn * (goal - stock);
+        let mut joint = elbow(shoulders[i], wrist, elbows[i]);
+        if i == 0 {
+            let x = -0.231 + (elbows[i].x + 0.185) * 0.32;
+            let pole = outside_elbow(shoulders[i], wrist, joint, x, reach);
+            // Check the whole distal sleeve, not just its end. Widen
+            // the pole only if the moving jacket still catches it.
+            let gap = carrier_gap(sleeve_start(shoulders[i], pole), pole, 0.072)
+                .min(carrier_gap(pole, wrist, 0.058));
+            let out = ((0.003 - gap) * 1.65).clamp(0., 0.012);
+            joint = if out > 0. {
+                outside_elbow(shoulders[i], wrist, joint, x - out, reach)
+            } else {
+                pole
+            };
+        }
+        f.elbows[i] = to_arm(joint);
+    }
+}
+
 const FIRST: [[usize; 5]; 2] = [
     [
         FINGER1_1_L,
@@ -226,6 +334,94 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
 mod tests {
     use super::*;
     use crate::injury::{Figure, Rig};
+
+    #[test]
+    fn carry_clears_the_carrier_before_the_first_physics_tick() {
+        use super::super::{AimSpring, Joint, collapse};
+        use crate::injury::Region;
+        let mut map = crate::sim::Range::default();
+        map.block("floor", vec3(0., -0.1, 0.), vec3(40., 0.2, 40.), 0);
+        for (height, pace) in [
+            (1.75, 0.),
+            (1.25, 0.),
+            (1.75, 1.4),
+            (1.75, 3.5),
+            (1.75, 4.5),
+        ] {
+            let velocity = Vec3::NEG_Z * pace;
+            let rig = Rig::new(height, 0., 0.);
+            let mut min = f32::INFINITY;
+            let mut worst = [0f32; 2];
+            for k in 0..32 {
+                let phase = (k % 7) as f32 * 0.618;
+                let stride = std::f32::consts::TAU * k as f32 / 32.;
+                let mut f = Figure::new(&rig, stride, velocity, 0.);
+                f.habit(phase, 1. - pace / 2.);
+                AimSpring::default().pose_with(&mut f, 0., Some((phase, pace)));
+                collapse::tests::check_action(&f);
+                let d = f.drivers();
+                let b = solve_grip(&d);
+                let chest = Joint::Chest.pose(&f);
+                let local = |p| chest.rotation.inverse() * (p - chest.translation);
+                let [shoulder, elbow, wrist] =
+                    [UPPERARM01_L, LOWERARM01_L, WRIST_L].map(|i| local(b[i].translation));
+                let gun = f.arms * ArmJoint::Rifle.pose(&f);
+                let rifle = |v| local(gun.transform_point(injury::RIFLE + v));
+                let hand = |i| local(tip(&b, FIRST[0][i]));
+                // As in the rigid solver the socket shares the trunk. Test
+                // the distal sleeve, whole forearm, palm, pads and rifle.
+                for (a, z, radius) in [
+                    (sleeve_start(shoulder, elbow), elbow, 0.072),
+                    (elbow, wrist, 0.058),
+                    (
+                        local(b[WRIST_L].transform_point(forearm(-1.) * 0.03)),
+                        wrist.lerp(hand(2), 0.78),
+                        0.049,
+                    ),
+                    (hand(1), hand(4), 0.025),
+                    (hand(0), hand(2), 0.018),
+                    (
+                        rifle(vec3(0., -0.079, -0.045)),
+                        rifle(vec3(0., -0.079, -0.90)),
+                        0.047,
+                    ),
+                    (
+                        rifle(vec3(0., -0.21, -0.40)),
+                        rifle(vec3(0., 0.005, -0.36)),
+                        0.043,
+                    ),
+                ] {
+                    let gap = carrier_gap(a, z, radius);
+                    assert!(
+                        gap >= 0.,
+                        "{height} m, {pace} m/s, {k}: {a} to {z}, gap {gap}"
+                    );
+                    min = min.min(gap);
+                }
+                if height == 1.75 && pace == 0. {
+                    let mut motion = collapse::History::default();
+                    motion.sample(&f, 0., 1. / 60.);
+                    let mut fall = collapse::Collapse::new(Some(Region::Chest), velocity, 0.)
+                        .from_live(&mut motion);
+                    let root = fall.advance(&map, Transform::IDENTITY, 0.);
+                    let mut after = d;
+                    fall.release_hands(&mut after);
+                    let fitted = solve(&after);
+                    for (peak, i) in worst.iter_mut().zip([LOWERARM01_L, WRIST_L]) {
+                        let shift = b[i]
+                            .translation
+                            .distance(root.transform_point(fitted[i].translation));
+                        *peak = peak.max(shift);
+                        assert!(shift <= 0.010, "frame zero moved joint {i} by {shift} m");
+                    }
+                }
+            }
+            println!("{height} m, {pace} m/s: minimum gap {min:.5} m");
+            if pace == 0. && height == 1.75 {
+                println!("Standing elbow and wrist handoff {worst:.5?} m");
+            }
+        }
+    }
 
     // Signed clearance of all three finger bones against one capsule.
     fn clearance(

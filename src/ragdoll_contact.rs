@@ -110,6 +110,14 @@ static TRUNK: std::sync::LazyLock<Vec<Shape>> = std::sync::LazyLock::new(|| {
     shapes
 });
 
+/// Live carry uses the same plate, pouches, pack and radio as takeover.
+pub(in crate::client::kit) fn chest_capsules() -> impl Iterator<Item = ([Vec3; 2], f32)> {
+    TRUNK
+        .iter()
+        .filter(|s| s.link == CHEST)
+        .map(|s| (s.ends, s.radius))
+}
+
 pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
     let mut shapes = Vec::with_capacity(TRUNK.len() + 26);
     shapes.extend_from_slice(&TRUNK);
