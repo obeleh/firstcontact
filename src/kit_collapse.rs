@@ -26,6 +26,12 @@ const TORSO_BACK: f32 = 0.11;
 
 /// Knee and ankle of each leg, then elbow and hand of each arm.
 type Chain = [[[Vec3; 2]; 2]; 2];
+/// When the last give after landing starts at the head, shoulders and
+/// hips, and how long each takes, in seconds after the fatal hit.
+const SETTLE_HEAD: f32 = 1.25;
+const SETTLE_SHOULDERS: f32 = 1.4;
+const SETTLE_HIPS: f32 = 1.55;
+const SETTLE_TIME: f32 = 0.85;
 /// How high the middle joint and the end of a leg, then an arm, rest.
 const FLOORS: [[f32; 2]; 2] = [[0.055, 0.065], [0.05, 0.04]];
 
@@ -569,6 +575,15 @@ impl Collapse {
         1. - ease((self.start_height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT))
     }
 
+    /// The last slow give after landing, from 0 to 1: it reaches the head
+    /// first, then the shoulders, then the pelvis, and is over before the
+    /// body stops being stepped.
+    fn settle(&self, from: f32) -> f32 {
+        let t = ((self.elapsed - from) / SETTLE_TIME).clamp(0., 1.);
+        // Eases in and comes to rest with a slight overshoot.
+        ease(t) + 0.12 * (std::f32::consts::PI * t).sin() * (1. - t)
+    }
+
     fn reaction(&self) -> f32 {
         ease(self.elapsed / 0.16) * (1. - ease((self.elapsed - 0.16) / 0.32))
     }
@@ -583,9 +598,12 @@ impl Collapse {
             } else {
                 0.18
             };
+            // After the body lands, the helmet's weight rolls it a last
+            // 17 degrees off the ground before it comes to rest.
             let turn = self.rest_roll.signum()
                 * (snap * self.reaction() + 0.68 * ease(self.elapsed / 0.56)
-                    - 0.17 * ease((self.elapsed - 0.64) / 0.49));
+                    - 0.17 * ease((self.elapsed - 0.64) / 0.49)
+                    - 0.3 * self.settle(SETTLE_HEAD));
             pose.rotation *= Quat::from_rotation_y(turn)
                 * Quat::from_rotation_x(-0.74 * ease(self.elapsed / 0.48));
             // A lateral impulse leads with the helmet. Pivot at the base of
@@ -786,7 +804,9 @@ impl Collapse {
             * (1. - 0.89 * low)
             * (contact - 0.16 * relax)
             + self.roll * 0.14
-            + side * (0.045 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give);
+            + side * (0.045 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give)
+            // A body already lying on its side has no further to roll.
+            + if buckle { 0. } else { side * 0.12 * self.settle(SETTLE_SHOULDERS) };
         // Where the live stride's pelvis turn left each hip.
         let hips = [0, 1].map(|i| f.thighs[i].at.translation - f.chest.translation);
         let hip = &mut f.chest.translation;
@@ -801,6 +821,9 @@ impl Collapse {
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
         hip.y = hip.y.min(hip.y.lerp(HIPS_REST, hips_down));
+        let hips_give = self.settle(SETTLE_HIPS);
+        hip.y -= 0.025 * hips_give;
+        hip.x += side * 0.03 * hips_give;
         let pelvis = *hip;
         let shoulder_turn = if self.region == Some(Region::Head) {
             low * ease(self.elapsed / 0.045) * (1. - 0.15 * ease((self.elapsed - 0.07) / 0.18))
@@ -1166,6 +1189,38 @@ mod tests {
             );
             assert!(flat < 2., "{region:?}: down by {flat}");
         }
+    }
+
+    #[test]
+    fn a_landed_body_gives_a_last_time_at_the_hips_then_lies_still() {
+        let h = Health::default();
+        let mut c = Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.);
+        let pelvis = |c: &mut Collapse, until: f32| {
+            while c.elapsed < until {
+                c.step(1. / 60.);
+            }
+            c.figure(&collapsed_rig(h, c)).chest.translation
+        };
+        let landed = pelvis(&mut c, 1.2);
+        assert!(c.settled(), "the body is still falling at 1.2 s");
+        let rested = pelvis(&mut c, 2.5);
+        let give = rested - landed;
+        assert!(
+            give.y < -0.02,
+            "the hips sank only {} m after landing",
+            -give.y
+        );
+        assert!(
+            give.x.abs() > 0.02,
+            "the hips shifted only {} m sideways",
+            give.x
+        );
+        let later = pelvis(&mut c, 4.);
+        assert!(
+            later.distance(rested) < 1e-4,
+            "the body still moves after 2.5 s: {}",
+            later.distance(rested)
+        );
     }
 
     #[test]
