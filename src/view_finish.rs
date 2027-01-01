@@ -158,7 +158,7 @@ fn sample_light(
     ambient: Res<GlobalAmbientLight>,
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
-    parts: Query<(&kit::ViewPart, &GlobalTransform)>,
+    parts: Query<(&kit::ViewPart, &GlobalTransform, Option<&Visibility>)>,
     mut probe: ResMut<Probe>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -180,10 +180,10 @@ fn sample_light(
     for (face, target) in light.faces.iter_mut().zip(probe.target) {
         *face = face.lerp(target, blend);
     }
-    if let Some((_, hand)) = parts
-        .iter()
-        .find(|(part, _)| matches!(part, kit::ViewPart::Hand))
-    {
+    // The pistol has gloves of its own; only one pair shows.
+    if let Some((_, hand, _)) = parts.iter().find(|(part, _, shown)| {
+        matches!(part, kit::ViewPart::Hand) && *shown != Some(&Visibility::Hidden)
+    }) {
         light.thumb = hand.transform_point(vec3(-0.044, 0.026, -0.035));
         light.palm = hand.transform_point(vec3(-0.025, -0.032, 0.));
     }

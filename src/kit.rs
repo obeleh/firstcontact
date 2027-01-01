@@ -43,17 +43,21 @@ pub(super) fn segment(start: Vec3, end: Vec3) -> Transform {
         .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
         .with_scale(vec3(1., axis.length() / 0.34, 1.))
 }
+/// The wrist in a glove's own frame.
+fn wrist(side: f32) -> Vec3 {
+    vec3(side * 0.07, -0.04, 0.06)
+}
 fn forearm(hand: Transform, side: f32, elbow_shift: Vec3) -> Transform {
+    forearm_from(hand.transform_point(wrist(side)), side, elbow_shift)
+}
+fn forearm_from(wrist: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
     // Keep the support elbow low and tucked as the wrist comes back.
     let elbow = if side < 0. {
         vec3(-0.19, -0.285, -0.08)
     } else {
         vec3(0.215, -0.25, -0.1)
     };
-    segment(
-        elbow + elbow_shift,
-        hand.transform_point(vec3(side * 0.07, -0.04, 0.06)),
-    )
+    segment(elbow + elbow_shift, wrist)
 }
 const MODULAR_RIFLES: [(Look, &str, &str); 6] = [
     (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
@@ -75,6 +79,11 @@ const REFLEX_DOT_RADIUS: f32 = 0.00045;
 #[derive(Component)]
 pub struct ReflexDot;
 const SUPPORT_SURFACES: usize = 3;
+/// A glove shaped for the pistol, or for everything else. Only one pair shows.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub struct Gloves {
+    pistol: bool,
+}
 
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
     for (look, rifle, magazine) in MODULAR_RIFLES {
@@ -132,7 +141,35 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
                         weights: finger_weights(Look::Charcoal, 0.).to_vec(),
                     },
                     ViewPart::Hand,
+                    Gloves { pistol: false },
                     support,
+                ));
+                // The pistol's pair has the same surfaces, without materials.
+                let shaped = |mesh| {
+                    let primitive = index;
+                    let surface = GltfAssetLabel::Primitive { mesh, primitive };
+                    Mesh3d(assets.load(surface.from_asset(super::pistol::GLOVES)))
+                };
+                gun.spawn((
+                    shaped(0),
+                    MeshMaterial3d::<StandardMaterial>(
+                        assets.load(super::scene::gltf_standard_material(GLOVES, index)),
+                    ),
+                    MeshMorphWeights::Value { weights: vec![0.] },
+                    ViewPart::Hand,
+                    Gloves { pistol: true },
+                    Transform::from_translation(super::pistol::GRIP),
+                    Visibility::Hidden,
+                ));
+                gun.spawn((
+                    shaped(1),
+                    MeshMaterial3d::<StandardMaterial>(
+                        assets.load(super::scene::gltf_standard_material(GLOVES, index)),
+                    ),
+                    ViewPart::Grip,
+                    Gloves { pistol: true },
+                    Transform::from_translation(super::pistol::GRIP),
+                    Visibility::Hidden,
                 ));
             }
             gun.spawn((
@@ -143,6 +180,7 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
             gun.spawn((
                 WorldAssetRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
                 ViewPart::Grip,
+                Gloves { pistol: false },
                 grip,
             ));
             gun.spawn((
@@ -188,7 +226,7 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
         Look::Charcoal => [0., 0., 0.], // The base pose fits the round handguard.
         Look::Bolt | Look::Heavy => [resting, 0., 0.],
         Look::Coyote | Look::Midnight | Look::Sopmod => [0., resting, 0.],
-        Look::Pistol => return super::pistol::fingers(progress),
+        Look::Pistol => return [0.; 6], // It has gloves of its own.
         Look::Carbon => [0., 0., resting],
     };
     [
@@ -231,7 +269,12 @@ pub fn animate(
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
-    mut parts: Query<(&ViewPart, &mut Transform, Option<&mut MeshMorphWeights>)>,
+    mut parts: Query<(
+        &ViewPart,
+        &mut Transform,
+        Option<&mut MeshMorphWeights>,
+        Option<(&Gloves, &mut Visibility)>,
+    )>,
 ) {
     // The killcam holds the killer's rifle (#561), as the replay viewer
     // holds the watched soldier's.
@@ -292,8 +335,27 @@ pub fn animate(
     };
     let hand = reach(hand);
     let grip = reach(grip);
-    let weights = finger_weights(look, progress);
-    for (part, mut pose, glove) in &mut parts {
+    let pistol = look == Look::Pistol;
+    let (hand, support_wrist, weights) = if pistol {
+        let (hand, closed) = super::pistol::glove(progress);
+        let hand = reach(hand);
+        let wrist = hand.transform_point(super::pistol::WRIST);
+        (hand, wrist, vec![closed])
+    } else {
+        let weights = finger_weights(look, progress).to_vec();
+        (hand, hand.transform_point(wrist(-1.)), weights)
+    };
+    for (part, mut pose, glove, shown) in &mut parts {
+        if let Some((gloves, mut visible)) = shown {
+            visible.set_if_neq(if gloves.pistol == pistol {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+            if gloves.pistol != pistol {
+                continue;
+            }
+        }
         *pose = match part {
             ViewPart::Arms => Transform::from_scale(vec3(1., 1., length.recip())),
             ViewPart::Magazine => {
@@ -310,7 +372,7 @@ pub fn animate(
                 hand
             }
             ViewPart::Grip => grip,
-            ViewPart::Sleeve => forearm(hand, -1., elbow_shift(-1.)),
+            ViewPart::Sleeve => forearm_from(support_wrist, -1., elbow_shift(-1.)),
             ViewPart::GripSleeve => forearm(grip, 1., elbow_shift(1.)),
         };
     }

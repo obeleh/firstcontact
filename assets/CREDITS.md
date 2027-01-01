@@ -31,7 +31,7 @@ The rocket launcher, its round and the rocket in `kit/rocket-launcher.glb` are o
 The suppressed M4A1 in `kit/rifle-sopmod.glb` and `kit/magazine-sopmod.glb` and the M18 pistol in `kit/pistol-m18.glb` and `kit/magazine-m18.glb` have baked textures made by `scripts/make-sopmod-rifle.py` and `scripts/make-m18-pistol.py` without third-party source art. The rifle's carry handle and front sight are the M16A4's from `kit/rifle-charcoal.glb`.
 The shared uniform texture `kit/field-ripstop.png` is the original ripstop weave embedded in `kit/sleeve-view.glb`.
 
-The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric.
+The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric. `scripts/make-pistol-hands.py` shapes the same gloves round the pistol in `kit/hands-pistol.glb`.
 
 ## Reload and crawl recordings
 

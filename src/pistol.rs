@@ -8,7 +8,15 @@ use crate::injury::{self, Figure, RIFLE};
 pub const GRIP: Vec3 = vec3(0., -0.074, -0.420);
 /// The magazine's place in the grip.
 pub const SEAT: Vec3 = vec3(0., -0.105, -0.412);
-/// The support hand wrapped round the firing hand.
+/// Both gloves shaped round the pistol, by `scripts/make-pistol-hands.py`:
+/// the support hand, which closes on a magazine, then the firing hand. They
+/// stand at [`GRIP`].
+pub const GLOVES: &str = "kit/hands-pistol.glb";
+/// The support glove's wrist in its own frame.
+pub const WRIST: Vec3 = vec3(-0.066, -0.058, 0.066);
+/// Where the support glove holds a magazine, from the magazine's place.
+const BELOW_MAGAZINE: Vec3 = vec3(0., -0.050, 0.);
+/// The support hand wrapped round the firing hand, as others see it.
 const SUPPORT: Vec3 = vec3(0., -0.115, -0.455);
 /// The support glove turns upright to close round a grip, as round a
 /// rifle's magazine.
@@ -39,12 +47,15 @@ pub fn support(progress: f32) -> (Vec3, f32, Transform) {
     )
 }
 
-/// The support glove's morphs: open round the firing hand, closed on a
-/// fresh magazine.
-pub fn fingers(progress: f32) -> [f32; 6] {
-    let (reach, pull) = injury::reload_phases(progress);
-    let closed = 0.6 + 0.4 * reach;
-    [0., 0., 0., 1. - closed, closed * (1. - pull), closed * pull]
+/// The shooter's own support glove, `progress` of the way through a reload,
+/// and how far it has closed from the grip to a fist round the magazine.
+pub fn glove(progress: f32) -> (Transform, f32) {
+    let (reach, _) = injury::reload_phases(progress);
+    let (mag, ..) = support(progress);
+    // Out to the left first, clear of the firing hand's fingers.
+    let arc = vec3(-0.05, -0.03, -0.01) * (reach * (1. - reach) * 4.);
+    let hand = GRIP.lerp(mag + BELOW_MAGAZINE, reach) + arc;
+    (Transform::from_translation(hand), reach)
 }
 
 /// Brings both hands and the elbows to the pistol, held out in front.
@@ -85,9 +96,12 @@ mod tests {
         assert!(end.2.translation.distance(SUPPORT) < 1e-6);
         let out = support(0.45);
         assert!(out.0.y < SEAT.y - 0.15, "the magazine leaves the grip");
-        for step in 0..=20 {
-            let sum: f32 = fingers(step as f32 / 20.).iter().sum();
-            assert!((sum - 1.).abs() < 1e-4);
+        // The glove wraps the grip at both ends and follows the magazine.
+        for at in [0., 1.] {
+            let (hand, closed) = glove(at);
+            assert!(hand.translation.distance(GRIP) < 1e-6 && closed < 1e-6);
         }
+        let (hand, closed) = glove(0.45);
+        assert!(closed > 0.95 && hand.translation.distance(out.0) < 0.06);
     }
 }
