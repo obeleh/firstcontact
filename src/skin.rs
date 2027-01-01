@@ -586,6 +586,7 @@ pub(super) fn pose(
         }
         let mut solved = kit::contact::solve_grip(&d);
         shape_sleeves(&mut solved);
+        trace::bones(parent.parent(), body.veteran, &d, &solved);
         let shape = corrective_weights(&solved);
         for &(node, from) in &body.shapes {
             if let Ok(mut weights) = morphs.get_mut(node) {
@@ -1202,6 +1203,7 @@ pub(super) fn face(
         }
         // The mouth shares the face's parent: the head's scene.
         let open = rig.0[JAW_OPEN];
+        trace::face(id, out);
         for (mouth, mut inside) in &mut mouths {
             if mouth.parent() == head.parent() && inside.weights()[0] != open {
                 inside.weights_mut()[0] = open;
@@ -1345,6 +1347,7 @@ pub(super) fn eyes(
         };
         eye.gaze = eye.gaze.lerp(aim, ease);
         transform.rotation = look(eye.gaze);
+        trace::eye(remote.id(), aim, &transform, parent.parent());
         // The face's eyes share its parent: the head's scene. Its lids
         // follow the gaze (see `lids`).
         for (face_parent, mut face) in &mut faces {

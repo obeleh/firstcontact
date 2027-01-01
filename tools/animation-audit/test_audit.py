@@ -1,0 +1,108 @@
+"""Small numeric regressions. Run via uv run -q python -B tools/animation-audit/test_audit.py."""
+
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+from lids import aperture
+from metrics import analyze, angle, events, load
+
+
+def pose(x):
+    return {"elbow.L": [[x, 0, 0], [0, 0, 0, 1]]}
+
+
+def row(i=0, x=0, heel=0, speed=0, yaw=0, ads=0, dead=False):
+    return {
+        "shot": 0,
+        "frame": 151 + i,
+        "pose_frame": 151 + i,
+        "tick": 320 + 2 * i,
+        "index": i,
+        "frames": 3,
+        "fps": 30,
+        "actor": 1,
+        "version": 1,
+        "weights": None,
+        "eyes": None,
+        "image": f"shot-0-{151 + i:04}.png" if i < 2 else "shot-0.png",
+        "alive": not dead,
+        "ads": ads,
+        "post": pose(x),
+        "pre": pose(x),
+        "rewind": None,
+        "input": {"speed": [speed, 0, 0], "yaw": yaw, "feet": [0, 0, 0]},
+        "physics": None,
+        "contacts": {
+            "feet": [[[x, heel, 0], [x, 1, 0], [x, 1, 0]], None],
+            "residuals": None,
+        },
+    }
+
+
+class Trace(unittest.TestCase):
+    def test_isolated_step_and_foot_release(self):
+        rows = [row(), row(1, 0.02), row(2, 0, 0.03)]
+        analyze(rows)
+        m = rows[1]["metrics"]
+        self.assertAlmostEqual(m["speed"]["elbow.L"], 600)
+        self.assertAlmostEqual(m["spike"]["elbow.L"], 20)
+        self.assertAlmostEqual(m["slip"]["heel.L"], 20)
+        self.assertFalse(rows[2]["metrics"]["slip"])
+
+    def test_handoff_separates_fit_projection_and_simulation(self):
+        rows = [row(), row(1, 0.094, dead=True)]
+        rows[1]["physics"] = {"pose": pose(0.094), "handoff": [pose(0.1), pose(0.09)]}
+        analyze(rows)
+        m = rows[1]["metrics"]
+        self.assertEqual(m["events"], ["death"])
+        for name, value in [("fit", 100), ("project", 10), ("impact", 4)]:
+            self.assertAlmostEqual(m["stages"][name]["elbow.L"], value)
+        self.assertEqual(m["step"]["elbow.L"], 94)
+
+    def test_transitions_wrap_yaw_and_deduplicate(self):
+        rows = [
+            row(yaw=math.tau),
+            row(speed=1),
+            row(speed=2, yaw=0.05, ads=0.1),
+            row(speed=2, yaw=0.1, ads=0.8),
+            row(yaw=0.1, ads=1),
+        ]
+        self.assertEqual(
+            list(events(rows)), [(1, "start"), (2, "turn"), (2, "raise"), (4, "stop")]
+        )
+        self.assertEqual(angle([0, 0, 0, 1], [0, 0, 0, -1], True), 0)
+
+    def test_lids_mix_both_sides_without_clamping(self):
+        self.assertEqual(aperture([[9, 10], [-10, 0], [0, -8]], [1, 0.5]), [-1, 6])
+        with self.assertRaises(ValueError):
+            aperture([[9, 10], [-10, 0]], [1, 0.5])
+
+    def test_reject_duplicate_missing_image_and_unknown_version(self):
+        with tempfile.TemporaryDirectory(dir="tmp") as name:
+            path = Path(name)
+            rows = [row(i) for i in range(3)]
+
+            def read():
+                (path / "trace.jsonl").write_text(
+                    "".join(json.dumps(r) + "\n" for r in rows)
+                )
+                return load(path, 0, None)
+
+            with self.assertRaises(FileNotFoundError):
+                read()
+            for r in rows:
+                (path / r["image"]).touch()
+            self.assertEqual(len(read()[1]), 3)
+            rows[1]["index"] = 0
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                read()
+            rows[1]["version"] = 2
+            with self.assertRaisesRegex(ValueError, "version"):
+                read()
+
+
+if __name__ == "__main__":
+    unittest.main()

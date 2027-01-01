@@ -15,6 +15,8 @@ mod collision;
 mod rig;
 #[path = "ragdoll_solver.rs"]
 mod solver;
+#[path = "trace_ragdoll.rs"]
+mod trace;
 use collision::{Contact, Shape, contacts};
 use rig::*;
 
@@ -257,6 +259,7 @@ impl Collapse {
             // The live rig can roll a heel past its ankle stop. Resolve
             // initial overlaps without adding separation energy.
             let b = &mut island.links;
+            trace::projection(b, base, false);
             for _ in 0..6 {
                 let c = contacts(b, &island.shapes, map, base, 0);
                 if !c.iter().any(|c| c.gap < -0.003) {
@@ -264,6 +267,7 @@ impl Collapse {
                 }
                 solver::step(b, &c, None);
             }
+            trace::projection(b, base, true);
         }
         let dt = dt.clamp(0., 0.25);
         // DeathView and sight easing keep their own clock. A short prone

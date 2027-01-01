@@ -875,7 +875,8 @@ pub fn remotes(
         Res<Profiles>,
     ),
 ) {
-    let parade = shots.and_then(|shots| shots.parade());
+    let parade = shots.as_deref().and_then(|shots| shots.parade());
+    trace::parade(shots.as_deref(), parade.as_deref());
     let preview = parade.is_some() && link.is_none() && watch.shown().is_none();
     // A recording being watched shows everyone as recorded, except the
     // player whose eyes the camera looks through (#255).

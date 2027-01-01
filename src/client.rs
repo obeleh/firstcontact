@@ -78,6 +78,8 @@ mod character_profile;
 use character_profile::Profiles;
 #[path = "skin.rs"]
 mod skin;
+#[path = "trace.rs"]
+mod trace;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]
@@ -1162,6 +1164,7 @@ fn launch(
             app.insert_resource(bevy::winit::WinitSettings::continuous());
         }
         if std::env::var_os("FC_SHOT_FRAMES").is_some() {
+            trace::install(&mut app);
             // Step the game clock evenly however long each saved frame takes.
             app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_secs_f32(1. / dev_shot::RECORDING_RATE),
