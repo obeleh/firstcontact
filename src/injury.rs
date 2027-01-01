@@ -687,6 +687,19 @@ const PROPPED_ELBOW: f32 = 0.075;
 /// Turns an `elbow` between `shoulder` and `wrist` about the line through
 /// them to reach `floor` along `up`, by the shortest way round. Arm
 /// lengths and the hand stay put. Clamp to the reachable height range.
+/// The support glove's pad under the index, off the fore-end socket.
+pub const SUPPORT_PAD: Vec3 = Vec3::new(0.001, -0.001, 0.004);
+
+/// Solve the support elbow. Near full reach, where the bend plane is
+/// lost, bend it down the chest.
+pub fn support_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, down: Vec3) -> Vec3 {
+    use crate::skeleton::{FOREARM, UPPER_ARM, elbow as solve};
+    let remaining = UPPER_ARM + FOREARM - wrist.distance(shoulder);
+    let fade = (1. - remaining / 0.05).clamp(0., 1.);
+    let hint = elbow.lerp(shoulder + down * UPPER_ARM, fade * fade * (3. - 2. * fade));
+    solve(shoulder, wrist, hint)
+}
+
 pub fn prop_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, up: Vec3, floor: f32) -> Vec3 {
     if (elbow.dot(up) - floor).abs() < 1e-5 {
         return elbow;
@@ -2651,6 +2664,140 @@ impl Figure {
         self.solve_arms(0.);
     }
 
+    /// The chest as the jacket draws it. The jacket keeps its counter-turn
+    /// to the stride through the handoff to the ragdoll.
+    pub fn jacket(&self) -> Transform {
+        let mut chest = self.chest;
+        let stride = self.shins[0].end().z - self.shins[1].end().z;
+        let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
+        chest.rotation *= Quat::from_rotation_y((stride * 0.11).clamp(-0.1, 0.1) * upright);
+        chest
+    }
+
+    /// Carry the rifle as it is drawn when the aim is steady: the braced
+    /// support arm, the seated gloves and the stock at the cheek. The arm
+    /// capsules use this pose, so they follow the drawn elbows.
+    pub fn carrying_rifle(mut self) -> Self {
+        self.carry_rifle();
+        self
+    }
+
+    fn carry_rifle(&mut self) {
+        if self.hold.is_some() || self.climbing {
+            return;
+        }
+        self.ready_support();
+        let grip = self.brace_carry();
+        if self.reload < 1. {
+            if grip > 0. {
+                self.brace_support(grip);
+            }
+        } else {
+            self.seat_support(self.support_turn());
+        }
+        self.seat_stock();
+    }
+
+    /// A loaded clavicle follows the rifle at low ready.
+    pub fn ready_support(&mut self) {
+        if self.hold.is_none() && !self.climbing && self.prone == 0. {
+            let ready = (1. - self.raise.y / AIM_RAISE.y).clamp(0., 1.);
+            self.shoulders[0].z = self.shoulders[0].z.lerp(shoulder(-1.).z, 0.85 * ready);
+        }
+    }
+
+    /// At low ready carry the stock closer to the centreline. Let the
+    /// support shoulder reach around the ribs. Moving the pole alone
+    /// cannot bend a fixed-length arm or shorten the cross-body reach.
+    /// Returns how firmly the support hand holds the fore-end.
+    pub fn brace_carry(&mut self) -> f32 {
+        let raise = (self.raise.y / AIM_RAISE.y).clamp(0., 1.);
+        let grip = 1. - reload_phases(self.reload).0;
+        let brace = grip * (1. - self.prone);
+        let low = brace * (1. - raise);
+        self.shoulders[0] += vec3(0.025 * brace + 0.010 * low, 0., -0.018 * low);
+        let shift = Vec3::NEG_X * (0.054 * low);
+        self.raise += shift;
+        for hand in &mut self.hands {
+            *hand += shift;
+        }
+        grip
+    }
+
+    /// Roll the support glove with the forearm while the finger pads keep
+    /// their contacts on the underside and far side of the guard.
+    pub fn support_turn(&self) -> Quat {
+        use crate::skeleton::hand_turn;
+        let raise = (self.raise.y / AIM_RAISE.y).clamp(0., 1.);
+        let ready = hand_turn(-1., vec3(0.38, 0.35, 0.86), vec3(0.72, 0.47, -0.51));
+        let aim = hand_turn(-1., vec3(0.42, 0.29, 0.86), vec3(0.56, 0.69, -0.46));
+        let prone = hand_turn(-1., vec3(0.05, 0.56, 0.83), vec3(0.69, 0.58, -0.435));
+        ready.slerp(aim, raise).slerp(prone, self.prone)
+    }
+
+    /// Seat both gloves on the rifle, out of a reload, and brace the
+    /// support elbow.
+    pub fn seat_support(&mut self, turn: Quat) {
+        self.rolls[0] = turn * crate::skeleton::grip_rotation(-1.).inverse();
+        // Offset to the pad under the index, inside the 5 mm grip tolerance.
+        self.hands[0] =
+            self.raise + RIFLE + CARRY_SUPPORT.lerp(PRONE_SUPPORT, self.prone) + SUPPORT_PAD;
+        // Seat the firing glove slightly farther forward on the grip,
+        // keeping the middle phalanx outside the front strap as it curls.
+        self.hands[1] += Vec3::NEG_Z * 0.008;
+        let rear = crate::skeleton::wrist(1., self.hands[1], self.hand_rotations()[1]);
+        self.elbows[1] = crate::skeleton::elbow(self.shoulders[1], rear, self.elbows[1]);
+        self.brace_support(1.);
+    }
+
+    /// Brace the support elbow just outside the shoulder through a step,
+    /// or keep it planted lying down.
+    pub fn brace_support(&mut self, grip: f32) {
+        let wrist = crate::skeleton::wrist(-1., self.hands[0], self.hand_rotations()[0]);
+        // Near extension the bend plane loses its normal. Supply chest
+        // down as the elbow direction (Holden's two-joint pole rule).
+        let down = self.arms.rotation.inverse() * (self.chest.rotation * Vec3::NEG_Y);
+        let lateral = self.arms.rotation.inverse() * (self.jacket().rotation * Vec3::X);
+        // Start below and outside the shoulder. The two-bone projection
+        // absorbs part of a sideways correction, so compensate for that
+        // loss to keep the elbow just outside the shoulder through a step.
+        let shoulder = self.shoulders[0];
+        let hint = shoulder + down * crate::skeleton::UPPER_ARM - lateral * 0.26;
+        let elbow = support_elbow(shoulder, wrist, self.elbows[0].lerp(hint, grip), down);
+        let error = lateral.dot(elbow - shoulder) + 0.012;
+        let braced = crate::skeleton::elbow(shoulder, wrist, elbow - lateral * error * 1.90 * grip);
+        // Keep the planted elbow (and the crawl phase). Roll the bend
+        // plane slightly to compensate for the new wrist position.
+        let axis = (wrist - shoulder).normalize_or(Vec3::NEG_Z);
+        let prop = crate::skeleton::elbow(shoulder, wrist, self.elbows[0]);
+        let planted = shoulder + Quat::from_axis_angle(axis, 0.12 * grip) * (prop - shoulder);
+        self.elbows[0] = crate::skeleton::elbow(shoulder, wrist, braced.lerp(planted, self.prone));
+    }
+
+    /// Align the rear aperture with the aiming eye.
+    /// Move the carried assembly together. Keep the prone elbows on the
+    /// ground and leave the initial head lead at the start of a turn intact.
+    pub fn seat_stock(&mut self) {
+        if self.hold.is_some() || self.climbing {
+            return;
+        }
+        let weld = (self.raise.y / AIM_RAISE.y).clamp(0., 1.).max(self.prone)
+            * (1. - reload_phases(self.reload).0);
+        if weld <= 0. {
+            return;
+        }
+        let eye = self.head().transform_point(vec3(0.032, 0.65, -0.125));
+        let aperture = self
+            .arms
+            .transform_point(RIFLE + self.raise + vec3(0., 0.01, -0.274));
+        let gap = self.arms.rotation.inverse() * (eye - aperture);
+        // Keep 7-10 cm behind the rear aperture. The planted elbows
+        // constrain the vertical adjustment when prone.
+        let relief = 0.078.lerp(0.098, self.prone);
+        let offset = vec3(gap.x, gap.y * (1. - self.prone), gap.z - relief);
+        self.arms.translation += self.arms.rotation * offset.clamp_length_max(0.045) * weld;
+    }
+
     fn solve_arms(&mut self, resting: f32) {
         let set = self.set_grips();
         // At rest load both elbows, even if the free IK solution would
@@ -3074,7 +3221,9 @@ impl Body {
             })
         };
         let chest = |x, y, z| self.figure.chest.transform_point(vec3(x, y, z));
-        let arm = |p| self.figure.arms.transform_point(p);
+        // The arms as drawn: braced on the rifle and welded to the cheek.
+        let carried = self.figure.carrying_rifle();
+        let arm = |p| carried.arms.transform_point(p);
         let head = self.figure.head();
         test(
             Region::Head,
@@ -3108,7 +3257,7 @@ impl Body {
         let fold = self.figure.crouch;
         let rifle = f32::from(self.figure.hold.is_none());
         for (i, side) in [-1., 1.].into_iter().enumerate() {
-            let mut elbow = arm(self.figure.elbows[i]);
+            let mut elbow = arm(carried.elbows[i]);
             // Crouched on the rifle, the draped left sleeve and elbow tip sit
             // 25 mm below the skeletal hinge; lower both meeting endpoints.
             if i == 0 {
@@ -3120,8 +3269,8 @@ impl Body {
             // sleeve out: it keeps its standing girth where the left narrows,
             // and its shoulder end sits 2 cm further out.
             let bunched = if i == 1 { 0.02 * fold * rifle } else { 0. };
-            let shoulder = arm(self.figure.shoulders[i])
-                + self.figure.arms.rotation * Vec3::X * ((0.02 + bunched) * side);
+            let shoulder = arm(carried.shoulders[i])
+                + carried.arms.rotation * Vec3::X * ((0.02 + bunched) * side);
             let narrow = if i == 1 { 1. - rifle } else { 1. };
             test(
                 Region::UpperArm,
@@ -3141,7 +3290,7 @@ impl Body {
                 Region::Forearm,
                 side > 0.,
                 forearm_start,
-                arm(self.figure.hands[i]),
+                arm(carried.hands[i]),
                 0.061 - 0.007 * fold,
             );
             let (thigh, shin) = (self.figure.thighs[i], self.figure.shins[i]);
@@ -3714,8 +3863,9 @@ mod tests {
     #[test]
     fn crouched_elbow_prone_forearm_and_crouched_boot_volumes_fit_their_sleeves_and_toe() {
         let crouch = Body::from_pose(Vec3::ZERO, 0., 1.25, 0., 0., Vec3::ZERO, 0., 0., 0., false);
-        let bone_elbow = crouch.figure.arms.transform_point(crouch.figure.elbows[0]);
-        let bone_hand = crouch.figure.arms.transform_point(crouch.figure.hands[0]);
+        let drawn = crouch.figure.carrying_rifle();
+        let bone_elbow = drawn.arms.transform_point(drawn.elbows[0]);
+        let bone_hand = drawn.arms.transform_point(drawn.hands[0]);
         let mut upper = None;
         let mut fore = None;
         let mut boot = None;
@@ -3751,8 +3901,9 @@ mod tests {
         // Prone left support forearm shifts 22 mm forward at the elbow end
         // while keeping the wrist aligned with the handguard.
         let prone = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., 0., Vec3::ZERO, 0., 0., 0., false);
-        let prone_elbow = prone.figure.arms.transform_point(prone.figure.elbows[0]);
-        let prone_hand = prone.figure.arms.transform_point(prone.figure.hands[0]);
+        let lying = prone.figure.carrying_rifle();
+        let prone_elbow = lying.arms.transform_point(lying.elbows[0]);
+        let prone_hand = lying.arms.transform_point(lying.hands[0]);
         let mut prone_fore = None;
         prone.visit_volumes(|v| {
             if v.region == Region::Forearm && !v.right {
@@ -3794,7 +3945,7 @@ mod tests {
                     0.,
                     glasses,
                 );
-                let d = body.figure.drivers();
+                let d = body.figure.carrying_rifle().drivers();
                 let bones = solve(&d);
                 let mut checked = 0;
                 body.visit_volumes(|v| {
@@ -6236,7 +6387,7 @@ mod tests {
                 z(*a).total_cmp(&z(*b))
             })
             .unwrap();
-        let figure = Figure::new(&rig, stride, speed, 0.);
+        let figure = Figure::new(&rig, stride, speed, 0.).carrying_rifle();
         let rest = crawl_elbow(1., rig.prone, 0., Vec3::ZERO);
         assert!(
             figure.elbows[1].distance(rest) > 0.04,
