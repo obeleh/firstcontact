@@ -13,6 +13,13 @@ use std::{
 pub(super) const MAX_BYTES: usize = crate::sim::maps::MAX_LAYOUT_BYTES;
 const BLOCK: usize = 24 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
+/// How long a client that has the map may take to build it and ask to
+/// spawn. It holds no seat in the world meanwhile, so be generous.
+pub(super) const LOADING_DEADLINE: Duration = Duration::from_secs(180);
+/// A client building its world can block its main thread, and with it its
+/// network traffic, for many seconds. Tolerate that much silence while it
+/// loads, instead of the usual stall limit.
+pub(super) const LOADING_SILENCE: Duration = Duration::from_secs(90);
 
 #[derive(Serialize, Deserialize)]
 enum Request {
@@ -52,6 +59,11 @@ pub(super) struct Joining {
     /// The scene bytes the client lacks, sent in place of a whole asset.
     missing: Option<Vec<u8>>,
     requested: [bool; map_art::SCENE_ID + 1],
+    /// When the client confirmed the map and began building its world. It
+    /// spawns once it sends `Spawn`.
+    loading: Option<Instant>,
+    /// A name and admin grant the client proved while it was loading.
+    pub identity: Option<(String, bool)>,
 }
 impl Joining {
     pub fn new(wire: Wire, slot: usize) -> Self {
@@ -66,7 +78,17 @@ impl Joining {
             asset: None,
             missing: None,
             requested: [false; map_art::SCENE_ID + 1],
+            loading: None,
+            identity: None,
         }
+    }
+
+    /// The name this joining player holds or has proved, if any.
+    pub fn name(&self) -> Option<&str> {
+        self.returning
+            .as_ref()
+            .and_then(|s| s.name.as_deref())
+            .or(self.identity.as_ref().map(|(name, _)| name.as_str()))
     }
 
     pub fn switch(mut self, slug: &str, level: super::Level) -> io::Result<Self> {
@@ -74,6 +96,7 @@ impl Joining {
             .send(&super::transport::Reply::SwitchMap(slug.into()))?;
         Ok(Self {
             returning: self.returning,
+            identity: self.identity,
             awaiting_ack: Some(level),
             ..Self::new(self.wire, self.slot)
         })
@@ -92,6 +115,9 @@ impl Joining {
             Some(old) => (old.bytes.as_ref(), old.revision, old.scene.as_ref()),
             None => (bytes, revision, scene),
         };
+        if let Some(since) = self.loading {
+            return self.await_spawn(since, tickets);
+        }
         // Full art sets can exceed 30 seconds. Keep the shorter layout-only deadline.
         let limit = if self.asset.is_some() {
             Duration::from_secs(180)
@@ -203,10 +229,53 @@ impl Joining {
                 self.offset = Some(0);
                 Ok(false)
             }
-            Some(Request::Ready(hash)) if hash == revision && scene.is_none() => Ok(true),
-            Some(Request::SceneReady(hash)) if hash == revision && scene.is_some() => Ok(true),
+            Some(Request::Ready(hash)) if hash == revision && scene.is_none() => {
+                self.start_loading();
+                Ok(false)
+            }
+            Some(Request::SceneReady(hash)) if hash == revision && scene.is_some() => {
+                self.start_loading();
+                Ok(false)
+            }
             _ => Err(io::Error::other("invalid map join request")),
         }
+    }
+
+    fn start_loading(&mut self) {
+        self.loading = Some(Instant::now());
+        self.wire.patience = LOADING_SILENCE;
+    }
+
+    /// The client has the map and is building its world. It stays out of
+    /// the simulation until it asks to spawn (#183).
+    fn await_spawn(
+        &mut self,
+        since: Instant,
+        tickets: &mut super::identity::Tickets,
+    ) -> io::Result<bool> {
+        if since.elapsed() > LOADING_DEADLINE {
+            return Err(io::Error::other("map loading timed out"));
+        }
+        for _ in 0..16 {
+            match self.wire.receive::<super::transport::Request>(32768)? {
+                Some(super::transport::Request::Spawn) => {
+                    self.wire.patience = super::STALL;
+                    return Ok(true);
+                }
+                // The name the client asked for while it loads, redeemed now
+                // so a lobby ticket cannot expire before the spawn.
+                Some(super::transport::Request::Identify(ticket)) => {
+                    let named = self.returning.as_ref().is_some_and(|s| s.name.is_some());
+                    if !named && self.identity.is_none() {
+                        self.identity = Some(super::identify(&ticket, tickets)?);
+                    }
+                }
+                // Inputs, pings and chat mean nothing before the spawn.
+                Some(_) => continue,
+                None => break,
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -603,6 +672,63 @@ mod tests {
                 result => panic!("expected rejection of wrong revision, got {result:?}"),
             }
         }
+    }
+
+    /// Advances `join` until it settles on a result or a second passes.
+    fn settle(
+        join: &mut Joining,
+        tickets: &mut super::super::identity::Tickets,
+    ) -> io::Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match join.advance(&[1, 2], [0; 32], &[], None, tickets) {
+                Ok(false) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                result => return result,
+            }
+        }
+    }
+
+    #[test]
+    fn a_loading_player_may_fall_silent_and_spawns_only_when_it_asks() {
+        use super::super::transport::Request as Game;
+        let (server, mut client) = pair();
+        let mut join = Joining::new(server, 0);
+        let mut tickets = super::super::identity::Tickets::from_env();
+        client.send(&Request::Ready([0; 32])).unwrap();
+        // Confirming the map is not yet a spawn.
+        assert!(!settle(&mut join, &mut tickets).unwrap());
+        assert!(join.loading.is_some());
+        // A main thread busy building the map sends nothing for far longer
+        // than the stall limit.
+        join.wire.last_read = Instant::now() - Duration::from_secs(30);
+        assert!(
+            !join
+                .advance(&[1, 2], [0; 32], &[], None, &mut tickets)
+                .unwrap()
+        );
+        // Input and chat before the spawn are dropped; a name is kept.
+        client.send(&Game::Chat("hello".into())).unwrap();
+        client.send(&Game::Identify("name:Finch".into())).unwrap();
+        client.send(&Game::Spawn).unwrap();
+        assert!(settle(&mut join, &mut tickets).unwrap());
+        assert_eq!(join.name(), Some("Finch"));
+        assert_eq!(join.wire.patience, super::super::STALL);
+    }
+
+    #[test]
+    fn a_player_that_never_finishes_loading_is_let_go() {
+        let (server, mut client) = pair();
+        let mut join = Joining::new(server, 0);
+        let mut tickets = super::super::identity::Tickets::from_env();
+        client.send(&Request::Ready([0; 32])).unwrap();
+        assert!(!settle(&mut join, &mut tickets).unwrap());
+        join.loading = Some(Instant::now() - LOADING_DEADLINE - Duration::from_secs(1));
+        let err = join
+            .advance(&[1, 2], [0; 32], &[], None, &mut tickets)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "map loading timed out");
     }
 
     /// Serves `scene` to one `download_scene` call, as `cache` holds it, and

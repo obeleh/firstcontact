@@ -50,6 +50,8 @@ mod iff;
 mod kill_feed;
 #[path = "lettering.rs"]
 mod lettering;
+#[path = "loading_screen.rs"]
+mod loading_screen;
 #[path = "minimap.rs"]
 mod minimap;
 #[path = "mural.rs"]
@@ -1265,9 +1267,11 @@ fn launch(
                 console::setup,
                 main_menu::setup,
                 escape_menu::setup,
+                loading_screen::setup,
             ),
         )
-        .add_systems(Update, (chat_display, kill_feed::update, console::update));
+        .add_systems(Update, (chat_display, kill_feed::update, console::update))
+        .add_systems(Update, loading_screen::update.after(scene::scenery));
     let prefs = settings::Settings::default();
     // The mixer starts at the saved level, before the first sound (#598).
     let volume = prefs.volume();
@@ -2479,8 +2483,9 @@ fn simulate(
             return;
         }
         match link.update(input, &mut p, &mut map) {
-            Ok(_) if link.map_switching().is_some() => {
-                // Freeze the old world while the network worker loads the new one.
+            Ok(_) if link.map_switching().is_some() || link.loading() => {
+                // Freeze the old world while the network worker loads the new one,
+                // and the new one while it is built behind the loading screen.
                 // Replaying the last predicted shot here would fire every tick.
                 c.marks.clear();
                 c.predictions.clear();

@@ -2887,6 +2887,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smokescreen",
+ "sysinfo",
  "thread_local",
  "tracing",
 ]

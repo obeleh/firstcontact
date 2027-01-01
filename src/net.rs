@@ -66,7 +66,11 @@ struct Wire {
     output: Vec<u8>,
     last_read: Instant,
     last_edit: Option<Instant>,
+    /// How long the peer may send nothing before it counts as stalled.
+    patience: Duration,
 }
+/// A peer that sends nothing for this long has stalled.
+const STALL: Duration = Duration::from_secs(8);
 impl Wire {
     fn new(socket: TcpStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
@@ -77,6 +81,7 @@ impl Wire {
             output: vec![],
             last_read: Instant::now(),
             last_edit: None,
+            patience: STALL,
         })
     }
     // A client rebuilding a large imported scene can miss several input
@@ -113,11 +118,12 @@ impl Wire {
                     self.input.extend_from_slice(&buf[..n]);
                     self.last_read = Instant::now();
                 }
-                // Stalled means the peer has sent nothing for 8 s. Data that
-                // waits in the socket while this side is busy (a client
-                // loading a map) is read above, not taken for a stall.
+                // Stalled means the peer has sent nothing for `patience`
+                // (8 s, longer while it loads a map). Data that waits in the
+                // socket while this side is busy is read above, not taken
+                // for a stall.
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.last_read.elapsed() > Duration::from_secs(8)
+                    if self.last_read.elapsed() > self.patience
                         && self
                             .last_edit
                             .is_none_or(|sent| sent.elapsed() > Duration::from_secs(30))
@@ -2914,7 +2920,9 @@ impl Peer {
             };
             match request {
                 // Only the door asks for proof, before a player has a seat.
-                transport::Request::Unlock(_) | transport::Request::MapAck => {}
+                transport::Request::Unlock(_)
+                | transport::Request::MapAck
+                | transport::Request::Spawn => {}
                 transport::Request::Movement(clip) => self.clips.push(clip),
                 transport::Request::Inputs(batch) => {
                     if let Some(stats) = &mut self.stats {
@@ -5255,7 +5263,7 @@ fn serve_hosted(
                         .any(|s| s.id != sender && s.name.eq_ignore_ascii_case(raw))
                         || joining
                             .iter()
-                            .filter_map(|j| j.returning.as_ref()?.name.as_ref())
+                            .filter_map(map_join::Joining::name)
                             .any(|name| name.eq_ignore_ascii_case(raw))
                 };
                 match (words.next(), words.next()) {
@@ -6507,7 +6515,8 @@ fn serve_hosted(
             }
             let mut pending = joining.swap_remove(i);
             let peer_ip = pending.wire.socket.peer_addr().ok().map(|a| a.ip());
-            let session = pending.returning.take().unwrap_or_else(|| {
+            let proved = pending.identity.take();
+            let mut session = pending.returning.take().unwrap_or_else(|| {
                 id += 1;
                 Session {
                     id,
@@ -6519,6 +6528,13 @@ fn serve_hosted(
                     team: None,
                 }
             });
+            let lobby_admin = proved.as_ref().is_some_and(|(_, admin)| *admin);
+            if let Some((name, admin)) = proved
+                && session.name.is_none()
+            {
+                session.name = Some(name);
+                session.admin |= admin;
+            }
             if pending.previous.is_some() {
                 pending.returning = Some(session);
                 joining.extend(pending.switch(&current_slug, level));
@@ -6537,6 +6553,9 @@ fn serve_hosted(
             } = session;
             if let Some(ref name) = restored_name {
                 let _ = wire.send(&transport::Reply::Identity(name.clone()));
+            }
+            if lobby_admin {
+                let _ = wire.send(&transport::Reply::Notice(LOBBY_ADMIN.into()));
             }
             if let Some(hosting) = hosting
                 && peer_ip.is_some_and(|ip| ip.is_loopback())
@@ -6733,6 +6752,11 @@ mod prediction {
         recorder: Option<crate::replay::Recorder>,
         /// When the newest kill already recorded arrived.
         recorded_kill: Option<Instant>,
+        /// Whether the server has been asked to put this player in the world.
+        spawned: bool,
+        /// Wait for [`Client::spawn`] instead of spawning on the first
+        /// update, so the game can build the map first (#183).
+        hold: bool,
     }
     impl Client {
         pub fn world(&self) -> (Range, Player) {
@@ -6762,15 +6786,36 @@ mod prediction {
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
             Self::join(address, latency_ms, None, |_| {})
         }
+        /// Joins and enters the world at once.
         pub fn join(
             address: &str,
             latency_ms: u64,
             secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            Self::join_at(address, latency_ms, secret, false, progress)
+        }
+        /// Joins, but stays out of the world until [`Client::spawn`], so
+        /// the game can build the map first. Reconnections and map switches
+        /// of this connection wait the same way (#183).
+        pub fn join_held(
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            Self::join_at(address, latency_ms, secret, true, progress)
+        }
+        fn join_at(
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            hold: bool,
             mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             progress(Progress::default());
             let wire = Wire::new(TcpStream::connect(address)?)?;
-            Self::join_on(wire, address, latency_ms, secret, progress)
+            Self::join_on(wire, address, latency_ms, secret, hold, progress)
         }
 
         fn join_on(
@@ -6778,11 +6823,15 @@ mod prediction {
             address: &str,
             latency_ms: u64,
             secret: Option<String>,
+            hold: bool,
             progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             let mut channel = transport::Channel::open(wire.socket.peer_addr()?, latency_ms);
             let (level, slot, server_revision) = channel.welcome(&mut wire, secret.as_deref())?;
             let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
+            if !hold {
+                wire.send(&transport::Request::Spawn)?;
+            }
             Ok(Self {
                 file,
                 revision: server_revision,
@@ -6829,7 +6878,30 @@ mod prediction {
                 error: None,
                 recorder: None,
                 recorded_kill: None,
+                spawned: !hold,
+                hold,
             })
+        }
+        /// Whether the map is loaded but the player is not in the world yet.
+        pub fn loading(&self) -> bool {
+            self.wire.is_some() && !self.spawned
+        }
+        /// The revision of the map this connection plays.
+        pub fn revision(&self) -> [u8; 32] {
+            self.revision
+        }
+        /// Asks the server to put this player in the world. The server has
+        /// waited without reading this connection, so restart its clock.
+        pub fn spawn(&mut self) -> io::Result<()> {
+            let Some(wire) = &mut self.wire else {
+                return Ok(());
+            };
+            if !self.spawned {
+                self.spawned = true;
+                wire.last_read = Instant::now();
+                wire.send(&transport::Request::Spawn)?;
+            }
+            Ok(())
         }
         /// Starts recording what this client sees to a new replay file in
         /// `dir` (#255). Kills already in the feed are left out.
@@ -7206,6 +7278,7 @@ mod prediction {
                 let address = self.address.clone();
                 let ms = self.latency_ms;
                 let secret = self.secret.clone();
+                let hold = self.hold;
                 let saved = self
                     .channel
                     .rejoin_name()
@@ -7214,7 +7287,7 @@ mod prediction {
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
-                    let mut client = Self::join(&address, ms, secret, |p| {
+                    let mut client = Self::join_at(&address, ms, secret, hold, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     if let Some(name) = saved {
@@ -7245,6 +7318,11 @@ mod prediction {
                 (*map, *p) = self.world();
                 cmd.yaw = p.yaw;
             }
+            if !self.spawned {
+                // The server sends nothing until the spawn, and reads
+                // nothing but the spawn and a name.
+                return Ok(vec![]);
+            }
             let mut events = vec![];
             self.blasts.clear();
             self.shift = Vec3::ZERO;
@@ -7261,11 +7339,12 @@ mod prediction {
                 let secret = self.secret.clone();
                 let lobby = self.channel.lobby;
                 let lobby_name = self.channel.lobby_name.clone();
+                let hold = self.hold;
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
                     wire.send(&transport::Request::MapAck)?;
-                    let mut client = Self::join_on(wire, &address, ms, secret, |p| {
+                    let mut client = Self::join_on(wire, &address, ms, secret, hold, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     client.channel.lobby = lobby;
@@ -9756,6 +9835,46 @@ mod tests {
     }
 
     #[test]
+    fn a_held_client_stays_out_of_the_world_until_it_spawns() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || serve(listener, Level::Range, &[], GameMode::Deathmatch));
+        let mut seen = Client::with_latency(&addr, 0).unwrap();
+        let mut held = Client::join_held(&addr, 0, None, |_| {}).unwrap();
+        assert!(held.loading());
+        // A name given while loading arrives with the spawn.
+        held.identify("name:Finch".into()).unwrap();
+        let (mut seen_world, mut held_world) = (seen.world(), held.world());
+        let mut tick = |seen: &mut Client, held: &mut Client| {
+            seen.update(Input::default(), &mut seen_world.1, &mut seen_world.0)
+                .unwrap();
+            held.update(Input::default(), &mut held_world.1, &mut held_world.0)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            tick(&mut seen, &mut held);
+            assert!(
+                seen.others.is_empty(),
+                "a loading player is not in the world"
+            );
+            assert_eq!(held.id, 0);
+        }
+        held.spawn().unwrap();
+        assert!(!held.loading());
+        let start = Instant::now();
+        while seen.others.is_empty() || held.id == 0 || held.verified_name() != Some("Finch") {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the spawn never landed"
+            );
+            tick(&mut seen, &mut held);
+        }
+        assert!(held.error.is_none() && seen.error.is_none());
+    }
+
+    #[test]
     fn server_metrics_render_valid_prometheus_text() {
         let out = format_server_metrics(3, 1, 2, 6400, 4, 1850);
         assert!(out.contains("firstcontact_server_players 3\n"));
@@ -10385,6 +10504,7 @@ mod tests {
         map_join::prepare(&mut slow, old, revision, |_| {}).unwrap();
         slow.send(&transport::Request::Identify("name:Finch".into()))
             .unwrap();
+        slow.send(&transport::Request::Spawn).unwrap();
         let start = Instant::now();
         while channel.map_switching.is_none() {
             assert!(channel.frames(&mut slow).unwrap().is_empty());
@@ -10395,6 +10515,7 @@ mod tests {
         let (level, slot, revision) = channel.welcome(&mut slow, None).unwrap();
         assert_eq!((level, slot), (Level::Range, seat));
         map_join::prepare(&mut slow, level, revision, |_| {}).unwrap();
+        slow.send(&transport::Request::Spawn).unwrap();
         let start = Instant::now();
         while channel.name.is_none() {
             channel.frames(&mut slow).unwrap();
