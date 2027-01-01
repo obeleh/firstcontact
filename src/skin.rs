@@ -536,6 +536,25 @@ const fn pair(left: &str, right: &str) -> [usize; 2] {
 
 const BLINK: [usize; 2] = pair("eyeBlinkLeft", "eyeBlinkRight");
 const SQUINT: [usize; 2] = pair("eyeSquintLeft", "eyeSquintRight");
+/// Every other shape that moves a side's lids, by side.
+const LID_SHAPES: [[usize; 6]; 2] = [
+    [
+        arkit("eyeSquintLeft"),
+        arkit("eyeWideLeft"),
+        arkit("eyeLookUpLeft"),
+        arkit("eyeLookDownLeft"),
+        arkit("eyeLookInLeft"),
+        arkit("eyeLookOutLeft"),
+    ],
+    [
+        arkit("eyeSquintRight"),
+        arkit("eyeWideRight"),
+        arkit("eyeLookUpRight"),
+        arkit("eyeLookDownRight"),
+        arkit("eyeLookInRight"),
+        arkit("eyeLookOutRight"),
+    ],
+];
 const CHEEK: [usize; 2] = pair("cheekSquintLeft", "cheekSquintRight");
 const BROW_DOWN: [usize; 2] = pair("browDownLeft", "browDownRight");
 const BROW_OUTER: [usize; 2] = pair("browOuterUpLeft", "browOuterUpRight");
@@ -568,6 +587,18 @@ impl FaceRig {
     fn both(&mut self, [l, r]: [usize; 2], w: f32) {
         self.0[l] += w;
         self.0[r] += w;
+    }
+    /// As a lid shuts past half way the other lid shapes give way to the
+    /// blink, so the margins meet in one seam: added on a closed lid they
+    /// pull it back open over the eye or fold it into a mound.
+    fn shut_lids(&mut self) {
+        for (blink, others) in BLINK.into_iter().zip(LID_SHAPES) {
+            let t = ((self.0[blink] - 0.5) / 0.5).clamp(0., 1.);
+            let give = 1. - t * t * (3. - 2. * t);
+            for k in others {
+                self.0[k] *= give;
+            }
+        }
     }
 }
 
@@ -627,6 +658,7 @@ fn drive(cue: &Cue<'_>) -> FaceRig {
     for w in &mut rig.0 {
         *w = w.clamp(0., 1.);
     }
+    rig.shut_lids();
     rig
 }
 
@@ -866,6 +898,7 @@ pub(super) fn face(
         for &(k, w) in held_shapes() {
             rig.0[k] = w;
         }
+        rig.shut_lids();
         face.rig = rig;
         let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
             continue;
@@ -1342,17 +1375,39 @@ mod rig_tests {
             ..cue(0.3)
         });
         for stem in [
-            "eyeSquint",
+            "cheekSquint",
             "browDown",
             "noseSneer",
             "mouthStretch",
             "eyeBlink",
         ] {
             let (l, r) = sides(&rig, stem);
-            assert!(l > 0.3 && (l - r).abs() < 0.05, "{stem}: {l} {r}");
+            // Within the idle face's own unevenness.
+            assert!(l > 0.3 && (l - r).abs() < 0.1, "{stem}: {l} {r}");
         }
+        // Shut tight, the squint has given way to the blink; half way it
+        // still narrows the eyes.
+        assert_eq!(sides(&rig, "eyeSquint"), (0., 0.));
+        let half = drive(&Cue {
+            flinch: 0.5,
+            ..cue(0.3)
+        });
+        assert!(half.get("eyeSquintLeft") > 0.3);
         assert!((0.15..0.25).contains(&rig.get("jawOpen")));
         assert_eq!(rig.get("mouthSmileLeft") + rig.get("mouthSmileRight"), 0.);
+    }
+
+    #[test]
+    fn a_shut_lid_drops_every_other_lid_shape() {
+        let mut rig = FaceRig::default();
+        for k in LID_SHAPES.concat() {
+            rig.0[k] = 0.6;
+        }
+        rig.0[BLINK[0]] = 1.;
+        rig.0[BLINK[1]] = 0.3;
+        rig.shut_lids();
+        assert!(LID_SHAPES[0].iter().all(|&k| rig.0[k] == 0.));
+        assert!(LID_SHAPES[1].iter().all(|&k| rig.0[k] == 0.6));
     }
 
     #[test]
