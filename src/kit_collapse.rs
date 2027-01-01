@@ -1758,6 +1758,9 @@ impl Collapse {
 /// How far a standing soldier's stagger step reaches when a full-weight
 /// bullet knocks the body off balance.
 const STAGGER_STEP: f32 = 0.2;
+/// How far, in radians, the trunk bends over the hips at the height of a
+/// full-weight stagger, on top of the flinch's own lean.
+const STAGGER_BEND: f32 = 0.07;
 
 /// A non-lethal hit pushes the body the way the bullet travelled. The
 /// weight goes over the struck side and that foot takes a quick step to
@@ -1804,6 +1807,17 @@ pub(in crate::client) fn stagger(
     let shift = push * (0.04 * weight * step + 0.35 * reach) - Vec3::Y * 0.025 * weight * step;
     f.chest.translation += shift;
     f.arms.translation += shift;
+    // The shoulder mass lags the hips it rides on: the trunk bends over
+    // them the way the bullet went, so the sternum leads the pelvis and a
+    // hit from the side bends the spine sideways.
+    let bend = Quat::from_axis_angle(
+        Vec3::Y.cross(push).normalize(),
+        STAGGER_BEND * weight * step,
+    );
+    let pelvis = f.chest.translation;
+    f.chest.rotation = bend * f.chest.rotation;
+    f.arms.translation = pelvis + bend * (f.arms.translation - pelvis);
+    f.arms.rotation = bend * f.arms.rotation;
     for leg in 0..2 {
         let hip = f.thighs[leg].at.translation + shift;
         let mut ankle = f.shins[leg].end();
@@ -2113,6 +2127,47 @@ mod tests {
             "the boot skids instead of stepping: {lifted}"
         );
         assert!(last[1].distance(ankles(&rest)[1]) < 1e-3);
+    }
+
+    #[test]
+    fn a_staggering_trunk_bends_over_the_hips_the_way_the_bullet_went() {
+        // Judge round 19: the front hit stayed upright over the hips and the
+        // side hit barely moved the shoulders sideways.
+        use crate::client::wounds::{FLINCH_DURATION, FlinchState};
+        let pose = |point: Vec3, dir: Vec3, elapsed: f32| {
+            let mut f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+            let flinch = FlinchState {
+                region: Region::Chest,
+                elapsed,
+                last_trigger: 0.,
+                point,
+                dir,
+            };
+            flinch.apply(&Transform::IDENTITY, &mut f);
+            stagger(&flinch, &Transform::IDENTITY, &mut f);
+            f
+        };
+        let sternum =
+            |f: &Figure| f.chest.transform_point(vec3(0., 0.42, -0.1)) - f.chest.translation;
+        for (point, dir) in [
+            (vec3(0.1, 1.3, -0.15), Vec3::Z),
+            (vec3(-0.15, 1.3, 0.), Vec3::X),
+        ] {
+            let rest = pose(point, dir, FLINCH_DURATION);
+            // At the height of the step, as the judge saw it.
+            let f = pose(point, dir, 0.45 * FLINCH_DURATION);
+            let lead = (sternum(&f) - sternum(&rest)).dot(dir);
+            let up = |f: &Figure| (f.chest.rotation * Vec3::Y).reject_from(Vec3::Y.cross(dir));
+            let bend = up(&f).angle_between(up(&rest)).to_degrees();
+            assert!(
+                (0.06..0.1).contains(&lead),
+                "{dir}: the sternum leads by {lead} m"
+            );
+            assert!(
+                (8. ..12.5).contains(&bend),
+                "{dir}: the trunk bends {bend} degrees"
+            );
+        }
     }
 
     #[test]
