@@ -580,3 +580,50 @@ fn the_view_finishes_easing_even_when_a_prone_body_sleeps_early() {
     }
     assert_eq!(c.progress(), 1.);
 }
+
+#[test]
+fn the_dropped_rifle_tips_clear_of_the_floor_and_helmet() {
+    let map = floor();
+    let mut lowest = f32::INFINITY;
+    let mut closest = f32::INFINITY;
+    let mut shallowest = 1f32;
+    for h in [STAND_HEIGHT, 1.25, 0.5] {
+        for region in REGIONS {
+            for seed in 0..5 {
+                let mut c =
+                    Collapse::with_impact(Some(region), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed)
+                        .with_stance(h);
+                let mut tip = 0f32;
+                for _ in 0..180 {
+                    let root = c.advance(&map, Transform::IDENTITY, 1. / 60.);
+                    let f = c.figure(&collapsed_rig(Health::default(), &c));
+                    let spin = c.weapon_rotation(&f);
+                    let gun = |v| {
+                        root.transform_point(f.arms.transform_point(RIFLE + f.raise + spin * v))
+                    };
+                    let muzzle = gun(crate::sim::MUZZLE);
+                    lowest = lowest.min(muzzle.y);
+                    let barrel = muzzle - gun(crate::sim::MUZZLE.with_z(0.));
+                    tip = tip.max(barrel.normalize().y.abs());
+                    if c.island.as_ref().unwrap().quiet >= SLEEP {
+                        let head = root.transform_point(
+                            dressed(&c, &f)(&kit::Joint::Head).transform_point(injury::HEAD_PIVOT),
+                        );
+                        let t = (muzzle - head).dot(barrel) / barrel.length_squared();
+                        closest =
+                            closest.min(head.distance(muzzle - barrel * t.clamp(0., 1.)) - 0.14);
+                        break;
+                    }
+                }
+                if h > 0.5 {
+                    shallowest = shallowest.min(tip);
+                }
+            }
+        }
+    }
+    println!(
+        "Muzzle height {lowest:.4} m, helmet clearance {closest:.4} m, minimum rifle tip {:.2} degrees",
+        shallowest.asin().to_degrees()
+    );
+    assert!(lowest > 0.02 && closest > 0.04 && shallowest > 20f32.to_radians().sin());
+}
