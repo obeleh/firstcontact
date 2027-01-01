@@ -1,8 +1,10 @@
 use super::rifle_models::{Look, Owner, RifleLook, RifleSlot};
 use super::*;
-use crate::injury::{self, Figure, GRIP, MAG, Rig, SUPPORT, reload_pose, shoulder};
+use crate::injury::{self, Figure, GRIP, MAG, Rig, SUPPORT, shoulder};
 use bevy::mesh::morph::MeshMorphWeights;
 
+#[path = "kit_actions.rs"]
+mod actions;
 #[path = "kit_collapse.rs"]
 pub(super) mod collapse;
 #[path = "kit_contact.rs"]
@@ -28,6 +30,7 @@ pub enum ViewPart {
 pub enum ArmJoint {
     Upper(f32),
     Magazine,
+    SpentMagazine,
     SupportHand,
     GripHand,
     Binoculars,
@@ -315,6 +318,7 @@ pub fn animate(
 
 #[derive(Component)]
 pub struct LocalShadowBody {
+    windup: f32,
     alive: bool,
     pub(super) collapse: Option<Collapse>,
     rest_feet: Vec3,
@@ -324,6 +328,7 @@ pub struct LocalShadowBody {
 impl Default for LocalShadowBody {
     fn default() -> Self {
         Self {
+            windup: 0.,
             alive: true,
             collapse: None,
             rest_feet: Vec3::ZERO,
@@ -442,7 +447,7 @@ pub fn local_shadow(
     p: Res<Player>,
     map: Res<Range>,
     time: Res<Time>,
-    mut items: Query<(&frag::Held, &mut Visibility)>,
+    mut items: Query<(&frag::Held, &mut Visibility), Without<ArmJoint>>,
     mut body: Single<
         (&mut LocalShadowBody, &mut Transform, &Children),
         (Without<Remote>, Without<Joint>, Without<ArmJoint>),
@@ -452,7 +457,7 @@ pub fn local_shadow(
         (Without<LocalShadowBody>, Without<Remote>, Without<ArmJoint>),
     >,
     mut arm_joints: Query<
-        (&ArmJoint, &mut Transform),
+        (&ArmJoint, &mut Transform, Option<&mut Visibility>),
         (Without<LocalShadowBody>, Without<Remote>, Without<Joint>),
     >,
 ) {
@@ -484,13 +489,13 @@ pub fn local_shadow(
             super::rocket_launcher::hold(&mut figure, carry);
         } else if rifle_in_hand(p.slot) {
             AimSpring::default().pose(&mut figure, 0.);
-        } else if p.slot != WeaponSlot::Binoculars {
-            // Only the local shadow changes pose. Keep the elbow motion
-            // from crawling and draw the throwing hand back as it charges.
-            let windup = p.throw_strength();
-            figure.hands[0] = vec3(-0.12, 0.31, -0.39);
-            figure.hands[1] = vec3(0.25, 0.45, -0.37).lerp(vec3(0.35, 0.61, -0.10), windup);
-            figure.elbows[1] += vec3(0.07, 0.015, 0.10) + vec3(0.14, 0.17, 0.14) * windup;
+        } else if p.slot == WeaponSlot::Sensor {
+            actions::toss(&mut figure, 0., 0.);
+        } else if matches!(p.slot, WeaponSlot::Frag | WeaponSlot::Smoke) {
+            if p.frag_cooldown <= 0. {
+                actor.windup = p.throw_strength();
+            }
+            actions::toss(&mut figure, actor.windup, p.frag_cooldown);
         }
         figure.breathe(time.elapsed_secs(), 0., p.speed.length() / 6.);
         for child in children.iter() {
@@ -758,6 +763,23 @@ pub fn soldier(
                 Transform::from_translation(rifle + MAG),
             ));
         }
+        if remote.is_some() {
+            upper
+                .spawn((
+                    ArmJoint::SpentMagazine,
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .with_children(|mount| {
+                    for (look, _, magazine) in MODULAR_RIFLES {
+                        mount.spawn((
+                            model(assets, magazine),
+                            RifleLook { look, owner },
+                            Transform::default(),
+                        ));
+                    }
+                });
+        }
         upper
             .spawn((
                 super::binoculars::InHand(owner),
@@ -826,7 +848,10 @@ pub fn remotes(
         &mut Visibility,
     )>,
     mut joints: BodyJoints,
-    mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
+    mut arm_joints: Query<
+        (&ArmJoint, &mut Transform, Option<&mut Visibility>),
+        (Without<Remote>, Without<Joint>),
+    >,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     assets: Res<AssetServer>,
@@ -1233,7 +1258,7 @@ impl AimSpring {
         // Aim is already solved. Drag the receiver about the stock, then
         // solve to the socket in that dragged receiver's frame.
         f.lead_held(self.rate.x, held);
-        if f.hold.is_some() || f.climbing || f.prone > 0.5 || f.reload < 1. {
+        if f.hold.is_some() || f.climbing || f.prone > 0.5 {
             return;
         }
         let pivot = f.arms.transform_point(f.shoulders[1]);
@@ -1246,9 +1271,14 @@ impl AimSpring {
         // Roll the support hand onto the rear edge of the fore-end.
         // A palm turned fully up needs over 110 degrees of supination.
         let turn = crate::skeleton::hand_turn(-1., vec3(-0.09, 0.30, 0.95), vec3(0.97, 0.24, 0.));
+        let pad = vec3(0.0035, -0.003, 0.001);
+        if f.reload < 1. {
+            actions::reload(f, turn, pad);
+            return;
+        }
         f.rolls[0] = turn * crate::skeleton::grip_rotation(-1.).inverse();
         // Offset to the pad under the index, inside the 5 mm grip tolerance.
-        let socket = socket + vec3(0.0035, -0.003, 0.001);
+        let socket = socket + pad;
         f.hands[0] = socket;
         let wrist = crate::skeleton::wrist(-1., socket, f.hand_rotations()[0]);
         // Seat the firing glove slightly farther forward on the grip,
@@ -1283,12 +1313,25 @@ fn snap(posed: &mut Transform, turn: Quat) {
 
 fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     children: &Children,
-    arm_joints: &mut Query<(&ArmJoint, &mut Transform), F>,
+    arm_joints: &mut Query<(&ArmJoint, &mut Transform, Option<&mut Visibility>), F>,
     figure: &Figure,
     fall: Option<&Collapse>,
 ) {
     for child in children.iter() {
-        if let Ok((part, mut transform)) = arm_joints.get_mut(child) {
+        if let Ok((part, mut transform, visible)) = arm_joints.get_mut(child) {
+            if matches!(part, ArmJoint::SpentMagazine)
+                && let Some(mut visible) = visible
+            {
+                let show = fall.is_none() && actions::falling(figure);
+                visible.set_if_neq(if show {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+                if !show {
+                    continue;
+                }
+            }
             *transform = part.pose(figure);
             if let Some(fall) = fall
                 && matches!(part, ArmJoint::Rifle | ArmJoint::Magazine)
@@ -1306,7 +1349,7 @@ impl ArmJoint {
     /// Where this part of the arms is drawn, in the `Joint::Arms` frame.
     fn pose(&self, figure: &Figure) -> Transform {
         let side_index = |side: f32| usize::from(side > 0.);
-        let (mag, mag_tilt, _, _) = reload_pose(figure.reload);
+
         // Turn the rifle and magazine about the pistol grip with the reload.
         let cant = |t: Transform| {
             let pivot = muzzle_flash::THIRD_PERSON_RIFLE + injury::GRIP + figure.raise;
@@ -1322,10 +1365,8 @@ impl ArmJoint {
                 figure.shoulders[side_index(side)],
                 figure.elbows[side_index(side)],
             ),
-            Self::Magazine => cant(
-                Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + figure.raise + mag)
-                    .with_rotation(Quat::from_rotation_x(mag_tilt)),
-            ),
+            Self::Magazine => actions::magazine(figure, false),
+            Self::SpentMagazine => actions::magazine(figure, true),
             Self::Rifle => cant(Transform::from_translation(figure.raise)),
             Self::Binoculars => figure.hold.map_or(Transform::IDENTITY, |h| h.pair),
             Self::SupportHand | Self::GripHand => {
@@ -1397,8 +1438,16 @@ type DummyJoints<'w, 's> = Query<
     ),
     (Without<Dummy>, Without<ArmJoint>),
 >;
-type DummyArmJoints<'w, 's> =
-    Query<'w, 's, (&'static ArmJoint, &'static mut Transform), (Without<Dummy>, Without<Joint>)>;
+type DummyArmJoints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ArmJoint,
+        &'static mut Transform,
+        Option<&'static mut Visibility>,
+    ),
+    (Without<Dummy>, Without<Joint>),
+>;
 
 pub fn react(
     mut commands: Commands,
@@ -1491,7 +1540,7 @@ pub fn react(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::injury::{Health, Region, reload_progress};
+    use crate::injury::{Health, Region, reload_pose, reload_progress};
 
     #[test]
     fn the_belt_rolls_with_the_seat_not_the_rib_cage_while_walking() {

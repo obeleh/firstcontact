@@ -147,7 +147,12 @@ fn thumb_side(side: f32) -> Vec3 {
 /// How far a hand turned `hand` is rolled about its forearm `fore` from
 /// thumb-up across an elbow bent from `upper`: pronation one way,
 /// supination the other. Radians; `None` when the elbow is straight.
-pub(super) fn forearm_twist(side: f32, upper: Vec3, fore: Vec3, hand: Quat) -> Option<f32> {
+pub(in super::super) fn forearm_twist(
+    side: f32,
+    upper: Vec3,
+    fore: Vec3,
+    hand: Quat,
+) -> Option<f32> {
     let neutral = (-upper).reject_from_normalized(fore);
     let actual = (hand * thumb_side(side)).reject_from_normalized(fore);
     if neutral.length() < 0.05 || actual.length() < 1e-3 {

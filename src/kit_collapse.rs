@@ -9,7 +9,7 @@
 //! set by that speed and then fade to limp.
 
 #[path = "kit_joint_limits.rs"]
-mod limits;
+pub(super) mod limits;
 
 use crate::injury::{Figure, Health, Limb, RIFLE, Region, Rig, shoulder};
 use crate::sim::{KNEEL_HEIGHT, PRONE_HEIGHT, Range, STAND_HEIGHT};
@@ -3776,6 +3776,66 @@ pub(in crate::client) mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reload_exchange_and_throw_respect_arm_limits() {
+        use super::super::{AimSpring, actions};
+        use crate::sim;
+        for (kind, strength) in [
+            ("reload", None),
+            ("full throw", Some(1.)),
+            ("short throw", Some(0.1)),
+        ] {
+            let mut last: Option<limits::Turns> = None;
+            let mut peak = 0f32;
+            for frame in 0..=120 {
+                let t = frame as f32 / 60.;
+                let reload = if strength.is_none() {
+                    (sim::RELOAD_SECONDS - t).max(0.)
+                } else {
+                    0.
+                };
+                let mut f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, reload);
+                if let Some(strength) = strength {
+                    let charge = if t >= 2. { 0. } else { t.min(strength) };
+                    let cooldown = if t < 1. { 0. } else { 2. - t };
+                    actions::toss(&mut f, charge, cooldown);
+                } else {
+                    AimSpring::default().pose(&mut f, 0.);
+                }
+                check_action(&f);
+                let d = f.drivers();
+                let now =
+                    limits::turns(&d, last.map_or([0.; 2], |old| old.arms.map(|arm| arm.roll)));
+                if let Some(old) = last {
+                    for i in 0..2 {
+                        let (a, b) = (old.arms[i], now.arms[i]);
+                        let roll = (b.roll - a.roll + std::f32::consts::PI)
+                            .rem_euclid(std::f32::consts::TAU)
+                            - std::f32::consts::PI;
+                        for (j, delta) in [
+                            a.upper.angle_between(b.upper),
+                            roll.abs(),
+                            (a.flex - b.flex).abs(),
+                            a.hand.angle_between(b.hand),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let rate = delta.to_degrees() * 60.;
+                            peak = peak.max(rate);
+                            assert!(
+                                rate <= limits::RATE.to_degrees(),
+                                "{kind} frame {frame} arm {i} joint {j} at {rate}°/s"
+                            );
+                        }
+                    }
+                }
+                last = Some(now);
+            }
+            println!("{kind} peak {peak:.1}°/s");
         }
     }
 
