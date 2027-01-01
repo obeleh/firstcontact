@@ -209,11 +209,12 @@ pub(super) fn dress(
     parents: Query<&ChildOf>,
     bodies: Query<&ChildOf, With<super::super::skin::SkinnedBody>>,
     children: Query<&Children>,
-    ghillies: Query<(), With<Ghillie>>,
+    outfits: Query<&Outfit>,
+    profiles: Res<Profiles>,
     drapes: Query<&Mesh3d, With<strand::Drape>>,
 ) {
     for (entity, skin, material, parent) in &pieces {
-        if material.0 != kit.cloth
+        if !kit.uniforms.contains(&material.0)
             || !names
                 .get(parent.parent())
                 .is_ok_and(|n| n.as_str() == "trousers")
@@ -230,7 +231,11 @@ pub(super) fn dress(
         let Ok(parts) = children.get(body) else {
             continue;
         };
-        if !parts.iter().any(|e| ghillies.contains(e)) {
+        if !parts.iter().any(|e| {
+            outfits
+                .get(e)
+                .is_ok_and(|o| profiles.all[o.0].kit.ghillie.legs)
+        }) {
             continue;
         }
         commands

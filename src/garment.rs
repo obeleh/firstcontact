@@ -5,12 +5,9 @@ use bevy::image::{
     ImageAddressMode::Repeat, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
 };
 
-/// The bareheaded model includes its own scalp and nape.
+/// Profile of the head or vest scene sharing this joint.
 #[derive(Component)]
-pub(super) struct Bareheaded;
-
-#[derive(Component)]
-pub(super) struct Ghillie;
+pub(super) struct Outfit(pub usize);
 
 #[derive(Resource)]
 pub(super) struct Wardrobe {
@@ -37,17 +34,12 @@ pub(super) struct Wardrobe {
     brown: Handle<StandardMaterial>,
     /// Jute strips that sway one by one, shared only to warm the pipeline.
     strips: Handle<Strips>,
-    faded: Handle<StandardMaterial>,
+    pub(super) uniforms: Vec<Handle<StandardMaterial>>,
     cloth: Handle<StandardMaterial>,
     knit: Handle<StandardMaterial>,
-    /// The neck under each scanned face, helmeted then veteran.
-    necks: [Handle<StandardMaterial>; 2],
+    pub(super) necks: Vec<Handle<StandardMaterial>>,
+    collared: Vec<Handle<StandardMaterial>>,
 }
-
-/// The scans' albedo, texture times vertex shading, along their cut under
-/// the jaw: the helmeted face, then the veteran's. The skinned neck carries
-/// it on so the two meet without a change of tone.
-const NECK_ALBEDO: [[f32; 3]; 2] = [[0.12, 0.047, 0.021], [0.197, 0.08, 0.039]];
 
 /// The painted eye openings on the veteran's face texture, in UV: centre and
 /// half size of each.
@@ -128,8 +120,10 @@ impl FromWorld for Wardrobe {
                 ..default()
             });
         let assets = world.resource::<AssetServer>();
+        let profiles = world.resource::<Profiles>();
+        let [r, g, b] = profiles.all[0].kit.ripstop_srgb;
         let cloth = StandardMaterial {
-            base_color: Color::srgb(0.86, 0.86, 0.84),
+            base_color: Color::srgb(r, g, b),
             base_color_texture: Some(
                 assets
                     .load_builder()
@@ -158,21 +152,36 @@ impl FromWorld for Wardrobe {
                 uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(0.25)),
                 ..cloth.clone()
             });
-        let faded = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                base_color: Color::srgb(0.99, 0.77, 0.66),
-                ..cloth.clone()
-            });
-        let cloth = world.resource_mut::<Assets<StandardMaterial>>().add(cloth);
-        let necks = NECK_ALBEDO.map(|[r, g, b]| {
-            let mut neck = StandardMaterial {
-                base_color: Color::linear_rgb(r, g, b),
-                ..default()
-            };
-            skin_shading(&mut neck);
-            world.resource_mut::<Assets<StandardMaterial>>().add(neck)
+        let mut uniforms = Vec::new();
+        let mut necks = Vec::new();
+        let mut collared = Vec::new();
+        world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+            let profiles = &world.resource::<Profiles>().all;
+            for (i, p) in profiles.iter().enumerate() {
+                let rgb = p.kit.ripstop_srgb;
+                let [r, g, b] = rgb;
+                let uniform = match profiles[..i].iter().position(|q| q.kit.ripstop_srgb == rgb) {
+                    Some(j) => Handle::clone(&uniforms[j]),
+                    None => materials.add(StandardMaterial {
+                        base_color: Color::srgb(r, g, b),
+                        ..cloth.clone()
+                    }),
+                };
+                uniforms.push(uniform);
+                let [r, g, b] = p.head.neck_linear;
+                let mut neck = StandardMaterial {
+                    base_color: Color::linear_rgb(r, g, b),
+                    ..default()
+                };
+                skin_shading(&mut neck);
+                let neck = materials.add(neck);
+                if p.kit.knit_collar {
+                    collared.push(neck.clone());
+                }
+                necks.push(neck);
+            }
         });
+        let cloth = uniforms[0].clone();
         Self {
             legs,
             leg_guides: strand::guides(&leg_strips, false),
@@ -193,7 +202,8 @@ impl FromWorld for Wardrobe {
             black,
             brown,
             strips,
-            faded,
+            uniforms,
+            collared,
             cloth,
             knit,
             necks,
@@ -281,20 +291,6 @@ fn ghillie_range() -> bevy::camera::visibility::VisibilityRange {
 
 // A close opponent adds the dithered variant of each uniform material.
 impl Wardrobe {
-    /// The field uniform, sun-faded for the veteran.
-    pub(super) fn uniform(&self, veteran: bool) -> Handle<StandardMaterial> {
-        if veteran {
-            self.faded.clone()
-        } else {
-            self.cloth.clone()
-        }
-    }
-
-    /// Bare skin from the scanned face's cut down into the collar.
-    pub(super) fn neck(&self, veteran: bool) -> Handle<StandardMaterial> {
-        self.necks[usize::from(veteran)].clone()
-    }
-
     pub(super) fn prewarm(&self, camera: &mut ChildSpawnerCommands) {
         camera.spawn((
             scene::warmup(self.strap.clone(), self.cloth.clone()),
@@ -1076,7 +1072,7 @@ fn collar_neck(
     mut made: Local<std::collections::HashMap<AssetId<Mesh>, Vec<Handle<Mesh>>>>,
 ) {
     for (mesh, skin, material, parent, place) in &necks {
-        if material.0 != kit.necks[1] {
+        if !kit.collared.contains(&material.0) {
             continue;
         }
         let pieces = if let Some(done) = made.get(&mesh.id()) {
@@ -2046,19 +2042,19 @@ fn pose_cape(
     }
 }
 
-type NewUniformJoint = (Added<kit::Joint>, Without<Bareheaded>);
-
 fn detail(
     mut commands: Commands,
-    joints: Query<(Entity, &kit::Joint, Has<Ghillie>, &ChildOf), NewUniformJoint>,
+    joints: Query<(Entity, &kit::Joint, &Outfit, &ChildOf), Added<kit::Joint>>,
+    profiles: Res<Profiles>,
     kit: Res<Wardrobe>,
     mut strips: ResMut<Assets<Strips>>,
 ) {
-    for (parent, joint, ghillie, soldier) in &joints {
+    for (parent, joint, outfit, soldier) in &joints {
+        let gear = &profiles.all[outfit.0].kit;
         let range = uniform_range();
         match joint {
             kit::Joint::Head => {
-                if ghillie {
+                if gear.ghillie.hood {
                     // The woven hood fits the head; the strips over it stir.
                     commands.spawn((
                         ChildOf(parent),
@@ -2077,7 +2073,7 @@ fn detail(
                 }
             }
             kit::Joint::Chest => {
-                if ghillie {
+                if gear.ghillie.cape {
                     // The cape hangs from the chest and pack, follows the
                     // seat, and each half of its hem follows a thigh.
                     let body = soldier.parent();
@@ -2114,7 +2110,12 @@ fn detail(
                         Some(skin),
                     );
                 }
-                spring_chain::radio(&mut commands, parent, &kit);
+                if gear.radio_whip {
+                    spring_chain::radio(&mut commands, parent, &kit);
+                }
+                if !gear.strap {
+                    continue;
+                }
                 commands
                     .spawn((
                         ChildOf(parent),
@@ -2143,22 +2144,21 @@ fn breeze(seconds: f32, at: Vec3) -> Vec3 {
 }
 
 fn skin(
+    profiles: Res<Profiles>,
     faces: Query<(&Name, &Children), Added<Name>>,
     handles: Query<&MeshMaterial3d<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (name, children) in &faces {
-        let veteran = match name.as_str() {
-            "face1" => false,
-            "Veteran head" => true,
-            _ => continue,
+        let Some(profile) = profiles.all.iter().find(|p| p.head.face == name.as_str()) else {
+            continue;
         };
         for e in children {
             if let Ok(handle) = handles.get(*e)
                 && let Some(mut mat) = materials.get_mut(&handle.0)
             {
                 skin_shading(&mut mat);
-                if veteran {
+                if profile.head.double_sided {
                     // Opening the eyes on the scan folded about 400 thin
                     // triangles along the lids. Culled, they open holes onto
                     // the skin behind, a jagged flap across each eye. Drawn,
@@ -2860,7 +2860,8 @@ mod face_tests {
 
     #[test]
     fn the_neck_carries_on_each_scans_skin_tone_below_the_jaw() {
-        for (name, neck) in [("face1", NECK_ALBEDO[0]), ("Veteran head", NECK_ALBEDO[1])] {
+        for profile in Profiles::default().all {
+            let (name, neck) = (profile.head.face.as_str(), profile.head.neck_linear);
             head(name, |part, blob, color| {
                 let reader = part.reader(|_| Some(blob));
                 let uvs: Vec<_> = reader.read_tex_coords(0).unwrap().into_f32().collect();

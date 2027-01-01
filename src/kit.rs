@@ -670,10 +670,10 @@ pub fn soldier(
     assets: &AssetServer,
     remote: Option<(u64, &muzzle_flash::FlashAssets, &Bands)>,
     owner: Owner,
-    appearance: usize,
+    profiles: &Profiles,
+    profile: usize,
 ) {
-    let variant = appearance % 3;
-    let veteran = variant == 2;
+    let look = &profiles.all[profile];
     // The skinned body draws the legs and arms, posed from the joints below.
     // The pockets, straps and knee protectors ride on the leg joints, and the
     // boot soles flex at the ball as the heel lifts.
@@ -704,34 +704,26 @@ pub fn soldier(
         ))
         .observe(super::skin::bind_boot);
     }
-    super::skin::spawn(body, assets, veteran);
+    super::skin::spawn(body, assets, profile);
     // Paired glTF scenes share the same chest and neck pivots. Choose once at
     // spawn so equipment changes and interpolation cannot change a silhouette.
-    let chest = variant * 2;
     let part = |index| {
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/torso.glb")))
     };
-    let mut head = body.spawn((
+    body.spawn((
         Joint::Head,
-        part(chest + 1),
+        garment::Outfit(profile),
+        part(look.head.scene),
         Transform::from_xyz(0., 0.855, 0.),
     ));
-    if veteran {
-        head.insert(garment::Bareheaded);
-    } else if variant == 1 {
-        head.insert(garment::Ghillie);
-    }
     body.spawn((Joint::Pelvis, Transform::default()));
     let mut vest = body.spawn((
         Joint::Chest,
-        part(chest),
+        garment::Outfit(profile),
+        part(look.kit.vest_scene),
         Transform::from_xyz(0., 0.855, 0.),
     ));
     vest.observe(bind_belt);
-    // The observer's cape drapes the shoulders and upper back.
-    if variant == 1 {
-        vest.insert(garment::Ghillie);
-    }
     body.spawn((
         Joint::Arms,
         Transform::from_xyz(0., 0.855, 0.),
@@ -1116,7 +1108,8 @@ pub fn remotes(
                     &assets,
                     Some((pose.id, &flash_assets, &bands)),
                     Owner::Remote(pose.id),
-                    pose.id.saturating_sub(1) as usize,
+                    &profiles,
+                    profile,
                 )
             });
     }
@@ -1183,6 +1176,8 @@ pub(super) struct Belt {
 /// staying square on the rib cage.
 fn bind_belt(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
+    outfits: Query<&garment::Outfit>,
+    profiles: Res<Profiles>,
     children: Query<&Children>,
     names: Query<&Name>,
     parts: Query<&Mesh3d>,
@@ -1190,9 +1185,13 @@ fn bind_belt(
     mut commands: Commands,
 ) {
     use bevy::mesh::VertexAttributeValues::Float32x3;
+    let Ok(outfit) = outfits.get(ready.entity) else {
+        return;
+    };
+    let carrier_node = &profiles.all[outfit.0].kit.carrier;
     for node in children.iter_descendants(ready.entity) {
         let Ok(name) = names.get(node) else { continue };
-        let carrier = matches!(name.as_str(), "carrier" | "Veteran 20");
+        let carrier = name.as_str() == carrier_node;
         if !carrier && !BELT.contains(&name.as_str()) {
             continue;
         }
@@ -2432,7 +2431,9 @@ mod tests {
         app.world_mut()
             .commands()
             .spawn((LocalShadowBody::default(), Transform::default()))
-            .with_children(|body| soldier(body, &assets, None, Owner::Local, 0));
+            .with_children(|body| {
+                soldier(body, &assets, None, Owner::Local, &Profiles::default(), 0)
+            });
         app.world_mut().flush();
         let check = |app: &mut App, expected: Option<frag::Held>| {
             app.update();

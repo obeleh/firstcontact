@@ -1017,7 +1017,7 @@ pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
     settings: Res<settings::Settings>,
-    (wardrobe, assets): (Res<garment::Wardrobe>, Res<AssetServer>),
+    (wardrobe, assets, profiles): (Res<garment::Wardrobe>, Res<AssetServer>, Res<Profiles>),
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1211,7 +1211,16 @@ pub fn setup(
             Transform::default(),
             Visibility::default(),
         ))
-        .with_children(|body| kit::soldier(body, &assets, None, rifle_models::Owner::Local, 0));
+        .with_children(|body| {
+            kit::soldier(
+                body,
+                &assets,
+                None,
+                rifle_models::Owner::Local,
+                &profiles,
+                0,
+            )
+        });
     // The location stays below the minimap even with diagnostics hidden.
     let column = commands
         .spawn((
@@ -1881,7 +1890,7 @@ pub(super) fn scenery(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    assets: Res<AssetServer>,
+    (assets, profiles): (Res<AssetServer>, Res<Profiles>),
     mut sky_tex: ResMut<SkyTexture>,
     capture: Option<Res<super::level_editor::design::Capture>>,
 ) {
@@ -1915,6 +1924,7 @@ pub(super) fn scenery(
                                     &mut materials,
                                     &mut images,
                                     &assets,
+                                    &profiles,
                                 )
                             });
                     }
@@ -1955,6 +1965,7 @@ pub(super) fn scenery(
                                     &mut materials,
                                     &mut images,
                                     &assets,
+                                    &profiles,
                                 );
                             });
                         if let Some(seed) = &mut base.0 {
@@ -2014,6 +2025,7 @@ pub(super) fn scenery(
                                 &mut materials,
                                 &mut images,
                                 &assets,
+                                &profiles,
                             );
                         });
                     if let Some(seed) = &mut base.0 {
@@ -2070,6 +2082,7 @@ pub(super) fn scenery(
                 &mut images,
                 &assets,
                 &sky_tex.active,
+                &profiles,
             );
         });
 }
@@ -2082,6 +2095,7 @@ fn spawn_map(
     images: &mut Assets<Image>,
     assets: &AssetServer,
     sky_tex: &Handle<Image>,
+    profiles: &Profiles,
 ) {
     commands.spawn((
         // UV spheres use +Z for the north pole.
@@ -2138,7 +2152,7 @@ fn spawn_map(
     commands
         .spawn((SolidLayer, Transform::default(), Visibility::default()))
         .with_children(|children| {
-            spawn_solids(children, map, meshes, materials, images, assets);
+            spawn_solids(children, map, meshes, materials, images, assets, profiles);
         });
     spawn_map_visuals(commands, meshes, materials, images, assets, map);
 }
@@ -2434,6 +2448,7 @@ fn spawn_solids(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     assets: &AssetServer,
+    profiles: &Profiles,
 ) {
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
@@ -2931,7 +2946,16 @@ fn spawn_solids(
         labels.push((x, -z, Some(Vec2::new(x, z).length().round())));
         commands
             .spawn((root, kit::Dummy::new(i), Visibility::default()))
-            .with_children(|body| kit::soldier(body, assets, None, rifle_models::Owner::Fixed, i));
+            .with_children(|body| {
+                kit::soldier(
+                    body,
+                    assets,
+                    None,
+                    rifle_models::Owner::Fixed,
+                    profiles,
+                    profiles.index(i, false),
+                )
+            });
     }
     // Seven-segment range markers. Hide the soldier labels until reveal.
     for (x, d, station) in map
@@ -7581,6 +7605,7 @@ mod tests {
                                 &mut images,
                                 &assets,
                                 &sky,
+                                &Profiles::default(),
                             );
                         });
                 });

@@ -11,7 +11,7 @@ const MODEL: &str = "kit/soldier.glb";
 
 #[derive(Component)]
 pub(super) struct SkinnedBody {
-    veteran: bool,
+    profile: usize,
     bones: Vec<Entity>,
     /// The trousers' and the jacket's nodes, which hold the weights of
     /// their corrective shapes, and where in `CORRECTIVES` each starts.
@@ -359,10 +359,10 @@ pub(super) fn flex_boots(mut joints: Boots) {
 }
 
 /// Adds the skinned body to a soldier spawned by `kit::soldier`.
-pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, veteran: bool) {
+pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, profile: usize) {
     body.spawn((
         SkinnedBody {
-            veteran,
+            profile,
             bones: Vec::new(),
             shapes: Vec::new(),
         },
@@ -545,10 +545,10 @@ pub(super) fn pose(
                     ));
                     match region.as_str() {
                         "jacket" | "trousers" => {
-                            piece.insert(MeshMaterial3d(wardrobe.uniform(body.veteran)));
+                            piece.insert(MeshMaterial3d(wardrobe.uniforms[body.profile].clone()));
                         }
                         "neck" => {
-                            piece.insert(MeshMaterial3d(wardrobe.neck(body.veteran)));
+                            piece.insert(MeshMaterial3d(wardrobe.necks[body.profile].clone()));
                         }
                         _ => {}
                     }
