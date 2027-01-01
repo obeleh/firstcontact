@@ -975,7 +975,7 @@ impl IdleProfile {
 /// How long one foot takes to step round in a turn on the spot, fitted to
 /// Microsoft Rocketbox `turn_left_90` / `turn_right_90`: each boot is off the
 /// ground 0.53-0.67 s, and the second lands 1.33-1.6 s into the turn.
-pub const TURN_STEP_SECONDS: f32 = 0.60;
+pub const TURN_STEP_SECONDS: f32 = 0.66;
 
 /// A standing soldier's feet through turns on the spot: they stay planted
 /// while the body turns, and once it has turned past a step's worth the
@@ -991,6 +991,9 @@ pub struct Footing {
     rate: f32,
     /// How long the body has kept turning one way, seconds.
     turning: f32,
+    /// A boot that has just landed and is still giving its weight over to
+    /// the next step: which, and its progress.
+    landed: Option<(usize, f32)>,
 }
 impl Footing {
     /// How far the body turns before a foot steps (~24 deg, matching the
@@ -1002,10 +1005,13 @@ impl Footing {
     /// 89-92 deg in one step of a 90 deg turn.
     pub const REACH: f32 = 1.6;
     /// How far ahead a sustained turn is read when deciding to step, seconds.
-    const ANTICIPATE: f32 = 0.35;
+    const ANTICIPATE: f32 = 0.5;
     /// How far ahead along its arc the outside foot is carried mid-swing, as
     /// a share of its step.
     const ARC: f32 = 0.2;
+    /// The same for the inside foot, which turns further: about 4 cm ahead
+    /// at the ankle, so it sweeps round rather than pivoting in place.
+    const INSIDE_ARC: f32 = 0.15;
 
     /// How long the body has kept turning one way at over 11 deg a second,
     /// seconds: what [`Figure::lead_held`] settles the head by.
@@ -1019,11 +1025,15 @@ impl Footing {
     /// puts the whole weight on the supporting boot whichever boot the
     /// soldier was resting on; [`Figure::plant`] takes at most 1.
     pub fn load(&self) -> f32 {
-        let Some((foot, progress, _)) = self.step else {
-            return 0.;
+        let on = |foot: usize, progress: f32| {
+            let side = if foot == 0 { 1. } else { -1. };
+            side * 1.7 * smoothstep(progress / 0.3) * smoothstep((1. - progress) / 0.3)
         };
-        let side = if foot == 0 { 1. } else { -1. };
-        side * 1.7 * smoothstep(progress / 0.2) * smoothstep((1. - progress) / 0.25)
+        self.step
+            .map_or(0., |(foot, progress, _)| on(foot, progress))
+            + self
+                .landed
+                .map_or(0., |(foot, progress)| on(foot, progress))
     }
 
     /// Advances by `dt` for a soldier facing `yaw` and moving at `speed`
@@ -1041,6 +1051,7 @@ impl Footing {
                 last_yaw: yaw,
                 rate: 0.,
                 turning: 0.,
+                landed: None,
             };
             return ([0.; 2], [0.; 2]);
         }
@@ -1055,7 +1066,20 @@ impl Footing {
             };
         }
         self.last_yaw = yaw;
+        self.landed = self
+            .landed
+            .map(|(foot, progress)| (foot, progress + dt / TURN_STEP_SECONDS))
+            .filter(|&(_, progress)| progress < 1.);
+        // Up quickly and held clear most of the swing, so the step reads as
+        // a lift and not a slide.
+        let raise = |progress: f32| {
+            let swing = ((progress - 0.1) / 0.82).clamp(0., 1.);
+            TURN_LIFT * (swing * std::f32::consts::PI).sin().max(0.).powf(0.55)
+        };
         let mut lift = [0.; 2];
+        if let Some((foot, progress)) = self.landed {
+            lift[foot] = raise(progress);
+        }
         if let Some((foot, previous, from)) = self.step {
             let progress = (previous + dt / TURN_STEP_SECONDS).min(1.);
             // Start the swing after transferring weight. Look ahead to
@@ -1081,23 +1105,19 @@ impl Footing {
                 // It comes round behind the planted leg: carry it ahead along
                 // its arc mid-swing (~5 cm at the ankle) so the knee and boot
                 // clear the near shin instead of hiding behind it.
-                let carry = if outside {
-                    Self::ARC * (yaw_u * std::f32::consts::PI).sin()
-                } else {
-                    0.
-                };
+                let carry = if outside { Self::ARC } else { Self::INSIDE_ARC }
+                    * (yaw_u * std::f32::consts::PI).sin();
                 self.yaw[foot] = from + total * (yaw_u + carry);
             }
-            // Up quickly and held clear most of the swing, so the step
-            // reads as a lift and not a slide.
-            lift[foot] = TURN_LIFT * (swing * std::f32::consts::PI).sin().max(0.).powf(0.55);
+            lift[foot] = raise(progress);
             self.step = (progress < 1.).then_some((foot, progress, from));
-            if progress >= 1. {
-                // The other foot closes up behind it if still lagging past ~20 deg.
-                let other = 1 - foot;
-                if wrap(yaw - self.yaw[other]).abs() > 0.34 {
-                    self.step = Some((other, 0., self.yaw[other]));
-                }
+            // The other foot closes up behind it if still lagging past ~20
+            // deg, taking the weight as this boot comes down so that it
+            // lifts as soon as this one is down.
+            let other = 1 - foot;
+            if progress >= 0.84 && wrap(yaw - self.yaw[other]).abs() > 0.34 {
+                self.landed = (progress < 1.).then_some((foot, progress));
+                self.step = Some((other, 0., self.yaw[other]));
             }
         } else {
             let twist = [0, 1].map(|i| wrap(yaw - self.yaw[i]));
@@ -1109,7 +1129,7 @@ impl Footing {
             let coming = twist.map(|t| t + self.rate * Self::ANTICIPATE);
             let predicted = coming[0].abs().max(coming[1].abs());
             let starting =
-                twist[0] * twist[1] > 0. && twist[0].abs().min(twist[1].abs()) > 0.3 * Self::STEP;
+                twist[0] * twist[1] > 0. && twist[0].abs().min(twist[1].abs()) > 0.2 * Self::STEP;
             if widest > Self::STEP || (starting && predicted > Self::STEP) {
                 // Turning left the left foot leads.
                 let foot = if twist[0] + twist[1] > 0. { 0 } else { 1 };
@@ -1227,7 +1247,7 @@ impl Figure {
         // 115 deg/s and by 29 deg at 145 deg/s: 2-3 deg as the turn sets
         // off, then about a seventh of a second of the turn, up to 26 deg
         // on a flick.
-        let lead = (0.05 * smoothstep(spin.abs() / 0.4) + 0.14 * spin.abs()).min(0.45);
+        let lead = (0.05 * smoothstep(spin.abs() / 0.4) + 0.15 * spin.abs()).min(0.45);
         let dragged = spin.abs() >= 1e-4 && self.prone <= 0.5 && self.hold.is_none();
         let drag = if dragged {
             (-0.09 * spin).clamp(-0.14, 0.14)
@@ -1554,10 +1574,15 @@ impl Figure {
         if turn == [0.; 2] && lift == [0.; 2] && load == 0. {
             return;
         }
-        let pivot = vec3(self.chest.translation.x, 0., self.chest.translation.z);
+        // The soldier turns about their origin, so the planted soles turn
+        // back about it and stay where they stand.
+        let pivot = Vec3::ZERO;
         // The pelvis leads the turn: it keeps only a third of the planted
         // feet's lag, and the thighs twist in the hip joints for the rest.
-        let pelvis_turn = (turn[0] + turn[1]) * 0.5 * PELVIS_LAG;
+        // A lifted boot's swing ahead does not pull the pelvis round.
+        let planted = lift.map(|l| 1. - 0.5 * (l / TURN_LIFT).clamp(0., 1.));
+        let pelvis_turn =
+            (turn[0] * planted[0] + turn[1] * planted[1]) / (planted[0] + planted[1]) * PELVIS_LAG;
         let hips = Quat::from_rotation_y(pelvis_turn);
         // The hip over the loaded boot rides up and the free one drops, the
         // free knee bending (Rocketbox's idles roll the pelvis 2.5 deg).
@@ -2991,6 +3016,59 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_turn_in_place_pins_the_support_sole_and_swaps_feet_as_the_first_lands() {
+        let reference = crate::reference::Reference::load().unwrap();
+        for (name, first) in [("m_turn_left_90", 0), ("m_turn_right_90", 1)] {
+            let clip = reference.clip(name).unwrap();
+            let dt = 1. / clip.curve_fps;
+            let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+            let mut feet = Footing::default();
+            let (mut pinned, mut unloads, mut landed, mut second) = (None, None, None, None);
+            let mut was = [0f32; 2];
+            for frame in 0..(1.8 / dt) as usize {
+                let t = frame as f32 * dt;
+                let yaw = clip.sample("chest_yaw_deg", t).unwrap().to_radians();
+                let (turn, lift) = feet.follow(yaw, 0., dt);
+                let mut pose = rest;
+                // Resting on one boot at ease, as a squad stands.
+                let load = (feet.load() + Figure::rest_load(0.618, 1.)).clamp(-1., 1.);
+                pose.plant(turn, lift, load);
+                let side = [-1., 1.][1 - first];
+                let heel = Quat::from_rotation_y(yaw)
+                    * (pose.shins[1 - first].end() + pose.boot(side) * vec3(0., -0.06, 0.06));
+                if feet.load().abs() > 1e-3 {
+                    unloads.get_or_insert(t);
+                }
+                if was[first] > 0. && lift[first] == 0. {
+                    landed.get_or_insert(t);
+                }
+                if was[1 - first] == 0. && lift[1 - first] > 0. {
+                    second.get_or_insert(t);
+                }
+                was = lift;
+                // The support sole stays on its spot until the first boot
+                // is down.
+                if landed.is_none() {
+                    let at = *pinned.get_or_insert(heel);
+                    assert!(heel.distance(at) < 0.002, "{name} {t} s: the heel slides");
+                }
+            }
+            let (unloads, landed, second) = (unloads.unwrap(), landed.unwrap(), second.unwrap());
+            // Ours unloads within 0.1 s of Rocketbox's first lift; the other
+            // boot lifts as the first lands.
+            let lifts = clip.steps[0].start_s;
+            assert!(
+                (lifts - 0.1..lifts + 0.1).contains(&unloads),
+                "{name}: unloads at {unloads} s"
+            );
+            assert!(
+                (second - landed).abs() <= dt + 1e-4,
+                "{name}: lands {landed} s, next lifts {second} s"
+            );
+        }
     }
 
     #[test]
