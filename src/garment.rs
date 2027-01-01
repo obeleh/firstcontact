@@ -403,28 +403,30 @@ fn hood_strips() -> Vec<Strip> {
             });
         }
     }
-    // Tufts on the crown, some standing up and splaying, so the top of the
-    // head has a broken outline rather than a flat cap.
-    for _ in 0..16 {
+    // Tufts over the crown, some standing a little and splaying, so the top
+    // of the head has a broken outline that blends into the sides rather
+    // than a flat cap or a separate topknot.
+    for _ in 0..19 {
         let tuft = Tuft::new(&mut rng);
-        let upright = rng.next() < 0.5;
+        let upright = rng.next() < 0.45;
         let centre = rng.range(0., std::f32::consts::TAU);
-        let distance = rng.range(0.01, 0.08);
+        let distance = rng.range(0.01, 0.1);
         for _ in 0..3 + (rng.next() * 4.) as usize {
             let angle = centre + rng.range(-0.6, 0.6);
             let (s, c) = angle.sin_cos();
             let out = vec3(s, 0., c);
             strips.push(Strip {
-                root: out * distance + Vec3::Y * 0.82,
+                // On the dome of the hood, lower towards its edge.
+                root: out * distance + Vec3::Y * (0.812 - 2.5 * distance * distance),
                 out,
                 reach: rng.range(0.018, 0.05) * tuft.length.sqrt(),
                 lift: if upright {
-                    rng.range(0.027, 0.045)
+                    rng.range(0.02, 0.032)
                 } else {
                     rng.range(0.008, 0.02)
                 },
                 fall: if upright {
-                    rng.range(0., 0.03)
+                    rng.range(0., 0.02)
                 } else {
                     rng.range(0.01, 0.05) * tuft.length
                 },
@@ -448,12 +450,15 @@ fn cape_strips() -> Vec<Strip> {
     // Where a knot sits on the net: `angle` round from the spine (+Z) to
     // each shoulder (±π/2) and on to its front, `depth` down from the
     // shoulder line.
+    // Below the shoulder line the net lies over the radio pack, which
+    // stands 30 cm off the spine.
     let knot = |angle: f32, depth: f32| {
         let (s, c) = angle.sin_cos();
+        let back = 0.225 + 0.3 * depth;
         let root = vec3(
             s * (0.22 + 0.04 * s * s + 0.2 * depth),
             0.505 + 0.03 * s * s - depth,
-            c * (0.225 + 0.3 * depth),
+            c * back.lerp(back.max(0.315), (depth / 0.06).clamp(0., 1.)),
         );
         (root, vec3(s, 0., c * 0.8).normalize())
     };
@@ -478,9 +483,11 @@ fn cape_strips() -> Vec<Strip> {
             let side = vec3(normal.z, 0., -normal.x);
             // Over the shoulders the strips are short so the arms move freely.
             let shoulder = angle.sin().abs();
+            // Down the back a tuft hangs together over the pack.
+            let splay = 0.2 + 0.3 * shoulder;
             strips.push(Strip {
                 root,
-                out: (normal + side * rng.range(-0.5, 0.5)).normalize(),
+                out: (normal + side * rng.range(-splay, splay)).normalize(),
                 reach: rng.range(0.012, 0.035),
                 lift: 0.006 + 0.02 * rng.next().powi(3),
                 fall: 0.12 * (1. - 0.25 * shoulder) * tuft.length * rng.range(0.6, 1.3),
@@ -514,10 +521,12 @@ fn cape_strips() -> Vec<Strip> {
     strips
 }
 
-/// Each strip as three folded, tapering sections, lighter at the tip.
+/// Each strip as three folded, tapering sections, lighter at the tip,
+/// shaded smooth across its fold and along its length.
 fn strip_mesh(strips: &[Strip]) -> Mesh {
     let mut positions = Vec::new();
     let mut colors = Vec::new();
+    let mut indices = Vec::new();
     for strip in strips {
         let side = strip.side();
         let fold = if strip.flat { Vec3::Y } else { strip.out };
@@ -531,30 +540,36 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             ]
         };
         let [r, g, b] = JUTE[strip.jute].map(|c| c * strip.value);
-        let mut last = section(0., 0.35);
-        for (t, w) in [(0.36, 1.), (0.7, 0.8), (1., 0.09)] {
-            let next = section(t, w);
-            for k in 0..2 {
-                for vertex in [
-                    last[k],
-                    next[k],
-                    last[k + 1],
-                    last[k + 1],
-                    next[k],
-                    next[k + 1],
-                ] {
-                    positions.push(vertex.to_array());
-                    let value = 0.62 + 0.38 * t;
-                    colors.push([r * value, g * value, b * value, 1.]);
+        for (s, (t, w)) in [(0., 0.35), (0.36, 1.), (0.7, 0.8), (1., 0.09)]
+            .into_iter()
+            .enumerate()
+        {
+            let value = 0.62 + 0.38 * t;
+            for vertex in section(t, w) {
+                positions.push(vertex.to_array());
+                colors.push([r * value, g * value, b * value, 1.]);
+            }
+            if s > 0 {
+                let next = positions.len() as u32 - 3;
+                let last = next - 3;
+                for k in 0..2 {
+                    indices.extend([
+                        last + k,
+                        next + k,
+                        last + k + 1,
+                        last + k + 1,
+                        next + k,
+                        next + k + 1,
+                    ]);
                 }
             }
-            last = next;
         }
     }
     Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_computed_flat_normals()
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+        .with_computed_smooth_normals()
 }
 
 // Layer overlapping, tapered locks along the nape under the helmet rim.
@@ -947,9 +962,15 @@ mod ghillie_tests {
         let hood = hood_strips();
         let standing = hood
             .iter()
-            .filter(|s| s.flat && s.at(0.5).y > s.root.y + 0.025)
+            .filter(|s| s.flat && s.at(0.5).y > s.root.y + 0.015)
             .count();
         assert!(standing >= 12, "{standing} strips stand up from the crown");
+        // But none stands clear as a second tier over the hood.
+        let top = hood
+            .iter()
+            .flat_map(|s| [0.25, 0.5, 0.75].map(|t| s.at(t).y))
+            .fold(f32::MIN, f32::max);
+        assert!(top < 0.845, "the crown tops out at {top}");
         // The lowest tip in each of eight slices round the back of the cape.
         let cape = cape_strips();
         let hem: Vec<f32> = (0..8)
@@ -975,7 +996,8 @@ mod ghillie_tests {
         for (name, at) in [
             ("left shoulder", vec3(-0.25, 0.52, 0.)),
             ("right shoulder", vec3(0.25, 0.52, 0.)),
-            ("upper back", vec3(0., 0.4, 0.25)),
+            // Over the radio pack, not inside it.
+            ("upper back", vec3(0., 0.4, 0.31)),
         ] {
             assert!(near(at) >= 10, "{name}: {}", near(at));
         }
