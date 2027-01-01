@@ -885,6 +885,9 @@ impl Footing {
     }
 }
 
+/// How much of the planted feet's lag the pelvis keeps in a turn on the spot.
+const PELVIS_LAG: f32 = 0.35;
+
 /// The centre of the head capsule in the chest frame: the head turns about it.
 pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
 
@@ -1167,7 +1170,9 @@ impl Figure {
             return;
         }
         let pivot = vec3(self.chest.translation.x, 0., self.chest.translation.z);
-        let hips = Quat::from_rotation_y((turn[0] + turn[1]) * 0.5);
+        // The pelvis leads the turn: it keeps only a third of the planted
+        // feet's lag, and the thighs twist in the hip joints for the rest.
+        let hips = Quat::from_rotation_y((turn[0] + turn[1]) * 0.5 * PELVIS_LAG);
         self.pelvis = hips * self.pelvis;
         // Move the hips and carried load over the supporting boot without
         // translating the pivot that keeps the planted soles in place.
@@ -2792,6 +2797,10 @@ mod tests {
             assert!((figure.foot_yaw[i] + 0.4).abs() < 1e-6);
         }
         assert!((figure.shins[1].end().y - rest.shins[1].end().y - 0.05).abs() < 1e-4);
+        // The pelvis has turned most of the way with the body; the thighs
+        // twist in the hips towards the planted feet.
+        let lag = figure.pelvis.angle_between(rest.pelvis);
+        assert!((0.1..0.18).contains(&lag), "pelvis lags {lag} rad");
     }
 
     #[test]
