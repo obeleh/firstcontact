@@ -6481,6 +6481,56 @@ mod level_tests {
     }
 
     #[test]
+    fn country_broken_log_carries_a_walker_over_the_creek_both_ways() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/maps/the-country.map.json");
+        let file: crate::sim::maps::MapFile =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let map = file.to_range(Level::Castle).unwrap();
+        // The middle of the trunk between the banks.
+        let line = [
+            (-13., -37.05),
+            (-6.3, -37.58),
+            (-1.3, -37.75),
+            (0.3, -38.08),
+            (4.6, -37.45),
+            (10.5, -37.02),
+        ];
+        let middle = |x: f32| {
+            let pair = line.windows(2).find(|w| x <= w[1].0).unwrap();
+            let t = ((x - pair[0].0) / (pair[1].0 - pair[0].0)).clamp(0., 1.);
+            pair[0].1 + (pair[1].1 - pair[0].1) * t
+        };
+        for (from, to) in [(-12.6_f32, 10.2_f32), (10.2, -12.6)] {
+            let ahead = (to - from).signum();
+            let mut p = Player {
+                feet: vec3(from, 4.2, middle(from)),
+                ..default()
+            };
+            for _ in 0..60 {
+                p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+            }
+            let bank = p.feet.y;
+            assert!(bank > 3.3, "starts on the bank: {:?}", p.feet);
+            let mut lowest = bank;
+            for _ in 0..900 {
+                let drift = middle(p.feet.x.clamp(-13., 10.5)) - p.feet.z;
+                let step = vec2(ahead, (drift * 4.).clamp(-0.5, 0.5));
+                p.walk(&map, step, false, crate::net::DT);
+                lowest = lowest.min(p.feet.y);
+                if (to - p.feet.x) * ahead <= 0. {
+                    break;
+                }
+            }
+            assert!((to - p.feet.x) * ahead <= 0., "stuck at {:?}", p.feet);
+            assert!(p.feet.y > 3.3, "far bank {:?}", p.feet);
+            // The break dips towards the creek without dropping the walker in.
+            assert!((0.95..1.3).contains(&lowest), "lowest {lowest}");
+            assert_eq!(p.health.hp, 100);
+        }
+    }
+
+    #[test]
     fn embassy_avenue_curb_is_walkable_from_the_road() {
         let map = Level::Embassy.build();
         let mut player = Player {
