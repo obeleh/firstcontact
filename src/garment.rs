@@ -634,11 +634,13 @@ fn cape_top(around: f32) -> f32 {
 /// Raise the middle between the two thigh panels. Stagger the outer
 /// scallops so that the trailing edge breaks up in profile.
 fn cape_hem(around: f32) -> f32 {
-    let middle = (1. - around.abs() / 0.65).max(0.);
+    // Keep the notch wide enough to clear the recovering knee even
+    // when the two hem bones shear past one another.
+    let middle = (1. - (around / 0.79).powi(2)).max(0.);
     -0.29
-        + 0.125 * (around / CAPE_AROUND).powi(2)
-        + 0.036 * middle
-        + 0.021 * (around * 7.).sin() * (1. - middle)
+        + 0.16 * (around / CAPE_AROUND).powi(2)
+        + 0.039 * middle
+        + 0.035 * (around * 7.).sin() * (1. - middle)
 }
 
 /// How much each cape bone carries a point, chest frame: the chest over
@@ -702,7 +704,7 @@ fn cape_shell() -> Mesh {
             };
             let bottom = cape_hem(around)
                 - (fray + 0.012 * (around * 9. + 0.7).sin().max(0.))
-                    * (0.32 + around.abs()).min(1.);
+                    * (0.12 + around.abs()).min(1.);
             let top = cape_top(around);
             let y = bottom + (top - bottom) * v;
             // Folds 2-4 cm wide and of uneven depth, each lapping over the
@@ -1440,7 +1442,8 @@ fn cape_strips() -> Vec<Strip> {
                 let angle = (centre + rng.range(-0.1, 0.1)).clamp(-1.3, 1.3);
                 // Longer tufts hang a few centimetres past the hem.
                 let fray = rng.range(0., 0.02) + 0.03 * (tuft.length - 1.).max(0.);
-                let hem = cape_hem(angle) - fray * (0.22 + angle.abs()).min(1.);
+                let split = (1. - (angle / 0.72).powi(2)).max(0.);
+                let hem = cape_hem(angle) - fray * (1. - split);
                 let y = (y0 + rng.range(-0.025, 0.025)).clamp(hem + 0.045, cape_top(angle) - 0.03);
                 let (s, c) = angle.sin_cos();
                 let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt())
@@ -1456,7 +1459,8 @@ fn cape_strips() -> Vec<Strip> {
                     },
                     lift: 0.002,
                     fall,
-                    drift: rng.range(-0.02, 0.02),
+                    // Let the inner tips fall to either side of the notch.
+                    drift: rng.range(-0.02, 0.02) + angle.signum() * split * (0.1 * fall),
                     bend: rng.range(0.003, 0.009),
                     width: 0.004 + rng.next().powi(2) * 0.009,
                     twist: rng.next() - 0.5,
