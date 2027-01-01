@@ -2212,11 +2212,18 @@ impl Body {
                 thigh.at.translation.lerp(thigh.end(), 0.35),
                 0.083 + 0.026 * self.figure.prone,
             );
+            // Crouched, the calf and trousers bunch 2.5 cm behind the shin bone: a calf
+            // capsule set back along the middle of the shin takes the rear
+            // the bone's capsule leaves out. Knee and ankle centres stay;
+            // both capsules at every pose keep the pairing.
+            let (knee, ankle) = (shin.at.translation, shin.end());
+            test(Region::Shin, side > 0., knee, ankle, 0.068 - 0.009 * fold);
+            let back = shin.at.rotation * Vec3::Z * (0.025 * fold);
             test(
                 Region::Shin,
                 side > 0.,
-                shin.at.translation,
-                shin.end(),
+                knee.lerp(ankle, 0.15) + back,
+                knee.lerp(ankle, 0.75) + back,
                 0.068 - 0.009 * fold,
             );
             // The foot counts as the lower leg, from heel to toe, a little
@@ -4392,8 +4399,8 @@ mod tests {
             assert!(body.struck_at(v.b - Vec3::X, Vec3::X, 2.).is_some());
             checked += 1;
         });
-        // Two arms, both feet and shins, and two capsules for each thigh.
-        assert_eq!(checked, 12);
+        // Two arms, both feet, and two capsules for each shin and thigh.
+        assert_eq!(checked, 14);
         // Straight through the gap just outside the firing ankle.
         let ankle = body.figure.shins[1].end();
         assert_eq!(struck_at(&body, ankle - Vec3::X * 0.064, Vec3::Z), None);
@@ -4401,6 +4408,52 @@ mod tests {
             struck_at(&body, ankle - Vec3::X * 0.05, Vec3::Z),
             Some((Region::Shin, true))
         );
+    }
+
+    #[test]
+    fn a_crouched_calf_volume_sits_behind_the_shin_bone() {
+        let body = Body::player(&Player {
+            height: 1.25,
+            feet: Vec3::ZERO,
+            ..default()
+        });
+        let mut shins = vec![];
+        body.visit_volumes(|v| {
+            if v.region == Region::Shin && (v.radius - FOOT_RADIUS).abs() > 1e-5 {
+                shins.push(v);
+            }
+        });
+        assert_eq!(shins.len(), 4);
+        for (i, pair) in [[0, 1], [2, 3]].into_iter().enumerate() {
+            let [bone, calf] = pair.map(|k| shins[k]);
+            let shin = body.figure.shins[i];
+            // Knee and ankle centres stay on the bone.
+            assert!(bone.a.distance(shin.at.translation) < 1e-4);
+            assert!(bone.b.distance(shin.end()) < 1e-4);
+            // The calf is set back 2.5 cm, away from the kneecap's side of
+            // the leg, square to the bone.
+            let axis = (bone.b - bone.a).normalize();
+            let off = calf.a.lerp(calf.b, 0.5) - bone.a.lerp(bone.b, 0.45);
+            assert!(
+                (off.length() - 0.025).abs() < 1e-3 && off.dot(axis).abs() < 1e-4,
+                "{i}: calf set back {off}"
+            );
+            let knee =
+                shin.at.translation - body.figure.thighs[i].at.translation.lerp(shin.end(), 0.5);
+            assert!(off.dot(knee) < 0., "{i}: calf {off} toward the knee {knee}");
+        }
+        // Standing, the calf capsule lies inside the bone's.
+        let standing = Body::player(&Player::default());
+        let mut shins = vec![];
+        standing.visit_volumes(|v| {
+            if v.region == Region::Shin && (v.radius - FOOT_RADIUS).abs() > 1e-5 {
+                shins.push(v);
+            }
+        });
+        for pair in shins.chunks(2) {
+            let mid = pair[1].a.lerp(pair[1].b, 0.5);
+            assert!(mid.distance(pair[0].a.lerp(pair[0].b, 0.45)) < 1e-3);
+        }
     }
 
     #[test]
@@ -4465,7 +4518,7 @@ mod tests {
             let body = Body::player(&player);
             let mut volumes = vec![];
             body.visit_volumes(|v| volumes.push(v));
-            assert_eq!(volumes.len(), 16);
+            assert_eq!(volumes.len(), 18);
             let head = volumes.iter().find(|v| v.region == Region::Head).unwrap();
             let axis = (head.b - head.a).normalize();
             let mid = head.a.lerp(head.b, 0.5);
