@@ -358,7 +358,7 @@ The Hershey Fonts were originally created by Dr. A. V. Hershey while working at 
 
 The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.
 
-The landing in `grenade-land.ogg` mixes two OpenAI Sound effects. The rebound in `grenade-rebound.ogg` uses [Rock falling on hard ground](https://freesound.org/people/DelonOW/sounds/491092/) by DelonOW under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The recordings were trimmed, pitch-shifted, filtered, faded and converted to mono Ogg Vorbis.
+The grenade contacts, pin, spoon, launcher report, rocket sounds, smoke ignition and hiss are original OpenAI Sound effects edited for First Contact. The launcher combines a pitched pop with a filtered detonation. The contact variations use separate metal and wood takes and filtered or retimed contacts.
 
 The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback.
 
