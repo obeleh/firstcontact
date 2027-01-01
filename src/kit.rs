@@ -449,6 +449,7 @@ fn held_item(p: &Player) -> Option<frag::Held> {
 #[allow(clippy::type_complexity)]
 pub fn local_shadow(
     p: Res<Player>,
+    link: Option<Res<net::Client>>,
     map: Res<Range>,
     time: Res<Time>,
     mut belts: Query<(&Belt, &mut MeshMorphWeights)>,
@@ -522,8 +523,11 @@ pub fn local_shadow(
             actor.optics = 0.;
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
+            let fatal = link
+                .as_ref()
+                .and_then(|l| collapse::recorded_hit(&l.recording, l.id));
             actor.collapse = Some(
-                Collapse::new(p.health.last, p.speed, p.yaw)
+                Collapse::from_hit(fatal, p.health.last, p.feet, p.speed, p.yaw, 0)
                     .with_stance(p.height)
                     .with_stride(p.stride)
                     .from_live(&mut actor.motion),
@@ -1041,16 +1045,10 @@ pub fn remotes(
                 let fatal = wound_queue.take_fatal_impact(actor.id);
                 let seed = actor.id ^ (pose.feet.x.to_bits() as u64).wrapping_mul(31);
                 actor.collapse = Some(
-                    Collapse::with_impact(
-                        fatal.map(|(r, _)| r),
-                        fatal.map(|(_, d)| d),
-                        actor.speed,
-                        pose.yaw,
-                        seed,
-                    )
-                    .with_stance(actor.height)
-                    .with_stride(actor.stride)
-                    .from_live(&mut actor.motion),
+                    Collapse::from_hit(fatal, None, pose.feet, actor.speed, pose.yaw, seed)
+                        .with_stance(actor.height)
+                        .with_stride(actor.stride)
+                        .from_live(&mut actor.motion),
                 );
                 actor.alive = false;
                 flashes.clear_remote(actor.id);
@@ -1641,6 +1639,7 @@ type DummyArmJoints<'w, 's> = Query<
 
 pub fn react(
     mut commands: Commands,
+    mut wounds: Option<ResMut<wounds::WoundQueue>>,
     map: Res<Range>,
     time: Res<Time>,
     mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
@@ -1650,6 +1649,10 @@ pub fn react(
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
 ) {
     let dt = time.delta_secs();
+    let hits = wounds
+        .as_mut()
+        .map(|q| std::mem::take(&mut q.fatal_dummies))
+        .unwrap_or_default();
     for (mut dummy, mut root, children) in &mut figures {
         let health = map.2[dummy.index];
         if dummy.hits != health.hits {
@@ -1657,8 +1660,13 @@ pub fn react(
             dummy.hits = health.hits;
             dummy.elapsed = 0.;
             if fell && dummy.collapse.is_none() {
-                dummy.collapse =
-                    Some(Collapse::new(health.last, Vec3::ZERO, 0.).from_live(&mut dummy.motion));
+                let base = injury::station(map.5.stations[dummy.index]);
+                let fatal = collapse::dummy_hit(&map, dummy.index, &hits);
+                let yaw = base.rotation.to_euler(EulerRot::YXZ).0;
+                dummy.collapse = Some(
+                    Collapse::from_hit(fatal, health.last, base.translation, Vec3::ZERO, yaw, 0)
+                        .from_live(&mut dummy.motion),
+                );
             } else if health.hits == 0 {
                 // T reset or respawn restores the standing dummy and clears wound marks.
                 dummy.collapse = None;

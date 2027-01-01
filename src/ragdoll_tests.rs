@@ -1104,3 +1104,55 @@ fn the_two_hands_let_go_independently_on_contact_or_overload() {
     assert!(grips[1].broken);
     assert!(b[GUN].body.linear_velocity.length() < 0.001);
 }
+
+#[test]
+fn mirrored_frontal_impacts_select_the_posed_limb_and_turn_it_about_its_centre() {
+    let mut f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+    let mirror = vec3(-1., 1., 1.);
+    // Use one symmetric pose and the same seed on both sides.
+    f.arms.rotation = Quat::IDENTITY;
+    f.chest.rotation = Quat::IDENTITY;
+    f.pelvis = Quat::IDENTITY;
+    f.shoulders[1] = mirror * f.shoulders[0];
+    f.elbows[1] = mirror * f.elbows[0];
+    let turns = f.hand_rotations();
+    f.hands[1] = mirror * skeleton::wrist(-1., f.hands[0], turns[0])
+        - skeleton::wrist(1., Vec3::ZERO, turns[1]);
+    f.thighs[1] = Limb::between(
+        f.thighs[0].at.translation * mirror,
+        f.thighs[0].end() * mirror,
+    );
+    f.shins[1] = Limb::between(f.thighs[1].end(), f.shins[0].end() * mirror);
+    let initial = spawn(&f);
+    let feet = vec3(-8., 2., 4.);
+    let yaw = 1.24;
+    let world = Quat::from_rotation_y(yaw);
+    let speed = Vec3::NEG_Z * 2.;
+    for (region, limbs) in [(Region::UpperArm, ARM), (Region::Thigh, THIGH)] {
+        let response = [0, 1].map(|i| {
+            let j = limbs[i];
+            let hit = initial[j].centre() + vec3(SIDES[i] * 0.036, 0.02, -0.07);
+            let mut c =
+                Collapse::with_impact(Some(region), Some(world * Vec3::Z), world * speed, yaw, 42)
+                    .at_point(feet + world * hit, feet, yaw);
+            c.start(&f, None);
+            let b = &c.island.as_ref().unwrap().links;
+            let other = &b[limbs[1 - i]].body;
+            assert!(other.linear_velocity.distance(speed) < 1e-5);
+            assert_eq!(other.angular_velocity, Vec3::ZERO);
+            let body = &b[j].body;
+            assert!(body.linear_velocity.z > speed.z + 0.1);
+            assert!(body.angular_velocity.y * SIDES[i] < -0.1);
+            assert!(body.angular_velocity.length() <= 12.001);
+            (body.linear_velocity, body.angular_velocity)
+        });
+        assert!(
+            response[0].0.distance(mirror * response[1].0) < 0.001,
+            "{region:?} {response:?}"
+        );
+        assert!(
+            response[0].1.distance(-mirror * response[1].1) < 0.001,
+            "{region:?}: {response:?}"
+        );
+    }
+}

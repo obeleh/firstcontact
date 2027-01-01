@@ -7,6 +7,7 @@ pub(super) use ragdoll::{History, dressed};
 #[path = "kit_joint_limits.rs"]
 pub(super) mod limits;
 
+use crate::client::wounds::PendingWound;
 use crate::injury::{Figure, Limb, Region};
 #[cfg(test)]
 use crate::{
@@ -15,11 +16,77 @@ use crate::{
 };
 use bevy::prelude::*;
 
-/// `FC_PARADE_FALL=<region>,<degrees>`: the region and the side a parade
+impl Collapse {
+    pub(super) fn from_hit(
+        hit: Option<PendingWound>,
+        fallback: Option<Region>,
+        feet: Vec3,
+        speed: Vec3,
+        yaw: f32,
+        seed: u64,
+    ) -> Self {
+        let c = Self::with_impact(
+            hit.map(|h| h.region).or(fallback),
+            hit.map(|h| h.shot_dir),
+            speed,
+            yaw,
+            seed,
+        );
+        match hit {
+            Some(h) => c.at_point(h.world_point, feet, yaw),
+            None => c,
+        }
+    }
+}
+
+// Local shots against us bypass the opponent decal queue. The client
+// records landed events with the receiving snapshot's tick.
+pub(super) fn recorded_hit(
+    recording: &crate::playback::Recording,
+    id: u64,
+) -> Option<PendingWound> {
+    let tick = recording.death(id)?;
+    recording
+        .events(tick.saturating_sub(1), tick)
+        .find_map(|e| {
+            let strike = e.shot.strike?;
+            (e.landed && e.victim == Some(id) && strike.remaining == 0).then(|| PendingWound {
+                victim: e.victim,
+                region: strike.region,
+                world_point: e.shot.end,
+                shot_dir: (e.shot.end - e.shot.muzzle).normalize_or_zero(),
+                damage: strike.damage,
+            })
+        })
+}
+
+// Offline target strikes have no network victim ID. Assign each strike
+// once, to the nearest station, just as for marks on the dummy.
+pub(super) fn dummy_hit(
+    map: &crate::sim::Range,
+    index: usize,
+    hits: &[PendingWound],
+) -> Option<PendingWound> {
+    hits.iter().copied().find(|h| {
+        let distance = |pos| {
+            crate::injury::station(pos)
+                .translation
+                .distance_squared(h.world_point)
+        };
+        map.5
+            .stations
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(**a).total_cmp(&distance(**b)))
+            .is_some_and(|(i, pos)| i == index && distance(*pos) < 2.2 * 2.2)
+    })
+}
+
+/// `FC_PARADE_FALL=<region>,<degrees>[,left|right|high]`: the region and the side a parade
 /// soldier's fatal bullet comes from, in degrees left of the way they face
 /// (0 from the front, 180 from behind, 90 from their left), for pictures of
-/// directional deaths. Returns the region and the bullet's world direction.
-fn parade_fall(yaw: f32) -> Option<(Region, Vec3)> {
+/// directional deaths. Optionally aim at a live capsule for impact checks.
+fn parade_fall(yaw: f32) -> Option<(Region, Vec3, Option<usize>)> {
     let spec = std::env::var("FC_PARADE_FALL").ok()?;
     let mut parts = spec.split(',');
     let region = match parts.next()?.trim() {
@@ -34,7 +101,12 @@ fn parade_fall(yaw: f32) -> Option<(Region, Vec3)> {
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0.);
     let towards = Quat::from_rotation_y(yaw + from.to_radians()) * Vec3::Z;
-    Some((region, towards))
+    let limb = match parts.next() {
+        Some("left" | "high") => Some(0),
+        Some("right") => Some(1),
+        _ => None,
+    };
+    Some((region, towards, limb))
 }
 
 fn ease(t: f32) -> f32 {
@@ -138,6 +210,73 @@ pub(in crate::client) fn stagger(
 #[cfg(test)]
 pub(in crate::client) mod tests {
     use super::*;
+    #[test]
+    fn confirmed_fatal_hits_survive_decal_drain_and_match_the_victim_and_death_tick() {
+        use crate::{
+            client::wounds::WoundQueue,
+            injury::Strike,
+            net::{Event, Pose},
+            playback::Recording,
+            sim::{Player, Range, Shot},
+        };
+        let mut map = Range::default();
+        map.5.stations = vec![[-2., -4.], [2., -4.]];
+        let end = vec3(2.2, 1.4, -4.);
+        let shot = Shot {
+            tracer: false,
+            hit: None,
+            entry: None,
+            aim: end,
+            eye: Vec3::ZERO,
+            muzzle: end + Vec3::Z,
+            end,
+            strike: Some(Strike {
+                region: Region::UpperArm,
+                damage: 5,
+                remaining: 0,
+                count: 2,
+            }),
+        };
+        let mut q = WoundQueue::default();
+        q.record_confirmed_strike(Some(9), &shot, 0.);
+        q.record_confirmed_strike(None, &shot, 0.);
+        q.pending.clear();
+        assert_eq!(q.take_fatal_impact(9).unwrap().world_point, end);
+        assert!(q.take_fatal_impact(9).is_none());
+        assert!(dummy_hit(&map, 0, &q.fatal_dummies).is_none());
+        assert_eq!(
+            dummy_hit(&map, 1, &q.fatal_dummies).unwrap().world_point,
+            end
+        );
+
+        let mut recording = Recording::default();
+        let mut pose = Pose::of(9, &Player::default());
+        recording.push(7, vec![pose]);
+        pose.hp = 0;
+        recording.push(9, vec![pose]);
+        let event = Event {
+            victim: Some(9),
+            tick: 9,
+            id: 2,
+            shooter: 3,
+            seq: 4,
+            shot,
+            landed: true,
+            rifle: default(),
+            rewind: default(),
+        };
+        recording.event(Event { tick: 7, ..event });
+        recording.event(Event {
+            victim: Some(2),
+            ..event
+        });
+        assert!(recorded_hit(&recording, 9).is_none());
+        recording.event(event);
+        let hit = recorded_hit(&recording, 9).unwrap();
+        assert_eq!(hit.world_point, end);
+        assert_eq!(hit.shot_dir, Vec3::NEG_Z);
+    }
+
     fn struck(region: Region, point: Vec3, dir: Vec3, elapsed: f32) -> Figure {
         let mut f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
         let flinch = crate::client::wounds::FlinchState {

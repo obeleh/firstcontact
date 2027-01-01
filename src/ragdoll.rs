@@ -108,7 +108,13 @@ struct Island {
     released: u32,
 }
 
+enum Impact {
+    Point(Vec3),
+    Parade(usize),
+}
+
 pub struct Collapse {
+    impact: Option<Impact>,
     pub region: Option<Region>,
     speed: Vec3,
     direction: Vec3,
@@ -149,6 +155,7 @@ impl Collapse {
             .map_or(Vec3::NEG_Z, |d| inv * d)
             .normalize_or(Vec3::NEG_Z);
         Self {
+            impact: parade.and_then(|p| p.2).map(Impact::Parade),
             region: region.or(parade.map(|p| p.0)),
             speed: inv * speed,
             direction,
@@ -161,6 +168,12 @@ impl Collapse {
             island: None,
             shift: Vec3::ZERO,
         }
+    }
+
+    pub(super) fn at_point(mut self, world: Vec3, feet: Vec3, yaw: f32) -> Self {
+        let local = Quat::from_rotation_y(-yaw) * (world - feet);
+        self.impact = local.is_finite().then_some(Impact::Point(local));
+        self
     }
 
     pub fn with_stance(mut self, h: f32) -> Self {
@@ -177,6 +190,82 @@ impl Collapse {
             self.start(&f, history.previous.take());
         }
         self
+    }
+
+    fn strike(&self, b: &RigBodies, shapes: &[Shape]) -> (usize, f32, Option<Vec3>) {
+        let dir = self.direction;
+        let link = |i: usize| match self.region {
+            Some(Region::Head) => SKULL,
+            Some(Region::Pelvis) => SEAT,
+            Some(Region::Abdomen) if self.impact.is_none() => SEAT,
+            Some(Region::Thigh) => THIGH[i],
+            Some(Region::Shin) => THIGH[i] + 1,
+            Some(Region::UpperArm) => ARM[i],
+            Some(Region::Forearm) => ARM[i] + 1,
+            _ => CHEST,
+        };
+        let point = match self.impact {
+            Some(Impact::Point(p)) => Some(p),
+            Some(Impact::Parade(i)) => {
+                let s = shapes.iter().find(|s| s.link == link(i)).unwrap();
+                let t = match self.region {
+                    Some(Region::UpperArm) => 0.1,
+                    Some(Region::Head) => 0.9,
+                    _ => 0.35,
+                };
+                Some(b[s.link].at.transform_point(s.ends[0].lerp(s.ends[1], t)) - dir * s.radius)
+            }
+            None => None,
+        };
+        let (struck, side) = if let Some(p) = point {
+            // Compare the actual posed segments: the hands can cross the
+            // midline and a stride can put one leg behind the other.
+            let mut struck = link(0);
+            let mut side = (p.x - b[struck].centre().x).signum();
+            if link(0) != link(1) {
+                let mut best = f32::INFINITY;
+                for (i, sign) in SIDES.into_iter().enumerate() {
+                    let j = link(i);
+                    // The shot query includes the boot with the shin
+                    // and extends the forearm to the grip.
+                    let end = j + usize::from(matches!(
+                        self.region,
+                        Some(Region::Shin | Region::Forearm)
+                    ));
+                    for s in shapes.iter().filter(|s| (j..=end).contains(&s.link)) {
+                        let [a, z] = s.ends.map(|v| b[s.link].at.transform_point(v));
+                        let d = z - a;
+                        let t = ((p - a).dot(d) / d.length_squared().max(1e-8)).clamp(0., 1.);
+                        let distance = p.distance(a + d * t) - s.radius;
+                        if distance < best {
+                            best = distance;
+                            struck = s.link;
+                            side = sign;
+                        }
+                    }
+                }
+            }
+            // Brace in the direction of a broadside hit regardless
+            // of which limb the round entered.
+            (
+                struck,
+                if dir.x.abs() > 0.2 {
+                    dir.x.signum()
+                } else {
+                    side
+                },
+            )
+        } else {
+            let side = if dir.x.abs() > 0.2 {
+                dir.x.signum()
+            } else if self.seed % 2 == 0 {
+                1.
+            } else {
+                -1.
+            };
+            (link(usize::from(side < 0.)), side)
+        };
+        (struck, side, point)
     }
 
     fn start(&mut self, f: &Figure, previous: Option<(Figure, f32, f32)>) {
@@ -196,23 +285,8 @@ impl Collapse {
             link.body.linear_velocity += self.speed;
         }
         let dir = self.direction;
-        let side = if dir.x.abs() > 0.2 {
-            dir.x.signum()
-        } else if self.seed % 2 == 0 {
-            1.
-        } else {
-            -1.
-        };
-        let i = usize::from(side < 0.);
-        let struck = match self.region {
-            Some(Region::Head) => SKULL,
-            Some(Region::Pelvis | Region::Abdomen) => SEAT,
-            Some(Region::Thigh) => THIGH[i],
-            Some(Region::Shin) => THIGH[i] + 1,
-            Some(Region::UpperArm) => ARM[i],
-            Some(Region::Forearm) => ARM[i] + 1,
-            _ => CHEST,
-        };
+        let shapes = collision::shapes(&b);
+        let (struck, side, point) = self.strike(&b, &shapes);
         let variant = ((self.seed % 5) as f32 - 2.) * 0.06;
         // Transfer momentum to the loaded trunk as well as the struck
         // link. The weapon retains only the momentum sampled above.
@@ -226,7 +300,18 @@ impl Collapse {
         let brace = side.lerp(stagger.signum(), load);
         let push = (dir + Vec3::X * brace * (0.075 + 0.145 * forward)).normalize_or(dir)
             * (1. - 0.8 * f.prone);
-        b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
+        if let Some(p) = point {
+            // A delayed snapshot may place the wound beyond a short
+            // forearm. Bound the kick by reducing the impulse, preserving
+            // its direction and its true lever about the mass centre.
+            let l = &mut b[struck];
+            let torque = (p - l.centre()).cross(dir);
+            let spin = (l.inertia.inverse() * (l.at.rotation.inverse() * torque)).length();
+            let impulse = (l.mass * 3.).min(12.).min(12. / spin.max(1e-6));
+            l.apply_linear_impulse_at_point(dir * impulse, p);
+        } else {
+            b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
+        }
         let broadside = dir.x.powi(4);
         // The pack carries the shoulders forward. A direct hip hit
         // already supplies the pelvis with its share of the impulse.
@@ -304,7 +389,7 @@ impl Collapse {
         }
         self.island = Some(Box::new(Island {
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
-            shapes: collision::shapes(&b),
+            shapes,
             links: b,
             quiet: 0.,
             plants: Default::default(),

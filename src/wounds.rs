@@ -160,8 +160,10 @@ fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
 pub struct WoundQueue {
     pub pending: Vec<PendingWound>,
     pub flinches: HashMap<u64, FlinchState>,
-    /// Last lethal `(region, shot_dir)` per remote player ID for directional death collapse (#133).
-    pub fatal_impacts: HashMap<u64, (Region, Vec3)>,
+    /// Retain the confirmed point until the rendered actor goes down,
+    /// independently of when the decal queue drains.
+    fatal_impacts: HashMap<u64, PendingWound>,
+    pub(super) fatal_dummies: Vec<PendingWound>,
     pub last_body_audio: f32,
 }
 
@@ -171,7 +173,7 @@ impl WoundQueue {
             return;
         };
         let shot_dir = (shot.end - shot.muzzle).normalize_or_zero();
-        self.pending.push(PendingWound {
+        let wound = PendingWound {
             victim,
             region: strike.region,
             world_point: shot.end,
@@ -181,10 +183,14 @@ impl WoundQueue {
             } else {
                 strike.damage
             },
-        });
+        };
+        self.pending.push(wound);
+        if strike.remaining == 0 && victim.is_none() {
+            self.fatal_dummies.push(wound);
+        }
         if let Some(id) = victim {
             if strike.remaining == 0 {
-                self.fatal_impacts.insert(id, (strike.region, shot_dir));
+                self.fatal_impacts.insert(id, wound);
             } else {
                 let can_flinch = self
                     .flinches
@@ -236,7 +242,7 @@ impl WoundQueue {
         }
     }
 
-    pub fn take_fatal_impact(&mut self, id: u64) -> Option<(Region, Vec3)> {
+    pub fn take_fatal_impact(&mut self, id: u64) -> Option<PendingWound> {
         self.fatal_impacts.remove(&id)
     }
 
