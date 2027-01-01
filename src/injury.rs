@@ -1239,7 +1239,7 @@ impl Figure {
     pub fn look_around(&mut self, seconds: f32, phase: f32, calm: f32) {
         let calm = calm.clamp(0., 1.);
         let slow = (seconds * 0.23 + phase).sin() + 0.5 * (seconds * 0.61 + 1.7 * phase).sin();
-        self.glance = 0.16 * (slow / 1.5).clamp(-1., 1.) * calm;
+        self.glance += 0.16 * (slow / 1.5).clamp(-1., 1.) * calm;
         if self.climbing {
             return;
         }
@@ -1382,6 +1382,8 @@ impl Figure {
         let mut rig = *rig;
         // The pelvis bone's turn on top of the chest's.
         let mut pelvis = rig.pelvis;
+        // The head holds its heading against the chest's walking turn.
+        let mut counter = 0.;
         // Transfer weight towards the planted leg. Move the rifle with
         // the chest and solve the knees from the shifted hips, keeping
         // the feet fixed in their own frame.
@@ -1396,12 +1398,16 @@ impl Figure {
             let shoulder = rig.chest.rotation * pivot;
             let pace = speed.xz().length();
             let run = smoothstep((pace - 1.5) / 1.2) * drive;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive - 0.09 * run);
+            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive * (1. - 0.4 * run));
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
-            // A walk vaults over the planted leg. A run sinks onto it and
-            // rises between steps. Both stay in the same few centimetres, so
-            // the chest and head remain where players aim.
-            let vault = 0.032 * phase * phase;
+            // A walk vaults over the planted leg, the hips 4 cm higher at
+            // mid-stance than at double support walking forward (Rocketbox
+            // walks 3.4-4.6 cm) and 2.3 cm stepping aside, back or crouched.
+            // A run sinks onto it and rises between steps. Both stay in the
+            // same few centimetres, so the chest and head remain where
+            // players aim.
+            let ahead = smoothstep(-speed.z / pace.max(1e-3)) * standing * (1. - rig.crouch);
+            let vault = (0.032 + 0.017 * ahead) * phase * phase;
             // Delay peak compression until just past mid-stance. Recover
             // higher in flight without lowering the chest seam at impact.
             let spring = 0.005 + 0.0629 * (stride - 0.08).cos().powi(4);
@@ -1445,6 +1451,7 @@ impl Figure {
             let chest = Quat::from_rotation_y(turn * weight * square);
             let hub = rig.chest.translation;
             rig.chest.rotation = chest * rig.chest.rotation;
+            counter = -0.8 * turn * weight * square;
             rig.arms.translation = hub + chest * (rig.arms.translation - hub);
             rig.arms.rotation = chest * rig.arms.rotation;
             pelvis = chest.inverse() * pelvis;
@@ -1507,7 +1514,7 @@ impl Figure {
             reload,
             raise: Vec3::ZERO,
             look: rig.look,
-            glance: 0.,
+            glance: counter,
             // Leave the belt flat against the ground. The lumbar spine
             // takes half the pitch back before the rib cage rises.
             pelvis: pelvis * Quat::from_rotation_x(-0.4 * rig.prone),
@@ -1799,12 +1806,12 @@ impl Figure {
         self.arms.translation += shoulder_offset - self.arms.rotation * pivot;
         // A runner's footfall drops the rifle, the arms and the shoulder
         // girdle 2.5 cm back along the rib cage within 30 ms, with the muzzle's
-        // dip, and they ease forward again over the next 85 ms, so the
-        // elbows travel 3-5 cm fore and aft.
+        // dip, hold there 30 ms and ease forward again over the next 100 ms,
+        // so the elbows travel 3-5 cm fore and aft.
         let per_second = gait_rate(speed, 1.75) * pace;
         if run > 0. && per_second > 0. {
             let since = (stride - peak + 0.3).rem_euclid(std::f32::consts::PI) / per_second;
-            let surge = smoothstep(since / 0.03) * (1. - smoothstep((since - 0.03) / 0.085));
+            let surge = smoothstep(since / 0.03) * (1. - smoothstep((since - 0.06) / 0.1));
             self.arms.translation += self.chest.rotation * Vec3::Z * (0.025 * run * weight * surge);
         }
 
@@ -3300,7 +3307,9 @@ mod tests {
         );
         let height = |phase| run(phase).chest.translation.y;
         assert!(height(FRAC_PI_2) - height(0.08) > 0.06 && height(0.08) < height(-0.08));
-        assert!((push.chest.rotation * Vec3::Y).z < -0.247);
+        // The rib cage leans 6-10 deg into the run.
+        let lean = (push.chest.rotation * Vec3::Y).z;
+        assert!((-0.174..-0.105).contains(&lean), "{lean}");
         for i in 0..2 {
             let travel = (0..32)
                 .map(|k| {
@@ -5043,9 +5052,10 @@ mod tests {
         let planted = run(0.);
         let flight = run(FRAC_PI_2);
         assert!(flight.chest.translation.y - planted.chest.translation.y > 0.045);
-        // The trunk leans into a run, 9 to 15 degrees, without folding over.
+        // The rib cage leans into a run, 6 to 10 degrees (the hip to
+        // shoulder line 5-10, `gait_bounds`), without folding over.
         let lean = (planted.chest.rotation * Vec3::Y).z;
-        assert!((-0.26..-0.15).contains(&lean), "{lean}");
+        assert!((-0.174..-0.105).contains(&lean), "{lean}");
         assert!(
             planted.thighs[0]
                 .at
@@ -5100,14 +5110,13 @@ mod tests {
         let rig = Rig::new(1.75, 0., 0.);
         let speed = Vec3::NEG_Z * 3.5;
         let per_second = gait_rate(speed, 1.75) * 3.5;
-        // The firing elbow along the rib cage through one step, every 5 ms.
+        // The firing elbow fore and aft of the hips through one step, every
+        // 5 ms.
         let frames = (PI / per_second / 0.005) as usize;
         let along: Vec<f32> = (0..frames)
             .map(|k| {
                 let f = Figure::new(&rig, k as f32 * 0.005 * per_second, speed, 0.);
-                (f.chest.rotation.inverse()
-                    * (f.arms.transform_point(f.elbows[1]) - f.chest.translation))
-                    .z
+                (f.arms.transform_point(f.elbows[1]) - f.chest.translation).z
             })
             .collect();
         let back = along.iter().copied().fold(f32::MIN, f32::max);
@@ -5504,5 +5513,208 @@ mod tests {
             (0.02..=0.025).contains(&widest),
             "the hips shift {widest} m"
         );
+    }
+}
+#[cfg(test)]
+mod gait_bounds {
+    //! Human ranges as tests: every amplitude of a straight stride at walk,
+    //! run and crouch speeds, against gait literature and, where a clip
+    //! exists, the measured Rocketbox walks in the reference fixture.
+    use super::*;
+    use crate::reference::Reference;
+
+    /// One stride's amplitudes in the soldier frame: peaks are each way,
+    /// ranges peak to peak.
+    #[derive(Debug)]
+    struct Gait {
+        /// The belt's slope between the hip joints, peak.
+        pelvis_roll_deg: f32,
+        /// The hip centre's sideways travel, peak.
+        pelvis_lateral_m: f32,
+        /// The hip centre's rise and fall, range.
+        pelvis_bob_m: f32,
+        /// The rib cage's roll, peak.
+        shoulder_roll_deg: f32,
+        /// The further elbow's travel fore and aft, range.
+        arm_swing_m: f32,
+        /// The head's rise and fall, range.
+        head_bob_m: f32,
+        /// The face's heading off the line of travel, peak.
+        head_yaw_deg: f32,
+        /// Between the footprint lines of the planted boots.
+        step_width_m: f32,
+        /// The hip centre to shoulder centre line off vertical, mean.
+        trunk_lean_deg: f32,
+    }
+
+    fn measure(height: f32, speed: f32) -> Gait {
+        let rig = Rig::new(height, 0., 0.);
+        let n = 64;
+        let frames: Vec<Figure> = (0..n)
+            .map(|k| {
+                let stride = k as f32 / n as f32 * std::f32::consts::TAU;
+                Figure::with_aim(&rig, stride, Vec3::NEG_Z * speed, 0., 0.)
+            })
+            .collect();
+        let range = |v: &mut dyn Iterator<Item = f32>| {
+            let (lo, hi) = v.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            hi - lo
+        };
+        let peak = |v: &mut dyn Iterator<Item = f32>| v.fold(0f32, |m, x| m.max(x.abs()));
+        let hips = |f: &Figure| [f.thighs[0].at.translation, f.thighs[1].at.translation];
+        let shoulders = |f: &Figure| f.shoulders.map(|s| f.arms.transform_point(s));
+        let slope = |[a, b]: [Vec3; 2]| (b - a).normalize().y.asin().to_degrees();
+        let middle = |[a, b]: [Vec3; 2]| (a + b) / 2.;
+        let head = |f: &Figure| f.head().transform_point(HEAD_PIVOT);
+        // Each boot's line, from the frames it stands on the ground.
+        let floor = frames
+            .iter()
+            .flat_map(|f| f.shins.map(|s| s.end().y))
+            .fold(f32::MAX, f32::min);
+        let mut track = [(0f32, 0f32); 2];
+        for f in &frames {
+            for (i, shin) in f.shins.iter().enumerate() {
+                if shin.end().y < floor + 0.01 {
+                    track[i].0 += shin.end().x;
+                    track[i].1 += 1.;
+                }
+            }
+        }
+        let line = track.map(|(sum, count)| sum / count);
+        Gait {
+            pelvis_roll_deg: peak(&mut frames.iter().map(|f| slope(hips(f)))),
+            pelvis_lateral_m: peak(&mut frames.iter().map(|f| middle(hips(f)).x)),
+            pelvis_bob_m: range(&mut frames.iter().map(|f| middle(hips(f)).y)),
+            shoulder_roll_deg: peak(
+                &mut frames
+                    .iter()
+                    .map(|f| (f.chest.rotation * Vec3::X).y.asin().to_degrees()),
+            ),
+            arm_swing_m: (0..2)
+                .map(|i| range(&mut frames.iter().map(|f| f.arms.transform_point(f.elbows[i]).z)))
+                .fold(0., f32::max),
+            head_bob_m: range(&mut frames.iter().map(|f| head(f).y)),
+            head_yaw_deg: peak(&mut frames.iter().map(|f| {
+                let nose = f.head().rotation * Vec3::NEG_Z;
+                (-nose.x).atan2(-nose.z).to_degrees()
+            })),
+            step_width_m: line[1] - line[0],
+            trunk_lean_deg: frames
+                .iter()
+                .map(|f| {
+                    let up = middle(shoulders(f)) - middle(hips(f));
+                    (-up.z).atan2(up.y).to_degrees()
+                })
+                .sum::<f32>()
+                / n as f32,
+        }
+    }
+
+    fn within(what: &str, at: &str, value: f32, range: std::ops::RangeInclusive<f32>) {
+        assert!(
+            range.contains(&value),
+            "{at}: {what} {value:.4} outside the human {range:?}"
+        );
+    }
+
+    /// Every gait: the head holds its heading (Pozzo et al. 1990: a degree
+    /// or two), the boots keep 8-12 cm footprint lines (to the half
+    /// millimetre: 11.6 cm boots pass no closer) and the rib cage
+    /// and elbows carry the rifle without flailing.
+    fn everywhere(at: &str, g: &Gait) {
+        within("head yaw deg", at, g.head_yaw_deg, 0.0..=2.5);
+        within("step width m", at, g.step_width_m, 0.08..=0.1205);
+        within("pelvis lateral m", at, g.pelvis_lateral_m, 0.0..=0.025);
+        within("pelvis roll deg", at, g.pelvis_roll_deg, 0.0..=4.0);
+        within("shoulder roll deg", at, g.shoulder_roll_deg, 0.0..=4.0);
+        within("arm swing m", at, g.arm_swing_m, 0.03..=0.10);
+    }
+
+    #[test]
+    fn a_walk_stays_in_the_human_ranges_and_the_captured_walks() {
+        let reference = Reference::load().unwrap();
+        let walks: Vec<_> = reference.of_kind("walk").collect();
+        assert!(walks.len() >= 2);
+        for speed in [1.0f32, 1.4] {
+            let at = format!("walk {speed} m/s");
+            let g = measure(1.75, speed);
+            everywhere(&at, &g);
+            // The Rocketbox walk nearest in pace sets the roll and the bob,
+            // within a quarter either way.
+            let clip = walks
+                .iter()
+                .min_by(|a, b| {
+                    let off = |c: &&&crate::reference::Clip| {
+                        (c.scalar("speed_m_s").unwrap() - speed).abs()
+                    };
+                    off(a).total_cmp(&off(b))
+                })
+                .unwrap();
+            let roll = clip.scalar("pelvis_roll_range_deg").unwrap();
+            within(
+                "pelvis roll range deg",
+                &at,
+                2. * g.pelvis_roll_deg,
+                0.75 * roll..=1.25 * roll,
+            );
+            let bob = clip.scalar("pelvis_bob_m").unwrap();
+            within("pelvis bob m", &at, g.pelvis_bob_m, 0.75 * bob..=1.25 * bob);
+            // The head rides the hips up and down (4-5 cm at 1.4 m/s).
+            within("head bob m", &at, g.head_bob_m, 0.8 * g.pelvis_bob_m..=0.05);
+            within("trunk lean deg", &at, g.trunk_lean_deg, 3.0..=12.0);
+        }
+        // Perry: pelvic obliquity 3-4 deg and 2-2.5 cm of lateral travel
+        // each way at 1.3-1.5 m/s; the centre of mass rises 4-5 cm.
+        let g = measure(1.75, 1.4);
+        within(
+            "pelvis roll deg",
+            "walk 1.4 m/s",
+            g.pelvis_roll_deg,
+            3.0..=4.0,
+        );
+        within(
+            "pelvis lateral m",
+            "walk 1.4 m/s",
+            g.pelvis_lateral_m,
+            0.02..=0.025,
+        );
+        within("pelvis bob m", "walk 1.4 m/s", g.pelvis_bob_m, 0.035..=0.05);
+    }
+
+    #[test]
+    fn a_run_stays_in_the_human_ranges() {
+        // The jog every soldier moves at (`WALK_PACE`) and the sprint: the trunk leans
+        // 5-10 deg into it and the hips rise and fall 5-10 cm.
+        for speed in [3.23f32, 4.5] {
+            let at = format!("run {speed} m/s");
+            let g = measure(1.75, speed);
+            everywhere(&at, &g);
+            within("trunk lean deg", &at, g.trunk_lean_deg, 5.0..=10.0);
+            within("pelvis bob m", &at, g.pelvis_bob_m, 0.05..=0.10);
+            within("head bob m", &at, g.head_bob_m, 0.05..=0.10);
+        }
+    }
+
+    #[test]
+    fn a_crouched_walk_stays_in_the_human_ranges() {
+        // Bent knees damp the swing: less roll and bob than upright.
+        for speed in [1.0f32, 1.7] {
+            let at = format!("crouch {speed} m/s");
+            let g = measure(1.25, speed);
+            everywhere(&at, &g);
+            let upright = measure(1.75, 1.4);
+            within(
+                "pelvis roll deg",
+                &at,
+                g.pelvis_roll_deg,
+                0.0..=upright.pelvis_roll_deg,
+            );
+            within(
+                "pelvis bob m",
+                &at,
+                g.pelvis_bob_m,
+                0.01..=upright.pelvis_bob_m,
+            );
+        }
     }
 }
