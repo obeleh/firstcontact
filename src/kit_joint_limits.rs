@@ -132,7 +132,7 @@ fn hand_axes(side: f32) -> (Vec3, Vec3) {
 }
 
 /// The rest hand's thumb side, square to its forearm.
-fn thumb_side(side: f32) -> Vec3 {
+pub(super) fn thumb_side(side: f32) -> Vec3 {
     use skeleton::*;
     let (thumb, pinky) = if side > 0. {
         (FINGER1_1_R, FINGER5_1_R)

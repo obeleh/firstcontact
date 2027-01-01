@@ -1,0 +1,324 @@
+//! Draw-only rigid bodies. Each death owns a small, isolated solver island
+//! so neither its contacts nor its clock can affect shot resolution.
+use super::{limits, parade_fall};
+use crate::client::kit;
+use crate::{
+    injury::{self, Figure, Health, Limb, RIFLE, Region, Rig},
+    sim::{Range, STAND_HEIGHT},
+    skeleton::{self, Drivers},
+};
+use bevy::prelude::*;
+
+#[path = "ragdoll_contact.rs"]
+mod collision;
+#[path = "ragdoll_rig.rs"]
+mod rig;
+#[path = "ragdoll_solver.rs"]
+mod solver;
+use collision::{Contact, Shape, contacts};
+use rig::*;
+
+const H: f32 = 1. / 120.;
+const POWERED: f32 = 0.36;
+
+// Keep the two most recent rendered poses, including the stride, lean,
+// weapon lag and flinch. Root travel comes from the incoming velocity:
+// remote interpolation and the in-place parade need not move the root.
+#[derive(Default)]
+pub(in crate::client::kit) struct History {
+    last: Option<(Figure, f32)>,
+    previous: Option<(Figure, f32, f32)>,
+}
+impl History {
+    pub(in crate::client::kit) fn sample(&mut self, f: &Figure, yaw: f32, dt: f32) {
+        self.previous = self
+            .last
+            .replace((*f, yaw))
+            .map(|(f, old)| (f, old - yaw, dt));
+    }
+}
+
+struct Island {
+    links: RigBodies,
+    shapes: Vec<Shape>,
+    quiet: f32,
+}
+
+pub struct Collapse {
+    pub region: Option<Region>,
+    speed: Vec3,
+    direction: Vec3,
+    seed: u64,
+    height: f32,
+    stride: f32,
+    elapsed: f32,
+    remainder: f32,
+    island: Option<Box<Island>>,
+    shift: Vec3,
+}
+
+pub fn collapsed_rig(_: Health, c: &Collapse) -> Rig {
+    Rig::new(c.height, 0., 0.)
+}
+
+impl Collapse {
+    pub fn new(region: Option<Region>, speed: Vec3, yaw: f32) -> Self {
+        Self::with_impact(region, None, speed, yaw, 0)
+    }
+
+    pub fn with_impact(
+        region: Option<Region>,
+        dir: Option<Vec3>,
+        speed: Vec3,
+        yaw: f32,
+        seed: u64,
+    ) -> Self {
+        let parade = if dir.is_none() {
+            parade_fall(yaw)
+        } else {
+            None
+        };
+        let inv = Quat::from_rotation_y(-yaw);
+        let direction = dir
+            .or(parade.map(|p| p.1))
+            .map_or(Vec3::NEG_Z, |d| inv * d)
+            .normalize_or(Vec3::NEG_Z);
+        Self {
+            region: region.or(parade.map(|p| p.0)),
+            speed: inv * speed,
+            direction,
+            seed,
+            height: STAND_HEIGHT,
+            stride: 0.,
+            elapsed: 0.,
+            remainder: 0.,
+            island: None,
+            shift: Vec3::ZERO,
+        }
+    }
+
+    pub fn with_stance(mut self, h: f32) -> Self {
+        self.height = h;
+        self
+    }
+    pub(crate) fn with_stride(mut self, s: f32) -> Self {
+        self.stride = s;
+        self
+    }
+
+    pub(in crate::client::kit) fn from_live(mut self, history: &mut History) -> Self {
+        if let Some((f, _)) = history.last.take() {
+            self.start(&f, history.previous.take());
+        }
+        self
+    }
+
+    fn start(&mut self, f: &Figure, previous: Option<(Figure, f32, f32)>) {
+        let mut b = spawn(f);
+        if let Some((old, turn, dt)) = previous.filter(|p| (0.001..=0.15).contains(&p.2)) {
+            let rotate = Quat::from_rotation_y(turn);
+            for (link, prev) in b.iter_mut().zip(spawn(&old)) {
+                link.body.linear_velocity =
+                    ((link.centre() - rotate * prev.centre()) / dt).clamp_length_max(8.);
+                link.body.angular_velocity =
+                    ((link.at.rotation * (rotate * prev.at.rotation).inverse()).to_scaled_axis()
+                        / dt)
+                        .clamp_length_max(12.);
+            }
+        }
+        for link in &mut b {
+            link.body.linear_velocity += self.speed;
+        }
+        let dir = self.direction;
+        let side = if dir.x.abs() > 0.2 {
+            dir.x.signum()
+        } else if self.seed % 2 == 0 {
+            1.
+        } else {
+            -1.
+        };
+        let i = usize::from(side < 0.);
+        let struck = match self.region {
+            Some(Region::Head) => SKULL,
+            Some(Region::Pelvis | Region::Abdomen) => SEAT,
+            Some(Region::Thigh) => THIGH[i],
+            Some(Region::Shin) => THIGH[i] + 1,
+            Some(Region::UpperArm) => ARM[i],
+            Some(Region::Forearm) => ARM[i] + 1,
+            _ => CHEST,
+        };
+        let variant = ((self.seed % 5) as f32 - 2.) * 0.06;
+        // Transfer momentum to the loaded trunk as well as the struck
+        // link. No linear or angular attachment to the rifle survives.
+        let push = (dir + Vec3::X * side * 0.075).normalize_or(dir) * (1. - 0.8 * f.prone);
+        b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
+        b[CHEST].body.linear_velocity += push * (1.9 + variant);
+        b[CHEST].body.angular_velocity += Vec3::Y.cross(push) * 1.5;
+        let gun_side = 1.;
+        b[GUN].body.linear_velocity += vec3(gun_side * 1.5, -0.32, -1.05);
+        b[GUN].body.angular_velocity += vec3(-2.2, 0.5, -gun_side * 4.);
+
+        // Drive only relative angles. Nothing prescribes the trajectory
+        // or the support points. Catch forward, guard going backwards,
+        // reach with the lower arm on a lateral fall.
+        b[SKULL].target = vec3(side * 0.46, -0.06, 0.);
+        b[SEAT].target = vec3(variant, 0.11, 0.);
+        for (i, s) in SIDES.into_iter().enumerate() {
+            let reach = (-dir.z).max(dir.x * s).clamp(0., 1.);
+            let j = ARM[i];
+            b[j].target = vec3(0.18 + 0.98 * reach, 0.65 + variant * s, -0.18);
+            b[j + 1].target.x = 0.59 - 0.29 * reach;
+            b[j + 2].target = Vec3::ZERO;
+            let j = THIGH[i];
+            b[j].target = vec3(0.37 + dir.z * 0.2, 0.19 + s * variant, -0.24);
+            b[j + 1].target.x = 0.57 + 0.15 * s * side;
+            b[j + 2].target = vec3(-s * 0.05, -0.08, 0.);
+            let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
+            for leg in &mut b[j..j + 3] {
+                leg.target = leg.target.lerp(leg.q, low);
+            }
+        }
+        for link in &mut b {
+            link.target = link.target.lerp(link.q, f.prone);
+        }
+        self.island = Some(Box::new(Island {
+            shapes: collision::shapes(&b),
+            links: b,
+            quiet: 0.,
+        }));
+    }
+
+    pub(crate) fn advance(&mut self, map: &Range, base: Transform, dt: f32) -> Transform {
+        if self.island.is_none() {
+            let speed = self.speed.with_y(0.);
+            let rig = collapsed_rig(Health::default(), self);
+            let f = |stride| Figure::new(&rig, stride, speed, 0.);
+            let step = speed.length() * injury::gait_rate(speed, self.height) * H;
+            self.start(&f(self.stride), Some((f(self.stride - step), 0., H)));
+        }
+        let island = self.island.as_mut().unwrap();
+        if self.elapsed == 0. {
+            // The live rig can roll a heel past its ankle stop. Resolve
+            // initial overlaps without adding separation energy.
+            let b = &mut island.links;
+            let velocity = std::array::from_fn::<_, COUNT, _>(|i| b[i].body.clone());
+            for _ in 0..12 {
+                let c = contacts(b, &island.shapes, map, base, 0.);
+                if !c.iter().any(|c| c.gap < -0.003) {
+                    break;
+                }
+                for l in &mut *b {
+                    l.body.linear_velocity = Vec3::Y * (9.81 * H);
+                    l.body.angular_velocity = Vec3::ZERO;
+                }
+                solver::step(b, &c, 0.);
+            }
+            for (l, v) in b.iter_mut().zip(velocity) {
+                l.body = v;
+            }
+        }
+        self.remainder += dt.clamp(0., 0.25);
+        while self.remainder >= H - 1e-7 {
+            self.remainder -= H;
+            if island.quiet >= 0.2 {
+                self.remainder = 0.;
+                break;
+            }
+            let b = &mut island.links;
+            let c = contacts(b, &island.shapes, map, base, self.elapsed);
+            let speed = b[..GUN]
+                .iter()
+                .map(|l| l.body.linear_velocity.length())
+                .fold(0., f32::max);
+            let fade = ((POWERED - self.elapsed) / 0.15).clamp(0., 1.);
+            solver::step(b, &c, (speed * 0.1).min(0.8) * fade);
+            self.elapsed += H;
+            let resting = b.iter().all(|l| {
+                l.body.linear_velocity.length() < 0.11 && l.body.angular_velocity.length() < 0.85
+            });
+            if resting && self.elapsed > POWERED && c.iter().any(|c| c.b == COUNT && c.gap < 0.005)
+            {
+                island.quiet += H;
+            } else {
+                island.quiet = 0.;
+            }
+        }
+        let pelvis = island.links[CHEST].at.translation;
+        self.shift = pelvis.with_y((pelvis.y - 0.16).min(0.));
+        Transform::from_translation(base.transform_point(self.shift)).with_rotation(base.rotation)
+    }
+
+    pub fn progress(&self) -> f32 {
+        super::ease(self.elapsed / 0.8)
+    }
+
+    fn pose(&self) -> Drivers {
+        let mut d = drivers(&self.island.as_ref().unwrap().links, self.elapsed);
+        d.chest.translation -= self.shift;
+        d.head.translation -= self.shift;
+        d.arms.translation -= self.shift;
+        for pair in [
+            &mut d.hips,
+            &mut d.knees,
+            &mut d.ankles,
+            &mut d.shoulders,
+            &mut d.elbows,
+            &mut d.held,
+        ] {
+            for p in pair {
+                *p -= self.shift;
+            }
+        }
+        d
+    }
+
+    pub(crate) fn figure(&self, rig: &Rig) -> Figure {
+        let mut f = Figure::new(rig, self.stride, self.speed.with_y(0.), 0.);
+        let d = self.pose();
+        f.chest = d.chest;
+        f.arms = d.arms;
+        f.pelvis = d.pelvis;
+        let gun = self.island.as_ref().unwrap().links[GUN].at;
+        let local = |p| d.arms.rotation.inverse() * (p - d.arms.translation);
+        f.raise = local(gun.translation - self.shift) - RIFLE;
+        for (i, s) in SIDES.into_iter().enumerate() {
+            f.thighs[i] = Limb::between(d.hips[i], d.knees[i]);
+            f.shins[i] = Limb::between(d.knees[i], d.ankles[i]);
+            f.shoulders[i] = local(d.shoulders[i]);
+            f.elbows[i] = local(d.elbows[i]);
+            f.hands[i] = local(d.held[i]);
+            f.rolls[i] =
+                d.arms.rotation.inverse() * d.hands[i] * skeleton::grip_rotation(s).inverse();
+        }
+        f
+    }
+
+    pub(in crate::client::kit) fn weapon_rotation(&self, f: &Figure) -> Quat {
+        f.arms.rotation.inverse() * self.island.as_ref().unwrap().links[GUN].at.rotation
+    }
+
+    pub(in crate::client) fn release_hands(&self, d: &mut Drivers) {
+        // Discard any live grip IK and finger fitting in skin::drivers.
+        *d = self.pose();
+    }
+}
+
+pub(in crate::client::kit) fn dressed(
+    c: &Collapse,
+    f: &Figure,
+) -> impl Fn(&kit::Joint) -> Transform {
+    let d = c.pose();
+    move |joint| match *joint {
+        kit::Joint::Head => d.head,
+        kit::Joint::Chest => d.chest,
+        kit::Joint::Boot(s) => {
+            let i = usize::from(s > 0.);
+            Transform::from_translation(d.ankles[i])
+                .with_rotation(d.feet[i] * Quat::from_rotation_y(-s * 0.08))
+        }
+        _ => joint.pose(f),
+    }
+}
+#[cfg(test)]
+#[path = "ragdoll_tests.rs"]
+mod tests;
