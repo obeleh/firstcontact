@@ -843,7 +843,7 @@ pub fn remotes(
     (watch, shots, mut belts): (
         Res<super::watch::Watch>,
         Option<Res<super::dev_shot::Shots>>,
-        Query<&mut bevy::mesh::morph::MorphWeights, With<Belt>>,
+        Query<(&Belt, &mut MeshMorphWeights)>,
     ),
 ) {
     let parade = shots.and_then(|shots| shots.parade());
@@ -1064,6 +1064,7 @@ pub fn remotes(
                 )
             });
     }
+    let mut turns = Vec::new();
     for (.., children, _) in &existing {
         let (mut vest, mut pelvis) = (None, Quat::IDENTITY);
         for child in children.iter() {
@@ -1073,12 +1074,15 @@ pub fn remotes(
                 _ => {}
             }
         }
-        if let Some((vest, chest)) = vest
-            && let Ok(mut weights) = belts.get_mut(vest)
+        if let Some((vest, chest)) = vest {
+            turns.push((vest, belt_weights(chest, pelvis)));
+        }
+    }
+    for (belt, mut weights) in &mut belts {
+        if let Some((_, turn)) = turns.iter().find(|(vest, _)| *vest == belt.0)
+            && let MeshMorphWeights::Value { weights } = &mut *weights
         {
-            weights
-                .weights_mut()
-                .copy_from_slice(&belt_weights(chest, pelvis));
+            weights.copy_from_slice(turn);
         }
     }
 }
@@ -1090,9 +1094,11 @@ const BELT: [&str; 3] = ["torso_625f400", "torso_34362c0", "torso_2325280"];
 /// Top of the belt ring above the hip centre, in the chest frame, metres.
 const BELT_TOP: f32 = 0.15;
 
-/// Marks a vest scene whose belt ring turns with the pelvis.
+/// A belt-ring mesh of a vest scene, with the vest (the chest joint) it
+/// hangs from. Its own morph weights, not the vest's: other systems read any
+/// kit joint or entity with `MorphWeights` as a boot or a face.
 #[derive(Component)]
-pub(super) struct Belt;
+pub(super) struct Belt(Entity);
 
 /// Give the belt ring of a vest scene the morphs of [`belt_turns`], so it
 /// rolls with the pelvis as the skin of the seat under it does rather than
@@ -1105,8 +1111,7 @@ fn bind_belt(
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    use bevy::mesh::{VertexAttributeValues::Float32x3, morph::MorphWeights};
-    let mut bound = false;
+    use bevy::mesh::VertexAttributeValues::Float32x3;
     for node in children.iter_descendants(ready.entity) {
         if !names.get(node).is_ok_and(|n| BELT.contains(&n.as_str())) {
             continue;
@@ -1126,16 +1131,13 @@ fn bind_belt(
                 let targets = belt_turns(positions, normals);
                 meshes.get_mut(mesh.id()).unwrap().set_morph_targets(targets);
             }
-            commands
-                .entity(part)
-                .insert(MeshMorphWeights::Reference(ready.entity));
-            bound = true;
+            commands.entity(part).insert((
+                MeshMorphWeights::Value {
+                    weights: vec![0.; 9],
+                },
+                Belt(ready.entity),
+            ));
         }
-    }
-    if bound {
-        commands
-            .entity(ready.entity)
-            .insert((MorphWeights::new(vec![0.; 9], None).unwrap(), Belt));
     }
 }
 
