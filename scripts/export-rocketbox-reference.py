@@ -1,10 +1,15 @@
-"""Export Microsoft Rocketbox (MIT) motion as First Contact reference fixtures.
+"""Export Microsoft Rocketbox (MIT) motion into First Contact's reference motion fixtures.
 
 Reads the upstream `.max.fbx` clips with our own FBX reader (scripts/rocketbox_fbx.py,
-no Blender) and writes, into tests/fixtures/rocketbox/:
+no Blender), maps the Biped bones to our joint names once (JOINTS) and writes, into
+tests/fixtures/motion/:
 
-- curves.json: measured curves and events for the turn, walk and idle fits;
-- trajectories.json: joint paths for the stick-figure ghost of FC_PARADE_REFERENCE.
+- reference.json: measured curves, scalars and events for the turn, walk and idle fits;
+- paths.json: joint paths for the stick-figure ghost of FC_PARADE_REFERENCE.
+
+Neither file is Rocketbox-specific: each lists its sources, and each clip names its source and the
+body it was measured on. This script replaces only the Rocketbox clips, so other sources can
+be added by their own exporters.
 
 Only numbers and motion leave the clips, never meshes or textures. Everything is in
 First Contact's frame: metres, degrees and seconds, Y up, the figure facing -Z at the
@@ -23,7 +28,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rocketbox_fbx as F  # noqa: E402
 
 FPS = 30.0
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "fixtures", "rocketbox")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "fixtures", "motion")
+SCHEMA = 1
+SOURCE = {
+    "name": "rocketbox",
+    "title": "Microsoft Rocketbox animations",
+    "licence": "MIT",
+    "notice": "LICENSE-ROCKETBOX.md",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox",
+    "skeleton": "3ds Max Biped (80 bones), male animation rig",
+    "units": "centimetres, converted to metres",
+    "fps": FPS,
+}
+FRAME = ("metres, seconds and degrees (keys end in _m, _s, _deg); Y up; the figure faces -Z at the start "
+         "with its left at -X; yaw, sideways shifts and pelvis roll (left hip up) are positive to the left")
 
 TURNS = [f"m_turn_{side}_{angle}" for angle in (60, 90, 180) for side in ("left", "right")]
 # m_walk_neutral_03 is a copy of m_walk_neutral.
@@ -41,6 +59,7 @@ IDLES = {
     "m_idle_neutral_09": "calm",
 }
 # Ghost clips and the rate their joint paths are kept at.
+BODY = None
 GHOST = {**{t: 30 for t in TURNS}, "m_walk_neutral": 30, "m_walk_start": 30, "m_walk_stop": 30,
          "m_idle_neutral_01": 10, "m_idle_neutral_06": 10}
 
@@ -184,7 +203,7 @@ def steps(clip):
             turn = yaw[j] - yaw[i]
             if dist >= 0.03 or abs(turn) >= 15:
                 out.append({
-                    "foot": side,
+                    "side": side,
                     "start_s": r3(i / FPS),
                     "end_s": r3(j / FPS),
                     "ankle_lift_m": r3(max(a[1] for a in ankle[i:j + 1]) - ankle[i][1]),
@@ -216,7 +235,7 @@ def turn(name, clip):
     taken = steps(clip)
     for step in taken:
         i, j = step.pop("_span")
-        support = "right" if step["foot"] == "left" else "left"
+        support = "right" if step["side"] == "left" else "left"
         ankle = clip.at(i, f"{support}_ankle")
         toward = (ankle[0] - pel[i][0], ankle[2] - pel[i][2])
         length = math.hypot(*toward) or 1.0
@@ -226,27 +245,36 @@ def turn(name, clip):
         step["pelvis_dip_m"] = r3(pel[i][1] - min(pel[k][1] for k in range(i, j + 1)))
     lead = [(h - h0) - (p - p0) for h, h0, p, p0 in zip(head, [head[0]] * clip.n, pelvis, [pelvis[0]] * clip.n)]
     peak = max(lead, key=abs)
-    return {
-        "clip": name,
+    t50 = (("head", head), ("chest", chest), ("pelvis", pelvis), ("left_foot", feet["left"]), ("right_foot", feet["right"]))
+    return record(name, "turn", clip, FPS, {
         "angle_deg": r1(pelvis[-1] - pelvis[0]),
-        "duration_s": r3(clip.duration()),
-        "steps": taken,
-        "t50_s": {k: r3(t_at(v, 0.5)) for k, v in (("head", head), ("chest", chest), ("pelvis", pelvis),
-                                                     ("left_foot", feet["left"]), ("right_foot", feet["right"]))},
         "peak_head_lead_deg": r1(peak),
-        "curves": {
-            "pelvis_yaw_deg": rel(pelvis),
-            "chest_yaw_deg": rel(chest),
-            "head_yaw_deg": rel(head),
-            "left_foot_yaw_deg": rel(feet["left"]),
-            "right_foot_yaw_deg": rel(feet["right"]),
-            "left_ankle_lift_m": lift(clip, "left_ankle"),
-            "right_ankle_lift_m": lift(clip, "right_ankle"),
-            "pelvis_height_m": [r3(p[1] - pel[0][1]) for p in pel],
-            "pelvis_x_m": [r3(p[0] - pel[0][0]) for p in pel],
-            "pelvis_z_m": [r3(p[2] - pel[0][2]) for p in pel],
-        },
-    }
+        **{f"{k}_t50_s": r3(t_at(v, 0.5)) for k, v in t50},
+    }, {
+        "pelvis_yaw_deg": rel(pelvis),
+        "chest_yaw_deg": rel(chest),
+        "head_yaw_deg": rel(head),
+        "left_foot_yaw_deg": rel(feet["left"]),
+        "right_foot_yaw_deg": rel(feet["right"]),
+        "left_ankle_lift_m": lift(clip, "left_ankle"),
+        "right_ankle_lift_m": lift(clip, "right_ankle"),
+        "pelvis_height_m": [r3(p[1] - pel[0][1]) for p in pel],
+        "pelvis_x_m": [r3(p[0] - pel[0][0]) for p in pel],
+        "pelvis_z_m": [r3(p[2] - pel[0][2]) for p in pel],
+    }, steps=taken)
+
+
+def record(name, kind, clip, fps, scalars, curves, style=None, steps=(), glances=()):
+    out = {"source": SOURCE["name"], "clip": name, "kind": kind}
+    if style:
+        out["style"] = style
+    out.update({"body": BODY, "duration_s": r3(clip.duration()), "curve_fps": fps, "scalars": scalars})
+    if steps:
+        out["steps"] = list(steps)
+    if glances:
+        out["glances"] = list(glances)
+    out["curves"] = curves
+    return out
 
 
 def lift(clip, joint):
@@ -267,21 +295,18 @@ def walk(name, clip):
         # Offset from the straight line of travel, toward the walker's left (fz, -fx).
         off = (pel[i][0] - pel[0][0], pel[i][2] - pel[0][2])
         shift.append(off[0] * fwd[1] - off[1] * fwd[0])
-    return {
-        "clip": name,
-        "duration_s": r3(clip.duration()),
+    return record(name, "walk", clip, FPS, {
         "speed_m_s": r3(dist / clip.duration()),
         "pelvis_roll_range_deg": r1(max(roll) - min(roll)),
         "pelvis_shift_range_m": r3(max(shift) - min(shift)),
         "pelvis_bob_m": r3(max(p[1] for p in pel) - min(p[1] for p in pel)),
-        "curves": {
-            "pelvis_roll_deg": [r1(r) for r in roll],
-            "pelvis_shift_m": [r3(s - shift[0]) for s in shift],
-            "pelvis_height_m": [r3(p[1]) for p in pel],
-            "left_ankle_lift_m": lift(clip, "left_ankle"),
-            "right_ankle_lift_m": lift(clip, "right_ankle"),
-        },
-    }
+    }, {
+        "pelvis_roll_deg": [r1(r) for r in roll],
+        "pelvis_shift_m": [r3(x - shift[0]) for x in shift],
+        "pelvis_height_m": [r3(p[1]) for p in pel],
+        "left_ankle_lift_m": lift(clip, "left_ankle"),
+        "right_ankle_lift_m": lift(clip, "right_ankle"),
+    })
 
 
 def glances(head, rate=FPS):
@@ -316,22 +341,16 @@ def idle(name, kind, clip):
     shift = [pel[0][0] - p[0] for p in pel]
     events = glances(head)
     keep = range(0, clip.n, 3)
-    return {
-        "clip": name,
-        "class": kind,
-        "duration_s": r3(clip.duration()),
+    return record(name, "idle", clip, 10, {
         "weight_shift_range_m": r3(max(shift) - min(shift)),
         "head_yaw_range_deg": r1(max(head) - min(head)),
         "pelvis_yaw_range_deg": r1(max(pelvis) - min(pelvis)),
-        "glances": events,
-        "curves_fps": 10,
-        "curves": {
-            "pelvis_shift_m": [r3(shift[i]) for i in keep],
-            "pelvis_height_m": [r3(pel[i][1]) for i in keep],
-            "pelvis_yaw_deg": [r1(pelvis[i] - pelvis[0]) for i in keep],
-            "head_yaw_deg": [r1(head[i] - head[0]) for i in keep],
-        },
-    }
+    }, {
+        "pelvis_shift_m": [r3(shift[i]) for i in keep],
+        "pelvis_height_m": [r3(pel[i][1]) for i in keep],
+        "pelvis_yaw_deg": [r1(pelvis[i] - pelvis[0]) for i in keep],
+        "head_yaw_deg": [r1(head[i] - head[0]) for i in keep],
+    }, style=kind, glances=events)
 
 
 def find(dirs, name):
@@ -342,7 +361,50 @@ def find(dirs, name):
     raise SystemExit(f"missing {name}.max.fbx in {dirs}")
 
 
+def body(clip):
+    """Proportions at the first frame of a standing clip, for scaling to another body."""
+    at = lambda name: clip.at(0, name)
+    span = lambda a, b: math.dist(at(a), at(b))
+    return {
+        "height_m": r3(at("head_top")[1]),
+        "leg_length_m": r3((at("left_hip")[1] + at("right_hip")[1]) / 2),
+        "hip_width_m": r3(span("left_hip", "right_hip")),
+        "shoulder_width_m": r3(span("left_shoulder", "right_shoulder")),
+    }
+
+
+def merge(path, key, ours):
+    """The file at `path` with this source's entries under `key` replaced by `ours`."""
+    old = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            old = json.load(f)
+    sources = [x for x in old.get("sources", []) if x["name"] != SOURCE["name"]] + [SOURCE]
+    kept = [x for x in old.get(key, []) if x["source"] != SOURCE["name"]]
+    return {"schema": SCHEMA, "frame": FRAME, "sources": sorted(sources, key=lambda x: x["name"])}, kept + ours
+
+
+def pretty(value, depth=0):
+    """JSON with one key per line, but number lists and small records on one line."""
+    pad, inner = "  " * depth, "  " * (depth + 1)
+    if isinstance(value, list) and all(isinstance(x, (int, float)) for x in value):
+        return json.dumps(value, separators=(",", ":"))
+    flat = json.dumps(value, separators=(", ", ": "))
+    if not isinstance(value, (dict, list)) or len(flat) <= 100 or (
+            isinstance(value, list) and all(not isinstance(x, (dict, list)) for x in value)):
+        return flat
+    if isinstance(value, list):
+        return "[\n" + ",\n".join(inner + pretty(x, depth + 1) for x in value) + "\n" + pad + "]"
+    return "{\n" + ",\n".join(f"{inner}{json.dumps(k)}: {pretty(v, depth + 1)}" for k, v in value.items()) + "\n" + pad + "}"
+
+
+def write(path, data):
+    with open(path, "w") as f:
+        f.write(pretty(data) + "\n")
+
+
 def main():
+    global BODY
     dirs = sys.argv[1:]
     cache = {}
 
@@ -351,54 +413,40 @@ def main():
             cache[name] = Clip(find(dirs, name))
         return cache[name]
 
-    curves = {
-        "source": "Microsoft Rocketbox animations (MIT), see LICENSE-ROCKETBOX.md",
-        "frame": "metres, degrees, seconds; Y up; the figure faces -Z at the start with its left at -X; "
-                 "yaw, pelvis_shift and pelvis_roll (left hip up) are positive to the left",
-        "fps": FPS,
-        "definitions": {
-            "steps": "swing phases: the ankle moves over 0.1 m/s or the foot turns over 20 deg/s; "
-                     "shuffles under 3 cm and 15 deg are left out",
-            "ankle_lift_m, ball_lift_m": "highest point in the swing above where the swing started",
-            "pelvis_shift_m": "furthest the pelvis moves toward the support ankle during the swing",
-            "pelvis_dip_m": "lowest the pelvis drops during the swing, from where it was at the swing start",
-            "t50_s": "time each segment reaches half its total yaw",
-            "head yaw": "the line from the head joint to the nose bone; chest yaw: across the shoulders; "
-                        "pelvis yaw: across the hips; foot yaw: ankle to ball",
-            "peak_head_lead_deg": "largest head yaw ahead of the pelvis yaw, both from the start",
-            "walks": "each clip is one gait cycle; root-motion export stripped most lateral pelvis sway",
-            "glances": "head-yaw events: start above 15 deg/s, last while over 5 deg/s, at least 4 deg",
-            "idle classes": "from tmp/rocketbox-techniques.md (calm, scanning, fidget, restless)",
-        },
-        "turns": [turn(t, clip(t)) for t in TURNS],
-        "walks": [walk(w, clip(w)) for w in WALKS],
-        "idles": [idle(i, k, clip(i)) for i, k in IDLES.items()],
-    }
+    # Every Rocketbox animation drives the same male rig.
+    BODY = body(clip("m_idle_neutral_01"))
+    os.makedirs(OUT, exist_ok=True)
+    path = os.path.join(OUT, "reference.json")
+    head, clips = merge(path, "clips", [turn(t, clip(t)) for t in TURNS] + [walk(w, clip(w)) for w in WALKS]
+                        + [idle(i, k, clip(i)) for i, k in IDLES.items()])
+    write(path, {**head, "definitions": {
+        "steps": "swing phases: the ankle moves over 0.1 m/s or the foot turns over 20 deg/s; "
+                 "shuffles under 3 cm and 15 deg are left out",
+        "ankle_lift_m, ball_lift_m": "highest point in the swing above where the swing started",
+        "pelvis_shift_m": "furthest the pelvis moves toward the support ankle during the swing",
+        "pelvis_dip_m": "lowest the pelvis drops during the swing, from where it was at the swing start",
+        "*_t50_s": "time the segment reaches half its total yaw",
+        "yaw": "head: head joint to nose; chest: across the shoulders; pelvis: across the hips; foot: ankle to ball",
+        "peak_head_lead_deg": "largest head yaw ahead of the pelvis yaw, both from the start",
+        "walk": "each clip is one gait cycle; Rocketbox's root-motion export stripped most sideways pelvis sway",
+        "glances": "head-yaw events: start above 15 deg/s, last while over 5 deg/s, at least 4 deg",
+        "style": "idle class from tmp/rocketbox-techniques.md: calm, scanning, fidget or restless",
+        "body": "height is the top of the head; leg length the hip joints' height, standing",
+    }, "clips": clips})
+
     names = [n for n, _ in JOINTS]
     index = {n: k for k, n in enumerate(names)}
     ghosts = []
     for name, fps in GHOST.items():
         c = clip(name)
         every = int(round(FPS / fps))
-        frames = []
-        for i in range(0, c.n, every):
-            frames.append([round(v * 1000) for n in names for v in c.at(i, n)])
-        ghosts.append({"clip": name, "fps": fps, "frames": frames})
-    trajectories = {
-        "source": "Microsoft Rocketbox animations (MIT), see LICENSE-ROCKETBOX.md",
-        "frame": "millimetres; Y up; the figure faces -Z at the start with its left at -X; "
-                 "each frame lists every joint's x, y, z in joint order",
-        "joints": names,
-        "bones": [[index[a], index[b]] for a, b in BONES],
-        "clips": ghosts,
-    }
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "curves.json"), "w") as f:
-        json.dump(curves, f, separators=(",", ":"))
-        f.write("\n")
-    with open(os.path.join(OUT, "trajectories.json"), "w") as f:
-        json.dump(trajectories, f, separators=(",", ":"))
-        f.write("\n")
+        frames = [[round(v * 1000) for n in names for v in c.at(i, n)] for i in range(0, c.n, every)]
+        ghosts.append({"source": SOURCE["name"], "clip": name, "body": BODY, "fps": fps, "frames": frames})
+    path = os.path.join(OUT, "paths.json")
+    head, clips = merge(path, "clips", ghosts)
+    head["frame"] = "millimetres, Y up, the figure facing -Z at the start with its left at -X; each frame " \
+                    "lists every joint's x, y and z in joint order"
+    write(path, {**head, "joints": names, "bones": [[index[a], index[b]] for a, b in BONES], "clips": clips})
 
 
 if __name__ == "__main__":

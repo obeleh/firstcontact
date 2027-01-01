@@ -1,12 +1,12 @@
 # Rocketbox reference motion
 
-`curves.json` and `trajectories.json` hold joint paths and measurements taken from
+The `rocketbox` source in `reference.json` and `paths.json` holds measurements and joint paths taken from
 Microsoft Rocketbox animation clips (`m_turn_*`, `m_walk_*`, `m_idle_neutral_*`), downloaded from
 https://github.com/microsoft/Microsoft-Rocketbox (`Assets/Animations/all_animations_max_motextr_static` for
 the idles, `_xy` for the walks and `_xyz` for the turns). They contain numbers and motion only: no meshes, textures or
 blend shapes. First Contact uses them as test references and for the `FC_PARADE_REFERENCE` ghost.
 
-`scripts/export-rocketbox-reference.py` regenerates both files from the `.max.fbx` clips with our own
+`scripts/export-rocketbox-reference.py` regenerates its clips in both files from the `.max.fbx` clips with our own
 FBX reader (`scripts/rocketbox_fbx.py`), without Blender:
 
     python3 -I scripts/export-rocketbox-reference.py <dirs holding the .max.fbx clips>
