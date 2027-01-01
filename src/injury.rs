@@ -2374,10 +2374,12 @@ impl Body {
             }
             // Each sleeve hangs 2 cm outside its shoulder joint, 1 cm at
             // mid-arm, closing onto the bone at the elbow.
-            let shoulder =
-                arm(self.figure.shoulders[i]) + self.figure.arms.rotation * Vec3::X * (0.02 * side);
             // Crouched on the rifle, the raised right elbow bunches its
-            // sleeve out: it keeps its standing girth where the left narrows.
+            // sleeve out: it keeps its standing girth where the left narrows,
+            // and its shoulder end sits 2 cm further out.
+            let bunched = if i == 1 { 0.02 * fold * rifle } else { 0. };
+            let shoulder = arm(self.figure.shoulders[i])
+                + self.figure.arms.rotation * Vec3::X * ((0.02 + bunched) * side);
             let narrow = if i == 1 { 1. - rifle } else { 1. };
             test(
                 Region::UpperArm,

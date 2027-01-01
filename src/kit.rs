@@ -1622,7 +1622,11 @@ mod tests {
                 let shoulder_fit = world.rotation
                     * Joint::Arms.pose(&figure).rotation
                     * Vec3::X
-                    * if right { 0.02 } else { -0.02 };
+                    * if right {
+                        0.02 + 0.02 * crouch_only
+                    } else {
+                        -0.02
+                    };
                 near(arms(shoulder) + shoulder_fit, upper.a, "shoulder");
                 let elbow_fit = if !right {
                     -Vec3::Y * (0.025 * crouch_only)
