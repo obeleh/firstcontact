@@ -1490,16 +1490,6 @@ impl Collapse {
                 .into_iter()
                 .fold(f32::INFINITY, f32::min)
         };
-        // Turns the torso and arms about `axis` through the pelvis.
-        let turn = |f: &Figure, axis: Vec3, angle: f32| {
-            let pelvis = f.chest.translation;
-            let r = Quat::from_axis_angle(axis, angle);
-            let mut g = *f;
-            g.chest.rotation = r * g.chest.rotation;
-            g.arms.rotation = r * g.arms.rotation;
-            g.arms.translation = pelvis + r * (g.arms.translation - pelvis);
-            g
-        };
         // First it rolls back a little towards lying flat, then the spine
         // lifts for the rest. The roll fades out as the shoulders level, so
         // its direction never flips from one frame to the next.
@@ -1516,10 +1506,10 @@ impl Collapse {
             let [l, r] = [-1., 1.].map(|side| f.arms.transform_point(shoulder(side)).y);
             let level = ((r - l).abs() / 0.08).min(1.);
             let angle = (sunk / 0.17).min(0.4) * level * level * (3. - 2. * level);
-            let probe = turn(&f, spine, 0.01);
+            let probe = turn_torso(&f, spine, 0.01);
             let [pl, pr] = [-1., 1.].map(|side| probe.arms.transform_point(shoulder(side)).y);
             let levels = ((pr - pl).abs() < (r - l).abs()) as i32 as f32 * 2. - 1.;
-            f = turn(&f, spine, levels * angle);
+            f = turn_torso(&f, spine, levels * angle);
         }
         let sunk = floor.max(SHOULDER_FLOOR) - lowest(&f);
         if sunk > 0. {
@@ -1527,7 +1517,7 @@ impl Collapse {
                 .cross(Vec3::Y)
                 .normalize_or(Vec3::X);
             let angle = (sunk / 0.42).min(0.5);
-            let (a, b) = (turn(&f, axis, angle), turn(&f, axis, -angle));
+            let (a, b) = (turn_torso(&f, axis, angle), turn_torso(&f, axis, -angle));
             f = if lowest(&a) > lowest(&b) { a } else { b };
         }
         let local = |v| f.arms.rotation.inverse() * (v - f.arms.translation);
