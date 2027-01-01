@@ -27,9 +27,11 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 
 The modular rifle, magazine, gloves, sleeves, uniform and equipment in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
 The rocket launcher, its round and the rocket in `kit/rocket-launcher.glb` are original models with baked textures, made by `scripts/make-rocket-launcher.py` without third-party source art.
+
+The suppressed M4A1 in `kit/rifle-sopmod.glb` and `kit/magazine-sopmod.glb` and the M18 pistol in `kit/pistol-m18.glb` and `kit/magazine-m18.glb` have baked textures made by `scripts/make-sopmod-rifle.py` and `scripts/make-m18-pistol.py` without third-party source art. The rifle's carry handle and front sight are the M16A4's from `kit/rifle-charcoal.glb`.
 The shared uniform texture `kit/field-ripstop.png` is the original ripstop weave embedded in `kit/sleeve-view.glb`.
 
-The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric.
+The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric. `scripts/make-pistol-hands.py` shapes the same gloves round the pistol in `kit/hands-pistol.glb`.
 
 ## Reload and crawl recordings
 
@@ -84,6 +86,8 @@ The parallax depth maps come from the 1K displacement maps of the same Poly Have
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
 The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the same credited CC BY 3.0 rifle recording, by `scripts/make-sniper-sounds.py`: slowed, given more low end and a longer echo tail. The M82A1's goes deepest. The M24's bolt is worked with the credited reload bolt cue.
+
+The suppressed M4A1's and the M18's reports shot-sopmod.ogg and shot-m18.ogg are made from the same shot.ogg by `scripts/make-sopmod-and-pistol-sounds.py`: the first filtered to a short, dull thump with the credited reload bolt cue under it, the second higher and shorter.
 
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
 

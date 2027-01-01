@@ -451,13 +451,13 @@ mod tests {
     #[test]
     fn the_menu_lists_every_role_with_its_rifles_and_orders_them_by_chat() {
         let kits = options();
-        assert_eq!(kits.len(), 9);
+        assert_eq!(kits.len(), 11);
         let sniper: Vec<_> = kits
             .iter()
             .filter(|(role, _)| *role == UnitRole::Sniper)
             .map(|(_, rifle)| rifle.specs().label)
             .collect();
-        assert_eq!(sniper, ["M24 SWS", "M82A1", "MK12"]);
+        assert_eq!(sniper, ["M24 SWS", "M82A1", "MK12", "M4A1 SOPMOD"]);
         assert_eq!(
             order((UnitRole::Sniper, RifleVariant::SniperHeavy)),
             "/role sniper m82a1"
