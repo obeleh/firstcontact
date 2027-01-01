@@ -15,6 +15,56 @@ const MODEL: &str = "kit/soldier.glb";
 pub(super) struct SkinnedBody {
     veteran: bool,
     bones: Vec<Entity>,
+    /// The trousers' and the jacket's nodes, which hold the weights of
+    /// their corrective shapes, and where in `CORRECTIVES` each starts.
+    shapes: Vec<(Entity, usize)>,
+}
+
+/// The soldier's pose-space corrective shapes (plan 3.2), in the order
+/// `scripts/make-skinned-soldier.py` writes them: the trousers' first, then
+/// the jacket's, left side first.
+const CORRECTIVES: [&str; 6] = [
+    "kneeFold.L",
+    "kneeFold.R",
+    "seat.L",
+    "seat.R",
+    "deltoid.L",
+    "deltoid.R",
+];
+/// Where each region's shapes start in `CORRECTIVES`.
+const SHAPES_FROM: [(&str, usize); 2] = [("trousers", 0), ("jacket", 4)];
+/// Degrees over which each corrective fades in: the knee's folds from a
+/// slight bend to a deep crouch, the seat's round from a stride's hip
+/// flexion to a crouch's, and the deltoid from the rest A-pose (41 degrees
+/// off the chest's down) to the elbow level with the shoulder and above.
+const KNEE_FOLDS: (f32, f32) = (15., 110.);
+const SEAT_ROUND: (f32, f32) = (45., 100.);
+const DELTOID_LIFT: (f32, f32) = (50., 100.);
+
+/// Each corrective's weight, as in `CORRECTIVES`, from the solved bones:
+/// the knee's bend, the thigh's swing forward of the pelvis and the upper
+/// arm's lift off the chest's down.
+fn corrective_weights(bones: &[Transform; BONES.len()]) -> [f32; CORRECTIVES.len()] {
+    use skeleton::*;
+    let fade = |deg: f32, (from, to): (f32, f32)| ((deg - from) / (to - from)).clamp(0., 1.);
+    let at = |bone: usize| bones[bone].translation;
+    let legs = [
+        (UPPERLEG01_L, LOWERLEG01_L, FOOT_L),
+        (UPPERLEG01_R, LOWERLEG01_R, FOOT_R),
+    ];
+    let arms = [(UPPERARM01_L, LOWERARM01_L), (UPPERARM01_R, LOWERARM01_R)];
+    let mut out = [0.; CORRECTIVES.len()];
+    for (i, (hip, knee, foot)) in legs.into_iter().enumerate() {
+        let (thigh, shin) = (at(knee) - at(hip), at(foot) - at(knee));
+        out[i] = fade(thigh.angle_between(shin).to_degrees(), KNEE_FOLDS);
+        let thigh = bones[ROOT].rotation.inverse() * thigh;
+        out[2 + i] = fade((-thigh.z).atan2(-thigh.y).to_degrees(), SEAT_ROUND);
+    }
+    for (i, (shoulder, elbow)) in arms.into_iter().enumerate() {
+        let upper = bones[SPINE01].rotation.inverse() * (at(elbow) - at(shoulder));
+        out[4 + i] = fade(upper.angle_between(Vec3::NEG_Y).to_degrees(), DELTOID_LIFT);
+    }
+    out
 }
 
 /// A kit model whose cloth shell the skinned body replaces. Its hard parts
@@ -204,6 +254,7 @@ pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, veter
         SkinnedBody {
             veteran,
             bones: Vec::new(),
+            shapes: Vec::new(),
         },
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL))),
         Transform::default(),
@@ -341,11 +392,12 @@ pub(super) fn pose(
     parents: Query<&ChildOf>,
     mut bones: Query<&mut Transform, (Without<kit::Joint>, Without<kit::ArmJoint>)>,
     wardrobe: Res<garment::Wardrobe>,
-    (cameras, places, mut frame, glasses): (
+    (cameras, places, mut frame, glasses, mut morphs): (
         Query<&GlobalTransform, With<Camera3d>>,
         Query<&GlobalTransform>,
         Local<u32>,
         HeldGlasses,
+        Query<&mut bevy::mesh::morph::MorphWeights, Without<kit::Joint>>,
     ),
 ) {
     *frame = frame.wrapping_add(1);
@@ -353,6 +405,7 @@ pub(super) fn pose(
     for (entity, mut body, parent) in &mut bodies {
         if body.bones.is_empty() {
             let mut found = vec![None; BONES.len()];
+            let mut shapes = Vec::new();
             for e in soldiers.iter_descendants(entity) {
                 if let Ok(name) = names.get(e)
                     && let Some(i) = BONES.iter().position(|b| b.name == name.as_str())
@@ -360,12 +413,17 @@ pub(super) fn pose(
                     found[i] = Some(e);
                 }
                 if meshes.contains(e) {
-                    let region = parents
-                        .get(e)
-                        .ok()
-                        .and_then(|p| names.get(p.parent()).ok())
+                    let node = parents.get(e).ok().map(ChildOf::parent);
+                    let region = node
+                        .and_then(|p| names.get(p).ok())
                         .map(|n| n.as_str().to_owned())
                         .unwrap_or_default();
+                    if let (Some(node), Some(&(_, from))) =
+                        (node, SHAPES_FROM.iter().find(|(r, _)| *r == region))
+                        && !shapes.iter().any(|(n, _)| *n == node)
+                    {
+                        shapes.push((node, from));
+                    }
                     let mut piece = commands.entity(e);
                     piece.insert((
                         bevy::camera::visibility::NoAutoAabb,
@@ -389,6 +447,7 @@ pub(super) fn pose(
                 continue;
             }
             body.bones = found.into_iter().flatten().collect();
+            body.shapes = shapes;
         }
         let Ok(soldier) = soldiers.get(parent.parent()) else {
             continue;
@@ -415,6 +474,16 @@ pub(super) fn pose(
         }
         let mut solved = skeleton::solve(&d);
         shape_sleeves(&mut solved);
+        let shape = corrective_weights(&solved);
+        for &(node, from) in &body.shapes {
+            if let Ok(mut weights) = morphs.get_mut(node) {
+                let out = weights.weights_mut();
+                let n = out.len().min(shape.len() - from);
+                if out[..n] != shape[from..from + n] {
+                    out[..n].copy_from_slice(&shape[from..from + n]);
+                }
+            }
+        }
         let posed = skeleton::local(&solved);
         for (bone, at) in body.bones.iter().zip(posed) {
             if let Ok(mut transform) = bones.get_mut(*bone) {
@@ -1982,6 +2051,108 @@ pub(super) mod arkit_tests {
 #[cfg(test)]
 mod tests {
     use super::lod_due;
+
+    #[test]
+    fn each_corrective_weight_tracks_its_joint_angle() {
+        use super::{CORRECTIVES, DELTOID_LIFT, KNEE_FOLDS, SEAT_ROUND, corrective_weights};
+        use crate::skeleton::*;
+        use bevy::prelude::*;
+        let rest = solve(&rest_drivers());
+        let at = |b: &[Transform; BONES.len()], i: usize| b[i].translation;
+        // The left knee bent, the left thigh swung forward and the left
+        // upper arm raised forward, each by `deg` from straight down.
+        let swing = |deg: f32| Quat::from_rotation_x(deg.to_radians()) * Vec3::NEG_Y;
+        let knee = |deg: f32| {
+            let mut b = rest;
+            let thigh = at(&b, LOWERLEG01_L) - at(&b, UPPERLEG01_L);
+            let shin = at(&b, FOOT_L).distance(at(&b, LOWERLEG01_L));
+            let bend = Quat::from_axis_angle(thigh.cross(Vec3::Z).normalize(), deg.to_radians());
+            b[FOOT_L].translation = at(&b, LOWERLEG01_L) + bend * thigh.normalize() * shin;
+            corrective_weights(&b)
+        };
+        let hip = |deg: f32| {
+            let mut b = rest;
+            let (hip, knee) = (at(&b, UPPERLEG01_L), at(&b, LOWERLEG01_L));
+            b[LOWERLEG01_L].translation = hip + swing(deg) * hip.distance(knee);
+            b[FOOT_L].translation = b[LOWERLEG01_L].translation + Vec3::NEG_Y * 0.4;
+            corrective_weights(&b)
+        };
+        let arm = |deg: f32| {
+            let mut b = rest;
+            let (shoulder, elbow) = (at(&b, UPPERARM01_L), at(&b, LOWERARM01_L));
+            b[LOWERARM01_L].translation = shoulder + swing(deg) * shoulder.distance(elbow);
+            corrective_weights(&b)
+        };
+        // Nothing in the rest pose, the arms in their 41-degree A.
+        assert_eq!(corrective_weights(&rest), [0.; 6]);
+        // Each weight rises with its own angle alone, linearly from the start
+        // of its range to the end.
+        let cases: [(&dyn Fn(f32) -> [f32; 6], usize, (f32, f32)); 3] =
+            [(&knee, 0, KNEE_FOLDS), (&hip, 2, SEAT_ROUND), (&arm, 4, DELTOID_LIFT)];
+        for (pose, k, (from, to)) in cases {
+            let mut last = -1.;
+            for step in 0..=24 {
+                let deg = 5. * step as f32;
+                let w = pose(deg);
+                let want = ((deg - from) / (to - from)).clamp(0., 1.);
+                assert!((w[k] - want).abs() < 0.02, "{} at {deg}: {} not {want}", CORRECTIVES[k], w[k]);
+                assert!(w[k] >= last, "{} falls at {deg}", CORRECTIVES[k]);
+                last = w[k];
+                // The other side and the other shapes stay put.
+                for (j, other) in w.iter().enumerate() {
+                    if j != k && !(k == 2 && j == 0) {
+                        assert_eq!(*other, 0., "{} moved with {}", CORRECTIVES[j], CORRECTIVES[k]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_corrective_shapes_fade_in_for_a_crouch_and_an_aim_but_not_standing() {
+        use super::corrective_weights;
+        use crate::injury::{Figure, Rig};
+        use crate::skeleton::*;
+        use bevy::prelude::*;
+        let weights = |height: f32, aim: f32| {
+            let d = Figure::with_aim(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, 0., aim).drivers();
+            corrective_weights(&solve(&d))
+        };
+        let (stand, aim, crouch, crouch_aim) =
+            (weights(1.75, 0.), weights(1.75, 1.), weights(1.25, 0.), weights(1.25, 1.));
+        // Standing at the ready: the knees' slight bend folds a little, the
+        // seat and the trigger arm's shoulder stay as modelled.
+        assert!(stand[..2].iter().all(|w| (0.1..0.35).contains(w)), "{stand:?}");
+        assert_eq!(stand[2..4], [0., 0.], "{stand:?}");
+        // Aiming lifts both shoulders' contours over half way.
+        for k in 4..6 {
+            assert!(aim[k] > 0.45 && aim[k] > stand[k], "{aim:?}");
+            assert!(crouch_aim[k] >= aim[k] - 0.01, "{crouch_aim:?}");
+        }
+        // A crouch folds the knees and rounds the seat.
+        assert!(crouch[..2].iter().all(|w| *w > 0.8), "{crouch:?}");
+        assert!(crouch[2..4].iter().all(|w| *w > 0.5), "{crouch:?}");
+    }
+
+    #[test]
+    fn the_soldiers_corrective_shapes_are_the_ones_skin_drives() {
+        use super::{CORRECTIVES, SHAPES_FROM};
+        let model = gltf::Gltf::from_slice(include_bytes!("../assets/kit/soldier.glb")).unwrap();
+        for (region, from) in SHAPES_FROM {
+            let mesh = model.meshes().find(|m| m.name() == Some(region)).unwrap();
+            let extras: serde_json::Value =
+                serde_json::from_str(mesh.extras().as_ref().unwrap().get()).unwrap();
+            let names: Vec<&str> = extras["targetNames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_str().unwrap())
+                .collect();
+            assert_eq!(names, CORRECTIVES[from..from + names.len()], "{region}");
+            let prim = mesh.primitives().next().unwrap();
+            assert_eq!(prim.morph_targets().len(), names.len(), "{region}");
+        }
+    }
 
     #[test]
     fn a_folded_sleeve_keeps_its_elbow_point_inside_the_damage_capsule() {

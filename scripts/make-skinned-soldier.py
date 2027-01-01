@@ -277,7 +277,8 @@ def main():
     cloth = snap_seams(cloth, tri_v, fregion, tri_arm, rest)
 
     W = seat_band(W, fitted, vregion)
-    write_glb(cloth, uvs, tris, fregion, W, rest)
+    shapes = correctives(cloth, vertex_normals(cloth, faces), vregion, rest)
+    write_glb(cloth, uvs, tris, fregion, W, rest, shapes)
     write_rust(rest, tail, parents)
     lo, hi = cloth[vregion != "cut"].min(0), cloth[vregion != "cut"].max(0)
     print(f"wrote {OUT.relative_to(ROOT)}: bbox {lo.round(3)} {hi.round(3)}")
@@ -537,6 +538,62 @@ def knee_back(p, vregion, rest, s, rng):
     return (vregion == "trousers") * behind * fall * 0.008 * wave
 
 
+# The pose-space corrective shapes (plan 3.2, Lewis et al. 2000), per
+# region in the order src/skin.rs `CORRECTIVES` drives them, left side first.
+SHAPES = {
+    "trousers": ["kneeFold.L", "kneeFold.R", "seat.L", "seat.R"],
+    "jacket": ["deltoid.L", "deltoid.R"],
+}
+
+
+def correctives(p, normals, vregion, rest):
+    """Rest-space offsets that skin.rs fades in with the joint angles: at
+    full weight the trousers gather in two or three diagonal folds behind a
+    bent knee, the seat keeps its round over a deeply flexed hip, and the
+    jacket's shoulder contour follows a raised arm. Linear skinning alone
+    hollows the back of the knee, flattens the seat and dents the top of the
+    shoulder there. Returns {name: offsets per vertex}."""
+    out = {}
+    rng = np.random.default_rng(11)
+    trousers = (vregion == "trousers")[:, None]
+    jacket = (vregion == "jacket")[:, None]
+    for s, sign in zip(SIDES, (-1.0, 1.0)):
+        # Knee: folds 1.2 cm from crest to trough, puffed out 6 mm on
+        # average, slanting down and out across the back of the knee.
+        hip, knee, ankle = rest[f"upperleg01.{s}"], rest[f"lowerleg01.{s}"], rest[f"foot.{s}"]
+        axis = unit(ankle - hip)
+        along = (p - knee) @ axis
+        radial = p - knee - np.outer(along, axis)
+        back = unit(reject(np.array([0, 0, 1.0]), axis))
+        out_side = unit(np.cross(axis, back)) * (1 if s == "L" else -1)
+        r = np.linalg.norm(radial, axis=1)
+        behind = smoothstep(((radial @ back) / np.maximum(r, 1e-6) + 0.3) / 0.8) * (r < 0.1)
+        slant = along - 0.5 * (radial @ out_side)
+        wave = np.sin(2 * np.pi * slant / 0.036 + rng.uniform(0, 2 * np.pi))
+        fall = smoothstep(1 - np.abs(along + 0.005) / 0.06)
+        out[f"kneeFold.{s}"] = trousers * normals * (behind * fall * 0.006 * (1 + wave))[:, None]
+        # Seat: 2 cm out from the hip joint behind it, on its own side of
+        # the cleft, from the belt to the top of the thigh.
+        rel = p - hip
+        side = smoothstep(p[:, 0] * sign / 0.03)
+        rear = smoothstep((rel[:, 2] - 0.01) / 0.06)
+        height = smoothstep((rel[:, 1] + 0.2) / 0.08) * smoothstep((0.1 - rel[:, 1]) / 0.06)
+        seat = side * rear * height
+        away = unit(rel * np.array([0.6, 1.0, 1.0]) + np.array([0, -0.03, 0.02]))
+        out[f"seat.{s}"] = trousers * away * (0.02 * seat)[:, None]
+        # Deltoid: the cap of the shoulder 2.5 cm up and out within 5 cm
+        # of the joint, fading out by 13 cm and stopping short of the collar
+        # and the armpit.
+        shoulder = rest[f"upperarm01.{s}"]
+        rel = p - shoulder
+        d = np.linalg.norm(rel, axis=1)
+        cap = smoothstep((0.13 - d) / 0.08) * smoothstep((rel[:, 1] + 0.04) / 0.05)
+        cap *= smoothstep((p[:, 0] * sign - 0.11) / 0.04)
+        lift = unit(np.array([sign * 0.6, 0.8, 0.0]))
+        out[f"deltoid.{s}"] = jacket * lift * (0.025 * cap)[:, None]
+    return out
+
+
 def boot_gather(p, vregion, rest, s, rng):
     """Trousers stacking on the boot collar: 2-3 cm of uneven fullness in
     the band above it, more on one side of each leg than the other, tapered
@@ -659,7 +716,7 @@ def smooth(p, faces, mask, iterations, amount):
     return p
 
 
-def write_glb(pos, uvs, tris, fregion, W, rest):
+def write_glb(pos, uvs, tris, fregion, W, rest, shapes):
     regions = ["jacket", "trousers", "glove", "neck"]
     # Split vertices per (vertex, uv) corner and per region.
     nodes_bin = bytearray()
@@ -693,7 +750,7 @@ def write_glb(pos, uvs, tris, fregion, W, rest):
     topw /= np.maximum(topw.sum(1, keepdims=True), 1e-9)
     for r in regions:
         corner = {}
-        P, T, J, WW, I = [], [], [], [], []
+        P, T, J, WW, I, V = [], [], [], [], [], []
         for (vs, ts), fr in zip(tris, fregion):
             if fr != r:
                 continue
@@ -706,6 +763,7 @@ def write_glb(pos, uvs, tris, fregion, W, rest):
                     T.append(uvs[t])
                     J.append(top[v])
                     WW.append(topw[v])
+                    V.append(v)
                 tri.append(corner[key])
             I.append(tri)
         if not I:
@@ -735,7 +793,12 @@ def write_glb(pos, uvs, tris, fregion, W, rest):
             "indices": add(Ia.astype(np.uint32).reshape(-1), 34963),
             "material": regions.index(r),
         }
-        meshes.append({"name": r, "primitives": [prim]})
+        mesh = {"name": r, "primitives": [prim]}
+        if r in SHAPES:
+            prim["targets"] = [{"POSITION": add(shapes[n][V].astype(np.float32), 34962)} for n in SHAPES[r]]
+            mesh["weights"] = [0.0] * len(SHAPES[r])
+            mesh["extras"] = {"targetNames": SHAPES[r]}
+        meshes.append(mesh)
 
     # Joint nodes: identity rotations, translations from the parent's rest head.
     parent_of = {}
