@@ -358,9 +358,9 @@ The Hershey Fonts were originally created by Dr. A. V. Hershey while working at 
 
 The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.
 
-The grenade contacts, pin, spoon, launcher report, rocket sounds, smoke ignition and hiss are original OpenAI Sound effects edited for First Contact. The launcher combines a pitched pop with a filtered detonation. The contact variations use separate metal and wood takes and filtered or retimed contacts.
+The grenade contacts, pin, spoon, launcher report, rocket sounds, smoke ignition and hiss are original OpenAI Sound effects edited for First Contact. The 40 mm launcher uses a pitched and filtered tube report. The rocket pass blends air and motor noise. The original hard landing combines two Sound effects. The steel and wood contacts layer it with metal and timber impacts, and the soil contact uses a short filtered pop.
 
-The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback.
+The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback. The room variant adds short reflections to this recording.
 
 ## Embassy plaster and hall floor
 

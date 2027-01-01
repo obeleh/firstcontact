@@ -51,6 +51,8 @@ pub(super) fn play(c: &mut Controls, map: &Range, eye: Vec3, cue: GrenadeCue) {
             };
             if rebound {
                 (pos, clip, 0.48, 1.08)
+            } else if clip == "grenade-land.ogg" {
+                (pos, clip, 0.32, 1.)
             } else {
                 (pos, clip, 0.68, 1.)
             }
