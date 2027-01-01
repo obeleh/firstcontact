@@ -1815,20 +1815,29 @@ impl Figure {
             // same few centimetres, so the chest and head remain where
             // players aim.
             let ahead = smoothstep(-speed.z / pace.max(1e-3)) * standing * (1. - rig.crouch);
-            let vault = (0.032 + gait.forward_vault_m * ahead) * phase * phase;
+            // People change from a walk to a run at about 2 m/s and rise
+            // and fall further the faster they go, with no lull between
+            // (the hips 4 cm walking, 6-7 cm jogging). Here the vault's
+            // peak moves from mid-stance to between steps, in step with
+            // the run's, before the run's spring takes over from it; a
+            // plain blend of the two would cancel to 1 cm at 2 m/s.
+            let turn = std::f32::consts::FRAC_PI_2 * smoothstep((run - 0.3) / 0.15);
+            let sprung = smoothstep((run - 0.4) / 0.6);
+            let vault = (0.032 + gait.forward_vault_m * ahead) * (stride + turn).sin().powi(2);
             // Delay peak compression until just past mid-stance. Recover
             // higher in flight without lowering the chest seam at impact.
             let spring = 0.005 + 0.0629 * (stride - 0.08).cos().powi(4);
             let walk_only = (1. - run) * (1. - rig.crouch);
             let c = stride.cos();
             let mid_stance = c.abs().powf(1.6).copysign(c);
+            let mid_lift = (stride + turn).cos().abs().powf(1.6);
             // The hips move about 2 cm over the planted boot (Perry: 2-2.5
             // cm each way at 1.3-1.5 m/s).
             let shift = vec3(
                 -(gait.shift_m.lerp(0.021, run) * c + gait.mid_stance_m * mid_stance * walk_only),
                 // A walk vaults over the planted leg with gentle hip compliance
                 // for the loaded-side pelvic lift; a run sinks lower.
-                -vault.lerp(spring, run) - 0.009 * mid_stance * mid_stance * walk_only,
+                -vault.lerp(spring, sprung) - 0.009 * mid_lift * mid_lift * walk_only,
                 0.035 * drive + 0.012 * run,
             ) * weight;
             rig.hips = shift.z;
@@ -6673,9 +6682,13 @@ mod gait_bounds {
     /// Between the walk and the jog (1.5-2.7 m/s) the walk's mid-stance hip
     /// drop fades out as the jog's belt tilt fades in. Sampled every 0.1
     /// m/s from 1.4 to 2.8, they never stack past the human 4 deg of
-    /// obliquity or 2.5 cm of sideways travel (Perry).
+    /// obliquity or 2.5 cm of sideways travel (Perry). The hips rise and
+    /// fall further the faster the soldier goes, with no lull where the
+    /// walk hands over to the jog (Perry: 4 cm walking; Novacheck: 6-7 cm
+    /// jogging), and the ankles stay in range throughout.
     #[test]
     fn the_walk_to_jog_blend_never_stacks_the_hip_sway() {
+        let mut slower = measure(1.75, 1.4).pelvis_bob_m;
         for tenth in 14..=28 {
             let speed = tenth as f32 / 10.;
             let at = format!("{speed} m/s");
@@ -6683,6 +6696,8 @@ mod gait_bounds {
             upright_ankles(&at, &g);
             within("pelvis roll deg", &at, g.pelvis_roll_deg, 0.0..=4.0);
             within("pelvis lateral m", &at, g.pelvis_lateral_m, 0.0..=0.025);
+            within("pelvis bob m", &at, g.pelvis_bob_m, slower - 5e-4..=0.07);
+            slower = g.pelvis_bob_m;
         }
     }
 
