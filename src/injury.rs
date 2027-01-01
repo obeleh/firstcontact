@@ -364,6 +364,46 @@ fn foot_roll(pitch: f32) -> (f32, f32) {
     )
 }
 
+/// How far a boot off the ground points its toes down past square to the
+/// shin, and up towards it, radians: 30 and 20 deg. People push off a
+/// walk with the ankle 15-20 deg extended and a jog 20-30 deg, and bring
+/// the foot back to about square, at most 10-20 deg flexed, through the
+/// swing (Perry 1992; Novacheck 1998).
+const SWING_PLANTAR: f32 = 0.52;
+const SWING_DORSI: f32 = 0.35;
+
+/// The boot's `pitch` turned about the ankle into the human range of the
+/// shin from `knee` to `ankle` while it is off the ground, no further than
+/// keeps its heel and ball off it. A boot on the ground keeps its pitch,
+/// and one leaving it turns in over its first centimetre of clearance.
+/// Only an `upright` gait: a crouched one swings its boots flat under
+/// near-level shins and needs its own steps.
+fn swinging_ankle(pitch: f32, knee: Vec3, ankle: Vec3, upright: f32) -> f32 {
+    let shin = ankle - knee;
+    let lean = shin.z.atan2(-shin.y);
+    let low = |p: f32| {
+        SOLE.map(|s| ankle.y + (Quat::from_rotation_x(-p) * s).y)
+            .into_iter()
+            .fold(f32::MAX, f32::min)
+    };
+    let floor = low(pitch).min(0.);
+    let off = smoothstep((low(pitch) - 0.001) / 0.01) * upright;
+    let target = pitch.lerp(pitch.clamp(lean - SWING_DORSI, lean + SWING_PLANTAR), off);
+    if low(target) >= floor {
+        return target;
+    }
+    let (mut clear, mut past) = (pitch, target);
+    for _ in 0..12 {
+        let mid = 0.5 * (clear + past);
+        if low(mid) >= floor {
+            clear = mid;
+        } else {
+            past = mid;
+        }
+    }
+    clear
+}
+
 /// The ground a boot covers while planted, the length of a whole cycle and
 /// the share of it each boot stands. A boot lets go before a sidestep would
 /// bring the boots together, or a backward one would overreach the leg.
@@ -781,6 +821,7 @@ impl Rig {
                     .max(0.)
                     .sqrt();
         if self.prone <= 0. {
+            let pitch = swinging_ankle(pitch, knee_stand, foot_stand, 1. - self.crouch);
             return ([start, knee_stand, foot_stand], pitch);
         }
         let blend = crawl_blend(self.prone, movement);
@@ -5780,10 +5821,13 @@ mod tests {
             );
             let shin = (ankle - knee).normalize();
             // The shin within 18 deg of level behind the knee, the knee
-            // still behind the hip.
+            // still behind the hip: the boot is no longer pointed, and
+            // no further up towards the shin than an ankle bends (at
+            // most 20 deg; Novacheck 1998).
             if shin.z > 0.95 && knee.z > hip.z {
-                let pitch = f.boots[1].to_degrees();
-                assert!((15. ..42.).contains(&pitch), "boot down {pitch} deg");
+                let toes = f.boot(1.) * Vec3::NEG_Z;
+                let ankle = 90. - shin.angle_between(toes).to_degrees();
+                assert!((-20.5..=10.).contains(&ankle), "ankle {ankle} deg");
                 checked += 1;
             }
         }
@@ -6248,6 +6292,20 @@ mod gait_bounds {
         step_width_m: f32,
         /// The hip centre to shoulder centre line off vertical, mean.
         trunk_lean_deg: f32,
+        /// How far a foot points its toes down past square to its shin,
+        /// peak.
+        ankle_extended_deg: f32,
+        /// How far a foot off the ground turns its toes up towards its
+        /// shin past square, peak.
+        swing_flexed_deg: f32,
+    }
+
+    /// How far a boot points its toes down past square to its shin, in
+    /// degrees; negative turned up towards it.
+    fn ankle_deg(f: &Figure, side: f32) -> f32 {
+        let i = usize::from(side > 0.);
+        let shin = f.shins[i].end() - f.shins[i].at.translation;
+        90. - shin.angle_between(f.boot(side) * Vec3::NEG_Z).to_degrees()
     }
 
     fn measure(height: f32, speed: f32) -> Gait {
@@ -6305,6 +6363,24 @@ mod gait_bounds {
                 (-nose.x).atan2(-nose.z).to_degrees()
             })),
             step_width_m: line[1] - line[0],
+            ankle_extended_deg: peak(
+                &mut frames
+                    .iter()
+                    .flat_map(|f| [-1., 1.].map(|side| ankle_deg(f, side).max(0.))),
+            ),
+            swing_flexed_deg: peak(&mut frames.iter().flat_map(|f| {
+                [-1., 1.].map(|side| {
+                    let low = f.soles()[usize::from(side > 0.)]
+                        .map(|p| p.y)
+                        .into_iter()
+                        .fold(f32::MAX, f32::min);
+                    if low > floor - ANKLE + 0.005 {
+                        ankle_deg(f, side).min(0.)
+                    } else {
+                        0.
+                    }
+                })
+            })),
             trunk_lean_deg: frames
                 .iter()
                 .map(|f| {
@@ -6535,6 +6611,13 @@ mod gait_bounds {
         within("arm swing m", at, g.arm_swing_m, 0.03..=0.10);
     }
 
+    /// Upright, a foot off the ground turns no further than the ankle's
+    /// human range to its shin: `SWING_PLANTAR` and `SWING_DORSI`.
+    fn upright_ankles(at: &str, g: &Gait) {
+        within("ankle extended deg", at, g.ankle_extended_deg, 0.0..=30.0);
+        within("swing ankle flexed deg", at, g.swing_flexed_deg, 0.0..=20.5);
+    }
+
     #[test]
     fn a_walk_stays_in_the_human_ranges_and_the_captured_walks() {
         let reference = Reference::load().unwrap();
@@ -6544,6 +6627,7 @@ mod gait_bounds {
             let at = format!("walk {speed} m/s");
             let g = measure(1.75, speed);
             everywhere(&at, &g);
+            upright_ankles(&at, &g);
             // The Rocketbox walk nearest in pace sets the roll and the bob,
             // within a quarter either way.
             let clip = walks
@@ -6596,6 +6680,7 @@ mod gait_bounds {
             let speed = tenth as f32 / 10.;
             let at = format!("{speed} m/s");
             let g = measure(1.75, speed);
+            upright_ankles(&at, &g);
             within("pelvis roll deg", &at, g.pelvis_roll_deg, 0.0..=4.0);
             within("pelvis lateral m", &at, g.pelvis_lateral_m, 0.0..=0.025);
         }
@@ -6609,6 +6694,7 @@ mod gait_bounds {
             let at = format!("run {speed} m/s");
             let g = measure(1.75, speed);
             everywhere(&at, &g);
+            upright_ankles(&at, &g);
             within("trunk lean deg", &at, g.trunk_lean_deg, 5.0..=10.0);
             within("pelvis bob m", &at, g.pelvis_bob_m, 0.05..=0.10);
             within("head bob m", &at, g.head_bob_m, 0.05..=0.10);
