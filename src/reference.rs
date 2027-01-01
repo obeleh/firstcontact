@@ -4,8 +4,9 @@
 //!
 //! The fixtures in `tests/fixtures/motion/` are not tied to one library.
 //! Each lists its sources (name, licence, skeleton, units, frame rate) and
-//! each clip names its source, its kind (`turn`, `walk`, `idle`) and the body
-//! it was measured on, so a value can be scaled to another body. Clips carry
+//! each clip names its source, its kind (`turn`, `walk`, `start`, `stop`,
+//! `idle`) and the body it was measured on, so a value can be scaled to
+//! another body. Clips carry
 //! named scalars, events (`steps`, `glances`) and curves, in the game's
 //! frame: metres, seconds and degrees (keys end in `_m`, `_s`, `_deg`), Y up,
 //! the figure facing -Z at the start with its left at -X, and yaw positive to
@@ -106,7 +107,7 @@ pub struct Glance {
 pub struct Clip {
     pub source: String,
     pub clip: String,
-    /// `turn`, `walk` or `idle`.
+    /// `turn`, `walk`, `start`, `stop` or `idle`.
     pub kind: String,
     /// A finer class within the kind, such as an idle's `calm` or `restless`.
     #[serde(default)]
