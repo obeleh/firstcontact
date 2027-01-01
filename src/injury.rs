@@ -927,6 +927,47 @@ fn habit_draw(phase: f32, k: f32) -> f32 {
     ((phase * k).sin() * 43758.547).rem_euclid(1.) * 2. - 1.
 }
 
+/// The client gives soldier `n` the idle phase `n` times this.
+const PHASE_STEP: f32 = 0.618;
+
+/// How one soldier stands at ease, drawn only and fixed for the soldier:
+/// Rocketbox's nine neutral idles share one base stance and differ in their
+/// weight shifts, sway and breathing, so each soldier draws their own. The
+/// draws walk low-discrepancy sequences over the soldier's number, so
+/// soldiers numbered in turn (who stand side by side) rest on alternate
+/// boots and never repeat a stance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IdleProfile {
+    /// How much weight the right boot carries, negative for the left: 0.4-0.75.
+    pub load: f32,
+    /// How far the hips sink into the knees, metres: up to 2 cm either way,
+    /// about 10 deg of knee bend.
+    pub sink: f32,
+    /// How far the trunk turns from the feet, radians left: up to 8 deg.
+    pub yaw: f32,
+    /// The slow weight shift over the loaded boot: its period in seconds
+    /// and its reach in metres (Rocketbox's calm idles shift 1-3 cm).
+    pub shift_period: f32,
+    pub shift_depth: f32,
+    /// Breaths a second at rest.
+    pub breath_hz: f32,
+}
+impl IdleProfile {
+    pub fn of(phase: f32) -> Self {
+        let n = (phase / PHASE_STEP).round();
+        let draw = |k: f32| (n * k).rem_euclid(1.);
+        let side = if n.rem_euclid(2.) == 1. { 1. } else { -1. };
+        Self {
+            load: side * (0.4 + 0.35 * draw(0.618_034)),
+            sink: 0.02 * (2. * draw(0.236_068) - 1.),
+            yaw: 0.14 * (2. * draw(0.449_489_7) - 1.),
+            shift_period: 6. + 8. * draw(0.732_050_8),
+            shift_depth: 0.005 + 0.005 * draw(0.618_034),
+            breath_hz: 0.22 + 0.08 * draw(0.645_751_3),
+        }
+    }
+}
+
 /// How long one foot takes to step round in a turn on the spot, fitted to
 /// Microsoft Rocketbox `turn_left_90` / `turn_right_90`: each boot is off the
 /// ground 0.53-0.67 s, and the second lands 1.33-1.6 s into the turn.
@@ -1133,15 +1174,22 @@ impl Figure {
         Self::with_aim(rig, stride, speed, reload, 0.)
     }
 
-    /// Build the same moving pose for the visible soldier and hit volumes.
-    /// Breathing and a slow weight shift, drawn only: the chest and the
-    /// rifle with it turn about the pelvis by under a degree. `phase` keeps
-    /// soldiers out of step; `effort` from 0 to 1 deepens and quickens it.
-    /// Idle glances: every few seconds a soldier who is not aiming or
-    /// moving fast looks a little aside and back, on its own beat.
+    /// Idle glances and weight shifts, drawn only: every few seconds a
+    /// soldier who is not aiming or moving fast looks a little aside and
+    /// back on their own beat, and one standing at ease slowly rocks their
+    /// hips over the loaded boot and back by their [`IdleProfile`]'s reach.
+    /// `calm` fades both out as they aim or move.
     pub fn look_around(&mut self, seconds: f32, phase: f32, calm: f32) {
+        let calm = calm.clamp(0., 1.);
         let slow = (seconds * 0.23 + phase).sin() + 0.5 * (seconds * 0.61 + 1.7 * phase).sin();
-        self.glance = 0.16 * (slow / 1.5).clamp(-1., 1.) * calm.clamp(0., 1.);
+        self.glance = 0.16 * (slow / 1.5).clamp(-1., 1.) * calm;
+        if self.climbing {
+            return;
+        }
+        let profile = IdleProfile::of(phase);
+        let still = smoothstep((calm - 0.75) / 0.25) * (1. - self.prone);
+        let rock = (std::f32::consts::TAU * seconds / profile.shift_period + 3.9 * phase).sin();
+        self.move_hips(Vec3::X * (profile.shift_depth * rock * still));
     }
 
     /// Turn the head ahead of the body into a turn while the rifle lags
@@ -1191,7 +1239,8 @@ impl Figure {
         use std::f32::consts::TAU;
         let effort = effort.clamp(0., 1.);
         let still = 1. - 0.6 * self.prone;
-        let breath = (TAU * (0.26 + 0.3 * effort) * seconds + phase).sin();
+        let rate = IdleProfile::of(phase).breath_hz;
+        let breath = (TAU * (rate + 0.3 * effort) * seconds + phase).sin();
         let sway = (TAU * 0.09 * seconds + 2.3 * phase).sin();
         let q = Quat::from_rotation_y(0.012 * sway * still)
             * Quat::from_rotation_z(0.006 * sway * still)
@@ -1203,32 +1252,38 @@ impl Figure {
     }
 
     /// A drawn-only way of standing that differs from soldier to soldier:
-    /// the hips cocked to one side, the trunk turned a little and the muzzle
-    /// carried higher or lower, the knees more or less bent. `phase` is the
-    /// soldier's own; `idle` fades it out as they aim or move.
+    /// the shoulders tilted, the trunk turned from the feet, the muzzle
+    /// carried higher or lower and the knees more or less bent, from their
+    /// [`IdleProfile`]. `phase` is the soldier's own; `idle` fades it out as
+    /// they aim or move.
     pub fn habit(&mut self, phase: f32, idle: f32) {
         let idle = idle.clamp(0., 1.) * (1. - self.prone);
-        let draw = |k: f32| habit_draw(phase, k);
+        let profile = IdleProfile::of(phase);
         // Soldiers numbered in turn stand side by side. `phase` steps by the
-        // golden ratio, so its fraction puts neighbours' muzzles and knees
-        // far apart where a hash can bunch them.
+        // golden ratio, so its fraction puts neighbours' muzzles far apart
+        // where a hash can bunch them.
         let spread = |k: f32| (phase * k).fract() * 2. - 1.;
-        let q = Quat::from_rotation_z(0.055 * draw(1.3) * idle)
-            * Quat::from_rotation_y(0.07 * draw(2.1) * idle);
+        let q = Quat::from_rotation_z(0.055 * habit_draw(phase, 1.3) * idle)
+            * Quat::from_rotation_y(profile.yaw * idle);
         let pelvis = self.chest.translation;
         self.chest.rotation = q * self.chest.rotation;
         self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
         self.arms.rotation =
             q * self.arms.rotation * Quat::from_rotation_x(-0.15 * (spread(1.) + 0.3) * idle);
         // Some stand taller, some sink into their knees.
-        let sink = Vec3::Y * (0.0125 * spread(2.) * idle);
-        if sink == Vec3::ZERO {
+        self.move_hips(Vec3::NEG_Y * (profile.sink * idle));
+    }
+
+    /// Moves the hips, the trunk and the rifle by `by`, the boots staying
+    /// where they stand and the knees bending to meet them.
+    fn move_hips(&mut self, by: Vec3) {
+        if by == Vec3::ZERO {
             return;
         }
-        self.chest.translation -= sink;
-        self.arms.translation -= sink;
+        self.chest.translation += by;
+        self.arms.translation += by;
         for i in 0..2 {
-            let (hip, ankle) = (self.thighs[i].at.translation - sink, self.shins[i].end());
+            let (hip, ankle) = (self.thighs[i].at.translation + by, self.shins[i].end());
             let open =
                 self.shins[i].at.translation - self.thighs[i].at.translation.lerp(ankle, 0.5);
             let knee = knee(hip, ankle, self.thighs[i].length, open + Vec3::NEG_Z * 1e-3);
@@ -1238,13 +1293,13 @@ impl Figure {
     }
 
     /// How far a soldier standing at ease rests on one boot, for
-    /// [`Figure::plant`]: each has their own side and depth, so a rank does
-    /// not stand in step.
+    /// [`Figure::plant`]: each has their own side and depth from their
+    /// [`IdleProfile`], so a rank does not stand in step.
     pub fn rest_load(phase: f32, idle: f32) -> f32 {
-        let draw = habit_draw(phase, 5.3);
-        (0.35 + 0.35 * draw.abs()) * draw.signum() * idle.clamp(0., 1.)
+        IdleProfile::of(phase).load * idle.clamp(0., 1.)
     }
 
+    /// Build the same moving pose for the visible soldier and hit volumes.
     pub fn with_aim(rig: &Rig, stride: f32, speed: Vec3, reload: f32, aim: f32) -> Self {
         let movement = speed.clamp_length_max(3.) / 3.;
         // On a ladder the arms reach for the rungs and the knees lift in
@@ -3223,6 +3278,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sixteen_soldiers_at_ease_never_share_a_stance_over_half_a_minute() {
+        let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        // Posed in the client's order, for soldiers numbered 1 to 16.
+        let stance = |id: u64, seconds: f32| {
+            let phase = (id % 97) as f32 * 0.618;
+            let mut f = rest;
+            f.plant([0.; 2], [0.; 2], Figure::rest_load(phase, 1.));
+            f.breathe(seconds, phase, 0.);
+            f.habit(phase, 1.);
+            f.look_around(seconds, phase, 1.);
+            let ahead = f.chest.rotation * Vec3::NEG_Z;
+            (f.chest.translation, (-ahead.x).atan2(-ahead.z).to_degrees())
+        };
+        for second in 0..=30 {
+            let rank: Vec<_> = (1..=16).map(|id| stance(id, second as f32)).collect();
+            for a in 0..16 {
+                for b in a + 1..16 {
+                    let apart = rank[a].0.distance(rank[b].0);
+                    let turned = (rank[a].1 - rank[b].1).abs();
+                    assert!(
+                        apart >= 0.015 || turned >= 2.,
+                        "soldiers {} and {} stand alike at {second} s: {apart} m, {turned} deg",
+                        a + 1,
+                        b + 1
+                    );
+                }
+            }
+        }
+        // Side by side they rest on alternate boots, and the hips rock over
+        // the loaded boot by a centimetre or so.
+        let loads: Vec<f32> = (1..=16)
+            .map(|id| Figure::rest_load(id as f32 * 0.618, 1.))
+            .collect();
+        assert!(loads.windows(2).all(|w| w[0] * w[1] < 0.), "{loads:?}");
+        let sway: Vec<f32> = (0..=30).map(|s| stance(5, s as f32).0.x).collect();
+        let range = sway.iter().fold(f32::MIN, |a, &b| a.max(b))
+            - sway.iter().fold(f32::MAX, |a, &b| a.min(b));
+        assert!((0.008..0.025).contains(&range), "hips rock {range} m");
+    }
+
+    #[test]
     fn neighbours_in_a_rank_carry_their_muzzles_and_bend_their_knees_differently() {
         let stance = |id: u64| {
             let phase = (id % 97) as f32 * 0.618;
@@ -3987,7 +4083,7 @@ mod tests {
             .map(|id| Figure::rest_load((id % 97) as f32 * 0.618, 1.))
             .collect();
         assert!(
-            loads.iter().all(|l| (0.35..=0.7).contains(&l.abs())),
+            loads.iter().all(|l| (0.4..=0.75).contains(&l.abs())),
             "{loads:?}"
         );
         let left = loads.iter().filter(|l| **l < 0.).count();
