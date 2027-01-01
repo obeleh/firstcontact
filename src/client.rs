@@ -604,6 +604,10 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "grit.ogg",
         "body.ogg",
         "zing.ogg",
+        "round-tick.ogg",
+        "round-win.ogg",
+        "round-loss.ogg",
+        "wound-limb.ogg",
         "wound.ogg",
         "hit-body.ogg",
         "hit-body-2.ogg",
@@ -862,13 +866,24 @@ impl Hitmarker {
     }
 }
 
-fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator<Item = Sound> {
-    (previous..health.hits)
+fn wound_sounds(
+    previous: injury::Health,
+    health: injury::Health,
+    now: f32,
+) -> impl Iterator<Item = Sound> {
+    // Blasts preserve the last bullet region. Only new limb injuries get a limb cue.
+    let limbs =
+        health.arms.saturating_sub(previous.arms) + health.legs.saturating_sub(previous.legs);
+    (previous.hits..health.hits)
         .enumerate()
         .map(move |(i, hit)| Sound {
             damp_metal: false,
             source: None,
-            path: "wound.ogg",
+            path: if i < usize::from(limbs) {
+                "wound-limb.ogg"
+            } else {
+                "wound.ogg"
+            },
             at: now + i as f32 * 0.035,
             speed: if health.hp == 0 && hit + 1 == health.hits {
                 0.83
@@ -2573,7 +2588,7 @@ fn simulate(
     let before = p.eye();
     let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
-    let previous_hits = p.health.hits;
+    let previous_health = p.health;
     let previous_height = p.height;
     let previous_hop = (p.jumped, p.recovery);
     let first_blast = grenades.blasts.len();
@@ -2902,7 +2917,8 @@ fn simulate(
         p.flash = 0.;
     }
     let now = c.elapsed;
-    c.sounds.extend(wound_sounds(previous_hits, p.health, now));
+    c.sounds
+        .extend(wound_sounds(previous_health, p.health, now));
     for &blast in &grenades.blasts[first_blast..] {
         c.sounds.push(blast_sound(blast, p.eye(), now));
     }
@@ -4050,9 +4066,36 @@ mod tests {
             hits: 3,
             ..default()
         };
-        assert_eq!(wound_sounds(1, health, 1.).count(), 2);
-        assert_eq!(wound_sounds(3, health, 1.).count(), 0);
-        assert_eq!(wound_sounds(3, default(), 1.).count(), 0);
+        assert_eq!(
+            wound_sounds(
+                injury::Health {
+                    hits: 1,
+                    ..default()
+                },
+                health,
+                1.
+            )
+            .count(),
+            2
+        );
+        assert_eq!(wound_sounds(health, health, 1.).count(), 0);
+        assert_eq!(wound_sounds(health, default(), 1.).count(), 0);
+    }
+
+    #[test]
+    fn blast_after_a_limb_wound_has_no_limb_cue() {
+        let mut hurt = injury::Health::default();
+        hurt.wound(injury::Region::Shin, false);
+        assert_eq!(
+            wound_sounds(default(), hurt, 1.).next().unwrap().path,
+            "wound-limb.ogg"
+        );
+        let before = hurt;
+        assert!(hurt.blast(100));
+        assert_eq!(
+            wound_sounds(before, hurt, 2.).next().unwrap().path,
+            "wound.ogg"
+        );
     }
 
     #[test]
