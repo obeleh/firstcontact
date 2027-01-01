@@ -65,6 +65,12 @@ PIXEL = 1e-4
 STEP = 5e-4
 REACH = 0.006
 CORNER = 0.004
+# Metres: the turn fades from full DEPTH in front of the ball's centre to
+# nothing DEPTH behind it.
+DEPTH = 0.003
+# Rounds of averaging each point's turn with its neighbours': about 1.5 mm
+# of skin on the scan's 0.6 mm edges.
+SPREAD = 10
 PASSES = 3
 SLIT = 0.0003
 # The scan's normal weld tolerance, metres.
@@ -125,30 +131,74 @@ def filled(across, values):
     return np.interp(across, across[ok], values[ok])
 
 
+def skin_graph(points, tris):
+    """The skin's edges between its welded points: each point's weld group,
+    the groups' edges, and their counts."""
+    _, groups = np.unique(np.round(points / WELD), axis=0, return_inverse=True)
+    groups = groups.ravel()
+    ends = groups[np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])]
+    ends = ends[ends[:, 0] != ends[:, 1]]
+    n = groups.max() + 1
+    degree = np.bincount(ends.ravel(), minlength=n)
+    return groups, ends, np.maximum(degree, 1), np.bincount(groups, minlength=n)
+
+
+def spread(value, graph):
+    """`value` per point, averaged SPREAD times with its neighbours'."""
+    groups, ends, degree, size = graph
+    n = len(size)
+    v = np.bincount(groups, value, minlength=n) / np.maximum(size, 1)
+    for _ in range(SPREAD):
+        around = np.bincount(ends[:, 0], v[ends[:, 1]], minlength=n) + np.bincount(
+            ends[:, 1], v[ends[:, 0]], minlength=n
+        )
+        v = (v + around / degree) / 2
+    return v[groups]
+
+
 def level(points, shut, tris, ref, fit):
     """One pass: turn the fitted eye's lids onto the mirrored reference
     margins, and the shut lids with them, the upper lid by the lower lid's
     turn so it still lands on it. Returns the largest turn at a margin,
     metres."""
     across, ref_top, ref_bottom = margins(points, tris, *ref)
-    return fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom)
+    return fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom, close=False, gentle=True, gentle_shut=True)
 
 
-def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom):
+def turn_about_x(q, centre, turn):
+    """Turn each point about the +X axis through `centre` by `turn` of arc
+    at its distance from the axis: up at the front of the ball."""
+    r = q - centre
+    rho = np.maximum(np.hypot(r[:, 1], r[:, 2]), 1e-6)
+    c, s = np.cos(turn / rho), np.sin(turn / rho)
+    q[:, 1] = centre[1] + r[:, 1] * c - r[:, 2] * s
+    q[:, 2] = centre[2] + r[:, 2] * c + r[:, 1] * s
+
+
+def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom, close=True, gentle=False, gentle_shut=False):
     """One pass: turn an eye's lids onto the wanted margins (per column of
     `across`, NaN past the wanted corners), and its shut lids with them,
-    the upper lid by the lower lid's turn so it still lands on it. Returns
+    the upper lid by the lower lid's turn so it still lands on it. Past
+    the wanted corners the lids close, or with `close` false keep the
+    corner's turn, so an eye open further out than the wanted one keeps its
+    own outer corner. With `gentle` the open lids' turn eases off at the
+    corners, as below, and with `gentle_shut` the shut lids' too. Returns
     the largest turn at a margin, metres."""
     _, top, bottom = margins(points, tris, *fit)
-    corner = np.where(np.isnan(ref_top), np.nan, (ref_top + ref_bottom) / 2)
-    meet = filled(across, corner)
-    # Past the reference's corners its lids meet at the corner's height,
-    # SLIT apart so no two lid points land on one another.
-    ref_top = np.where(np.isnan(ref_top), meet + SLIT / 2, ref_top)
-    ref_bottom = np.where(np.isnan(ref_bottom), meet - SLIT / 2, ref_bottom)
     open_ = ~np.isnan(top)
-    up = np.where(open_, ref_top - top, 0.0)
-    down = np.where(open_, ref_bottom - bottom, 0.0)
+    if close:
+        corner = np.where(np.isnan(ref_top), np.nan, (ref_top + ref_bottom) / 2)
+        meet = filled(across, corner)
+        # Past the reference's corners its lids meet at the corner's height,
+        # SLIT apart so no two lid points land on one another.
+        ref_top = np.where(np.isnan(ref_top), meet + SLIT / 2, ref_top)
+        ref_bottom = np.where(np.isnan(ref_bottom), meet - SLIT / 2, ref_bottom)
+        up = np.where(open_, ref_top - top, 0.0)
+        down = np.where(open_, ref_bottom - bottom, 0.0)
+    else:
+        both = open_ & ~np.isnan(ref_top)
+        up = np.where(open_, filled(across, np.where(both, ref_top - top, np.nan)), 0.0)
+        down = np.where(open_, filled(across, np.where(both, ref_bottom - bottom, np.nan)), 0.0)
     kernel = np.ones(3) / 3
     up = np.convolve(up, kernel, mode="same")
     down = np.convolve(down, kernel, mode="same")
@@ -182,19 +232,50 @@ def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom):
         ),
     )
     beyond = np.maximum(np.maximum(inner - u, u - outer), 0.0)
-    region = (1 - smooth(beyond / CORNER)) * (rel[:, 2] < 0) * (np.linalg.norm(rel, axis=1) < 0.02)
-    lift = lift * region
+    hard = (1 - smooth(beyond / CORNER)) * (rel[:, 2] < 0) * (np.linalg.norm(rel, axis=1) < 0.02)
     w_top = np.where(y >= m_top, 1 - smooth((y - m_top) / REACH), 1 - between)
     # The shut upper lid follows the lower lid, not its own rest margin.
-    shut_lift = lift + (lift_down - lift_up) * w_top * region * (y > m_bottom)
-    for q, turn in ((points, lift), (shut, shut_lift)):
-        r = q - centre
-        rho = np.maximum(np.hypot(r[:, 1], r[:, 2]), 1e-6)
-        c, s = np.cos(turn / rho), np.sin(turn / rho)
-        # Turning about +X lifts the front of the ball (-Z) up.
-        q[:, 1] = centre[1] + r[:, 1] * c - r[:, 2] * s
-        q[:, 2] = centre[2] + r[:, 2] * c + r[:, 1] * s
+    shut_lift = lift * hard + (lift_down - lift_up) * w_top * hard * (y > m_bottom)
+    if not gentle:
+        lift = lift * hard
+        for q, turn in ((points, lift), (shut, shut_lift)):
+            turn_about_x(q, centre, turn)
+        return float(np.abs(np.concatenate([up, down])).max())
+    # Gently, the open lids' turn fades out towards the back of the ball
+    # over DEPTH either side of its centre, so the skin at the corners,
+    # beside the ball, turns no more steeply than the skin beside it. Where
+    # the margins meet at a corner, the upper lid's turn and the lower lid's
+    # differ across a fraction of a millimetre of skin, and the skin there
+    # folded into the opening: the turn spreads over the skin around each
+    # point instead.
+    behind = smooth((DEPTH - rel[:, 2]) / (2 * DEPTH))
+    region = (1 - smooth(beyond / CORNER)) * behind * (np.linalg.norm(rel, axis=1) < 0.02)
+    if gentle_shut:
+        soft = lift * region + (lift_down - lift_up) * w_top * region * (y > m_bottom)
+        climb(shut, centre, soft)
+    else:
+        # Otherwise the shut lids turn about +X, as they always have, so a
+        # seam they already meet in stays crisp.
+        turn_about_x(shut, centre, shut_lift)
+    climb(points, centre, spread(lift * region, skin_graph(points, tris)))
     return float(np.abs(np.concatenate([up, down])).max())
+
+
+def climb(q, centre, lift):
+    """Each point climbs its own meridian of the ball, up towards the pole
+    above the centre, by `lift` of arc at its distance from the centre. At
+    the front of the ball that is a turn about +X; beside the ball, at the
+    corners, it still lifts the skin by `lift`, where a turn about +X would
+    swing it by lift over its small distance from the axis and fold it into
+    the opening."""
+    r = q - centre
+    radius = np.maximum(np.linalg.norm(r, axis=1), 1e-6)
+    flat = np.maximum(np.hypot(r[:, 0], r[:, 2]), 1e-9)
+    height = np.arctan2(r[:, 1], flat) + lift / radius
+    out = radius * np.cos(height) / flat
+    q[:, 0] = centre[0] + r[:, 0] * out
+    q[:, 1] = centre[1] + radius * np.sin(height)
+    q[:, 2] = centre[2] + r[:, 2] * out
 
 
 def main():

@@ -99,8 +99,10 @@ def main():
         return
     (prim,) = mesh["primitives"]
     names = mesh["extras"]["targetNames"]
-    pos = glb.view(prim["attributes"]["POSITION"])
-    normal = glb.view(prim["attributes"]["NORMAL"])
+    # Copies: the shapes below append to the buffer, which a live view of it
+    # would stop from growing.
+    pos = glb.view(prim["attributes"]["POSITION"]).copy()
+    normal = glb.view(prim["attributes"]["NORMAL"]).copy()
     tris = glb.view(prim["indices"]).reshape(-1, 3).astype(np.int64)
     old = pos.astype(np.float64)
     new, weight = restore(old)
@@ -126,8 +128,8 @@ def main():
         offsets[turned] = arkit.normals_delta(new, tris, delta, rest_normals)[turned]
         target["NORMAL"] = arkit.append_sparse(glb, offsets)
         shapes += 1
-    pos[:] = new
-    normal[:] = rest_normals
+    glb.view(prim["attributes"]["POSITION"])[:] = new
+    glb.view(prim["attributes"]["NORMAL"])[:] = rest_normals
     glb.doc["accessors"][prim["attributes"]["POSITION"]].update(
         min=new.min(0).tolist(), max=new.max(0).tolist()
     )

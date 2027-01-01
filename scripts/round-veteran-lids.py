@@ -67,9 +67,10 @@ SCAN = np.array([
 ]) * 1e-3
 # The upper lid's highest point, out from the nose (metres, so 1 mm in
 # towards the nose from the pupil), and its height above the centre: it
-# covers 1.6 mm of the iris's 5.45 mm radius.
+# covers 2.15 mm of the iris's 5.45 mm radius, as a relaxed lid does. At
+# 1.6 mm the white showed round the iris from a few metres and he stared.
 PEAK = -0.001
-TOP = 0.00385
+TOP = 0.0033
 # How the upper lid falls from its peak to each corner: as
 # (1 - s^2)^ROUND, s running from 0 at the peak to 1 at the corner. An
 # eyeball's own outline (an ellipse) is 0.5; at 0.65 the lid stands about
@@ -189,8 +190,14 @@ def main():
         centre, white, _, ball = close.ball(glb, nodes[eye])
         across, top, bottom = level.margins(points, tris, centre, ball)
         want_top, want_bottom, corner = wanted(across, top, bottom)
+        # The eye scripts/level-veteran-eyes.py fitted turns gently at its
+        # corners as it did there: turned about +X, the skin at its outer
+        # corner folded into the opening.
+        gentle = eye == level.FIT
         turns = [
-            level.fit_margins(points, shut, tris, (centre, ball), across, want_top, want_bottom)
+            level.fit_margins(
+                points, shut, tris, (centre, ball), across, want_top, want_bottom, gentle=gentle
+            )
             for _ in range(PASSES)
         ]
         tucked.append((centre, white, tuck(points, centre, white, corner)))
