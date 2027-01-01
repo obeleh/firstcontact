@@ -7,7 +7,7 @@ Writes three files to assets/:
 
 - rain-light.ogg: a seamless loop of drizzle, soft hiss with sparse drops;
 - rain-heavy.ogg: a seamless loop of a downpour, a dense roar of drops;
-- thunder.ogg: a thunderclap, a sharp crack rolling into a long rumble.
+- thunder.ogg: distant thunder with a soft onset and a long rolling decay.
 
 They hold no third-party recordings. The output is deterministic apart from
 the encoder. Needs ffmpeg with libvorbis.
@@ -81,17 +81,15 @@ def thunder(seed):
     rng = random.Random(seed)
     n = int(RATE * 5.5)
     noise = [rng.random() * 2 - 1 for _ in range(n)]
-    crack = highpass(noise, 900)
     rumble = lowpass(lowpass(noise, 140), 90)
     # Slow swells make the rumble roll rather than decay smoothly.
     swells = [(rng.uniform(0.2, 3.5), rng.uniform(0.3, 1.0)) for _ in range(7)]
     out = []
     for i in range(n):
         t = i / RATE
-        crack_env = math.exp(-t / 0.05) if t < 0.6 else 0.0
         roll = sum(g * math.exp(-((t - at) / 0.45) ** 2) for at, g in swells)
-        body = (1 - math.exp(-t / 0.08)) * math.exp(-t / 1.9)
-        out.append(0.55 * crack[i] * crack_env + 4.0 * rumble[i] * body * (0.5 + roll))
+        body = (1 - math.exp(-t / 0.16)) ** 2 * math.exp(-t / 1.9)
+        out.append(rumble[i] * body * (0.5 + roll))
     fade = int(RATE * 0.4)
     for i in range(fade):
         out[n - fade + i] *= 1 - i / fade
@@ -119,7 +117,7 @@ def write(name, signal, peak):
 def main():
     write("rain-light.ogg", rain(6.0, 140, 0.35, 4911), 0.5)
     write("rain-heavy.ogg", rain(6.0, 2600, 1.0, 4912), 0.7)
-    write("thunder.ogg", thunder(4913), 0.9)
+    write("thunder.ogg", thunder(4913), 0.69)
 
 
 if __name__ == "__main__":
