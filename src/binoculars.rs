@@ -38,10 +38,21 @@ pub struct ViewBinoHand(pub f32);
 #[derive(Component)]
 pub struct ViewSleeve(f32, bool);
 
-/// The elbows, in the camera's frame, hang low beside the chest so each
-/// forearm rises to its glove and the arm reads as bent (#956).
-fn elbow(side: f32) -> Vec3 {
-    vec3(side * 0.24, -0.46, -0.16)
+/// Centre of the dorsal padding in the firing glove (scene 1). The
+/// line from the sleeve seam to this pad is the back of the hand.
+const PAD: Vec3 = vec3(0.0565, -0.0185, -0.0065);
+
+/// Bring the elbow under the barrel on the way up. The camera rig has
+/// exaggerated reach at low ready, so limit the bend there as well.
+fn elbow(side: f32, hand: Transform, raise: f32) -> Vec3 {
+    let wrist = hand.transform_point(WRIST);
+    let along = (hand.transform_point(PAD) - wrist).normalize();
+    let low = vec3(side * 0.24, -0.46, -0.16);
+    let reach = wrist - low;
+    let bend = along.angle_between(reach).max(1e-5);
+    let t = raise * raise * (3. - 2. * raise);
+    let flex = (1. - t) * (62f32.to_radians() / bend).min(1.);
+    wrist - along.slerp(reach.normalize(), flex) * reach.length().lerp(crate::skeleton::FOREARM, t)
 }
 
 /// The shoulders, in the camera's frame, behind and below the eyes.
@@ -216,7 +227,7 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
 fn holding(owner: rifle_models::Owner, p: &Player, held: &Held) -> Option<bool> {
     match owner {
         rifle_models::Owner::Local => {
-            (p.health.hp > 0 && p.slot == WeaponSlot::Binoculars).then_some(p.ads >= 0.5)
+            (p.health.hp > 0 && p.slot == WeaponSlot::Binoculars).then_some(p.binoculars_up())
         }
         rifle_models::Owner::Remote(id) => held.get(id),
         rifle_models::Owner::Fixed => None,
@@ -252,20 +263,89 @@ fn view_pose(raise: f32, equip: f32) -> Transform {
 
 /// First-person binocular glove pose and visibility for `side` (`-1.` left,
 /// `1.` right) at `raise` (0 lowered, 1 at the eyes). Lowered, only the right
-/// hand carries the pair; the left hand rises to meet its barrel when glassing.
+/// hand carries the pair; the left hand joins only at the eyes.
 fn view_hand_state(side: f32, raise: f32) -> (Transform, bool) {
-    let base = hand_pose(side);
-    if side > 0. {
-        return (base, true);
+    // The mask takes over when the pair reaches the eyes. On either
+    // side of that boundary the free glove stays outside the camera.
+    (hand_pose(side), side > 0. || raise >= 1.)
+}
+
+/// The local shadow has continuous ADS. A network snapshot only carries
+/// the two endpoints, which must stay identical to the rewind capsules.
+pub(super) fn local(p: &Player) -> crate::injury::Figure {
+    use crate::injury::{self, Figure, Rig};
+    let rig = Rig::new(p.height, p.lean, 0.)
+        .looking(p.pitch)
+        .limping(p.health.limp);
+    let speed = injury::gait_velocity(p.speed, p.yaw, p.jumped);
+    let mut f = Figure::with_aim(
+        &rig,
+        p.stride,
+        Quat::from_rotation_y(-p.yaw) * speed,
+        0.,
+        p.ads,
+    );
+    lift(&mut f, p.ads);
+    f
+}
+
+fn lift(f: &mut crate::injury::Figure, ads: f32) {
+    use crate::{injury::hold_glasses, skeleton};
+    if ads <= 0. || ads >= 1. {
+        hold_glasses(f, ads >= 1.);
+        return;
     }
-    if raise <= 0.05 {
-        return (base, false);
+    let (mut low, mut high) = (*f, *f);
+    hold_glasses(&mut low, false);
+    hold_glasses(&mut high, true);
+    *f = if ads > sim::SCOPE_ADS { high } else { low };
+    let a = low.hold.unwrap().pair;
+    let b = high.hold.unwrap().pair;
+    let u = (ads / sim::SCOPE_ADS).min(1.);
+    let t = u * u * (3. - 2. * u);
+    let pair = Transform::from_translation(
+        a.translation.lerp(b.translation, t) + Vec3::NEG_Z * (0.055 * 4. * t * (1. - t)),
+    )
+    .with_rotation(a.rotation.slerp(b.rotation, t));
+    f.hold.as_mut().unwrap().pair = pair;
+    let turns = f.hand_rotations();
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let start = low.hand_rotations()[i];
+        let end = high.hand_rotations()[i];
+        let mut turn = start.slerp(end, t);
+        let point = if i == 1 {
+            // Roll around the right barrel, never through its centre.
+            let axis = vec3(0.034, 0., 0.);
+            let offset = |pair: Transform, at: Vec3| {
+                pair.rotation.inverse() * (at - pair.translation) - axis
+            };
+            let x = offset(a, low.hands[i]);
+            let y = offset(b, high.hands[i]);
+            let radial = x.with_z(0.).slerp(y.with_z(0.), t);
+            pair.transform_point(axis + radial.with_z(x.z.lerp(y.z, t)))
+        } else {
+            // Come up outside the vest, closing the last hand width only
+            // once the cups have reached the face. Reverse on lowering.
+            let close = ((ads - sim::SCOPE_ADS) / (1. - sim::SCOPE_ADS)).max(0.);
+            low.hands[i].lerp(high.hands[i], t)
+                + vec3(-0.09, 0., -0.22) * (4. * t * (1. - t))
+                + vec3(-0.085, -0.03, 0.) * (t * (1. - close))
+        };
+        let shoulder = low.shoulders[i].lerp(high.shoulders[i], t);
+        let pole = low.elbows[i].lerp(high.elbows[i], t);
+        let wrist = skeleton::wrist(side, point, turn);
+        let elbow = skeleton::elbow(shoulder, wrist, pole);
+        if i == 0 {
+            let along = turn * skeleton::forearm(side);
+            let forearm = (wrist - elbow).normalize();
+            let straighten = Quat::from_rotation_arc(along, forearm);
+            turn = Quat::IDENTITY.slerp(straighten, 4. * t * (1. - t)) * turn;
+        }
+        f.shoulders[i] = shoulder;
+        f.elbows[i] = elbow;
+        f.hands[i] = wrist - skeleton::wrist(side, Vec3::ZERO, turn);
+        f.rolls[i] = turn * turns[i].inverse();
     }
-    let u = ((raise - 0.05) / 0.65).clamp(0., 1.);
-    let s = u * u * (3. - 2. * u);
-    let mut pose = base;
-    pose.translation += vec3(-0.08, -0.24, 0.06) * (1. - s);
-    (pose, true)
 }
 
 /// Holds the first-person binoculars below the view, then lifts them to the
@@ -309,8 +389,7 @@ pub fn view(
                 Visibility::Hidden
             });
         }
-        // Shoulders and elbows stay put in the camera's frame. The forearms
-        // follow the gloves, which move with the binoculars.
+        // Solve in the camera frame, then parent both sleeves to the pair.
         let to_glasses = glasses.0.to_matrix().inverse();
         for (sleeve, mut pose, mut vis) in &mut sleeves {
             let (hand_local, visible) = view_hand_state(sleeve.0, raise);
@@ -320,10 +399,11 @@ pub fn view(
                 Visibility::Hidden
             });
             let hand = Transform::from_matrix(glasses.0.to_matrix() * hand_local.to_matrix());
+            let bend = elbow(sleeve.0, hand, raise);
             let arm = if sleeve.1 {
-                kit::segment(shoulder(sleeve.0), elbow(sleeve.0))
+                kit::segment(shoulder(sleeve.0), bend)
             } else {
-                kit::segment(elbow(sleeve.0), hand.transform_point(WRIST))
+                kit::segment(bend, hand.transform_point(WRIST))
             };
             *pose = Transform::from_matrix(to_glasses * arm.to_matrix());
         }
@@ -863,23 +943,69 @@ mod tests {
 
     #[test]
     fn the_first_person_binoculars_are_carried_in_one_hand_when_lowered_and_two_when_raised() {
-        // Lowered: only the right hand holds the binoculars.
-        let (_, left_low) = view_hand_state(-1., 0.);
-        let (_, right_low) = view_hand_state(1., 0.);
-        assert!(!left_low && right_low, "lowered carry uses one hand");
-        // Raising: the left hand comes up from below onto the left barrel.
-        let (mid_pose, left_mid) = view_hand_state(-1., 0.35);
-        let (high_pose, left_high) = view_hand_state(-1., 1.);
-        let (_, right_high) = view_hand_state(1., 1.);
-        assert!(left_mid && left_high && right_high);
-        assert!(
-            mid_pose.translation.y < high_pose.translation.y - 0.05,
-            "left hand rises into place: {mid_pose:?} vs {high_pose:?}"
-        );
-        assert!(
-            high_pose.translation.distance(hand_pose(-1.).translation) < 1e-5,
-            "raised left hand settles on the barrel"
-        );
+        for step in (0..=100).chain((0..100).rev()) {
+            let raise = step as f32 / 100.;
+            for side in [-1., 1.] {
+                let (local, visible) = view_hand_state(side, raise);
+                assert_eq!(visible, side > 0. || step == 100);
+                if visible {
+                    let hand = Transform::from_matrix(
+                        view_pose(raise, 0.).to_matrix() * local.to_matrix(),
+                    );
+                    let wrist = hand.transform_point(WRIST);
+                    let fore = wrist - elbow(side, hand, raise);
+                    let bend = fore
+                        .angle_between(hand.transform_point(PAD) - wrist)
+                        .to_degrees();
+                    assert!(
+                        bend < if step == 100 { 1. } else { 70. },
+                        "{side} at {raise}: {bend}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn support_joins_the_carrying_hand_only_with_the_pair_at_the_eyes() {
+        use crate::skeleton::*;
+        let mut worst = [0f32; 2];
+        for step in (0..=100).chain((0..100).rev()) {
+            let ads = step as f32 / 100.;
+            let f = super::local(&Player {
+                ads,
+                slot: WeaponSlot::Binoculars,
+                ..default()
+            });
+            kit::collapse::tests::check_action(&f);
+            let d = f.drivers();
+            let b = solve(&d);
+            let pair = f.hold.unwrap().pair;
+            let grip = |i: usize, side: f32| {
+                let p = pair.rotation.inverse() * (f.hands[i] - pair.translation);
+                let axis = vec2(0.034 * side, 0.);
+                p.xy().distance(axis) < 0.05 && (-0.13..-0.03).contains(&p.z)
+            };
+            assert!(grip(1, 1.), "{ads}");
+            if ads <= sim::SCOPE_ADS {
+                assert!(!grip(0, -1.), "{ads}");
+            }
+            if ads >= 1. {
+                assert!(grip(0, -1.));
+            }
+            for (i, side) in [-1., 1.].into_iter().enumerate() {
+                let elbow = b[[LOWERARM01_L, LOWERARM01_R][i]].translation;
+                let w = b[[WRIST_L, WRIST_R][i]];
+                let bend = (w.translation - elbow)
+                    .angle_between(w.rotation * forearm(side))
+                    .to_degrees();
+                worst[i] = worst[i].max(bend);
+                if ads == 1. {
+                    assert!(bend < [15., 32.][i], "{side}: {bend}°");
+                }
+            }
+        }
+        assert!(worst.into_iter().all(|b| b < 70.), "{worst:?}");
     }
 
     #[test]

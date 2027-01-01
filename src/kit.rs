@@ -473,7 +473,11 @@ pub fn local_shadow(
         root.rotation = Quat::from_rotation_y(p.yaw);
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
-        let mut figure = injury::Body::player(&p).figure;
+        let mut figure = if p.slot == WeaponSlot::Binoculars {
+            super::binoculars::local(&p)
+        } else {
+            injury::Body::player(&p).figure
+        };
         if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
             super::rocket_launcher::hold(&mut figure, carry);
         } else if p.slot != WeaponSlot::Binoculars && !rifle_in_hand(p.slot) {

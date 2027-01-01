@@ -2160,7 +2160,7 @@ pub(super) fn dressed(c: &Collapse, f: &Figure) -> impl Fn(&super::Joint) -> Tra
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::client) mod tests {
     use super::*;
     #[test]
     fn fallen_kit_tracks_the_legs_and_the_boot_slides_without_a_kick() {
@@ -3775,6 +3775,27 @@ mod tests {
                         "seed {seed}: the upper arm lies {off} into the chest"
                     );
                 }
+            }
+        }
+    }
+
+    /// Reuse the fall sweep's measurements for actions above the waist.
+    pub(in crate::client) fn check_action(f: &Figure) {
+        for (name, i, v, lo, hi) in anatomy(&f.drivers()) {
+            if matches!(
+                name,
+                "elbow flex"
+                    | "shoulder extension"
+                    | "wrist"
+                    | "forearm twist"
+                    | "spine twist"
+                    | "neck yaw"
+                    | "neck pitch"
+            ) {
+                assert!(
+                    (lo..=hi).contains(&v),
+                    "{name} {i}: {v:.2}° outside {lo}..{hi}"
+                );
             }
         }
     }
