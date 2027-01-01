@@ -25,7 +25,6 @@ pub enum ViewPart {
 #[derive(Component)]
 pub enum ArmJoint {
     Upper(f32),
-    Forearm(f32),
     Magazine,
     SupportHand,
     GripHand,
@@ -792,11 +791,6 @@ pub fn soldier(
                     Visibility::Hidden,
                 ));
             }
-            upper.spawn((
-                ArmJoint::Forearm(side),
-                segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
-                Visibility::default(),
-            ));
         }
     });
 }
@@ -1266,13 +1260,6 @@ impl ArmJoint {
                 // here so the glove and the hit-volume elbow agree.
                 Transform::from_translation(figure.hands[i]).with_rotation(
                     figure.hand_rotations()[i] * crate::skeleton::grip_rotation(side).inverse(),
-                )
-            }
-            Self::Forearm(side) => {
-                let i = side_index(side);
-                segment(
-                    figure.elbows[i],
-                    figure.hands[i] + vec3(side * 0.07, -0.04, 0.06),
                 )
             }
         }
@@ -1801,7 +1788,6 @@ mod tests {
                     Vec3::ZERO
                 };
                 near(arms(elbow) + elbow_fit, upper.b, "elbow");
-                let (elbow, _) = drawn_ends(ArmJoint::Forearm(side).pose(&figure));
                 let forearm = volume(Region::Forearm, right);
                 let forearm_fit = if !right {
                     elbow_fit + world.rotation * Vec3::NEG_Z * (0.022 * figure.prone)
