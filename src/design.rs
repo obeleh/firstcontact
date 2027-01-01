@@ -652,31 +652,15 @@ impl Studio {
     }
     /// Move the history like the shared timeline: a new step, undo, redo or delete.
     fn record(&mut self, step: i8, label: String) {
-        match step {
-            LAYER_STEP => {
-                // Slots can be reused by an alternative even with identical counts.
-                self.hit = None;
-                self.target = None;
-                self.aimed = None;
-                self.baseline = None;
-                self.preview = None;
-            }
-            DELETE_STEP => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                    self.log.remove(self.cursor);
-                }
-            }
-            -1 => self.cursor = self.cursor.saturating_sub(1),
-            1 => self.cursor = (self.cursor + 1).min(self.log.len()),
-            _ => {
-                self.log.truncate(self.cursor);
-                self.log.push(label);
-                if self.log.len() > 64 {
-                    self.log.remove(0);
-                }
-                self.cursor = self.log.len();
-            }
+        if step == LAYER_STEP {
+            // Slots can be reused by an alternative even with identical counts.
+            self.hit = None;
+            self.target = None;
+            self.aimed = None;
+            self.baseline = None;
+            self.preview = None;
+        } else {
+            record_history(&mut self.log, &mut self.cursor, step, label);
         }
     }
     /// Reload the live layout after an applied edit and keep the pin.

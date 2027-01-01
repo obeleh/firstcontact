@@ -11,6 +11,27 @@ use std::fs;
 #[path = "area_design.rs"]
 mod area_design;
 pub use area_design::survey;
+/// Keep F7 and headless MCP labels aligned with accepted timeline changes.
+pub fn record_history(log: &mut Vec<String>, cursor: &mut usize, step: i8, label: String) {
+    match step {
+        super::NEW_STEP => {
+            log.truncate(*cursor);
+            log.push(label);
+            if log.len() > super::HISTORY_LIMIT {
+                log.remove(0);
+            }
+            *cursor = log.len();
+        }
+        super::DELETE_STEP if *cursor > 0 => {
+            *cursor -= 1;
+            log.remove(*cursor);
+        }
+        -1 => *cursor = cursor.saturating_sub(1),
+        1 => *cursor = (*cursor + 1).min(log.len()),
+        _ => {}
+    }
+}
+
 /// Mirror the server's per-layer undo labels. A shared change can invalidate
 /// the slot indices that an alternative's earlier edits addressed.
 #[derive(Default)]
@@ -421,5 +442,32 @@ pub fn mesh_target(
         primitive,
         point: point.into(),
         normal: axis.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DELETE_STEP, NEW_STEP};
+    use super::record_history;
+
+    #[test]
+    fn history_labels_roll_over_and_branch_at_the_cursor() {
+        let (mut log, mut cursor) = (Vec::new(), 0);
+        for i in 1..=101 {
+            record_history(&mut log, &mut cursor, NEW_STEP, i.to_string());
+        }
+        assert_eq!((log.len(), cursor, log[0].as_str()), (100, 100, "2"));
+        for _ in 0..100 {
+            record_history(&mut log, &mut cursor, -1, String::new());
+        }
+        assert_eq!(cursor, 0);
+        for _ in 0..99 {
+            record_history(&mut log, &mut cursor, 1, String::new());
+        }
+        assert_eq!(cursor, 99);
+        record_history(&mut log, &mut cursor, DELETE_STEP, String::new());
+        assert_eq!(log[cursor], "101");
+        record_history(&mut log, &mut cursor, NEW_STEP, "branch".into());
+        assert_eq!((log.len(), cursor, log[98].as_str()), (99, 99, "branch"));
     }
 }

@@ -1185,6 +1185,9 @@ struct Step {
     after: Change,
 }
 
+/// Shared capacity for applied and redoable edits on one design layer.
+const HISTORY_LIMIT: usize = 100;
+
 #[derive(Default)]
 pub struct Timeline {
     past: Vec<Step>,
@@ -1460,7 +1463,7 @@ impl Timeline {
             }
             Transition::New => self.future.clear(),
         }
-        if self.past.len() >= 64 {
+        if self.past.len() >= HISTORY_LIMIT {
             self.past.remove(0);
         }
         self.past.push(step);
@@ -1890,6 +1893,35 @@ mod tests {
 
     fn prop(pos: Vec3, size: [f32; 3], rot: Quat) -> Decoration {
         detail(Shape::Box, pos, size, 0x808080, None, rot)
+    }
+
+    #[test]
+    fn timeline_retains_the_latest_100_edits_through_undo_and_redo() {
+        let mut timeline = Timeline::default();
+        let after = Change::blank(&crate::sim::maps::fixture(Level::Range));
+        for surface in 1..=101 {
+            timeline.commit(
+                Step {
+                    surface,
+                    entry: UndoEntry::Solid,
+                    after: after.clone(),
+                },
+                Transition::New,
+            );
+        }
+        for surface in (2..=101).rev() {
+            let step = timeline.past.last().unwrap().clone();
+            assert_eq!(step.surface, surface);
+            timeline.commit(step, Transition::Back);
+        }
+        assert!(timeline.past.is_empty());
+        for surface in 2..=101 {
+            let step = timeline.future.last().unwrap().clone();
+            assert_eq!(step.surface, surface);
+            timeline.commit(step, Transition::Forward);
+        }
+        assert!(timeline.future.is_empty());
+        assert_eq!(timeline.past.len(), 100);
     }
 
     #[test]

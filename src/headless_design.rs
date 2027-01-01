@@ -85,17 +85,15 @@ impl Designer {
         }
         for (author, step) in edits {
             ours |= author == self.link.id;
-            match step {
-                editing::LAYER_STEP => {
-                    self.base = editing::counts(&self.session.file);
-                }
-                editing::NEW_STEP => {
-                    self.steps.truncate(self.cursor);
-                    self.steps.push(self.link.player_name(author));
-                    self.cursor += 1;
-                }
-                1 => self.cursor = (self.cursor + 1).min(self.steps.len()),
-                _ => self.cursor = self.cursor.saturating_sub(1),
+            if step == editing::LAYER_STEP {
+                self.base = editing::counts(&self.session.file);
+            } else {
+                record_history(
+                    &mut self.steps,
+                    &mut self.cursor,
+                    step,
+                    self.link.player_name(author),
+                );
             }
         }
         Ok(ours)
