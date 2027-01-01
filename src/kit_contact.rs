@@ -116,8 +116,17 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
         let local = |v: Vec3| inverse * (v - prop.translation);
         let held = local(d.held[i]);
         let pair = barrel(side);
+        let mut grasp = 1.;
         if glassing {
-            if pair.gap(held) > 0.015 {
+            // Uncurl before passing the objective bell. Waiting for the
+            // palm to touch first carries the hooked index through it.
+            let gap = pair.gap(held);
+            let open = ((0.165 - gap) / 0.095).clamp(0., 1.);
+            for curl in &mut d.fingers[i][1..] {
+                *curl = curl.lerp(0.09, open);
+            }
+            grasp = ((0.026 - gap) / 0.020).clamp(0., 1.);
+            if grasp == 0. {
                 continue;
             }
         } else if i == 0 && held.distance(injury::CARRY_SUPPORT) > 0.026 {
@@ -136,7 +145,8 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
                 _ => GRIP,
             };
             let at = local(b[base].translation);
-            d.fingers[i][finger] = surface.curl(|k| at + turn * PATHS[k][i][finger]);
+            let contact = surface.curl(|k| at + turn * PATHS[k][i][finger]);
+            d.fingers[i][finger] = d.fingers[i][finger].lerp(contact, grasp);
         }
     }
 }
@@ -145,6 +155,56 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
 mod tests {
     use super::*;
     use crate::injury::{Figure, Rig};
+
+    // Signed clearance of all three finger bones against one capsule.
+    fn clearance(
+        b: &[Transform],
+        base: usize,
+        local: impl Fn(Vec3) -> Vec3,
+        shape: Capsule,
+    ) -> f32 {
+        let mut start = local(b[base].translation);
+        let mut min = f32::INFINITY;
+        for end in [
+            local(b[base + 1].translation),
+            local(b[base + 2].translation),
+            local(tip(b, base)),
+        ] {
+            for step in 0..=10 {
+                min = min.min(shape.gap(start.lerp(end, step as f32 / 10.)));
+            }
+            start = end;
+        }
+        min
+    }
+
+    #[test]
+    fn moving_gloves_clear_the_binocular_barrels() {
+        let player = crate::sim::Player {
+            slot: crate::sim::WeaponSlot::Binoculars,
+            ..default()
+        };
+        let mut closest = f32::INFINITY;
+        for frame in 0..=100 {
+            let f = crate::client::binoculars::local(&player, frame as f32 / 100.);
+            let pair = f.arms * f.hold.unwrap().pair;
+            let mut d = f.drivers();
+            close(&mut d, pair, true);
+            let bones = solve(&d);
+            let local = |v: Vec3| pair.rotation.inverse() * (v - pair.translation);
+            for base in FIRST.into_iter().flatten() {
+                for side in [-1., 1.] {
+                    closest = closest.min(clearance(&bones, base, local, barrel(side)));
+                }
+            }
+        }
+        // The soft pad extends 8 mm beyond the hard barrel.
+        println!(
+            "Closest finger to barrel core {:.2} mm",
+            1000. * (closest + 0.008)
+        );
+        assert!(closest >= -0.008);
+    }
 
     #[test]
     fn fingertip_pads_contact_the_rifle_and_binocular_capsules() {
@@ -190,18 +250,7 @@ mod tests {
                             assert!(shape.gap(local(b[base].translation)).abs() < 0.003);
                             continue;
                         }
-                        let mut min_gap = 1f32;
-                        let mut prev = local(b[base].translation);
-                        for point in [
-                            local(b[base + 1].translation),
-                            local(b[base + 2].translation),
-                            p,
-                        ] {
-                            for n in 0..=10 {
-                                min_gap = min_gap.min(shape.gap(prev.lerp(point, n as f32 / 10.)));
-                            }
-                            prev = point;
-                        }
+                        let min_gap = clearance(&b, base, local, shape);
                         // The padded contact proxy extends 8 mm outside the hard core.
                         assert!(
                             min_gap >= -0.008,
