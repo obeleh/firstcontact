@@ -15,37 +15,34 @@ import bevy_pbr::render::mesh_view_bindings::globals;
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> globals: Globals;
 
-// How far a hanging strip leans, per metre below its knot, in the joint's
-// frame, and how hard the wind flutters it.
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> lean: vec4<f32>;
-// The axis the strips are tied round: X and Z in the joint's frame.
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> axis: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> current: array<vec4<f32>, 1024>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> prior: array<vec4<f32>, 1024>;
 
-// Each strip swings on its own. Its root stays on the knot and its free end
-// trails furthest. `strip` holds the strip's own phase and the distance
-// along it from the knot, in metres. The strip never swings in towards the
-// head or body it hangs on.
-fn sway(local: vec3<f32>, strip: vec2<f32>, time: f32) -> vec3<f32> {
-    let along = strip.y * strip.y / (strip.y + 0.04);
-    let phase = strip.x * 6.2831853;
-    // Some strips are lighter and trail further than others.
-    let lightness = fract(strip.x * 7.31);
-    let give = 0.80 + 0.40 * lightness;
-    // The gust reaches neighbouring fibres at different times. Let a
-    // ripple travel down each strand, keeping the knot fixed.
-    let gust = time - 0.19 * lightness - 0.65 * strip.y;
+// The root is fixed by the same joint weights as the woven backing.
+// Interpolate two world-space displacements after skinning. Beyond 20 m
+// these are zero, leaving only the travelling detail wave.
+fn sway(world: vec4<f32>, strip: vec2<f32>, time: f32, before: bool) -> vec4<f32> {
+    let ribbon = floor(strip.x);
+    let index = 2u * u32(ribbon);
+    let t = select(clamp(2.0 * fract(strip.x) - 0.5, 0.0, 1.0), 0.0, strip.y < 0.0001);
+    var mid = current[index];
+    var end = current[index + 1u];
+    if before {
+        mid = prior[index];
+        end = prior[index + 1u];
+    }
+    let lower = max(0.0, (t - 0.68) / 0.32);
+    let bend = mix(mid.xyz * min(t / 0.68, 1.0), end.xyz, lower);
+    let phase = fract(ribbon * 0.618034) * 6.2831853;
+    let gust = time - 0.65 * strip.y;
     let flutter = vec3(sin(gust * 7.3 + phase * 3.0), 0.0, sin(gust * 5.1 + phase * 2.0)) * 0.6
         + vec3(sin(gust * 13.7 + phase * 5.0), 0.0, cos(gust * 11.3 + phase * 7.0)) * 0.25;
-    // Heavier bundles lag the landing. Let each free end recover
-    // independently, with the impulse fading to zero at the knot.
-    let lift = mix(axis.y, axis.w, lightness);
-    let response = vec3(0.0, lift, 0.0);
-    var off = (lean.xyz * give + flutter * lean.w + response) * along;
-    let out = local.xz - axis.xz;
-    let radial = out / max(length(out), 1e-4);
-    let inward = min(dot(off.xz, radial), 0.0);
-    off = vec3(off.x - inward * radial.x, off.y, off.z - inward * radial.y);
-    return off;
+    let offset = bend + flutter * (min(strip.y * 0.042, 0.006) * t);
+    var p = world + vec4(offset, 0.0);
+    // Keep the ribbon edges above the same support plane as their centres
+    // when the observer rolls onto the pack. Zero weight in sway-only LOD.
+    p.y += max(0.0, mid.w - p.y) * end.w;
+    return p;
 }
 
 @vertex
@@ -63,15 +60,15 @@ fn vertex(input: Vertex) -> VertexOutput {
         out.uv = v.uv;
     }
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
-        var previous = model;
+        var previous = mesh_functions::get_previous_world_from_local(v.instance_index);
         @if(SKINNED) {
             previous = skinning::skin_prev_model(v.joint_indices, v.joint_weights, input.instance_index);
         }
-        let before = v.position + sway(v.position, strip, globals.time - globals.delta_time);
-        out.previous_world_position = mesh_functions::mesh_position_local_to_world(previous, vec4(before, 1.0));
+        let before = mesh_functions::mesh_position_local_to_world(previous, vec4(v.position, 1.0));
+        out.previous_world_position = sway(before, strip, globals.time - globals.delta_time, true);
     }
-    let local = v.position + sway(v.position, strip, globals.time);
-    let world = mesh_functions::mesh_position_local_to_world(model, vec4(local, 1.0));
+    let rest = mesh_functions::mesh_position_local_to_world(model, vec4(v.position, 1.0));
+    let world = sway(rest, strip, globals.time, false);
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {

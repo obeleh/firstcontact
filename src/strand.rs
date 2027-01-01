@@ -1,0 +1,467 @@
+//! Two damped spans on each ribbon. Work in metres relative to the posed
+//! cloth, so inertia can never detach the knot or straighten a sewn fold.
+use super::*;
+use bevy::mesh::skinning::SkinnedMesh;
+
+pub(super) const NEAR_SQ: f32 = 20. * 20.;
+const STEP: f32 = 1. / 120.;
+
+#[derive(Default)]
+pub(super) struct Clock(f32);
+
+impl Clock {
+    pub(super) fn ticks(&mut self, dt: f32) -> usize {
+        self.0 += dt.min(0.05);
+        let n = (self.0 / STEP).floor() as usize;
+        self.0 -= n as f32 * STEP;
+        n
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Anchor {
+    point: Vec3,
+    weights: [f32; CAPE_BONES],
+}
+
+impl Anchor {
+    fn posed(self, bones: &[GlobalTransform; CAPE_BONES]) -> Vec3 {
+        // skin_cape adds PELVIS and the inverse bind subtracts it again.
+        if self.weights[0] == 1. {
+            return bones[0].transform_point(self.point);
+        }
+        let mut p = Vec3::ZERO;
+        for (bone, weight) in bones.iter().zip(self.weights) {
+            if weight != 0. {
+                p += weight * bone.transform_point(self.point);
+            }
+        }
+        p
+    }
+}
+
+/// Shared across all observers. The middle control is the fold at t=0.68.
+pub(super) struct Guide {
+    root: Anchor,
+    spans: [Anchor; 2],
+    out: Vec3,
+    length: f32,
+    omega: f32,
+    margin: f32,
+}
+
+pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
+    assert!(2 * strips.len() <= CONTROLS);
+    strips
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let anchor = |point| Anchor {
+                point,
+                weights: if cape {
+                    cape_weights(point)
+                } else {
+                    [1., 0., 0., 0.]
+                },
+            };
+            let root = s.at(0.);
+            let mid = s.at(0.68);
+            let end = s.at(1.);
+            let length = root.distance(mid) + mid.distance(end);
+            let light = (i as f32 * 0.618_034).fract();
+            Guide {
+                root: anchor(root),
+                spans: [anchor(mid), anchor(end)],
+                out: s.out,
+                length,
+                omega: 17. + 8. * light + 11. * (1. - length / 0.22).max(0.),
+                margin: s.width + 0.006,
+            }
+        })
+        .collect()
+}
+
+/// Swept sphere along a joint or the receiver, in world space.
+#[derive(Clone, Copy)]
+pub(super) struct Capsule {
+    pub(super) a: Vec3,
+    pub(super) b: Vec3,
+    pub(super) radius: f32,
+}
+
+impl Capsule {
+    pub(super) fn normal(self, at: Vec3) -> Vec3 {
+        let axis = self.b - self.a;
+        let delta = at - self.a;
+        delta - axis * (delta.dot(axis) / axis.length_squared().max(1e-8)).clamp(0., 1.)
+    }
+
+    pub(super) fn outside(self, p: Vec3, margin: f32, fallback: Vec3) -> Vec3 {
+        let d = self.normal(p);
+        let radius = self.radius + margin;
+        if d.length_squared() < radius * radius {
+            p - d + d.normalize_or(fallback) * radius
+        } else {
+            p
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Span {
+    offset: Vec3,
+    speed: Vec3,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Strand {
+    last: Option<(Vec3, Vec3)>,
+    pending: Vec3,
+    spans: [Span; 2],
+}
+
+struct Frame<'a> {
+    bones: [GlobalTransform; CAPE_BONES],
+    obstacles: &'a [Capsule],
+    floor: f32,
+    wind: Vec3,
+    dt: f32,
+    ticks: usize,
+}
+
+impl Strand {
+    fn step(&mut self, guide: &Guide, frame: &Frame) -> [Vec3; 2] {
+        let root = guide.root.posed(&frame.bones);
+        let velocity = match self.last {
+            Some((old, prev)) if old.distance_squared(root) < 0.25 => {
+                let v = (root - old) / frame.dt;
+                self.pending += prev - v;
+                v
+            }
+            _ => {
+                *self = Self::default();
+                Vec3::ZERO
+            }
+        };
+        self.last = Some((root, velocity));
+        let turn = frame.bones[0].affine().matrix3;
+        let out = (turn * guide.out).normalize_or(Vec3::Z);
+        // Preload against gravity in the authored upright pose. On a slope
+        // or a prone body the unbalanced component pulls the cloth down.
+        let gravity = (turn * Vec3::Y - Vec3::Y) * 9.81;
+        let give = guide.length.min(0.24);
+        let air = frame.wind * 0.075 - velocity.with_y(0.) * 0.066;
+        let target = air.clamp_length_max(0.29) * give;
+        let kick = self.pending.clamp_length_max(1.25) / frame.ticks.max(1) as f32;
+        if frame.ticks > 0 {
+            self.pending = Vec3::ZERO;
+        }
+        for _ in 0..frame.ticks {
+            let mut parent = Vec3::ZERO;
+            for (i, span) in self.spans.iter_mut().enumerate() {
+                let (rate, share) = if i == 0 { (1.36, 0.36) } else { (1., 0.64) };
+                let w = guide.omega * rate;
+                let pull = (parent + target * share - span.offset) * (w * w);
+                let mass = share * (give / 0.19).min(1.);
+                span.speed +=
+                    kick * mass + (pull + gravity * mass - span.speed * (1.02 * w)) * STEP;
+                span.offset += span.speed * STEP;
+                // The backing stops inward travel. Bound the bend even on a
+                // discontinuous network correction or a very fast turn.
+                span.offset -= out * span.offset.dot(out).min(0.);
+                span.offset = span.offset.clamp_length_max(give * (0.32 * share + 0.05));
+                parent = span.offset;
+            }
+        }
+        let mut parent = root;
+        let mut rest = root;
+        std::array::from_fn(|i| {
+            let at = guide.spans[i].posed(&frame.bones);
+            let mut p = at + self.spans[i].offset;
+            // Allow the crimp to open a little, but do not stretch the jute.
+            let span = at.distance(rest);
+            p = parent + (p - parent).clamp_length_max(span * 1.06);
+            for &capsule in frame.obstacles {
+                p = capsule.outside(p, guide.margin, out);
+            }
+            p.y = p.y.max(frame.floor + guide.margin);
+            parent = p;
+            rest = at;
+            p - at
+        })
+    }
+}
+
+#[derive(Component)]
+pub(super) struct Drape {
+    body: Entity,
+    clock: Clock,
+    fibers: Vec<Strand>,
+}
+
+impl Drape {
+    pub(super) fn new(body: Entity) -> Self {
+        Self {
+            body,
+            clock: default(),
+            fibers: Vec::new(),
+        }
+    }
+}
+
+pub(super) fn simulate(
+    time: Res<Time>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    wardrobe: Res<Wardrobe>,
+    mut drapes: Query<(
+        &mut Drape,
+        &MeshMaterial3d<Strips>,
+        &GlobalTransform,
+        Option<&SkinnedMesh>,
+    )>,
+    poses: Query<&GlobalTransform>,
+    children: Query<&Children>,
+    joints: Query<&kit::Joint>,
+    arms: Query<&kit::ArmJoint>,
+    mut materials: ResMut<Assets<Strips>>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0. {
+        return;
+    }
+    for (mut drape, material, world, skin) in &mut drapes {
+        let Ok(body) = poses.get(drape.body) else {
+            continue;
+        };
+        let distance = body.translation().distance_squared(camera.translation());
+        if distance > NEAR_SQ {
+            if !drape.fibers.is_empty() {
+                drape.fibers.clear();
+                drape.clock = default();
+                if let Some(mut m) = materials.get_mut(material.id()) {
+                    m.extension.current.fill(Vec4::ZERO);
+                    m.extension.previous.fill(Vec4::ZERO);
+                }
+            }
+            continue;
+        }
+        let mut bones = [*world; CAPE_BONES];
+        let guides = if let Some(skin) = skin {
+            for (bone, &joint) in bones.iter_mut().zip(&skin.joints) {
+                if let Ok(pose) = poses.get(joint) {
+                    *bone = *pose;
+                }
+            }
+            &wardrobe.cape_guides
+        } else {
+            &wardrobe.hood_guides
+        };
+        let mut obstacles = Vec::with_capacity(5);
+        let Ok(parts) = children.get(drape.body) else {
+            continue;
+        };
+        for part in parts.iter() {
+            let (Ok(joint), Ok(at)) = (joints.get(part), poses.get(part)) else {
+                continue;
+            };
+            let mut add = |a, b, radius| {
+                obstacles.push(Capsule {
+                    a: at.transform_point(a),
+                    b: at.transform_point(b),
+                    radius,
+                })
+            };
+            match joint {
+                kit::Joint::Head if skin.is_none() => add(Vec3::Y * 0.59, Vec3::Y * 0.70, 0.092),
+                kit::Joint::Chest => add(Vec3::Y * 0.02, Vec3::Y * 0.40, 0.108),
+                kit::Joint::Thigh(_) if skin.is_some() => {
+                    add(Vec3::ZERO, Vec3::NEG_Y * 0.36, 0.067)
+                }
+                kit::Joint::Arms if skin.is_none() => {
+                    let Ok(parts) = children.get(part) else {
+                        continue;
+                    };
+                    for mount in parts.iter() {
+                        if let Ok(kit::ArmJoint::Rifle) = arms.get(mount)
+                            && let Ok(gun) = poses.get(mount)
+                        {
+                            let at =
+                                |z| gun.transform_point(crate::injury::RIFLE + vec3(0., -0.058, z));
+                            obstacles.push(Capsule {
+                                a: at(-0.02),
+                                b: at(-0.54),
+                                radius: 0.052,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let frame = Frame {
+            bones,
+            obstacles: &obstacles,
+            floor: body.translation().y,
+            wind: breeze(time.elapsed_secs(), world.translation()),
+            dt,
+            ticks: drape.clock.ticks(dt),
+        };
+        let Some(mut m) = materials.get_mut(material.id()) else {
+            continue;
+        };
+        let sway = &mut m.extension;
+        sway.previous = sway.current;
+        let fade = ((20. - distance.sqrt()) * 0.5).clamp(0., 1.);
+        drape.fibers.resize(guides.len(), Strand::default());
+        for ((fiber, guide), pair) in drape
+            .fibers
+            .iter_mut()
+            .zip(guides)
+            .zip(sway.current.chunks_exact_mut(2))
+        {
+            let [mid, end] = fiber.step(guide, &frame);
+            pair[0] = (mid * fade).extend(frame.floor + 0.002);
+            pair[1] = (end * fade).extend(fade);
+        }
+    }
+}
+
+#[cfg(test)]
+mod ghillie_motion {
+    use super::*;
+
+    fn frame(hz: usize, clock: &mut Clock, at: Vec3) -> Frame<'static> {
+        let dt = 1. / hz as f32;
+        Frame {
+            bones: [GlobalTransform::from_translation(at); 4],
+            obstacles: &[],
+            floor: -2.,
+            wind: Vec3::ZERO,
+            dt,
+            ticks: clock.ticks(dt),
+        }
+    }
+
+    #[test]
+    fn preloaded_strips_rebound_independently_and_settle_within_half_a_second() {
+        let guides = guides(&cape_strips(), true);
+        let back = |lo: f32, hi: f32| {
+            guides
+                .iter()
+                .find(|g| (lo..hi).contains(&g.length) && g.out.z > 0.8)
+                .unwrap()
+        };
+        let pair = [back(0.19, 0.26), back(0.075, 0.105)];
+        for hz in [30, 60, 120, 144] {
+            let mut clock = Clock::default();
+            let mut strands = [Strand::default(); 2];
+            let mut peaks = [0_f32; 2];
+            let mut rebound = [0_f32; 2];
+            let mut stagger = false;
+            let mut last_motion = 0_f32;
+            for k in -(hz as i32)..=hz as i32 {
+                let t = k as f32 / hz as f32;
+                let f = frame(hz, &mut clock, Vec3::Y * (-0.85 * t.clamp(-0.75, 0.)));
+                let mut tips = [0.; 2];
+                for i in 0..2 {
+                    let end = strands[i].step(pair[i], &f)[1];
+                    if t < -0.75 {
+                        assert!(end.length() < 1e-5);
+                    }
+                    if t < 0. {
+                        continue;
+                    }
+                    peaks[i] = peaks[i].max(-end.y);
+                    rebound[i] = rebound[i].max(end.y);
+                    tips[i] = end.y;
+                    if end.length() > 0.001 {
+                        last_motion = t;
+                    }
+                }
+                stagger |= tips[0] * tips[1] < 0. && (tips[0] - tips[1]).abs() > 0.001;
+            }
+            eprintln!("{hz} Hz dip {peaks:?}, rebound {rebound:?}, last >1 mm {last_motion:.3}s");
+            assert!(peaks[0] > 0.006 && peaks[0] < 0.03 && peaks[1] > 0.002);
+            assert!(rebound.iter().all(|&y| y > 0.0004) && stagger);
+            assert!(last_motion < 0.5);
+        }
+    }
+
+    #[test]
+    fn running_pulls_a_long_strip_back_then_it_relaxes_without_a_teleport_kick() {
+        let guides = guides(&cape_strips(), true);
+        let g = guides
+            .iter()
+            .find(|g| g.length > 0.19 && g.out.z > 0.8)
+            .unwrap();
+        let mut clock = Clock::default();
+        let mut strand = Strand::default();
+        for k in 0..=180 {
+            let t = k as f32 / 60.;
+            let at = Vec3::NEG_Z * 3.5 * t.min(2.);
+            let end = strand.step(g, &frame(60, &mut clock, at))[1];
+            if k == 120 {
+                assert!((0.025..0.075).contains(&end.z), "{end}");
+            }
+            if k == 150 {
+                assert!(end.length() < 0.002, "{end}");
+            }
+        }
+        let end = strand.step(g, &frame(60, &mut clock, Vec3::X * 50.))[1];
+        assert!(end.length() < 1e-5);
+    }
+
+    #[test]
+    fn a_swinging_hem_drives_only_its_weighted_knots() {
+        let guides = guides(&cape_strips(), true);
+        let mut clock = Clock::default();
+        let mut f = frame(60, &mut clock, Vec3::ZERO);
+        let mut left = Strand::default();
+        let mut right = Strand::default();
+        let hem = |side: f32| {
+            guides
+                .iter()
+                .find(|g| g.root.point.y < -0.1 && g.root.point.x * side > 0.08 && g.length > 0.1)
+                .unwrap()
+        };
+        left.step(hem(-1.), &f);
+        right.step(hem(1.), &f);
+        f.bones[2] = GlobalTransform::from_translation(Vec3::NEG_Y * 0.02);
+        let moving = left.step(hem(-1.), &f)[1];
+        let quiet = right.step(hem(1.), &f)[1];
+        assert!(
+            moving.y > 0.001 && quiet.length() < 1e-5,
+            "{moving} {quiet}"
+        );
+    }
+
+    #[test]
+    fn moving_receiver_and_floor_keep_both_spans_clear() {
+        let guides = guides(&hood_strips(), false);
+        let g = guides
+            .iter()
+            .find(|g| g.root.point.y < 0.52 && g.out.z < -0.6)
+            .unwrap();
+        let mut clock = Clock::default();
+        let mut strand = Strand::default();
+        let tip = g.spans[1].point;
+        for i in 0..60 {
+            let at = tip + Vec3::X * (i as f32 - 30.) * 0.003;
+            let gun = Capsule {
+                a: at - Vec3::Z * 0.2,
+                b: at + Vec3::Z * 0.2,
+                radius: 0.052,
+            };
+            let mut f = frame(60, &mut clock, Vec3::ZERO);
+            let obstacles = [gun];
+            f.obstacles = &obstacles;
+            f.floor = tip.y - 0.04;
+            let offsets = strand.step(g, &f);
+            for (p, off) in g.spans.iter().zip(offsets) {
+                let point = p.point + off;
+                assert!(gun.normal(point).length() >= gun.radius + g.margin - 1e-5);
+                assert!(point.y >= f.floor + g.margin - 1e-5);
+            }
+        }
+    }
+}
