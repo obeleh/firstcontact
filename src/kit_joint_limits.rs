@@ -777,6 +777,92 @@ pub(super) fn rate_limit(from: &Turns, to: &Turns, max: f32) -> Turns {
     t
 }
 
+pub(super) const FINGERTIPS: [[usize; 5]; 2] = {
+    use skeleton::*;
+    [
+        [
+            FINGER1_3_L,
+            FINGER2_3_L,
+            FINGER3_3_L,
+            FINGER4_3_L,
+            FINGER5_3_L,
+        ],
+        [
+            FINGER1_3_R,
+            FINGER2_3_R,
+            FINGER3_3_R,
+            FINGER4_3_R,
+            FINGER5_3_R,
+        ],
+    ]
+};
+
+/// Redirect the elbow before the extended fingers meet the ground.
+/// The final shoulder brace uses the exact skinned fingertip positions,
+/// so allow a little give here rather than making the palm hover.
+fn support_arm(side: f32, shoulder: Vec3, chest: Quat, from: Arm, goal: Arm, max: f32) -> Arm {
+    use skeleton::*;
+    let up = chest.inverse() * Vec3::Y;
+    let index = usize::from(side > 0.);
+    let ends = FINGERTIPS[index];
+    let joint = [WRIST_L, WRIST_R][index];
+    // Allow room for the curl from the bind pose. The last pass uses
+    // the actual fingertips, including their changing curl on release.
+    let reach = ends.map(|j| goal.hand * (BONES[j].tail - BONES[joint].head));
+    let cost = |a: Arm| {
+        let elbow = shoulder.y + up.dot(a.upper) * UPPER_ARM;
+        let fore = a.forearm_frame(side);
+        let wrist = elbow + up.dot(fore * Vec3::X) * side * FOREARM;
+        let axis = fore.inverse() * up;
+        let tip = wrist
+            + reach
+                .map(|delta| axis.dot(delta))
+                .into_iter()
+                .fold(f32::INFINITY, f32::min);
+        let depth = (0.058 - elbow).max(0.042 - wrist).max(0.029 - tip).max(0.);
+        depth * depth
+            + 0.003
+                * (a.upper.distance_squared(goal.upper)
+                    + (a.flex - goal.flex).powi(2)
+                    + (a.roll - goal.roll).powi(2))
+    };
+    let (mut best, mut loss) = (goal, cost(goal));
+    if loss == 0. {
+        return goal;
+    }
+    let mut h = max.min(0.25);
+    while h > 0.005 {
+        for k in 0..5 {
+            for sign in [-1., 1.] {
+                let mut a = best;
+                let step = sign * h;
+                match k {
+                    3 => {
+                        a.flex = (a.flex + step)
+                            .clamp(from.flex - max, from.flex + max)
+                            .clamp(0., ELBOW_FLEX)
+                    }
+                    4 => a.roll = toward_angle(from.roll, a.roll + step, max),
+                    _ => {
+                        let u = Quat::from_axis_angle(Vec3::AXES[k], step) * a.upper;
+                        let u = hold_component(u, 2, -1., SHOULDER_BACK);
+                        let mirror = vec3(side, 1., 1.);
+                        let u = hold_component(u * mirror, 0, -SHOULDER_ACROSS, 1.) * mirror;
+                        a.upper = toward_dir(from.upper, u, max);
+                    }
+                }
+                let next = cost(a);
+                if next < loss {
+                    best = a;
+                    loss = next;
+                }
+            }
+        }
+        h *= 0.5;
+    }
+    best
+}
+
 /// What a collapse remembers of its last drawn pose.
 #[derive(Default)]
 pub(super) struct Drawn(std::sync::Mutex<Option<(f32, Turns)>>);
@@ -785,7 +871,7 @@ impl Drawn {
     /// Clamps `d` at `elapsed` seconds after the hit and limits how far
     /// its joints turned since the last drawn frame. The first sample has
     /// no predecessor but must already be in anatomical range.
-    pub(super) fn limit(&self, elapsed: f32, planted: [bool; 2], d: &mut Drivers) {
+    pub(super) fn limit(&self, elapsed: f32, planted: [bool; 2], bracing: bool, d: &mut Drivers) {
         let Ok(mut last) = self.0.lock() else {
             return;
         };
@@ -794,7 +880,7 @@ impl Drawn {
             .as_ref()
             .map_or([0.; 2], |(_, t)| t.arms.map(|a| a.roll));
         let raw = turns(d, rolls);
-        let out = match *last {
+        let (mut out, start, step) = match *last {
             Some((at, ref before)) if elapsed > at && elapsed - at < 0.3 => {
                 // Leave half a percent for round-off reconstructing the
                 // angles of nearly straight limbs from their end points.
@@ -803,12 +889,27 @@ impl Drawn {
                 // toward that once more keeps the clamp from outrunning it.
                 let turned = rate_limit(before, &clamp(&raw, planted), max);
                 let turned = rate_limit(before, &clamp(&turned, planted), max);
-                reach(&turned, &f, before, max)
+                (reach(&turned, &f, before, max), *before, max)
             }
-            Some((at, before)) if elapsed <= at => before,
-            Some(_) => clamp(&raw, planted),
-            None => clamp(&raw, planted),
+            Some((at, before)) if elapsed <= at => (before, before, 0.),
+            _ => {
+                let first = clamp(&raw, planted);
+                (first, first, PI)
+            }
         };
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            if step == 0. || (planted[i] && bracing) {
+                continue;
+            }
+            out.arms[i] = support_arm(
+                side,
+                d.shoulders[i],
+                f.chest,
+                start.arms[i],
+                out.arms[i],
+                step,
+            );
+        }
         *last = Some((elapsed, out));
         apply(d, &f, &out);
     }

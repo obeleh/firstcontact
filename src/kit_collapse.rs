@@ -955,7 +955,12 @@ impl Collapse {
             d.elbows[i] = d.elbows[i].lerp(elbow, spread);
             d.held[i] = d.held[i].lerp(held, spread);
         }
-        self.drawn.limit(self.clock, self.planted(), d);
+        self.drawn.limit(
+            self.clock,
+            self.planted(),
+            !self.broadside && !self.supine,
+            d,
+        );
         self.brace_shoulders(d);
     }
 
@@ -963,7 +968,9 @@ impl Collapse {
     /// together to preserve the limited elbow, forearm and wrist angles.
     fn brace_shoulders(&self, d: &mut crate::skeleton::Drivers) {
         use crate::skeleton::*;
-        if self.broadside || self.supine || !self.planted().contains(&true) {
+        // A released glove can reach the ground before the palm pins,
+        // and in a side or supine fall it may never take a pin.
+        if d.held.iter().all(|hand| hand.y > 0.26) {
             return;
         }
         let bones = solve(d);
@@ -971,19 +978,17 @@ impl Collapse {
             .compute_affine()
             .inverse();
         for (i, side) in [-1., 1.].into_iter().enumerate() {
-            let Some((point, _)) = self.limp.palms[i] else {
-                continue;
-            };
             let wrist = bones[[WRIST_L, WRIST_R][i]].translation;
+            let tips = limits::FINGERTIPS[i]
+                .map(|j| bones[j].transform_point(BONES[j].tail - BONES[j].head).y);
             let mut give = Vec3::ZERO;
-            if side == self.rest_roll.signum() {
-                let [knuckle, index, middle] = [
-                    [FINGER2_1_L, FINGER2_3_L, FINGER3_3_L],
-                    [FINGER2_1_R, FINGER2_3_R, FINGER3_3_R],
-                ][i];
-                let tip =
-                    |bone: usize| bones[bone].transform_point(BONES[bone].tail - BONES[bone].head);
-                let centre = (tip(index).y + tip(middle).y) * 0.5;
+            if !self.broadside
+                && !self.supine
+                && side == self.rest_roll.signum()
+                && let Some((point, _)) = self.limp.palms[i]
+            {
+                let knuckle = [FINGER2_1_L, FINGER2_1_R][i];
+                let centre = (tips[1] + tips[2]) * 0.5;
                 // The index knuckle sits inboard and ahead of the palm pin.
                 let ground = local.transform_point3(point) + vec3(-side * 0.023, 0., -0.020);
                 give = (ground - bones[knuckle].translation)
@@ -995,7 +1000,8 @@ impl Collapse {
                 .y
                 .max(0.0575 - d.elbows[i].y)
                 .max(0.0405 - wrist.y)
-                .clamp(-0.077, 0.075);
+                .max(-0.077)
+                .max(0.009 - tips.into_iter().fold(f32::INFINITY, f32::min));
             d.shoulders[i] += give;
             d.elbows[i] += give;
             d.held[i] += give;
@@ -1030,7 +1036,11 @@ impl Collapse {
                 .normalize_or_zero();
             d.shoulders[i] += (floor_down * SHOULDER_DROP + front * 0.02) * slump;
             let shoulder = d.shoulders[i];
-            let contact = ease((0.32 - d.held[i].y) / 0.24) * free;
+            let contact = if self.supine {
+                ease((0.43 - d.held[i].y) / 0.22)
+            } else {
+                ease((0.32 - d.held[i].y) / 0.24)
+            } * free;
             let loose = [0.05, 0.105, 0.095, 0.12, 0.17];
             for (finger, curl) in d.fingers[i].iter_mut().enumerate() {
                 *curl = curl.lerp(loose[finger], free);
@@ -2253,6 +2263,35 @@ pub(in crate::client) mod tests {
         }
         println!("Centre seam clearance {rigid:.4} -> {closest:.4} m");
         assert!(closest > 0.045);
+    }
+
+    #[test]
+    fn released_fingers_rest_above_the_floor() {
+        use crate::skeleton::*;
+        let mut lowest = f32::INFINITY;
+        for dir in [Vec3::NEG_Z, Vec3::Z, Vec3::X, Vec3::NEG_X] {
+            for seed in 0..5 {
+                each_drawn_frame(Region::Chest, dir, seed, |_, bones, _| {
+                    for j in [
+                        FINGER1_3_L,
+                        FINGER2_3_L,
+                        FINGER3_3_L,
+                        FINGER4_3_L,
+                        FINGER5_3_L,
+                        FINGER1_3_R,
+                        FINGER2_3_R,
+                        FINGER3_3_R,
+                        FINGER4_3_R,
+                        FINGER5_3_R,
+                    ] {
+                        lowest =
+                            lowest.min(bones[j].transform_point(BONES[j].tail - BONES[j].head).y);
+                    }
+                });
+            }
+        }
+        println!("Lowest gloved fingertip centre {lowest:.4} m");
+        assert!(lowest >= 0.008);
     }
 
     #[test]
