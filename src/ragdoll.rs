@@ -157,7 +157,14 @@ impl Collapse {
         // Transfer momentum to the loaded trunk as well as the struck
         // link. No linear or angular attachment to the rifle survives.
         let forward = (-dir.z).max(0.);
-        let push = (dir + Vec3::X * side * (0.075 + 0.145 * forward)).normalize_or(dir)
+        let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
+        // In the staggered ready stance the leading knee has room
+        // to extend. Folding it under the carrier can leave the pelvis
+        // balanced above the helmet. Let the trailing knee yield first.
+        let stagger = (f.shins[1].end().z - f.shins[0].end().z) / 0.17;
+        let load = forward.powi(4) * stagger.abs().min(1.) * (1. - low);
+        let brace = side.lerp(stagger.signum(), load);
+        let push = (dir + Vec3::X * brace * (0.075 + 0.145 * forward)).normalize_or(dir)
             * (1. - 0.8 * f.prone);
         b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
         let broadside = dir.x.powi(4);
@@ -176,9 +183,9 @@ impl Collapse {
         b[GUN].body.linear_velocity += vec3(1.42 + 0.83 * forward, -0.38, -1.18);
         // Roll clear of the supporting wrist as the muzzle dips. A
         // pure forward tumble can wedge the stock against the helmet.
-        let firing_side = dir.x.max(0.);
-        b[GUN].body.angular_velocity +=
-            vec3(-2.6 + 1.25 * firing_side, 2.4 - 3.6 * firing_side, -4.);
+        // From a low hold there is less time to turn before contact.
+        let release = dir.x.max(low);
+        b[GUN].body.angular_velocity += vec3(-2.6 + 1.25 * release, 2.4 - 3.6 * release, -4.);
 
         // Drive only relative angles. Nothing prescribes the trajectory
         // or the support points. Catch forward, guard going backwards,
@@ -208,12 +215,11 @@ impl Collapse {
                 -0.34,
             );
             b[j + 1].target.x =
-                0.78 - 0.18 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * side;
+                0.78 - 0.18 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * brace;
             // Keep the loaded knee under the firing shoulder on a
             // rightward fall, as the stock clears that side.
             b[j + 1].target.x += (0.08 + 0.18 * s) * catch;
             b[j + 2].target = vec3(-s * 0.05, -0.24 - 0.34 * forward, 0.);
-            let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
             for leg in &mut b[j..j + 3] {
                 leg.target = leg.target.lerp(leg.q, low);
             }

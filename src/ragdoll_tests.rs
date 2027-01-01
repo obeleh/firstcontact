@@ -956,3 +956,63 @@ fn the_helmet_stays_out_of_the_collar_and_the_muzzle_does_not_prop_up_the_stock(
     assert!(rise > 0.07 && bend.to_degrees() < 45.);
     assert!(longest as f32 * H <= 0.2);
 }
+
+#[test]
+fn the_staggered_rifleman_lands_on_the_carrier_instead_of_balancing_on_his_helmet() {
+    // Match the remote rifleman's support hand and idle weight shift.
+    // The fallback pose alone misses the catch on the leading leg.
+    let map = floor();
+    let pose = |height, time| {
+        let phase = 0.618;
+        let mut f = Figure::new(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, 0.);
+        f.plant([0.; 2], [0.; 2], Figure::rest_load(phase, 1.));
+        f.breathe(time, phase, 0.);
+        f.habit(phase, 1.);
+        f.look_around(time, phase, 1.);
+        kit::AimSpring::default().pose(&mut f, 0.);
+        f
+    };
+    let dt = 1. / 30.;
+    let mut highest = 0f32;
+    let mut longest = 0;
+    for height in [STAND_HEIGHT, 1.25] {
+        // Both sides of the impact and each of the five pose variants.
+        for seed in 0..10 {
+            let mut history = History::default();
+            history.sample(&pose(height, 5.3 - dt), 0., dt);
+            history.sample(&pose(height, 5.3), 0., dt);
+            let mut c =
+                Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed)
+                    .with_stance(height)
+                    .from_live(&mut history);
+            let mut upright = 0;
+            for _ in 0..90 {
+                c.advance(&map, Transform::IDENTITY, dt);
+                let island = c.island.as_ref().unwrap();
+                let weapon = island.links[GUN].at;
+                if weapon.transform_point(crate::sim::MUZZLE).y < 0.24
+                    && (weapon.rotation * Vec3::NEG_Z).y < -0.86
+                {
+                    upright += 1;
+                    longest = longest.max(upright);
+                } else {
+                    upright = 0;
+                }
+                if island.quiet >= SLEEP {
+                    break;
+                }
+            }
+            let island = c.island.as_ref().unwrap();
+            assert!(island.quiet >= SLEEP);
+            if height == STAND_HEIGHT {
+                highest = highest.max(island.links[SEAT].at.translation.y);
+            }
+        }
+    }
+    println!(
+        "Ready stance pelvis {highest:.3} m, muzzle dwell {:.3} s",
+        longest as f32 * dt
+    );
+    assert!(highest < 0.33);
+    assert!(longest as f32 * dt <= 0.2);
+}
