@@ -1217,6 +1217,8 @@ pub struct Footing {
     landed: Option<(usize, f32)>,
     /// The boots held where they stand on the ground, drawn only.
     lock: FootLock,
+    /// The pace last given to [`Footing::follow`], m/s.
+    pace: f32,
     /// How high a boot lifts stepping round, from the last turn tuning.
     lift_m: f32,
 }
@@ -1271,6 +1273,7 @@ impl Footing {
         let wrap = |a: f32| {
             (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
         };
+        self.pace = speed;
         self.lift_m = tune.lift_m;
         if !self.planted || speed > 0.3 {
             *self = Self {
@@ -1282,6 +1285,7 @@ impl Footing {
                 turning: 0.,
                 landed: None,
                 lock: self.lock,
+                pace: speed,
                 lift_m: tune.lift_m,
             };
             return ([0.; 2], [0.; 2]);
@@ -1390,7 +1394,8 @@ impl Footing {
     ) {
         let contact = figure.sole_contact();
         figure.stand_on(ground);
-        self.lock.hold(figure, contact, root, self.lift_m, dt);
+        self.lock
+            .hold(figure, contact, root, self.pace, self.lift_m, dt);
     }
 }
 
@@ -1432,6 +1437,13 @@ const PIN_SETTLE_WAIT: f32 = 0.15;
 const PIN_REACH: f32 = 0.98;
 const PIN_DROP_SECONDS: f32 = 0.2;
 
+/// How far the drawn hips sink as a soldier stops from a walk and from a
+/// 3 m/s run, metres, and when the sink is deepest, seconds: the knees
+/// take the body's momentum over the last plant and straighten again
+/// within about 0.5 s.
+const BRAKE_SINK: [f32; 2] = [0.015, 0.025];
+const BRAKE_SECONDS: f32 = 0.14;
+
 /// Holds each boot on the spot of ground it stands on while it bears
 /// weight, drawn only: GASP's foot placement. The gait plants the boots
 /// where a steady walk needs them, so a held boot stays within a few
@@ -1459,6 +1471,10 @@ pub struct FootLock {
     /// The soldier's smoothed speed over the ground, m/s, and turn rate.
     speed: f32,
     spin: f32,
+    /// The fastest the soldier has lately moved, m/s, and how long ago
+    /// they stopped and how deep the stop sinks them.
+    cruise: f32,
+    braking: Option<(f32, f32)>,
 }
 
 /// Where a held boot is held in the world: its ankle, or its ball once the
@@ -1488,6 +1504,7 @@ impl FootLock {
         figure: &mut Figure,
         contact: [[f32; 2]; 2],
         root: &Transform,
+        pace: f32,
         lift_m: f32,
         dt: f32,
     ) {
@@ -1510,7 +1527,25 @@ impl FootLock {
             let k = 1. - (-dt / 0.1).exp();
             self.speed += (moved - self.speed) * k;
             self.spin += (spin - self.spin) * k;
+            // Stopping from a walk or a run, the knees take the body's
+            // momentum (see `BRAKE_SINK`).
+            self.cruise = pace.max(self.cruise * (-dt / 0.5).exp());
+            if pace < 0.2 && self.cruise > 0.6 {
+                let depth = BRAKE_SINK[0].lerp(BRAKE_SINK[1], ((self.cruise - 0.6) / 2.4).min(1.));
+                self.braking = Some((0., depth));
+                self.cruise = 0.;
+            } else if pace > 0.6 {
+                self.braking = None;
+            }
+            self.braking = self
+                .braking
+                .map(|(t, depth)| (t + dt, depth))
+                .filter(|&(t, _)| t < 6. * BRAKE_SECONDS);
         }
+        let sink = self.braking.map_or(0., |(t, depth)| {
+            let u = t / BRAKE_SECONDS;
+            depth * u * (1. - u).exp()
+        });
         self.last = Some((root.translation, yaw));
         // Turning, starting or stopping the gait's boots move further.
         let radius = if self.speed < 0.5 || self.spin.abs() > 1. {
@@ -1649,9 +1684,9 @@ impl FootLock {
             .fold(0f32, f32::max);
         self.drop +=
             (short.clamp(0., MAX_HIP_DROP) - self.drop) * (1. - (-dt / PIN_DROP_SECONDS).exp());
-        if moved.contains(&true) || self.drop > 1e-4 {
+        if moved.contains(&true) || self.drop + sink > 1e-4 {
             let reach = [0, 1].map(|i| if moved[i] { reach[i] } else { f32::MAX });
-            figure.reach_ankles(ankles, reach, self.drop);
+            figure.reach_ankles(ankles, reach, (self.drop + sink).min(MAX_HIP_DROP));
         }
     }
 }
@@ -7374,6 +7409,9 @@ mod foot_lock {
         long: f32,
         /// How far the drawn ankles stand from them at the end, m.
         end: f32,
+        /// How far the drawn hips sit below the hit volumes' each measured
+        /// frame, m.
+        sinks: Vec<f32>,
     }
 
     /// Drives a soldier on level ground through `plan`, legs of
@@ -7415,6 +7453,10 @@ mod foot_lock {
                     .map(|i| figure.shins[i].end().distance(body.shins[i].end()))
                     .fold(0., f32::max);
                 out.end = apart;
+                if measured {
+                    out.sinks
+                        .push(body.chest.translation.y - figure.chest.translation.y);
+                }
                 if measured && apart > 0.05 {
                     out.long += dt;
                 }
@@ -7503,7 +7545,10 @@ mod foot_lock {
             ),
         ] {
             let (gait, held) = (drive(&plan, false), drive(&plan, true));
-            eprintln!("{name}: gait {gait:?} held {held:?}");
+            eprintln!(
+                "{name}: gait slide {} off {}; held slide {} off {} for {} s, end {}",
+                gait.slide, gait.off, held.slide, held.off, held.long, held.end
+            );
             assert!(
                 held.slide < 0.006,
                 "{name}: a held boot slides {} m",
@@ -7527,6 +7572,38 @@ mod foot_lock {
                     held.end
                 );
             }
+        }
+    }
+
+    /// A soldier stopping from a walk or a run sinks 1-3 cm into the knees
+    /// over the last plant and stands up again within about half a second,
+    /// rather than snapping from a stride to attention.
+    #[test]
+    fn a_stop_sinks_the_hips_into_the_knees_and_stands_up_again() {
+        for pace in [1.4, 3.0] {
+            let held = drive(
+                &[(2., pace, 0., false, false), (1.5, 0., 0., false, true)],
+                true,
+            );
+            let dt = 1. / 60.;
+            let (deepest, at) = held.sinks.iter().enumerate().fold(
+                (0f32, 0),
+                |(d, at), (i, &s)| if s > d { (s, i) } else { (d, at) },
+            );
+            eprintln!("{pace} m/s: sinks {deepest} m at {} s", at as f32 * dt);
+            assert!(
+                (0.01..=0.03).contains(&deepest),
+                "{pace} m/s: sinks {deepest} m"
+            );
+            assert!(
+                at as f32 * dt <= 0.3,
+                "{pace} m/s: deepest at {} s",
+                at as f32 * dt
+            );
+            let late = held.sinks[(0.8 / dt) as usize..]
+                .iter()
+                .fold(0f32, |a, &b| a.max(b));
+            assert!(late < 0.004, "{pace} m/s: still {late} m down after 0.8 s");
         }
     }
 }
