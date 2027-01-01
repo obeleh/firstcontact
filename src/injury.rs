@@ -2014,7 +2014,8 @@ impl Body {
             chest(0.066, 0.36, 0.),
             0.138,
         );
-        let lumbar = Quat::IDENTITY.slerp(self.figure.pelvis, 0.5) * self.figure.chest.rotation;
+        let lumbar = crate::skeleton::waist(self.figure.pelvis, crate::skeleton::SPINE03)
+            * self.figure.chest.rotation;
         let waist = |x| self.figure.chest.translation + lumbar * vec3(x, 0.182, 0.);
         test(Region::Abdomen, false, waist(-0.064), waist(0.064), 0.113);
         let hip_axis = self.figure.pelvis * self.figure.chest.rotation * Vec3::X;
@@ -3220,6 +3221,31 @@ mod tests {
             let sep = (f.shins[1].at.translation.x - f.shins[0].at.translation.x).abs();
             assert!(sep > 0.18, "passing knee centre separation {sep} m");
         }
+    }
+
+    #[test]
+    fn a_walk_drops_the_seat_and_small_of_the_back_with_the_swing_hip() {
+        use crate::skeleton::{SPINE03, SPINE05, solve};
+        let rig = Rig::new(1.75, 0., 0.);
+        let roll = |q: Quat| (q * Vec3::X).y.asin().to_degrees();
+        let (mut seat, mut back) = (0f32, 0f32);
+        for k in 0..32 {
+            let stride = k as f32 / 32. * std::f32::consts::TAU;
+            let f = Figure::with_aim(&rig, stride, Vec3::NEG_Z * 1.4, 0., 0.);
+            let bones = solve(&f.drivers());
+            let hips = (f.thighs[1].at.translation - f.thighs[0].at.translation).normalize();
+            let seat_roll = roll(bones[SPINE05].rotation);
+            assert!((seat_roll - hips.y.asin().to_degrees()).abs() < 0.5);
+            seat = seat.max(seat_roll.abs());
+            back = back.max(roll(bones[SPINE03].rotation).abs());
+            // The lumbar spine still takes half the pelvis's swing back.
+            let turn = |q: Quat| (q * Vec3::NEG_Z).xz().angle_to(Vec2::NEG_Y);
+            let lumbar = turn(bones[SPINE03].rotation) - turn(f.chest.rotation);
+            let pelvis = turn(f.pelvis * f.chest.rotation) - turn(f.chest.rotation);
+            assert!((lumbar - 0.5 * pelvis).abs() < 0.01, "{lumbar} {pelvis}");
+        }
+        assert!((5.0..6.5).contains(&seat), "seat roll {seat} deg");
+        assert!((4.0..6.).contains(&back), "small of the back roll {back} deg");
     }
 
     #[test]

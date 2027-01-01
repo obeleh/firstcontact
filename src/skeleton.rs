@@ -231,6 +231,23 @@ pub struct Drivers {
 pub const RIFLE_FINGERS: [[f32; 5]; 2] =
     [[1.0, 0.20, 0.36, 0.42, 0.40], [0.51, 0., 0.35, 0.41, 0.38]];
 
+/// How much of the pelvis's turn on top of the chest's a waist bone takes.
+/// The pelvis swings and tilts with the stride and the lower spine takes
+/// half of it back, so the chest stays square to the rifle. Its roll goes
+/// higher: the belt and seat drop with the swing hip all the way up to the
+/// small of the back.
+pub fn waist(pelvis: Quat, bone: usize) -> Quat {
+    let (share, roll_share) = match bone {
+        ROOT => (1., 1.),
+        SPINE05 => (0.8, 1.),
+        SPINE03 => (0.5, 0.8),
+        _ => (0., 0.),
+    };
+    let roll = Quat::from_rotation_z(2. * pelvis.z.atan2(pelvis.w));
+    let rest = pelvis * roll.inverse();
+    Quat::IDENTITY.slerp(rest, share) * Quat::IDENTITY.slerp(roll, roll_share)
+}
+
 /// Each bone's pose in the soldier frame.
 pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
     let mut out = [Transform::IDENTITY; BONES.len()];
@@ -239,12 +256,9 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
             .with_rotation(frame.rotation)
     };
     out[SPINE01] = on(&d.chest, SPINE01);
-    // The pelvis swings with the stride and the lower spine takes half of
-    // it back, so the chest stays square to the rifle.
-    for (bone, share) in [(ROOT, 1.), (SPINE05, 0.8), (SPINE03, 0.5)] {
-        let turn = Quat::IDENTITY.slerp(d.pelvis, share);
+    for bone in [ROOT, SPINE05, SPINE03] {
         let mut frame = d.chest;
-        frame.rotation = turn * d.chest.rotation;
+        frame.rotation = waist(d.pelvis, bone) * d.chest.rotation;
         out[bone] = on(&frame, bone);
     }
     out[HEAD] = on(&d.head, HEAD);
