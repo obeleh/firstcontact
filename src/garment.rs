@@ -1593,6 +1593,95 @@ mod face_tests {
     }
 
     #[test]
+    fn the_veterans_crop_thins_down_onto_his_scalp_without_a_ledge() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref();
+        let read = |name: &str| {
+            let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+            let part = node.mesh().unwrap().primitives().next().unwrap();
+            let reader = part.reader(|_| blob);
+            let at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+            let normals: Vec<Vec3> = reader.read_normals().unwrap().map(Vec3::from).collect();
+            let index: Vec<usize> = reader
+                .read_indices()
+                .unwrap()
+                .into_u32()
+                .map(|i| i as usize)
+                .collect();
+            (at, normals, index)
+        };
+        let (crop, _, index) = read("Veteran crop and field receiver");
+        let (scalp, skin_normals, _) = read("Veteran head");
+        // The shell is the crop's largest connected piece; the rest are
+        // strand cards on it.
+        let mut root: Vec<usize> = (0..crop.len()).collect();
+        fn find(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        for t in index.chunks(3) {
+            for k in 1..3 {
+                let (a, b) = (find(&mut root, t[0]), find(&mut root, t[k]));
+                root[a] = b;
+            }
+        }
+        let mut size = std::collections::HashMap::<usize, usize>::new();
+        for i in 0..crop.len() {
+            *size.entry(find(&mut root, i)).or_default() += 1;
+        }
+        let shell = *size.iter().max_by_key(|(_, n)| **n).unwrap().0;
+        // Its edge: edges of only one triangle, welded by position.
+        let key = |i: usize| (crop[i] / 1e-5).round().as_ivec3().to_array();
+        let mut edges = std::collections::HashMap::<_, (usize, usize)>::new();
+        for t in index.chunks(3).filter(|t| find(&mut root, t[0]) == shell) {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let pair = if key(a) < key(b) {
+                    (key(a), key(b))
+                } else {
+                    (key(b), key(a))
+                };
+                edges.entry(pair).or_insert((0, a)).0 += 1;
+            }
+        }
+        let rim: Vec<Vec3> = edges
+            .values()
+            .filter(|(n, _)| *n == 1)
+            .map(|(_, a)| crop[*a])
+            .collect();
+        assert!(rim.len() > 50, "{} edge vertices", rim.len());
+        // How far the shell stands off the scalp 6-15 mm in from its edge.
+        let heights: Vec<f32> = (0..crop.len())
+            .filter(|i| find(&mut root, *i) == shell)
+            .map(|i| crop[i])
+            .filter(|p| {
+                let from_edge = rim
+                    .iter()
+                    .map(|r| p.distance(*r))
+                    .fold(f32::INFINITY, f32::min);
+                (0.006..0.015).contains(&from_edge)
+            })
+            .map(|p| {
+                let (q, n) = scalp
+                    .iter()
+                    .zip(&skin_normals)
+                    .min_by(|a, b| p.distance(*a.0).total_cmp(&p.distance(*b.0)))
+                    .unwrap();
+                (p - *q).dot(*n)
+            })
+            .collect();
+        let mean = heights.iter().sum::<f32>() / heights.len() as f32;
+        // The hair thins towards its edge rather than ending in a ledge.
+        assert!(
+            mean < 0.002,
+            "the crop stands {mean} m off his scalp near its edge"
+        );
+    }
+
+    #[test]
     fn the_veterans_crop_has_no_near_white_strands() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let node = kit
