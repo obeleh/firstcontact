@@ -135,9 +135,9 @@ def inputs(case, actor, view):
                 -1.2,
             ),
             "close": (130, 2.85, 0, -23 if crawl else -12, -0.45),
-            "difficult": (220, 3.2, -1.16, -2 if crawl else 8, -0.4),
+            "difficult": (220, 3.2, -1.16, -2 if crawl else 8, -0.75),
         }[view]
-        origin = 9.0, -40.0
+        origin = -4.0, 2.0
     a = math.radians(yaw)
     x = origin[0] + math.sin(a) * distance - shift * math.cos(a)
     z = origin[1] + math.cos(a) * distance + shift * math.sin(a)
