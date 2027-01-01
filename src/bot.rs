@@ -4990,17 +4990,24 @@ mod tests {
     }
 
     #[test]
-    fn gunfire_behind_turns_an_unaware_bot_without_firing() {
+    fn bot_patrol_and_target_acquisition() {
         let map = Range::layout();
+        gunfire_behind_turns_an_unaware_bot_without_firing(&map);
+        alone_patrols_without_firing_or_aiming(&map);
+        empty_magazine_triggers_reload_even_without_targets(&map);
+        visible_target_steers_yaw_and_requests_ads(&map);
+    }
+
+    fn gunfire_behind_turns_an_unaware_bot_without_firing(map: &Range) {
         let mut bot = fresh(3);
         let mut me = Player {
             feet: vec3(-2., 0., -5.),
             ..Default::default()
         };
-        bot.hear(&map, &me, 9, vec3(-2., 1.5, 25.));
+        bot.hear(map, &me, 9, vec3(-2., 1.5, 25.));
         // Allow for the hearing delay plus a 180° turn at 130°/s.
         for _ in 0..108 {
-            let out = bot.think(&map, &mut Nav::default(), &me, &[]);
+            let out = bot.think(map, &mut Nav::default(), &me, &[]);
             assert!(!out.fire && !out.aim);
             me.yaw = out.yaw;
         }
@@ -5074,36 +5081,30 @@ mod tests {
         assert!(error(&map, vec3(0., 1.5, -200.)).is_none());
     }
 
-    #[test]
-    fn alone_patrols_without_firing_or_aiming() {
-        let map = Range::layout();
+    fn alone_patrols_without_firing_or_aiming(map: &Range) {
         let mut bot = fresh(3);
         let me = Player {
             feet: vec3(-2., 0., -5.),
             ..Default::default()
         };
-        let out = bot.think(&map, &mut Nav::default(), &me, &[]);
+        let out = bot.think(map, &mut Nav::default(), &me, &[]);
         assert!(!out.fire);
         assert!(!out.aim);
         assert!(!out.reload);
     }
 
-    #[test]
-    fn empty_magazine_triggers_reload_even_without_targets() {
-        let map = Range::layout();
+    fn empty_magazine_triggers_reload_even_without_targets(map: &Range) {
         let mut bot = fresh(3);
         let me = Player {
             feet: vec3(-2., 0., -5.),
             ammo: 0,
             ..Default::default()
         };
-        let out = bot.think(&map, &mut Nav::default(), &me, &[]);
+        let out = bot.think(map, &mut Nav::default(), &me, &[]);
         assert!(out.reload);
     }
 
-    #[test]
-    fn visible_target_steers_yaw_and_requests_ads() {
-        let map = Range::layout();
+    fn visible_target_steers_yaw_and_requests_ads(map: &Range) {
         let mut bot = fresh(5);
         let me = Player {
             feet: vec3(-2., 0., -5.),
@@ -5114,7 +5115,7 @@ mod tests {
             feet: vec3(-2., 0., -20.),
             ..Default::default()
         };
-        let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+        let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "bot should raise sights on acquired target");
         // Target is at negative Z; desired yaw ≈ 0. Current yaw is 0.6 radians.
         // The bot should move yaw a step toward 0.
@@ -5122,8 +5123,15 @@ mod tests {
     }
 
     #[test]
-    fn a_dense_smoke_cloud_hides_the_target_until_it_thins() {
+    fn bot_visibility_and_target_loss() {
         let map = Range::layout();
+        a_dense_smoke_cloud_hides_the_target_until_it_thins(&map);
+        wall_blocks_line_of_sight_and_prevents_fire(&map);
+        dropped_opponents_leave_memory(&map);
+        dead_opponents_are_dropped_from_memory(&map);
+    }
+
+    fn a_dense_smoke_cloud_hides_the_target_until_it_thins(map: &Range) {
         let me = Player {
             feet: vec3(-2., 0., -5.),
             ..Default::default()
@@ -5133,16 +5141,16 @@ mod tests {
             ..Default::default()
         };
         let mut cloud = crate::sim::Smoke::new(vec3(-2., 0., -12.));
-        cloud.settle(&map);
+        cloud.settle(map);
         let mut bot = fresh(5);
         cloud.age = 5.;
         let sees = |bot: &mut Bot, cloud: &crate::sim::Smoke| {
             let clouds = std::slice::from_ref(cloud);
-            bot.see_conditions(Visibility::new(&map, Environment::default()), clouds);
+            bot.see_conditions(Visibility::new(map, Environment::default()), clouds);
         };
         sees(&mut bot, &cloud);
         for _ in 0..64 {
-            let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+            let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
             assert!(!out.aim && !out.fire, "the bot saw through the smoke");
         }
         // A grenade in the smoke opens it to bots as well.
@@ -5152,11 +5160,11 @@ mod tests {
         torn[0].age += 0.3;
         let mut other = fresh(6);
         sees(&mut other, &torn[0]);
-        let out = other.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+        let out = other.think(map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "the blast cleared the smoke");
         cloud.age = crate::sim::SMOKE_SECONDS - 0.5;
         sees(&mut bot, &cloud);
-        let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+        let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "thin smoke no longer hides the target");
     }
 
@@ -5236,8 +5244,14 @@ mod tests {
     }
 
     #[test]
-    fn turn_rate_scales_with_skill() {
+    fn bot_turn_and_reaction_time() {
         let map = Range::layout();
+        turn_rate_scales_with_skill(&map);
+        reaction_delays_firing_after_acquisition(&map);
+        time_to_fire_grows_with_turn_angle_and_scales_with_skill(&map);
+    }
+
+    fn turn_rate_scales_with_skill(map: &Range) {
         let me = Player {
             feet: vec3(-2., 0., -5.),
             yaw: 0.6,
@@ -5249,8 +5263,8 @@ mod tests {
         };
         let mut rookie = Bot::new(1, 7);
         let mut expert = Bot::new(5, 7);
-        let a = rookie.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
-        let b = expert.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+        let a = rookie.think(map, &mut Nav::default(), &me, &[(1, &target)]);
+        let b = expert.think(map, &mut Nav::default(), &me, &[(1, &target)]);
         // Shortest-angle delta from current yaw to new yaw.
         let delta = |to: f32| {
             let pi = std::f32::consts::PI;
@@ -5266,10 +5280,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn wall_blocks_line_of_sight_and_prevents_fire() {
+    fn wall_blocks_line_of_sight_and_prevents_fire(map: &Range) {
         // Range house siding at x = 11 - 3.1 = 7.9, z = -17, big solid Y 0..3.2.
-        let map = Range::layout();
         let mut bot = fresh(5);
         let me = Player {
             feet: vec3(6., 0., -17.),
@@ -5281,15 +5293,13 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..128 {
-            let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+            let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
             assert!(!out.fire, "siding should keep bot from firing");
             assert!(!out.aim, "unseen target should not raise sights");
         }
     }
 
-    #[test]
-    fn reaction_delays_firing_after_acquisition() {
-        let map = Range::layout();
+    fn reaction_delays_firing_after_acquisition(map: &Range) {
         let mut bot = fresh(3);
         let me = Player {
             feet: vec3(-2., 0., -5.),
@@ -5302,7 +5312,7 @@ mod tests {
         // Within the reaction window (params.reaction = 0.26s ≈ 17 ticks).
         for _ in 0..6 {
             assert!(
-                !bot.think(&map, &mut Nav::default(), &me, &[(1, &target)])
+                !bot.think(map, &mut Nav::default(), &me, &[(1, &target)])
                     .fire
             );
         }
@@ -5406,9 +5416,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn time_to_fire_grows_with_turn_angle_and_scales_with_skill() {
-        let map = Range::layout();
+    fn time_to_fire_grows_with_turn_angle_and_scales_with_skill(map: &Range) {
         let measure = |skill: u8, angle_rad: f32| -> usize {
             let mut bot = Bot::new(skill, 42);
             let mut me = Player {
@@ -5425,10 +5433,10 @@ mod tests {
             };
             if angle_rad > 1.0 {
                 // Target outside vision cone: bot hears a shot from target's position.
-                bot.hear(&map, &me, 1, target.eye());
+                bot.hear(map, &me, 1, target.eye());
             }
             for t in 1..=400 {
-                let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+                let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
                 me.yaw = out.yaw;
                 me.pitch = out.pitch;
                 if out.fire {
@@ -5520,9 +5528,7 @@ mod tests {
         assert!(range_aim_scale(80.0, &p) > range_aim_scale(10.0, &p) * 2.0);
     }
 
-    #[test]
-    fn dropped_opponents_leave_memory() {
-        let map = Range::layout();
+    fn dropped_opponents_leave_memory(map: &Range) {
         let mut bot = fresh(4);
         let me = Player {
             feet: vec3(-2., 0., -5.),
@@ -5532,10 +5538,10 @@ mod tests {
             feet: vec3(-2., 0., -15.),
             ..Default::default()
         };
-        let _ = bot.think(&map, &mut Nav::default(), &me, &[(7, &seen)]);
+        let _ = bot.think(map, &mut Nav::default(), &me, &[(7, &seen)]);
         assert!(bot.memories.iter().any(|m| m.id == 7 && m.visible));
         // Second tick with no opponents: memory stays but goes stale.
-        let _ = bot.think(&map, &mut Nav::default(), &me, &[]);
+        let _ = bot.think(map, &mut Nav::default(), &me, &[]);
         let mem = bot.memories.iter().find(|m| m.id == 7).unwrap();
         assert!(!mem.visible);
         assert_eq!(mem.feet, vec3(-2., 0., -15.));
@@ -5642,9 +5648,7 @@ mod tests {
         assert!(bot.memories.iter().any(|m| m.id == 7 && m.visible));
     }
 
-    #[test]
-    fn dead_opponents_are_dropped_from_memory() {
-        let map = Range::layout();
+    fn dead_opponents_are_dropped_from_memory(map: &Range) {
         let mut bot = fresh(4);
         let me = Player {
             feet: vec3(-2., 0., -5.),
@@ -5654,10 +5658,10 @@ mod tests {
             feet: vec3(-2., 0., -12.),
             ..Default::default()
         };
-        let _ = bot.think(&map, &mut Nav::default(), &me, &[(3, &target)]);
+        let _ = bot.think(map, &mut Nav::default(), &me, &[(3, &target)]);
         assert!(bot.memories.iter().any(|m| m.id == 3));
         target.health.hp = 0;
-        let _ = bot.think(&map, &mut Nav::default(), &me, &[(3, &target)]);
+        let _ = bot.think(map, &mut Nav::default(), &me, &[(3, &target)]);
         assert!(bot.memories.iter().all(|m| m.id != 3));
     }
 
