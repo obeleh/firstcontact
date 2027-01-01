@@ -56,6 +56,7 @@ pub struct Collapse {
     height: f32,
     stride: f32,
     elapsed: f32,
+    view_time: f32,
     remainder: f32,
     island: Option<Box<Island>>,
     shift: Vec3,
@@ -95,6 +96,7 @@ impl Collapse {
             height: STAND_HEIGHT,
             stride: 0.,
             elapsed: 0.,
+            view_time: 0.,
             remainder: 0.,
             island: None,
             shift: Vec3::ZERO,
@@ -240,7 +242,11 @@ impl Collapse {
                 l.body = v;
             }
         }
-        self.remainder += dt.clamp(0., 0.25);
+        let dt = dt.clamp(0., 0.25);
+        // DeathView and sight easing keep their own clock. A short prone
+        // fall can go to sleep before the camera has reached the head.
+        self.view_time += dt;
+        self.remainder += dt;
         while self.remainder >= H - 1e-7 {
             self.remainder -= H;
             if island.quiet >= SLEEP {
@@ -307,7 +313,7 @@ impl Collapse {
     }
 
     pub fn progress(&self) -> f32 {
-        super::ease(self.elapsed / 0.8)
+        super::ease(self.view_time / 0.8)
     }
 
     fn pose(&self) -> Drivers {

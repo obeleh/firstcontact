@@ -557,3 +557,15 @@ fn runner_starts_from_the_last_live_stride() {
         }
     }
 }
+
+#[test]
+fn the_view_finishes_easing_even_when_a_prone_body_sleeps_early() {
+    let map = floor();
+    let mut c = Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).with_stance(0.5);
+    c.advance(&map, Transform::IDENTITY, 0.);
+    assert_eq!(c.progress(), 0.);
+    for _ in 0..60 {
+        c.advance(&map, Transform::IDENTITY, 1. / 60.);
+    }
+    assert_eq!(c.progress(), 1.);
+}
