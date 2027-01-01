@@ -7588,6 +7588,7 @@ mod tests {
             .init_asset::<WorldAsset>()
             .init_asset::<bevy::gltf::Gltf>();
         let world = app.world_mut();
+        let profiles = Profiles::default();
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
                 world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
@@ -7605,12 +7606,13 @@ mod tests {
                                 &mut images,
                                 &assets,
                                 &sky,
-                                &Profiles::default(),
+                                &profiles,
                             );
                         });
                 });
             });
         });
+        world.insert_resource(profiles);
         world.flush();
         std::mem::take(world)
     }

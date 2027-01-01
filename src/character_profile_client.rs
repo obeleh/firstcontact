@@ -91,6 +91,18 @@ impl Profiles {
         {
             return Err(format!("unknown FC_PARADE_PROFILE {name:?}"));
         }
+        // The glTF material is shared across instances of each scan.
+        for (i, p) in all.iter().enumerate() {
+            if all[..i]
+                .iter()
+                .any(|q| q.head.face == p.head.face && q.head.double_sided != p.head.double_sided)
+            {
+                return Err(format!(
+                    "conflicting double_sided for shared scan {}",
+                    p.head.face
+                ));
+            }
+        }
         Ok(Self {
             all,
             parade: selected,
@@ -136,6 +148,9 @@ fn check_nodes(torso: &serde_json::Value, p: &Profile) -> Result<(), String> {
     };
     node(p.kit.vest_scene, &p.kit.carrier)?;
     let h = &p.head;
+    if h.eyes[0] == h.eyes[1] {
+        return Err("left and right eyes must be distinct".into());
+    }
     for name in &h.eyes {
         node(h.scene, name)?;
     }
@@ -183,12 +198,6 @@ mod tests {
         for p in &profiles.all {
             for source in &p.sources {
                 assert!(references.sources.iter().any(|s| &s.name == source));
-                let clip = references
-                    .clips
-                    .iter()
-                    .find(|c| &c.source == source)
-                    .unwrap();
-                assert!((p.body.leg_length_m / clip.body.leg_length_m).is_normal());
             }
         }
         for (i, p) in profiles.all.iter().take(3).enumerate() {
@@ -199,6 +208,52 @@ mod tests {
             assert_eq!(p.idle, standard().idle);
             assert_eq!(p.turn, standard().turn);
             assert_eq!(p.face_driver, standard().face_driver);
+        }
+    }
+
+    #[test]
+    fn character_profiles_fit_reference_walk_on_their_own_body() {
+        use fc_sim::injury::{Figure, Rig};
+        let profiles = Profiles::load(Path::new("assets"), None).unwrap();
+        let references = Reference::load().unwrap();
+        let rig = Rig::new(1.75, 0., 0.);
+        for (index, p) in profiles.all.iter().enumerate() {
+            let scale = profiles.scale(index);
+            let clip = references
+                .of_kind("walk")
+                .filter(|c| p.sources.contains(&c.source))
+                .filter_map(|c| Some((c, c.scalar("speed_m_s")?)))
+                .min_by(|(_, a), (_, b)| (a - 1.4).abs().total_cmp(&(b - 1.4).abs()))
+                .expect("no measured walk for the chosen sources")
+                .0;
+            let mut roll = 0f32;
+            let mut lateral = 0f32;
+            let mut low = f32::MAX;
+            let mut high = f32::MIN;
+            for k in 0..64 {
+                let phase = std::f32::consts::TAU * k as f32 / 64.;
+                let f = Figure::with_gait(&rig, phase, Vec3::NEG_Z * 1.4, 0., 0., p.gait);
+                let [left, right] = f.thighs.map(|leg| leg.at.translation * scale);
+                let hip = (left + right) * 0.5;
+                roll = roll.max((right - left).normalize().y.asin().to_degrees().abs());
+                lateral = lateral.max(hip.x.abs());
+                low = low.min(hip.y);
+                high = high.max(hip.y);
+            }
+            let bob = high - low;
+            // A vertical distance scales with leg length. An angle does not.
+            let expected =
+                clip.scalar("pelvis_bob_m").unwrap() * p.body.leg_length_m / clip.body.leg_length_m;
+            let ref_roll = clip.scalar("pelvis_roll_range_deg").unwrap();
+            eprintln!(
+                "profile {index} vs {}: roll ±{roll:.3} deg, lateral ±{lateral:.4} m, bob {bob:.4} m (reference scaled {expected:.4} m)",
+                clip.clip
+            );
+            assert!((3.0..=4.0).contains(&roll));
+            assert!((0.020..=0.025).contains(&lateral));
+            assert!((0.0399..=0.0501).contains(&bob));
+            assert!((bob / expected - 1.).abs() <= 0.25);
+            assert!((2. * roll / ref_roll - 1.).abs() <= 0.25);
         }
     }
 

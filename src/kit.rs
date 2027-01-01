@@ -2439,13 +2439,13 @@ mod tests {
             .add_systems(PostStartup, frag::shadow_items)
             .init_resource::<Range>()
             .add_systems(Update, (local_shadow, shadow_casters, rifle_models::show));
+        let profiles = Profiles::default();
         let assets = app.world().resource::<AssetServer>().clone();
         app.world_mut()
             .commands()
             .spawn((LocalShadowBody::default(), Transform::default()))
-            .with_children(|body| {
-                soldier(body, &assets, None, Owner::Local, &Profiles::default(), 0)
-            });
+            .with_children(|body| soldier(body, &assets, None, Owner::Local, &profiles, 0));
+        app.insert_resource(profiles);
         app.world_mut().flush();
         let check = |app: &mut App, expected: Option<frag::Held>| {
             app.update();
