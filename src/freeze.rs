@@ -92,22 +92,56 @@ pub fn hud(
     label.1.0 = color;
 }
 
-/// Ticks on 3, 2 and 1, and a chime when the round unlocks.
+fn winner(before: Match, game: Match) -> Option<net::Team> {
+    if before.mode != game.mode || before.phase != Phase::Live {
+        return None;
+    }
+    if let Phase::Over(result) = game.phase {
+        return result;
+    }
+    if matches!(
+        game.mode,
+        net::GameMode::Elimination | net::GameMode::Capture | net::GameMode::SearchAndDestroy
+    ) {
+        return [net::Team::Gold, net::Team::Blue]
+            .into_iter()
+            .find(|t| game.score[t.index()] > before.score[t.index()]);
+    }
+    None
+}
+
+/// Ticks on 3, 2 and 1, a chime at unlock and one result signal per round.
 pub fn sounds(
     link: Option<Res<net::Client>>,
     mut c: ResMut<Controls>,
     mut last: Local<Option<(u64, u64)>>,
+    mut previous_game: Local<Option<Match>>,
 ) {
-    let Some(link) = link.filter(|l| l.error.is_none()) else {
-        return;
-    };
-    let Some(game) = link
-        .game()
-        .filter(|g| g.phase == Phase::Live && g.freeze > 0)
+    let Some((link, game)) = link
+        .as_deref()
+        .filter(|l| l.error.is_none())
+        .and_then(|l| l.game().map(|g| (l, g)))
     else {
         *last = None;
+        *previous_game = None;
         return;
     };
+    if let Some(before) = previous_game.replace(game)
+        && let Some(won) = winner(before, game)
+        && let Some(team) = link.team(link.id)
+    {
+        let path = if team == won {
+            "round-win.ogg"
+        } else {
+            "round-loss.ogg"
+        };
+        let now = c.elapsed;
+        c.sounds.push(Sound::distant(path, now, 0., 0.62));
+    }
+    if game.phase != Phase::Live || game.freeze == 0 {
+        *last = None;
+        return;
+    }
     let left = seconds_left(game, link.tick);
     let before = last.replace((game.freeze_until, left));
     let Some((_, previous)) = before.filter(|(until, _)| *until == game.freeze_until) else {
@@ -122,16 +156,48 @@ pub fn sounds(
             speed: 0.8,
             ..Sound::distant("hit-kill.ogg", now, 0., 0.9)
         },
-        _ => Sound {
-            speed: 1.8,
-            ..Sound::distant("hit.ogg", now, 0., 0.5)
-        },
+        _ => Sound::distant("round-tick.ogg", now, 0., 0.5),
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_round_or_match_win_signals_a_result() {
+        let live = Match {
+            phase: Phase::Live,
+            mode: net::GameMode::Elimination,
+            ..default()
+        };
+        let next = Match {
+            score: [0, 1],
+            ..live
+        };
+        assert_eq!(winner(live, next), Some(net::Team::Blue));
+        assert_eq!(winner(next, next), None);
+        let team = Match {
+            mode: net::GameMode::Team,
+            ..live
+        };
+        assert_eq!(
+            winner(
+                team,
+                Match {
+                    score: [1, 0],
+                    ..team
+                }
+            ),
+            None
+        );
+        let over = Match {
+            phase: Phase::Over(Some(net::Team::Gold)),
+            ..team
+        };
+        assert_eq!(winner(team, over), Some(net::Team::Gold));
+        assert_eq!(winner(over, over), None);
+    }
 
     #[test]
     fn the_countdown_reads_whole_seconds_then_tenths_then_round_start() {
