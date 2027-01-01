@@ -438,16 +438,21 @@ pub fn local_scale(intensity: f32, ads: f32) -> Vec3 {
 }
 
 // In bright daylight the flash is visible but the difference its moving
-// shadow makes is tiny. Save the six cubemap passes on Apple silicon High.
-// Keep them when exposure increases or the scene uses HDR lighting.
+// shadow makes is tiny. Performance never pays the six cubemap passes,
+// Balanced pays them only when exposure increases or the scene uses HDR
+// lighting, and High always pays them.
 fn flash_shadows(
     detail: scene::Detail,
     sky: &atmosphere::Sky,
     enhanced: bool,
     vision: Option<&night_vision::NightVision>,
 ) -> bool {
-    !detail.apple_high()
-        || enhanced
+    match detail {
+        scene::Detail::Performance => return false,
+        scene::Detail::High => return true,
+        scene::Detail::Balanced => {}
+    }
+    enhanced
         || sky.now.ambient_brightness < crate::weather::AMBIENT_BRIGHTNESS
         || sky.now.sun_illuminance < 0.5 * crate::weather::SUN_ILLUMINANCE
         || vision.is_some_and(|v| v.enabled || v.indoor_factor() > 0.5)
@@ -784,8 +789,8 @@ mod tests {
             .unwrap();
         assert_eq!(local_vis, Visibility::Visible);
         assert!(local_light.intensity > 0.);
-        let daylight = !scene::Detail::High.apple_high();
-        assert_eq!(local_light.shadow_maps_enabled, daylight);
+        // Balanced skips the flash shadow in daylight.
+        assert!(!local_light.shadow_maps_enabled);
 
         for (remote, vis) in app
             .world_mut()
@@ -812,7 +817,7 @@ mod tests {
             .iter(world)
         {
             assert_eq!(light.intensity > 0., remote.0 == 2);
-            assert_eq!(light.shadow_maps_enabled, daylight);
+            assert!(!light.shadow_maps_enabled);
         }
 
         // Changing the light must restore shadows even during a shot.

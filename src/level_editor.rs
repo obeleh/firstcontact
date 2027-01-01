@@ -408,6 +408,7 @@ mod tests {
                 size: [60., 1., 60.],
                 color: 0x5c6b4d,
                 collision_only: false,
+                material: None,
             }],
             ..MapFile::default()
         };

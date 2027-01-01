@@ -661,9 +661,7 @@ pub(super) fn far_hedge_material() -> FarHedge {
 
 pub(super) fn wind_plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Hedge>::default());
-    if scene::Detail::High.apple_high() {
-        app.add_plugins(MaterialPlugin::<FarHedge>::default());
-    }
+    app.add_plugins(MaterialPlugin::<FarHedge>::default());
     app.world_mut()
         .resource_mut::<Assets<Shader>>()
         .insert(

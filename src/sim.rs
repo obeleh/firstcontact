@@ -13,6 +13,8 @@ pub mod glass;
 pub mod map_repair;
 #[path = "maps.rs"]
 pub mod maps;
+#[path = "material.rs"]
+pub mod material;
 #[path = "rocket.rs"]
 pub mod rocket;
 #[path = "solid_index.rs"]
@@ -1092,6 +1094,8 @@ pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 10
 #[derive(Clone)]
 pub struct Solid {
     pub name: &'static str,
+    /// What a round striking it meets.
+    pub material: material::Material,
     pub pose: Transform,
     pub size: Vec3,
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
@@ -1172,6 +1176,9 @@ pub struct Hit {
     pub surface: usize,
     #[serde(skip)]
     pub name: &'static str,
+    /// Restored with `name` from the receiver's map.
+    #[serde(skip)]
+    pub material: material::Material,
     pub point: Vec3,
     pub normal: Vec3,
 }
@@ -1190,6 +1197,7 @@ impl Range {
     pub fn block(&mut self, name: &'static str, p: Vec3, size: Vec3, color: u32) {
         self.0.push(Solid {
             name,
+            material: material::Material::named(name),
             pose: Transform::from_translation(p),
             size,
             color,
@@ -1237,6 +1245,13 @@ impl Range {
             Some(_) => None,
         }
     }
+    /// The material of a hit's surface, as [`Range::surface_name`] names it.
+    pub fn surface_material(&self, surface: usize) -> Option<material::Material> {
+        match self.0.get(surface) {
+            Some(s) => Some(s.material),
+            None => self.surface_name(surface).map(material::Material::named),
+        }
+    }
     /// Returns the climbable ladder currently within grab reach of `feet` (#113).
     pub fn active_ladder(&self, feet: Vec3) -> Option<&maps::Ladder> {
         self.5.ladders.iter().find(|l| {
@@ -1272,6 +1287,7 @@ impl Range {
                 hit = Some(Hit {
                     surface: self.0.len(),
                     name: "ground",
+                    material: material::Material::named("ground"),
                     point: origin + dir * distance,
                     normal,
                 });
@@ -1309,6 +1325,7 @@ impl Range {
                 hit = Some(Hit {
                     surface: self.0.len() + mat_offset,
                     name: mat_name,
+                    material: material::Material::named(mat_name),
                     point: origin + dir * inter.time_of_impact,
                     normal,
                 });
@@ -1489,6 +1506,7 @@ impl Range {
                 hit = Some(Hit {
                     surface,
                     name: s.name,
+                    material: s.material,
                     point: origin + dir * distance,
                     normal,
                 });
@@ -1530,6 +1548,7 @@ impl Range {
                     hit = Some(Hit {
                         surface: i as usize,
                         name: s.name,
+                        material: s.material,
                         point: origin + dir * distance,
                         normal,
                     });
@@ -4330,6 +4349,7 @@ mod tests {
                 size: [40., 1., 40.],
                 color: 0x556644,
                 collision_only: true,
+                material: None,
             }],
             collision_mesh: Some(maps::CollisionMesh {
                 // Two adjacent floor quads at y = 0: x in [-4, 0] is grass, x in [0, 4] is metal.
@@ -4428,6 +4448,7 @@ mod tests {
                 size: [40., 1., 40.],
                 color: 0x556644,
                 collision_only: true,
+                material: None,
             }],
             collision_mesh: Some(maps::CollisionMesh {
                 vertices,
@@ -5509,6 +5530,7 @@ mod tests {
             size: [20., 1., 40.],
             color: 0x445544,
             collision_only: false,
+            material: None,
         };
         // A pool floor beside dry ground, both flush with y = 0.
         file.solids = vec![floor("water", 0.), floor("ground", 20.)];
@@ -5893,6 +5915,7 @@ mod tests {
         );
         map.0.push(Solid {
             name: "stone",
+            material: material::Material::named("stone"),
             pose: Transform::from_translation(center).with_rotation(rot),
             size,
             color: 0xa99a7b,
@@ -5966,6 +5989,7 @@ mod tests {
         );
         map.0.push(Solid {
             name: "stone",
+            material: material::Material::named("stone"),
             pose: Transform::from_translation(center).with_rotation(rot),
             size,
             color: 0xa99a7b,

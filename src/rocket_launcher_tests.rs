@@ -124,6 +124,8 @@ fn the_status_line_explains_duds_and_held_reloads() {
     );
     p.rocket_reload = 0.;
     assert_eq!(status(&p, &map, Vec3::X).unwrap(), "STOP SPRINTING TO FIRE");
+    (p.sprinting, p.lean) = (false, -0.42);
+    assert_eq!(status(&p, &map, Vec3::X).unwrap(), "STOP PEEKING TO FIRE");
     p = rocketeer();
     p.slot = WeaponSlot::Rifle;
     assert_eq!(status(&p, &map, Vec3::X), None);
