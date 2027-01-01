@@ -415,6 +415,14 @@ impl Controls {
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
+const PAVEMENT: [&str; 4] = [
+    "pavement0.ogg",
+    "pavement1.ogg",
+    "pavement2.ogg",
+    "pavement3.ogg",
+];
+const TILE: [&str; 4] = ["tile0.ogg", "tile1.ogg", "tile2.ogg", "tile3.ogg"];
+const STEEL: [&str; 4] = ["steel0.ogg", "steel1.ogg", "steel2.ogg", "steel3.ogg"];
 const SPLASH: [&str; 4] = ["splash0.ogg", "splash1.ogg", "splash2.ogg", "splash3.ogg"];
 /// A jump landing in water: one whole plunge, not a footstep (#844).
 const PLUNGE: [&str; 2] = ["plunge0.ogg", "plunge1.ogg"];
@@ -593,6 +601,9 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         paths
             .into_iter()
             .chain(GRAVEL)
+            .chain(PAVEMENT)
+            .chain(TILE)
+            .chain(STEEL)
             .chain(GRASS)
             .chain(SPLASH)
             .chain(PLUNGE)
@@ -871,16 +882,28 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
 /// Sample the surface under the walker, even over water. None silences
 /// the whole footfall, including the impact layer of a jump landing.
 fn footstep_bank(map: &Range, feet: Vec3) -> Option<[&'static str; 4]> {
-    surface_steps(map, feet, map.ground_surface(feet))
+    surface_steps(map, feet, map.ground_hit(feet))
 }
 
-fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'static str; 4]> {
-    Some(match surface {
+fn surface_steps(map: &Range, feet: Vec3, hit: Option<Hit>) -> Option<[&'static str; 4]> {
+    use sim::material::Base;
+    Some(match hit.map(|h| h.name) {
         // Temple's only walkable "bank" solids are the two timber footbridges;
         // they creak underfoot like any boardwalk (#843).
         Some("bank") if map.5.name == "temple" => BOARDS,
         Some("ground") if map.5.name == "temple" => LEAVES,
         Some("stair") if map.5.name == "waldau" => STAIRS,
+        // Embassy shares the ground label between paved streets and bare soil.
+        Some("ground")
+            if map.3 == Level::Embassy
+                && hit
+                    .and_then(|h| map.0.get(h.surface))
+                    .is_some_and(|s| s.color == crate::map_art::COBBLESTONE) =>
+        {
+            PAVEMENT
+        }
+        Some("asphalt") => PAVEMENT,
+        Some("stone" | "floor" | "roof") => TILE,
         Some("water") => SPLASH,
         Some("wood" | "timber" | "beam") => BOARDS,
         Some("cobble" | "stair") => STONE,
@@ -903,7 +926,12 @@ fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'st
             GRAVEL
         }
         Some("ground") | None => GRASS,
-        _ => GRAVEL,
+        _ => match hit.map(|h| h.material.face()) {
+            Some(Base::Steel) => STEEL,
+            Some(Base::Masonry) => PAVEMENT,
+            Some(Base::Wood) => BOARDS,
+            _ => GRAVEL,
+        },
     })
 }
 
@@ -952,6 +980,9 @@ fn hop_sounds(
         let (path, gain) = if h.name == "bank" && steps == BOARDS {
             // A Temple footbridge deck: land on timber, not earth.
             ("wood.ogg", 0.64)
+        } else if steps == PAVEMENT || steps == TILE {
+            // Asphalt is classified as gravel for bullet strikes.
+            ("stone.ogg", 0.68)
         } else {
             surface_cue(&h)
         };
@@ -2403,7 +2434,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         {
             continue;
         }
-        let Some(surface) = surface_steps(map, o.feet, Some(hit.name)) else {
+        let Some(surface) = surface_steps(map, o.feet, Some(hit)) else {
             continue;
         };
         let mut sound = Sound::distant(
@@ -3905,6 +3936,34 @@ mod tests {
     }
 
     #[test]
+    fn embassy_footsteps_and_landings_keep_gravel_on_the_ballasted_roof() {
+        let map = Level::Embassy.build();
+        for (feet, name, bank, impact) in [
+            (
+                vec3(-63.95, -0.03, -24.55),
+                "asphalt",
+                PAVEMENT,
+                "stone.ogg",
+            ),
+            (vec3(45., 0., -25.4), "ground", PAVEMENT, "stone.ogg"),
+            (vec3(7., 6.4, -29.), "stone", TILE, "stone.ogg"),
+            (vec3(33.75, 2.45, -13.75), "metal", STEEL, "metal.ogg"),
+            (vec3(-28., 8.2, -18.35), "gravel", GRAVEL, "grit.ogg"),
+        ] {
+            assert_eq!(map.ground_surface(feet), Some(name), "{feet}");
+            assert_eq!(footstep_bank(&map, feet), Some(bank), "{name}");
+            for distance in [0., 6.] {
+                let landing = hop_sounds(&map, feet, true, 0., distance, 0);
+                assert_eq!(
+                    landing.iter().map(|s| s.path).collect::<Vec<_>>(),
+                    [bank[0], bank[1], impact],
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn jumping_into_the_temple_stream_lands_with_a_plunge_not_pitched_steps() {
         let file: sim::maps::MapFile =
             serde_json::from_slice(&std::fs::read("assets/maps/temple.map.json").unwrap()).unwrap();
@@ -4013,7 +4072,7 @@ mod tests {
 
         // Landing on metal plate at (2, 0, 0) plays hard steps + metal thud.
         let metal_land = hop_sounds(&map, vec3(2., 0., 0.), true, 1.0, 0., 0);
-        assert!(metal_land.iter().any(|s| s.path.starts_with("gravel")));
+        assert!(metal_land.iter().any(|s| STEEL.contains(&s.path)));
         assert!(metal_land.iter().any(|s| s.path == "metal.ogg"));
     }
 

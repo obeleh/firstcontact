@@ -1105,8 +1105,10 @@ impl Range {
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
+        self.ground_hit(feet).map(|h| h.name)
+    }
+    pub fn ground_hit(&self, feet: Vec3) -> Option<Hit> {
         self.ray(feet + Vec3::Y * 0.15, Vec3::NEG_Y, 0.45)
-            .map(|h| h.name)
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut hit = self.ray_solids_indexed(origin, dir, limit);
