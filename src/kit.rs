@@ -960,7 +960,7 @@ pub fn remotes(
                 (1. - actor.ads) * (1. - actor.speed.length() / 3.),
             );
             if !pose.glasses {
-                figure.lead(actor.spin);
+                figure.lead_held(actor.spin, actor.footing.turning());
             }
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
