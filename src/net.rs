@@ -7991,7 +7991,15 @@ mod tests {
     }
 
     #[test]
-    fn movement_noise_follows_stride_and_jump_landing_once() {
+    fn server_movement_and_stance() {
+        let map = Range::layout();
+        movement_noise_follows_stride_and_jump_landing_once(&map);
+        prone_turn_stops_each_way_until_a_short_crawl(&map);
+        a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot(&map);
+        injuries_affect_control_and_death_blocks_input(&map);
+    }
+
+    fn movement_noise_follows_stride_and_jump_landing_once(map: &Range) {
         let mut p = Player {
             speed: Vec3::X * 3.,
             steps: 1.59,
@@ -8014,12 +8022,11 @@ mod tests {
         p.steps = 2.;
         assert_eq!(movement_sound(&mut p, false), None);
         let mut p = Player::default();
-        let map = Range::layout();
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         let mut sounds = vec![];
         for _ in 0..96 {
             let airborne = p.jumped;
-            p.walk(&map, Vec2::NEG_Y, false, DT);
+            p.walk(map, Vec2::NEG_Y, false, DT);
             let landed = airborne && p.recovery > 0.;
             if let Some(sound) = movement_sound(&mut p, landed) {
                 sounds.push(sound);
@@ -8156,9 +8163,7 @@ mod tests {
             ..default()
         }
     }
-    #[test]
-    fn prone_turn_stops_each_way_until_a_short_crawl() {
-        let map = Range::layout();
+    fn prone_turn_stops_each_way_until_a_short_crawl(map: &Range) {
         let body = 175_f32.to_radians();
         let mut p = Player {
             feet: Vec3::new(-5., 0., 0.),
@@ -8173,23 +8178,23 @@ mod tests {
         let check =
             |yaw: f32, degrees: f32| assert!(((yaw - body).to_degrees() - degrees).abs() < 0.001);
         for _ in 0..120 {
-            cmd.apply(&mut p, &map);
+            cmd.apply(&mut p, map);
             check(p.yaw, 65.);
         }
         p.turn_by(4.);
         check(p.yaw, 65.);
         p.turn_by(-1_f32.to_radians());
         cmd.yaw = p.yaw;
-        cmd.apply(&mut p, &map);
+        cmd.apply(&mut p, map);
         check(p.yaw, 64.);
         cmd.yaw = body - 2.;
-        cmd.apply(&mut p, &map);
+        cmd.apply(&mut p, map);
         check(p.yaw, -65.);
         cmd.yaw = p.yaw;
         cmd.movement = Vec2::X;
         let start = p.feet;
         for _ in 0..90 {
-            cmd.apply(&mut p, &map);
+            cmd.apply(&mut p, map);
             check(p.yaw, -65.);
             if p.feet.distance(start) >= 0.25 {
                 break;
@@ -8198,7 +8203,7 @@ mod tests {
         }
         check(p.prone_yaw, -65.);
         cmd.yaw -= 1.;
-        cmd.apply(&mut p, &map);
+        cmd.apply(&mut p, map);
         assert!((p.yaw - cmd.yaw).abs() < 1e-5);
         for duck in [true, false] {
             cmd = Input {
@@ -8206,7 +8211,7 @@ mod tests {
                 yaw: p.yaw + 2.5,
                 ..default()
             };
-            cmd.apply(&mut p, &map);
+            cmd.apply(&mut p, map);
             assert_eq!(p.yaw, cmd.yaw);
         }
     }
@@ -8299,9 +8304,7 @@ mod tests {
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
         assert!(p.speed.z < -4.5, "a sprint-jump gains");
     }
-    #[test]
-    fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
-        let map = Range::layout();
+    fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot(map: &Range) {
         let mut p = Player::default();
         let walk = |p: &mut Player, shuffle: bool| {
             for _ in 0..48 {
@@ -8310,7 +8313,7 @@ mod tests {
                     shuffle,
                     ..default()
                 }
-                .apply(p, &map);
+                .apply(p, map);
             }
             p.speed.length()
         };
@@ -8325,11 +8328,17 @@ mod tests {
         );
     }
     #[test]
-    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
+    fn scoped_aim_and_breath_control() {
         let map = Range::layout();
+        working_the_bolt_drops_the_scope_until_aim_is_pressed_again(&map);
+        every_rifle_optic_sways_and_a_held_breath_steadies_it(&map);
+        holding_breath_steadies_the_scope_for_four_seconds_then_recovers(&map);
+    }
+
+    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again(map: &Range) {
         let mut p = sniper();
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert!(p.scoped());
         let recoil = p.recoil;
@@ -8337,29 +8346,27 @@ mod tests {
             fire: true,
             ..aim_input(true, false)
         };
-        assert!(fire.apply(&mut p, &map).is_some());
+        assert!(fire.apply(&mut p, map).is_some());
         assert!(!p.scoped() && p.rechamber);
         assert!(p.recoil > recoil + 0.05, "a heavy kick throws the view up");
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert_eq!(p.ads, 0., "holding aim does not bring the scope back");
-        aim_input(false, false).apply(&mut p, &map);
+        aim_input(false, false).apply(&mut p, map);
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert!(p.scoped(), "a fresh press does");
     }
-    #[test]
-    fn every_rifle_optic_sways_and_a_held_breath_steadies_it() {
-        let map = Range::layout();
+    fn every_rifle_optic_sways_and_a_held_breath_steadies_it(map: &Range) {
         let drift = |rifle, jog| {
             let mut p = Player::default();
             p.select_rifle(rifle);
             for _ in 0..64 {
-                aim_input(true, false).apply(&mut p, &map);
+                aim_input(true, false).apply(&mut p, map);
             }
-            aim_input(true, jog).apply(&mut p, &map);
+            aim_input(true, jog).apply(&mut p, map);
             let peak = (0..400)
                 .map(|i| {
                     let mut q = p.clone();
@@ -8379,12 +8386,10 @@ mod tests {
         assert!(steady && !jog, "sprint holds breath through the Mk12 optic");
         assert!(held < mk12 * 0.1, "{held} vs {mk12}");
     }
-    #[test]
-    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
-        let map = Range::layout();
+    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers(map: &Range) {
         let mut p = sniper();
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         let drift = |p: &Player| {
             (0..400)
@@ -8396,12 +8401,12 @@ mod tests {
                 .fold(0f32, f32::max)
         };
         let loose = drift(&p);
-        aim_input(true, true).apply(&mut p, &map);
+        aim_input(true, true).apply(&mut p, map);
         assert!(p.steady && !p.jog, "sprint holds breath through a scope");
         assert!(drift(&p) < loose * 0.1, "{} vs {loose}", drift(&p));
         let mut held = 1;
         while p.steady {
-            aim_input(true, true).apply(&mut p, &map);
+            aim_input(true, true).apply(&mut p, map);
             held += 1;
         }
         let seconds = held as f32 / 64.;
@@ -8410,21 +8415,19 @@ mod tests {
             "{seconds} s"
         );
         for _ in 0..64 {
-            aim_input(true, true).apply(&mut p, &map);
+            aim_input(true, true).apply(&mut p, map);
         }
         assert!(!p.steady, "a spent breath must be released first");
         for _ in 0..(BREATH_RECOVERY_SECONDS * 64.) as usize + 1 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert_eq!(p.breath, BREATH_SECONDS);
         for _ in 0..64 {
-            aim_input(false, true).apply(&mut p, &map);
+            aim_input(false, true).apply(&mut p, map);
         }
         assert!(!p.steady && p.jog, "outside the scope the key sprints");
     }
-    #[test]
-    fn injuries_affect_control_and_death_blocks_input() {
-        let map = Range::layout();
+    fn injuries_affect_control_and_death_blocks_input(map: &Range) {
         let mut p = Player::default();
         let mut healthy = p.clone();
         p.health.wound(injury::Region::UpperArm, false);
@@ -8435,8 +8438,8 @@ mod tests {
             ..default()
         };
         for _ in 0..12 {
-            input.apply(&mut p, &map);
-            input.apply(&mut healthy, &map);
+            input.apply(&mut p, map);
+            input.apply(&mut healthy, map);
         }
         assert!((p.speed.length() / healthy.speed.length() - 0.75).abs() < 0.01);
         assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
@@ -8447,7 +8450,7 @@ mod tests {
                 fire: true,
                 ..input
             }
-            .apply(&mut p, &map)
+            .apply(&mut p, map)
             .is_none()
         );
         assert_eq!(p.feet, feet);
@@ -11252,13 +11255,20 @@ mod tests {
         }
     }
     #[test]
-    fn teams_respawn_on_their_own_half() {
+    fn embassy_respawn_clearance_and_selection() {
         let map = Level::Embassy.build();
+        teams_respawn_on_their_own_half(&map);
+        new_embassy_bot_avoids_an_exposed_but_uncrowded_seat(&map);
+        embassy_respawn_sites_fit_a_standing_player(&map);
+        embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants(&map);
+    }
+
+    fn teams_respawn_on_their_own_half(map: &Range) {
         for _ in 0..16 {
             let red =
-                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
+                respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
             let blue =
-                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
+                respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
             // The halves of the Embassy meet at x 7, where the building stands.
             assert!(red.x < 7. && blue.x >= 7., "{red} {blue}");
         }
@@ -11296,9 +11306,7 @@ mod tests {
         assert!(board.iter().any(|r| r.id == 2 && r.name == "Viper"));
         assert!(board.iter().any(|r| r.id == 3 && r.name == "Guest P3"));
     }
-    #[test]
-    fn new_embassy_bot_avoids_an_exposed_but_uncrowded_seat() {
-        let map = Level::Embassy.build();
+    fn new_embassy_bot_avoids_an_exposed_but_uncrowded_seat(map: &Range) {
         let (_, mut watcher) = connected_peer();
         watcher.player.feet = vec3(26.64, 0., -35.57);
         let eyes = [watcher.player.feet];
@@ -11307,16 +11315,14 @@ mod tests {
             .iter()
             .map(|&(x, z)| vec3(x, 0., z))
             .find(|&site| {
-                site.distance(eyes[0]) > SPAWN_CLEARANCE && spawn_danger(&map, site, &eyes).1
+                site.distance(eyes[0]) > SPAWN_CLEARANCE && spawn_danger(map, site, &eyes).1
             })
             .expect("an exposed seat outside the crowd radius");
-        spread_new_bot(&map, &[watcher], std::slice::from_mut(&mut bot), 1);
-        assert!(!spawn_danger(&map, bot.player.feet, &eyes).1);
+        spread_new_bot(map, &[watcher], std::slice::from_mut(&mut bot), 1);
+        assert!(!spawn_danger(map, bot.player.feet, &eyes).1);
     }
 
-    #[test]
-    fn embassy_respawn_sites_fit_a_standing_player() {
-        let map = Level::Embassy.build();
+    fn embassy_respawn_sites_fit_a_standing_player(map: &Range) {
         for (x, z) in EMBASSY_STARTS {
             assert!(!map.overlaps(vec3(x, 0.015, z), 1.75), "blocked at {x},{z}");
         }
@@ -11592,14 +11598,11 @@ mod tests {
         assert!(Pose::of(1, &p).recoil < kicked / 4., "the aim settles");
     }
 
-    #[test]
-    fn embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants() {
-        let map = Level::Embassy.build();
+    fn embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants(map: &Range) {
         for x in [-26., 26.] {
             let eye = vec3(x, 1.55, 6.8);
             for _ in 0..12 {
-                let site =
-                    respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye), None).unwrap();
+                let site = respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye), None).unwrap();
                 assert!(site.xz().distance(eye.xz()) >= 30.);
                 assert!((site.xz() - vec2(0., -14.)).dot(eye.xz() - vec2(0., -14.)) < 0.);
             }
@@ -11610,7 +11613,7 @@ mod tests {
             .collect();
         // With every start taken a site off the table still keeps clear.
         let spare = respawn_site(
-            &map,
+            map,
             Vec3::ZERO,
             Vec3::ZERO,
             &unteamed(&occupied),
@@ -11625,7 +11628,7 @@ mod tests {
             "{spare}"
         );
         let close = vec3(0., 1.55, -23.);
-        let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
+        let fallback = respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
         assert!(fallback.xz().distance(close.xz()) > 25.);
     }
 
@@ -11828,10 +11831,16 @@ mod tests {
     }
 
     #[test]
-    fn holding_the_trigger_throws_a_grenade_farther() {
-        // Due east of the range start is open, flat ground.
+    fn server_grenade_throw_inputs() {
         let map = Range::layout();
-        let land = |hold| first_landing(&map, 1.57, hold).expect("lands");
+        holding_the_trigger_throws_a_grenade_farther(&map);
+        a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade(&map);
+        the_server_builds_a_throw_through_missing_packets_and_throws_on_release(&map);
+    }
+
+    fn holding_the_trigger_throws_a_grenade_farther(map: &Range) {
+        // Due east of the range start is open, flat ground.
+        let land = |hold| first_landing(map, 1.57, hold).expect("lands");
         let full = (THROW_CHARGE_SECONDS / DT) as usize;
         let [tap, medium, held, beyond] = [1, full / 2, full, full * 2].map(land);
         println!("tap {tap:.1} m, half {medium:.1} m, full {held:.1} m, beyond {beyond:.1} m");
@@ -11846,25 +11855,23 @@ mod tests {
             yaw: 1.57,
             ..default()
         };
-        let quick = p.throw_frag(&map).unwrap();
+        let quick = p.throw_frag(map).unwrap();
         let mut charged = Player {
             yaw: 1.57,
             charge: THROW_CHARGE_SECONDS,
             ..default()
         };
-        assert_eq!(quick.vel, charged.throw_frag(&map).unwrap().vel);
+        assert_eq!(quick.vel, charged.throw_frag(map).unwrap().vel);
     }
 
-    #[test]
-    fn a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade() {
-        let map = Range::layout();
+    fn a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade(map: &Range) {
         let hold = |p: &mut Player, ticks| {
             for _ in 0..ticks {
                 Input {
                     fire: true,
                     ..default()
                 }
-                .apply(p, &map);
+                .apply(p, map);
             }
         };
         let mut p = Player::default();
@@ -11873,7 +11880,7 @@ mod tests {
         assert!(p.charge > 0., "the throw builds once the frag is in hand");
         p.switch_weapon(WeaponSlot::Rifle);
         let release = Input::default();
-        release.apply(&mut p, &map);
+        release.apply(&mut p, map);
         assert!(!release.throws(&p), "switching away cancels the throw");
         assert_eq!((p.charge, p.frags), (0., FRAG_COUNT));
 
@@ -11881,15 +11888,20 @@ mod tests {
         hold(&mut p, 64);
         assert!(p.charge > 0.);
         p.health.hp = 0;
-        release.apply(&mut p, &map);
+        release.apply(&mut p, map);
         assert!(!release.smokes(&p), "dying cancels the throw");
         assert_eq!((p.charge, p.smokes), (0., SMOKE_COUNT));
     }
 
     #[test]
-    fn only_an_admin_flies_and_then_unseen_unharmed_and_unarmed() {
-        let (_sender, mut peer) = connected_peer();
+    fn admin_movement_and_recoil_permissions() {
         let map = Range::layout();
+        only_an_admin_flies_and_then_unseen_unharmed_and_unarmed(&map);
+        the_server_lets_only_an_admin_fire_without_recoil(&map);
+    }
+
+    fn only_an_admin_flies_and_then_unseen_unharmed_and_unarmed(map: &Range) {
+        let (_sender, mut peer) = connected_peer();
         peer.player.feet = map.3.spawn(0).feet;
         let ground = peer.player.feet.y;
         let mut seq = 0;
@@ -11899,7 +11911,7 @@ mod tests {
             for _ in 0..ticks {
                 seq += 1;
                 peer.enqueue(vec![Input { seq, ..input }]).unwrap();
-                let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                let shot = peer.step(map, &mut default(), &mut vec![], 0).unwrap();
                 shots += usize::from(shot.is_some());
             }
             shots
@@ -11943,21 +11955,19 @@ mod tests {
         assert_eq!(poses(std::slice::from_ref(&peer), &[]).len(), 1);
     }
 
-    #[test]
-    fn the_server_lets_only_an_admin_fire_without_recoil() {
+    fn the_server_lets_only_an_admin_fire_without_recoil(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         let mut seq = 0;
         let mut fire = |peer: &mut Peer, admin: bool| {
             peer.admin = admin;
             // Release the trigger first, so each round starts a fresh burst.
             seq += 1;
             peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             while !peer.player.ready() {
                 seq += 1;
                 peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
-                peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             }
             peer.player.recoil = 0.;
             for _ in 0..4 {
@@ -11969,7 +11979,7 @@ mod tests {
                     ..default()
                 };
                 peer.enqueue(vec![shot]).unwrap();
-                peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             }
             (peer.player.calibration, peer.player.recoil)
         };
@@ -11980,10 +11990,8 @@ mod tests {
         assert!(!calibrated && recoil > 0., "signing out keeps it: {recoil}");
     }
 
-    #[test]
-    fn the_server_builds_a_throw_through_missing_packets_and_throws_on_release() {
+    fn the_server_builds_a_throw_through_missing_packets_and_throws_on_release(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         peer.player.switch_weapon(WeaponSlot::Frag);
         let mut seq = 0;
         let mut send = |peer: &mut Peer, fire| {
@@ -11994,7 +12002,7 @@ mod tests {
                 ..default()
             }])
             .unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         };
         while !peer.player.ready() {
             send(&mut peer, false);
@@ -12006,7 +12014,7 @@ mod tests {
         // input, then simulates the trigger still held. Nothing is thrown
         // and the throw keeps building.
         for _ in 0..8 {
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         }
         assert!(peer.frag.is_none(), "a missing packet released the throw");
         assert_eq!(peer.player.frags, FRAG_COUNT);
@@ -12249,9 +12257,18 @@ mod tests {
     }
 
     #[test]
-    fn split_delivery_recovers_waited_movement_without_losing_fire() {
-        let (_sender, mut peer) = connected_peer();
+    fn server_prediction_across_delayed_inputs() {
         let map = Range::layout();
+        split_delivery_recovers_waited_movement_without_losing_fire(&map);
+        expired_wait_does_not_accelerate_a_later_burst(&map);
+        rescheduled_walk_matches_prediction_without_a_single_tick_burst(&map);
+        burst_between_peers_survives_until_the_next_clock_sample(&map);
+        pause_without_contiguous_inputs_cannot_fund_a_later_burst(&map);
+        buffered_trigger_edges_are_single_use_and_replays_are_rejected(&map);
+    }
+
+    fn split_delivery_recovers_waited_movement_without_losing_fire(map: &Range) {
+        let (_sender, mut peer) = connected_peer();
         let mut predicted = peer.player.clone();
         let mut seq = 0;
         // Three waits, then two partial packets. Previously the first packet
@@ -12266,11 +12283,11 @@ mod tests {
                     fire: seq == 5,
                     ..default()
                 };
-                input.apply(&mut predicted, &map);
+                input.apply(&mut predicted, map);
                 peer.enqueue(vec![input]).unwrap();
             }
             let before = peer.ack;
-            let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            let shot = peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             assert_eq!(shot.is_some(), tick == 4);
             assert!(peer.ack - before <= 3);
             assert!(peer.ack <= tick as u64 + 1);
@@ -12280,14 +12297,12 @@ mod tests {
         assert_eq!(peer.player.ammo, 19);
     }
 
-    #[test]
-    fn expired_wait_does_not_accelerate_a_later_burst() {
+    fn expired_wait_does_not_accelerate_a_later_burst(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         for seq in 1..=u64::from(INPUT_GRACE) {
             peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         }
         assert_eq!(peer.credit, 0);
         let before = peer.ack;
@@ -12297,14 +12312,12 @@ mod tests {
                 .collect(),
         )
         .unwrap();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         assert_eq!(peer.ack, before + 1);
     }
 
-    #[test]
-    fn rescheduled_walk_matches_prediction_without_a_single_tick_burst() {
+    fn rescheduled_walk_matches_prediction_without_a_single_tick_burst(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         let mut predicted = peer.player.clone();
         // Twelve inputs arrived during a pause; one more arrives each tick.
         for i in 0..6 {
@@ -12319,8 +12332,7 @@ mod tests {
             }
             let before = peer.ack;
             let missed = if i == 0 { 11 } else { 0 };
-            peer.step(&map, &mut default(), &mut vec![], missed)
-                .unwrap();
+            peer.step(map, &mut default(), &mut vec![], missed).unwrap();
             assert!(peer.ack - before <= 3);
             for seq in before + 1..=peer.ack {
                 Input {
@@ -12328,7 +12340,7 @@ mod tests {
                     movement: Vec2::NEG_Y,
                     ..default()
                 }
-                .apply(&mut predicted, &map);
+                .apply(&mut predicted, map);
             }
             assert_eq!(peer.player.feet, predicted.feet);
         }
@@ -12407,9 +12419,14 @@ mod tests {
     }
 
     #[test]
-    fn chained_jump_landings_match_prediction() {
-        let (_sender, mut peer) = connected_peer();
+    fn jump_and_burst_prediction() {
         let map = Range::layout();
+        chained_jump_landings_match_prediction(&map);
+        a_held_burst_kicks_the_server_player_as_predicted(&map);
+    }
+
+    fn chained_jump_landings_match_prediction(map: &Range) {
+        let (_sender, mut peer) = connected_peer();
         peer.player.feet = Vec3::X * -5.;
         let mut predicted = peer.player.clone();
         let mut landings = 0;
@@ -12422,9 +12439,9 @@ mod tests {
                 ..default()
             };
             peer.enqueue(vec![cmd]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             let recovering = predicted.recovery;
-            cmd.apply(&mut predicted, &map);
+            cmd.apply(&mut predicted, map);
             landings += usize::from(predicted.recovery > recovering);
             assert_eq!(peer.player.feet, predicted.feet);
             assert_eq!(peer.player.recovery, predicted.recovery);
@@ -12432,10 +12449,8 @@ mod tests {
         assert!(landings >= 2, "{landings}");
     }
 
-    #[test]
-    fn a_held_burst_kicks_the_server_player_as_predicted() {
+    fn a_held_burst_kicks_the_server_player_as_predicted(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         let mut predicted = peer.player.clone();
         let mut rounds = 0;
         for seq in 1..=40 {
@@ -12448,8 +12463,8 @@ mod tests {
                 ..default()
             };
             peer.enqueue(vec![cmd]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
-            rounds += usize::from(cmd.apply(&mut predicted, &map).is_some());
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
+            rounds += usize::from(cmd.apply(&mut predicted, map).is_some());
             let state = |p: &Player| (p.pitch, p.yaw, p.recoil, p.kick, p.burst, p.ammo);
             assert_eq!(state(&peer.player), state(&predicted), "seq {seq}");
         }
@@ -12486,41 +12501,35 @@ mod tests {
         assert_eq!(notices, [LOBBY_ADMIN]);
     }
 
-    #[test]
-    fn burst_between_peers_survives_until_the_next_clock_sample() {
+    fn burst_between_peers_survives_until_the_next_clock_sample(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         peer.enqueue((1..=13).map(|seq| Input { seq, ..default() }).collect())
             .unwrap();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         assert_eq!(peer.ack, 1);
-        peer.step(&map, &mut default(), &mut vec![], 11).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 11).unwrap();
         assert_eq!(peer.ack, 4);
     }
 
-    #[test]
-    fn pause_without_contiguous_inputs_cannot_fund_a_later_burst() {
+    fn pause_without_contiguous_inputs_cannot_fund_a_later_burst(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         for seq in [1, 3, 4, 5] {
             peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
         }
-        peer.step(&map, &mut default(), &mut vec![], 11).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 11).unwrap();
         peer.enqueue(vec![Input {
             seq: 2,
             ..default()
         }])
         .unwrap();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         assert_eq!(peer.ack, 2);
     }
 
-    #[test]
-    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
+    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12532,13 +12541,13 @@ mod tests {
                 movement: Vec2::NEG_Y,
                 ..default()
             };
-            cmd.apply(&mut predicted, &map);
+            cmd.apply(&mut predicted, map);
             peer.enqueue(vec![cmd]).unwrap();
         }
         // One missed tick allows exactly one extra step, not the entire batch.
         for ack in 2..=6 {
             assert!(
-                peer.step(&map, &mut default(), &mut vec![], 0)
+                peer.step(map, &mut default(), &mut vec![], 0)
                     .unwrap()
                     .is_none()
             );
@@ -12546,7 +12555,7 @@ mod tests {
         }
         assert_eq!(peer.player.feet, predicted.feet);
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12559,7 +12568,7 @@ mod tests {
             .unwrap();
         }
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_some()
         );
@@ -12569,7 +12578,7 @@ mod tests {
         assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12581,7 +12590,7 @@ mod tests {
         }])
         .unwrap();
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12602,7 +12611,7 @@ mod tests {
                     .collect(),
             )
             .unwrap();
-            let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            let shot = peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             assert_eq!(shot.is_some(), i == 7);
         }
         assert_eq!(peer.ack, 18);

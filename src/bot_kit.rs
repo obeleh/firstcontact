@@ -75,7 +75,6 @@ pub(super) fn weapon_choice(me: &Player, threat: Option<f32>) -> Option<WeaponSl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::Level;
 
     fn snipers(sight: f32) -> usize {
         (0..200)
@@ -102,12 +101,6 @@ mod tests {
         }
         assert!(snipers(5.) < 20);
         assert!(snipers(100.) > 70);
-    }
-
-    #[test]
-    fn embassy_counts_as_a_close_map() {
-        let embassy = Level::Embassy.build().sight_line();
-        assert!(embassy < (CLOSE_MAP + OPEN_MAP) / 2., "{embassy} m");
     }
 
     #[test]

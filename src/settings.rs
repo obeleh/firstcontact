@@ -4039,37 +4039,25 @@ mod tests {
     }
 
     #[test]
-    fn pcss_defaults_off_and_round_trips() {
-        assert!(!from_text("").pcss);
-        assert!(!from_text("pcss = invalid").pcss);
-        let on = from_text("pcss = true");
-        assert!(on.pcss);
-        assert!(from_text(&to_text(&on)).pcss);
-    }
-
-    #[test]
-    fn occlusion_culling_defaults_off_and_round_trips() {
-        assert!(!from_text("").occlusion_culling);
-        assert!(!from_text("occlusion_culling = maybe\n").occlusion_culling);
-        let on = from_text("occlusion_culling = true\n");
-        assert!(on.occlusion_culling);
-        let text = to_text(&on);
+    fn graphics_options_default_on_missing_or_invalid_values_and_round_trip() {
+        for text in [
+            "",
+            "pcss = invalid\nocclusion_culling = maybe\nanti_aliasing = bogus",
+        ] {
+            let settings = from_text(text);
+            assert!(!settings.pcss);
+            assert!(!settings.occlusion_culling);
+            assert_eq!(settings.anti_aliasing, AntiAliasing::Msaa);
+        }
+        let options = from_text("pcss = true\nocclusion_culling = true\nanti_aliasing = TAA");
+        let text = to_text(&options);
         assert!(text.contains("\nocclusion_culling = true\n"), "{text}");
-        assert!(from_text(&text).occlusion_culling);
-    }
-
-    #[test]
-    fn anti_aliasing_defaults_to_msaa_and_round_trips_taa() {
-        assert_eq!(from_text("").anti_aliasing, AntiAliasing::Msaa);
-        assert_eq!(
-            from_text("anti_aliasing = bogus\n").anti_aliasing,
-            AntiAliasing::Msaa
-        );
-        let taa = from_text("anti_aliasing = TAA\n");
-        assert_eq!(taa.anti_aliasing, AntiAliasing::Taa);
-        let text = to_text(&taa);
         assert!(text.contains("\nanti_aliasing = taa\n"), "{text}");
-        assert_eq!(from_text(&text).anti_aliasing, AntiAliasing::Taa);
+        for settings in [options, from_text(&text)] {
+            assert!(settings.pcss);
+            assert!(settings.occlusion_culling);
+            assert_eq!(settings.anti_aliasing, AntiAliasing::Taa);
+        }
     }
 
     #[test]
