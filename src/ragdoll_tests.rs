@@ -1156,3 +1156,80 @@ fn mirrored_frontal_impacts_select_the_posed_limb_and_turn_it_about_its_centre()
         );
     }
 }
+
+fn settle(c: &mut Collapse, m: &Range, base: Transform) {
+    for _ in 0..360 {
+        c.advance(m, base, H);
+        if c.island.as_ref().unwrap().sleep.is_some() {
+            return;
+        }
+    }
+    panic!("failed to settle");
+}
+
+#[test]
+fn sleeping_island_wakes_when_its_support_moves_breaks_or_disappears() {
+    for change in 0..3 {
+        let mut m = floor();
+        m.block("platform", vec3(0., 0.6, 0.), vec3(9., 0.2, 9.), 0);
+        let base = Transform::from_xyz(0., 0.7, 0.);
+        let mut c = Collapse::new(None, Vec3::ZERO, 0.);
+        settle(&mut c, &m, base);
+        let height = |c: &Collapse| c.island.as_ref().unwrap().links[CHEST].centre().y;
+        let old = height(&c);
+        match change {
+            0 => m.solids_mut()[1].pose.translation.y -= 0.4,
+            1 => m.solids_mut()[1].disabled = true,
+            _ => {
+                m.solids_mut().pop();
+            }
+        }
+        c.advance(&m, base, H);
+        let island = c.island.as_ref().unwrap();
+        assert!(island.sleep.is_none());
+        assert!(
+            island
+                .links
+                .iter()
+                .all(|l| l.body.linear_velocity.length() < 0.3)
+        );
+        settle(&mut c, &m, base);
+        let drop = old - height(&c);
+        assert!(
+            drop > if change == 0 { 0.25 } else { 0.5 },
+            "change {change}: {drop}"
+        );
+    }
+}
+
+#[test]
+fn only_a_nearby_moving_door_disturbs_a_sleeping_body() {
+    let mut m = floor();
+    m.block("door", vec3(8., 1., 0.), vec3(0.08, 2., 4.), 0);
+    let base = Transform::IDENTITY;
+    let mut c = Collapse::new(None, Vec3::ZERO, 0.);
+    settle(&mut c, &m, base);
+    let island = c.island.as_ref().unwrap();
+    let x = island
+        .shapes
+        .iter()
+        .flat_map(|s| {
+            s.ends
+                .map(|end| island.links[s.link].at.transform_point(end).x + s.radius)
+        })
+        .fold(f32::NEG_INFINITY, f32::max);
+    m.solids_mut()[1].pose.translation.x = 6.;
+    c.advance(&m, base, H);
+    assert!(c.island.as_ref().unwrap().sleep.is_some());
+    m.solids_mut()[1].pose.translation.x = x + 0.035;
+    c.advance(&m, base, H);
+    let island = c.island.as_ref().unwrap();
+    assert!(island.sleep.is_none());
+    assert!(
+        island
+            .links
+            .iter()
+            .all(|l| l.body.linear_velocity.length() < 0.5)
+    );
+    settle(&mut c, &m, base);
+}

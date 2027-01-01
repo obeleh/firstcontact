@@ -103,6 +103,7 @@ struct Island {
     links: RigBodies,
     shapes: Vec<Shape>,
     quiet: f32,
+    sleep: Option<collision::Sleep>,
     plants: collision::Plants,
     initialized: bool,
     released: u32,
@@ -392,6 +393,7 @@ impl Collapse {
             shapes,
             links: b,
             quiet: 0.,
+            sleep: None,
             plants: Default::default(),
             initialized: false,
             released: 0,
@@ -429,9 +431,14 @@ impl Collapse {
         self.remainder += dt;
         while self.remainder >= H - 1e-7 {
             self.remainder -= H;
-            if island.quiet >= SLEEP {
-                self.remainder = 0.;
-                break;
+            if let Some(sleep) = &mut island.sleep {
+                if sleep.unchanged(map, base) {
+                    self.remainder = 0.;
+                    break;
+                }
+                island.sleep = None;
+                island.quiet = 0.;
+                island.plants = Default::default();
             }
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
@@ -503,6 +510,7 @@ impl Collapse {
             {
                 island.quiet += H;
                 if island.quiet >= SLEEP {
+                    island.sleep = Some(collision::Sleep::new(map, base, b, &island.shapes));
                     for l in b {
                         l.body.linear_velocity = Vec3::ZERO;
                         l.body.angular_velocity = Vec3::ZERO;

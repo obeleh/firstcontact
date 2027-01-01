@@ -411,6 +411,79 @@ pub(super) fn contacts(
     out
 }
 
+// A sleeping body has a fixed world envelope. Reuse it to check the
+// small set of possible supports and intruders without running narrow
+// phase every render frame. Grid::near includes moving doors and glass.
+pub(super) struct Sleep {
+    base: Transform,
+    centre: Vec3,
+    half: Vec3,
+    nearby: Vec<u32>,
+    solids: Vec<(u32, Transform, Vec3)>,
+    terrain: bool,
+    mesh: bool,
+}
+
+impl Sleep {
+    pub fn new(map: &Range, base: Transform, b: &RigBodies, shapes: &[Shape]) -> Self {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        for s in shapes {
+            let frame = base * b[s.link].at;
+            for end in s.ends {
+                let p = frame.transform_point(end);
+                lo = lo.min(p - (s.radius + 0.01));
+                hi = hi.max(p + (s.radius + 0.01));
+            }
+        }
+        let centre = (hi + lo) * 0.5;
+        let half = (hi - lo) * 0.5;
+        let mut nearby = Vec::new();
+        let solids = Self::obstacles(map, centre, half, &mut nearby).collect();
+        Self {
+            base,
+            centre,
+            half,
+            nearby,
+            solids,
+            terrain: map.5.terrain.is_some(),
+            mesh: map.5.collision_trimesh.is_some(),
+        }
+    }
+
+    fn obstacles<'a>(
+        map: &'a Range,
+        centre: Vec3,
+        half: Vec3,
+        nearby: &'a mut Vec<u32>,
+    ) -> impl Iterator<Item = (u32, Transform, Vec3)> + 'a {
+        map.6
+            .grid(&map.0)
+            .near((centre - half).xz(), (centre + half).xz(), nearby);
+        nearby.iter().filter_map(move |&i| {
+            let s = &map.0[i as usize];
+            if s.disabled {
+                return None;
+            }
+            let r = Mat3::from_quat(s.pose.rotation);
+            let extent = r.abs() * (s.size * 0.5);
+            (s.pose.translation - centre)
+                .abs()
+                .cmple(half + extent)
+                .all()
+                .then_some((i, s.pose, s.size))
+        })
+    }
+
+    pub fn unchanged(&mut self, map: &Range, base: Transform) -> bool {
+        base == self.base
+            && self.terrain == map.5.terrain.is_some()
+            && self.mesh == map.5.collision_trimesh.is_some()
+            && Self::obstacles(map, self.centre, self.half, &mut self.nearby)
+                .eq(self.solids.iter().copied())
+    }
+}
+
 // Keep one friction anchor per knee pad and sole. Stick to the original
 // material point while it bears on the same plane. Let go as soon as
 // the link rolls off it or lifts away. The other points slide normally.
