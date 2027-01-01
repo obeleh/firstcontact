@@ -5,6 +5,8 @@ use bevy::mesh::morph::MeshMorphWeights;
 
 #[path = "kit_collapse.rs"]
 pub(super) mod collapse;
+#[path = "kit_contact.rs"]
+pub(super) mod contact;
 use collapse::Collapse;
 use std::f32::consts::{PI, TAU};
 
@@ -1249,6 +1251,11 @@ impl AimSpring {
         let socket = socket + vec3(0.0035, -0.003, 0.001);
         f.hands[0] = socket;
         let wrist = crate::skeleton::wrist(-1., socket, f.hand_rotations()[0]);
+        // Seat the firing glove slightly farther forward on the grip,
+        // keeping the middle phalanx outside the front strap as it curls.
+        f.hands[1] += Vec3::NEG_Z * 0.008;
+        let rear = crate::skeleton::wrist(1., f.hands[1], f.hand_rotations()[1]);
+        f.elbows[1] = crate::skeleton::elbow(f.shoulders[1], rear, f.elbows[1]);
         // Near extension the bend plane loses its normal. Supply chest
         // down as the elbow direction (Holden's two-joint pole rule).
         let down = f.arms.rotation.inverse() * (f.chest.rotation * Vec3::NEG_Y);

@@ -461,6 +461,7 @@ fn drivers(
         d.held[i] = d.arms.transform_point(hands[i].translation);
         d.hands[i] = d.arms.rotation * hands[i].rotation * skeleton::grip_rotation(side);
     }
+    kit::contact::fit(&mut d, rifle, on_glasses, arms?, arm_joints);
     Some(d)
 }
 
