@@ -346,6 +346,7 @@ struct Controls {
     step_index: u32,
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
+    zing_index: usize,
     /// Offline bullets still in the air.
     flights: Vec<(u64, injury::Flight)>,
     /// Offline shots fired, numbering them like a server's shot sequence.
@@ -3065,9 +3066,9 @@ fn simulate(
         if !local
             && !incoming
             && p.health.hp > 0
-            && let Some(zing) = near_miss_zing_sound(&shot, p.eye(), now, c.impact_index)
+            && let Some(zing) = near_miss_zing_sound(&shot, p.eye(), now, c.zing_index)
         {
-            c.impact_index = c.impact_index.wrapping_add(1);
+            c.zing_index = c.zing_index.wrapping_add(1);
             c.sounds.push(zing);
         }
         if !close_strike && let Some(mut sound) = impact_sound(&shot, p.eye(), now, c.impact_index)
