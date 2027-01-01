@@ -16,6 +16,7 @@ pub(super) struct Ghillie;
 pub(super) struct Wardrobe {
     hair: Handle<Mesh>,
     hood: Handle<Mesh>,
+    hood_shell: Handle<Mesh>,
     cape: Handle<Mesh>,
     strap: Handle<Mesh>,
     whip: Handle<Mesh>,
@@ -80,6 +81,7 @@ impl FromWorld for Wardrobe {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let hair = meshes.add(hair_cards());
         let hood = meshes.add(strip_mesh(&hood_strips()));
+        let hood_shell = meshes.add(hood_shell());
         let cape = meshes.add(strip_mesh(&cape_strips()));
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
         let whip = meshes.add(lathe(&whip_rings(), 8));
@@ -154,6 +156,7 @@ impl FromWorld for Wardrobe {
         Self {
             hair,
             hood,
+            hood_shell,
             cape,
             strap,
             whip,
@@ -295,6 +298,18 @@ const JUTE: [[f32; 3]; 8] = [
 /// How often each jute colour is dyed: mostly green, a little straw.
 const JUTE_SHARE: [f32; 8] = [3., 2.5, 2., 2., 1.6, 1.3, 1.1, 0.7];
 
+/// What a strip lies on as it falls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lie {
+    /// It hangs free.
+    Free,
+    /// It lies along the observer's hood, then the shoulders, standing off
+    /// by its reach, and never across the face opening.
+    Hood,
+    /// It falls over the radio pack rather than through it.
+    Pack,
+}
+
 /// One strip of jute or burlap. It is tied on at `root`, reaches out along
 /// `out`, lifts, then falls under its own weight.
 #[derive(Clone, Copy, Debug)]
@@ -305,10 +320,13 @@ struct Strip {
     lift: f32,
     fall: f32,
     drift: f32,
+    /// How far it kinks to the side and back along its length.
+    bend: f32,
     width: f32,
     twist: f32,
     /// It lies on top of the hood and folds about the vertical.
     flat: bool,
+    lie: Lie,
     /// The `JUTE` dye and how light this strip is against it.
     jute: usize,
     value: f32,
@@ -321,11 +339,155 @@ impl Strip {
 
     /// Its middle, `t` from the root (0) to the tip (1).
     fn at(&self, t: f32) -> Vec3 {
-        self.root
+        let kink = self.bend * t * (std::f32::consts::PI * (2.2 * t + self.twist)).sin();
+        let free = self.root
             + self.out * (self.reach * (2. * t - t * t))
-            + self.side() * (self.drift * t)
-            + Vec3::Y * (4. * self.lift * t * (1. - t) - self.fall * t * t)
+            + self.side() * (self.drift * t + kink)
+            + Vec3::Y * (4. * self.lift * t * (1. - t) - self.fall * t * t);
+        match self.lie {
+            Lie::Free => free,
+            Lie::Hood => {
+                let y = free.y;
+                let around = free.x.atan2(free.z - HOOD_AXIS_Z);
+                // Strands keep about a centimetre back from the rim.
+                let gap = std::f32::consts::PI - face_opening(y) - 0.11;
+                let around = around.clamp(-gap, gap);
+                let off = 0.006 + 0.6 * self.reach * (2. * t - t * t);
+                hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * off
+            }
+            Lie::Pack => {
+                let back = pack_back(free.y) + 0.012;
+                if free.z > 0. && free.x.abs() < 0.17 && free.z < back {
+                    free.with_z(back)
+                } else {
+                    free
+                }
+            }
+        }
     }
+}
+
+/// How far in front of the neck pivot the observer's hood is centred.
+const HOOD_AXIS_Z: f32 = -0.03;
+/// The hood, head frame, by height: how far its surface stands from the
+/// axis to each side, to the back and to the front. It sits about 2 cm off
+/// the skull, comes in under the ears and spreads onto the shoulders;
+/// below the skirt the strands lie over the shoulders and the radio pack.
+const HOOD_PROFILE: [[f32; 4]; 17] = [
+    [0.20, 0.2, 0.33, 0.19],
+    [0.32, 0.25, 0.33, 0.19],
+    [0.38, 0.24, 0.27, 0.18],
+    [0.42, 0.215, 0.21, 0.175],
+    [0.46, 0.17, 0.155, 0.16],
+    [0.5, 0.12, 0.11, 0.14],
+    [0.54, 0.095, 0.095, 0.13],
+    [0.58, 0.105, 0.108, 0.135],
+    [0.62, 0.115, 0.118, 0.14],
+    [0.66, 0.117, 0.122, 0.145],
+    [0.7, 0.113, 0.118, 0.15],
+    [0.74, 0.103, 0.108, 0.135],
+    [0.77, 0.088, 0.093, 0.11],
+    [0.795, 0.068, 0.072, 0.082],
+    [0.812, 0.047, 0.05, 0.055],
+    [0.824, 0.024, 0.026, 0.028],
+    [0.83, 0., 0., 0.],
+];
+const HOOD_TOP: f32 = 0.83;
+
+/// The hood's surface at height `y`, `around` the axis from the back (0)
+/// to either side (±π/2) and the front (±π).
+fn hood_at(y: f32, around: f32) -> Vec3 {
+    let y = y.clamp(HOOD_PROFILE[0][0], HOOD_TOP);
+    let i = HOOD_PROFILE
+        .windows(2)
+        .position(|w| y <= w[1][0])
+        .unwrap_or(HOOD_PROFILE.len() - 2);
+    let [a, b] = [HOOD_PROFILE[i], HOOD_PROFILE[i + 1]];
+    let k = (y - a[0]) / (b[0] - a[0]);
+    let [_, side, back, front] = [0, 1, 2, 3].map(|j| a[j] + (b[j] - a[j]) * k);
+    let (s, c) = around.sin_cos();
+    vec3(
+        side * s,
+        y,
+        HOOD_AXIS_Z + c * if c > 0. { back } else { front },
+    )
+}
+
+/// Half the angle the face opening spans about the front at height `y`: an
+/// oval from the chin to the brow, its rim 1-2 cm outside the glasses.
+fn face_opening(y: f32) -> f32 {
+    let u = (y - 0.615) / 0.1;
+    0.85 * (1. - u * u).max(0.).sqrt()
+}
+
+/// How far the radio pack and vest stand behind the spine, chest frame.
+fn pack_back(y: f32) -> f32 {
+    const BACK: [[f32; 2]; 8] = [
+        [0.12, 0.115],
+        [0.17, 0.2],
+        [0.2, 0.292],
+        [0.36, 0.3],
+        [0.4, 0.27],
+        [0.44, 0.235],
+        [0.48, 0.214],
+        [0.52, 0.12],
+    ];
+    let y = y.clamp(BACK[0][0], BACK[7][0]);
+    let i = BACK.windows(2).position(|w| y <= w[1][0]).unwrap_or(6);
+    let [a, b] = [BACK[i], BACK[i + 1]];
+    a[1] + (b[1] - a[1]) * (y - a[0]) / (b[0] - a[0])
+}
+
+/// The observer's woven hood under the strips: smooth, fitted, with an oval
+/// face opening, and dyed in broad patches. Head frame.
+fn hood_shell() -> Mesh {
+    const AROUND: usize = 56;
+    const ROWS: usize = 30;
+    // The skirt reaches lower down the back than at the sides and front.
+    const NECK: f32 = 0.46;
+    const SKIRT_ROWS: usize = 4;
+    let mut positions = vec![];
+    let mut colors = vec![];
+    let mut indices = vec![];
+    for row in 0..=ROWS {
+        for col in 0..=AROUND {
+            let u = col as f32 / AROUND as f32;
+            let nominal = (2. * u - 1.) * std::f32::consts::PI;
+            let y = if row < SKIRT_ROWS {
+                let bottom = 0.43 - 0.05 * nominal.cos().max(0.);
+                bottom + (NECK - bottom) * row as f32 / SKIRT_ROWS as f32
+            } else {
+                let v = (row - SKIRT_ROWS) as f32 / (ROWS - SKIRT_ROWS) as f32;
+                NECK + (HOOD_TOP - NECK) * v
+            };
+            let around = (2. * u - 1.) * (std::f32::consts::PI - face_opening(y));
+            let p = hood_at(y, around);
+            positions.push(p.to_array());
+            // Broad dyed patches over a dark weave.
+            let patch = (p.x * 31.).sin() * (p.y * 23. + p.z * 17.).cos() * 0.5 + 0.5;
+            let grain = ((col * 7 + row * 13) % 5) as f32 / 5.;
+            let dye = JUTE[1]
+                .iter()
+                .zip(JUTE[4])
+                .map(|(a, b)| a + (b - a) * patch)
+                .collect::<Vec<_>>();
+            let value = 0.78 + 0.14 * grain;
+            colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
+        }
+    }
+    let width = AROUND as u32 + 1;
+    for row in 0..ROWS as u32 {
+        for col in 0..AROUND as u32 {
+            let a = row * width + col;
+            let b = a + width;
+            indices.extend([a, a + 1, b, b, a + 1, b + 1]);
+        }
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+        .with_computed_smooth_normals()
 }
 
 /// A tuft of strips tied on together: one dye with a few strays, one
@@ -354,42 +516,54 @@ impl Tuft {
     }
 }
 
-/// Clustered, folded strips over the observer's draped hood (#570). The
-/// roots sit inside the hood, leaving the face and the rifle sight line
-/// clear. Head frame.
+/// Clustered strips tied over the observer's hood (#570). They lie along
+/// it, longest down the back, and frame the face opening with a short
+/// fringe over the brow that stops above the glasses. Head frame.
 fn hood_strips() -> Vec<Strip> {
+    use std::f32::consts::PI;
     let mut rng = Lcg(570);
     let mut strips = vec![];
-    // Tufts staggered around the taper from the nape to the crown.
-    for _ in 0..54 {
+    for k in 0..56 {
         let tuft = Tuft::new(&mut rng);
-        let h = rng.next().powf(0.85);
-        let centre = rng.range(-2.42, 2.42);
-        for _ in 0..4 + (rng.next() * 5.) as usize {
-            let h = (h + rng.range(-0.08, 0.08)).clamp(0., 1.);
-            let angle = (centre + rng.range(-0.2, 0.2)).clamp(-2.42, 2.42);
-            let (s, c) = angle.sin_cos();
-            let normal = vec3(s, 0., c);
-            // Tied at odd angles, a few splaying sideways, but the weight
-            // of the jute lays them against the hood.
-            let out = (normal
-                + vec3(c, 0., -s) * rng.range(-0.35, 0.35)
-                + Vec3::Y * rng.range(-0.1, 0.2))
-            .normalize();
-            let radius = 0.126 - 0.02 * h - 0.05 * h.powi(9);
-            // Longer down the back, where the hood meets the cape, and
-            // short beside the face.
-            let back = 0.65 + 0.55 * c.max(0.);
+        // The first few cover the brow above the face opening.
+        let (high, centre) = if k < 6 {
+            (rng.range(0.75, 0.97), PI - rng.range(-0.75, 0.75))
+        } else {
+            (rng.next().powf(0.8), rng.range(-PI, PI))
+        };
+        let centre = if centre > PI {
+            centre - 2. * PI
+        } else {
+            centre
+        };
+        for _ in 0..4 + (rng.next() * 4.) as usize {
+            let y = (0.47 + 0.33 * high + rng.range(-0.025, 0.025)).min(0.81);
+            let gap = PI - face_opening(y) - 0.06;
+            let around = (centre + rng.range(-0.18, 0.18)).clamp(-gap, gap);
+            let root = hood_at(y, around);
+            let normal = vec3(around.sin(), 0., around.cos());
+            let side = vec3(normal.z, 0., -normal.x);
+            let back = around.cos().max(0.);
+            // Over the brow, a fringe that ends above the glasses.
+            let brow = PI - around.abs() < 0.95 && y > 0.7;
+            let longest = if brow {
+                (y - 0.705).max(0.01)
+            } else {
+                y - 0.34
+            };
             strips.push(Strip {
-                root: normal * radius + Vec3::Y * (0.50 + 0.32 * h),
-                out,
-                reach: 0.012 + 0.018 * rng.next() + 0.03 * h.powi(8),
-                lift: 0.005 + 0.015 * rng.next().powi(3),
-                fall: 0.21 * back * tuft.length * rng.range(0.65, 1.3),
-                drift: rng.range(-0.035, 0.035),
-                width: 0.004 + rng.next().powi(2) * 0.014,
+                root,
+                out: (normal + side * rng.range(-0.3, 0.3) + Vec3::Y * rng.range(-0.1, 0.2))
+                    .normalize(),
+                reach: 0.008 + 0.016 * rng.next(),
+                lift: 0.004 + 0.012 * rng.next().powi(3),
+                fall: (0.2 * (0.55 + 0.7 * back) * tuft.length * rng.range(0.6, 1.3)).min(longest),
+                drift: rng.range(-0.03, 0.03),
+                bend: rng.range(0., 0.012),
+                width: 0.003 + rng.next().powi(2) * 0.009,
                 twist: rng.next() - 0.5,
                 flat: false,
+                lie: Lie::Hood,
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.78, 1.22),
             });
@@ -401,31 +575,34 @@ fn hood_strips() -> Vec<Strip> {
     for _ in 0..19 {
         let tuft = Tuft::new(&mut rng);
         let upright = rng.next() < 0.45;
-        let centre = rng.range(0., std::f32::consts::TAU);
-        let distance = rng.range(0.01, 0.1);
+        let centre = rng.range(-PI, PI);
+        let y = rng.range(0.775, 0.815);
         for _ in 0..3 + (rng.next() * 4.) as usize {
             let angle = centre + rng.range(-0.6, 0.6);
             let (s, c) = angle.sin_cos();
             let out = vec3(s, 0., c);
+            // Towards the face they stop at the brow.
+            let forward = (-c).max(0.);
             strips.push(Strip {
-                // On the dome of the hood, lower towards its edge.
-                root: out * distance + Vec3::Y * (0.812 - 2.5 * distance * distance),
+                root: hood_at(y, angle) - out * 0.004,
                 out,
                 reach: rng.range(0.018, 0.05) * tuft.length.sqrt(),
                 lift: if upright {
-                    rng.range(0.02, 0.032)
+                    rng.range(0.02, 0.03)
                 } else {
                     rng.range(0.008, 0.02)
                 },
                 fall: if upright {
                     rng.range(0., 0.02)
                 } else {
-                    rng.range(0.01, 0.05) * tuft.length
+                    rng.range(0.01, 0.05) * tuft.length * (1. - 0.8 * forward)
                 },
                 drift: rng.range(-0.04, 0.04),
-                width: 0.004 + rng.next().powi(2) * 0.012,
+                bend: 0.,
+                width: 0.003 + rng.next().powi(2) * 0.009,
                 twist: rng.next() - 0.5,
                 flat: true,
+                lie: if upright { Lie::Free } else { Lie::Hood },
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.8, 1.25),
             });
@@ -446,28 +623,28 @@ fn cape_strips() -> Vec<Strip> {
     // stands 30 cm off the spine.
     let knot = |angle: f32, depth: f32| {
         let (s, c) = angle.sin_cos();
-        let back = 0.225 + 0.3 * depth;
-        let root = vec3(
-            s * (0.22 + 0.04 * s * s + 0.2 * depth),
-            0.505 + 0.03 * s * s - depth,
-            c * back.lerp(back.max(0.315), (depth / 0.06).clamp(0., 1.)),
-        );
+        let y = 0.505 + 0.03 * s * s - depth;
+        let back = (0.225 + 0.3 * depth).max(pack_back(y) + 0.015);
+        let root = vec3(s * (0.22 + 0.04 * s * s + 0.2 * depth), y, c * back);
         (root, vec3(s, 0., c * 0.8).normalize())
     };
-    // The hem: deepest down the spine, short over the shoulders, uneven.
+    // The hem: deepest down the spine, short over the shoulders, uneven,
+    // and no lower than the bottom of the pack the net is tied over.
     let hem = |angle: f32| {
         let back = angle.cos().max(0.);
-        0.09 + 0.3 * back.powf(1.5) + 0.035 * (angle * 5.3).sin() + 0.025 * (angle * 11.7).cos()
+        0.09 + 0.2 * back.powf(1.5) + 0.035 * (angle * 5.3).sin() + 0.025 * (angle * 11.7).cos()
     };
-    for _ in 0..46 {
+    for k in 0..46 {
         let tuft = Tuft::new(&mut rng);
-        // Nearly half the tufts gather on the shoulders.
-        let centre = if rng.next() < 0.45 {
-            rng.range(1.2, 1.85).copysign(rng.next() - 0.5)
+        // The first few sit over the top of the radio pack; of the rest,
+        // over a third gather on the shoulders.
+        let (centre, deep) = if k < 4 {
+            (-0.3 + 0.2 * k as f32, 0.3 + 0.12 * (k % 2) as f32)
+        } else if rng.next() < 0.38 {
+            (rng.range(1.2, 1.85).copysign(rng.next() - 0.5), rng.next())
         } else {
-            rng.range(-1.9, 1.9)
+            (rng.range(-1.9, 1.9), rng.next())
         };
-        let deep = rng.next().powf(0.8);
         for _ in 0..4 + (rng.next() * 5.) as usize {
             let angle = (centre + rng.range(-0.17, 0.17)).clamp(-1.95, 1.95);
             let depth = (deep + rng.range(-0.12, 0.12)).clamp(0., 1.) * hem(angle);
@@ -477,16 +654,21 @@ fn cape_strips() -> Vec<Strip> {
             let shoulder = angle.sin().abs();
             // Down the back a tuft hangs together over the pack.
             let splay = 0.2 + 0.3 * shoulder;
+            // Free ends staggered from 8 to 25 cm, kinked, lying over the
+            // pack rather than standing off it.
             strips.push(Strip {
                 root,
                 out: (normal + side * rng.range(-splay, splay)).normalize(),
-                reach: rng.range(0.012, 0.035),
-                lift: 0.006 + 0.02 * rng.next().powi(3),
-                fall: 0.12 * (1. - 0.25 * shoulder) * tuft.length * rng.range(0.6, 1.3),
+                reach: rng.range(0.008, 0.022),
+                lift: 0.004 + 0.012 * rng.next().powi(3),
+                fall: (0.065 * (1. - 0.25 * shoulder) * tuft.length * rng.range(0.7, 1.3))
+                    .clamp(0.06, 0.24),
                 drift: rng.range(-0.05, 0.05),
-                width: 0.004 + rng.next().powi(2) * 0.015,
+                bend: rng.range(0.004, 0.02),
+                width: 0.003 + rng.next().powi(2) * 0.011,
                 twist: rng.next() - 0.5,
                 flat: false,
+                lie: Lie::Pack,
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.78, 1.22),
             });
@@ -503,9 +685,11 @@ fn cape_strips() -> Vec<Strip> {
             lift: 0.003,
             fall: rng.range(0.035, 0.07),
             drift: rng.range(-0.02, 0.02),
-            width: rng.range(0.016, 0.03),
-            twist: rng.range(-0.15, 0.15),
+            bend: 0.,
+            width: rng.range(0.01, 0.018),
+            twist: rng.range(-0.04, 0.15),
             flat: false,
+            lie: Lie::Pack,
             jute: rng.weighted(&JUTE_SHARE),
             value: rng.range(0.7, 1.05),
         });
@@ -522,17 +706,22 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
     for strip in strips {
         let side = strip.side();
         let fold = if strip.flat { Vec3::Y } else { strip.out };
+        // About half the strips end torn: blunt, with the fold frayed back
+        // into a notch, rather than cut to a point.
+        let torn = strip.twist > -0.05;
         let section = |t: f32, w: f32| {
             let rib = strip.at(t);
             let edge = (side + fold * (strip.twist * (3. * t - 1.5))) * (strip.width * w);
+            let fold_at = if torn && t >= 1. { strip.at(0.88) } else { rib };
             [
                 rib - edge,
-                rib + fold * (strip.width * w * 0.42),
+                fold_at + fold * (strip.width * w * 0.42),
                 rib + edge,
             ]
         };
+        let tip = if torn { 0.6 } else { 0.12 };
         let [r, g, b] = JUTE[strip.jute].map(|c| c * strip.value);
-        for (s, (t, w)) in [(0., 0.35), (0.36, 1.), (0.7, 0.8), (1., 0.09)]
+        for (s, (t, w)) in [(0., 0.35), (0.25, 0.95), (0.5, 1.), (0.75, 0.85), (1., tip)]
             .into_iter()
             .enumerate()
         {
@@ -784,8 +973,14 @@ fn detail(
         match joint {
             kit::Joint::Head => {
                 if ghillie {
-                    // The strips hang from the crown of the hood.
-                    let sway = Dangle::new(0.004, 0.035, 60., 8., 0.03, -1.);
+                    // The woven hood fits the head; the strips over it stir.
+                    commands.spawn((
+                        ChildOf(parent),
+                        Mesh3d(kit.hood_shell.clone()),
+                        MeshMaterial3d(kit.brown.clone()),
+                        range.clone(),
+                    ));
+                    let sway = Dangle::new(0.004, 0.02, 60., 8., 0.02, -1.);
                     kit.drape(&mut commands, parent, &kit.hood, 0.7, sway);
                 }
                 commands.spawn((
@@ -1063,6 +1258,47 @@ mod ghillie_tests {
     }
 
     #[test]
+    fn the_hood_fits_the_head_and_keeps_the_glasses_clear() {
+        use std::f32::consts::FRAC_PI_2;
+        // It comes in under the ears and spreads again onto the shoulders.
+        let side = |y: f32| hood_at(y, FRAC_PI_2).x;
+        assert!(
+            side(0.54) < side(0.64) - 0.02,
+            "{} {}",
+            side(0.54),
+            side(0.64)
+        );
+        assert!(side(0.42) > side(0.64) + 0.08, "{}", side(0.42));
+        // No strand crosses the glasses, whose lenses reach up to about
+        // 0.675; the brow fringe stops 1-2 cm above them.
+        for strip in hood_strips() {
+            for i in 0..=16 {
+                let p = strip.at(i as f32 / 16.);
+                let over_glasses = p.x.abs() < 0.08 && (0.6..0.69).contains(&p.y) && p.z < -0.1;
+                assert!(!over_glasses, "a strand at {p} crosses the glasses");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cape_strips_lie_over_the_pack_and_stagger_their_ends() {
+        let cape = cape_strips();
+        // The tied strips kink as they hang; the sewn burlap patches do not.
+        let hanging: Vec<f32> = cape.iter().filter(|s| s.bend > 0.).map(length).collect();
+        let longest = hanging.iter().copied().fold(0., f32::max);
+        let shortest = hanging.iter().copied().fold(f32::MAX, f32::min);
+        assert!(longest < 0.28 && shortest > 0.05, "{shortest} to {longest}");
+        for strip in &cape {
+            for i in 0..=8 {
+                let p = strip.at(i as f32 / 8.);
+                if p.x.abs() < 0.16 && (0.2..0.48).contains(&p.y) {
+                    assert!(p.z > pack_back(p.y), "a strip runs into the pack at {p}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_cape_covers_both_shoulders_and_the_upper_back() {
         let cape = cape_strips();
         let near = |at: Vec3| cape.iter().filter(|s| s.root.distance(at) < 0.08).count();
@@ -1070,7 +1306,7 @@ mod ghillie_tests {
             ("left shoulder", vec3(-0.25, 0.52, 0.)),
             ("right shoulder", vec3(0.25, 0.52, 0.)),
             // Over the radio pack, not inside it.
-            ("upper back", vec3(0., 0.4, 0.31)),
+            ("upper back", vec3(0., 0.4, 0.29)),
         ] {
             assert!(near(at) >= 10, "{name}: {}", near(at));
         }
