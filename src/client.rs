@@ -1567,7 +1567,7 @@ fn launch(
                 display.in_set(scene::PlaceCamera),
                 kit::animate.after(watch::update),
                 kit::local_shadow,
-                kit::shadow_casters,
+                (kit::shadow_casters, kit::mirrored_gloves),
                 (
                     kit::remotes,
                     binoculars::in_hand,

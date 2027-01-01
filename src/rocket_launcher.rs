@@ -233,7 +233,7 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, holder: Ho
                         WorldAssetRoot(glove.clone()),
                         binoculars::ViewHand,
                         Hand(side),
-                        Transform::default(),
+                        hand_pose(side, 0.),
                     ));
                     for upper in [false, true] {
                         tube.spawn((kit::model(assets, "sleeve-view"), Sleeve(side, upper)));

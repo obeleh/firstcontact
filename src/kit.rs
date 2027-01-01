@@ -492,6 +492,30 @@ pub fn shadow_casters(
     }
 }
 
+/// The left gloves of the binoculars and the rocket launcher are the right
+/// one mirrored, which turns its triangles round: the far inside would be
+/// drawn instead of the near outside. Cull the other side of them (#1040).
+pub fn mirrored_gloves(
+    mut commands: Commands,
+    added: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    hands: Query<&Transform, With<super::binoculars::ViewHand>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (entity, material) in &added {
+        let mirrored = parents
+            .iter_ancestors(entity)
+            .find_map(|p| hands.get(p).ok())
+            .is_some_and(|t| t.scale.x < 0.);
+        if mirrored && let Some(source) = materials.get(&material.0) {
+            let mut turned = source.clone();
+            turned.cull_mode = Some(bevy::render::render_resource::Face::Front);
+            let turned = materials.add(turned);
+            commands.entity(entity).insert(MeshMaterial3d(turned));
+        }
+    }
+}
+
 /// Both hands on the binoculars, at the eyes when `raised` (#723).
 fn hold_glasses(figure: &mut Figure, raised: bool) {
     let at = super::binoculars::in_arms(raised);
@@ -1355,6 +1379,44 @@ mod tests {
         let axis = t.rotation * Vec3::Y * (t.scale.y * 0.34);
         let start = t.translation - axis * 0.53;
         (start, start + axis)
+    }
+
+    #[test]
+    fn only_a_mirrored_glove_is_drawn_from_its_other_side() {
+        use bevy::render::render_resource::Face;
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<StandardMaterial>()
+            .add_systems(Update, mirrored_gloves);
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let parts = [-1., 1.].map(|side| {
+            let hand = app
+                .world_mut()
+                .spawn((
+                    super::super::binoculars::ViewHand,
+                    Transform::from_scale(vec3(side, 1., 1.)),
+                ))
+                .id();
+            // The glove's meshes sit below the root of its scene.
+            let root = app.world_mut().spawn(ChildOf(hand)).id();
+            app.world_mut()
+                .spawn((
+                    Mesh3d::default(),
+                    MeshMaterial3d(shared.clone()),
+                    ChildOf(root),
+                ))
+                .id()
+        });
+        app.update();
+        let culled = parts.map(|part| {
+            let used = app.world().get::<MeshMaterial3d<StandardMaterial>>(part);
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            materials.get(&used.unwrap().0).unwrap().cull_mode
+        });
+        assert_eq!(culled, [Some(Face::Front), Some(Face::Back)]);
     }
 
     #[test]
