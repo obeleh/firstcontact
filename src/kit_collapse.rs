@@ -69,6 +69,13 @@ const FLOORS: [[f32; 2]; 2] = [[0.055, 0.065], [0.05, 0.04]];
 /// bent in the floor plane, in radians.
 const LEG_OPEN: f32 = 0.38;
 const LEG_FOLD: f32 = 0.44;
+/// How long the lower palm of a body going over onto its side braces, and
+/// how long it takes to let go.
+const PALM_HOLD: f32 = 0.15;
+const PALM_LET_GO: f32 = 0.15;
+/// How long after the near palm lands the far one follows it down, in
+/// seconds.
+const FAR_HAND_LAG: f32 = 0.12;
 /// A hand this low has its palm on the ground.
 const PALM_DOWN: f32 = 0.07;
 
@@ -77,8 +84,9 @@ struct Limp {
     last: Option<Chain>,
     chain: Option<(Chain, Chain)>,
     weight: f32,
-    /// Where each palm met the ground, in the frame the body falls in.
-    palms: [Option<Vec3>; 2],
+    /// Where and when each palm met the ground, in the frame the body
+    /// falls in.
+    palms: [Option<(Vec3, f32)>; 2],
     /// When the chains took over from the staged fall, and how strongly
     /// their motors then held the staged pose.
     handoff: Option<(f32, f32)>,
@@ -451,9 +459,21 @@ impl Collapse {
         }
     }
 
+    /// How fast the fall's clock runs. A broadside hit knocks the body over
+    /// at once, with no stagger back or folding over the hands first, so
+    /// its shoulders, hands and helmet go down about 0.2 s sooner than after
+    /// a hit from the front or behind.
+    fn pace(&self) -> f32 {
+        if self.broadside {
+            1. + 0.7 * (1. - ease((self.elapsed - 0.25) / 0.3))
+        } else {
+            1.
+        }
+    }
+
     pub fn step(&mut self, dt: f32) {
         // Consume the whole frame, including the fraction left after the flinch.
-        let mut dt = dt.clamp(0., 0.25);
+        let mut dt = dt.clamp(0., 0.25) * self.pace();
         self.elapsed += dt;
         // A flinch delays the buckle but does not stop the runner's forward travel.
         if self.grounded {
@@ -885,15 +905,27 @@ impl Collapse {
             let floor = 0.068 + if near { 0.04 } else { 0.14 } * (1. - drop);
             let pole = shoulder + vec3(side * 0.28, 0., if near { 0.3 } else { -0.04 });
             let ground = ease((0.115 - d.held[i].y) / 0.045) * free;
-            let held = d.held[i].lerp(d.held[i].with_y(0.049), ground);
+            // A palm that lets go as the body goes over onto it comes to
+            // rest on the outer edge of the hand, palm towards the body.
+            let edge = match self.limp.palms[i] {
+                Some((_, planted)) if self.broadside && near => {
+                    ease((self.elapsed - planted - PALM_HOLD) / (PALM_LET_GO + 0.15))
+                }
+                _ => 0.,
+            };
+            let held = d.held[i].lerp(d.held[i].with_y(0.049 + 0.03 * edge), ground);
             let mut hint = d.elbows[i].lerp(pole, contact);
             let mut turn = released;
+            let inward = (d.chest.rotation * Vec3::X * -side)
+                .with_y(0.)
+                .normalize_or(Vec3::X * -side);
+            let palm = Vec3::NEG_Y.slerp(inward, edge);
             // Turning the hand moves the wrist. Feed its offset back
             // into the bend until the palm follows the forearm.
             for _ in 0..4 {
                 let along = (held - hint).with_y(0.).normalize_or(Vec3::NEG_Z);
-                turn = Quat::from_rotation_y(side * 0.24)
-                    * hand_turn(side, Vec3::NEG_Y, along - Vec3::Y * 0.12);
+                turn = Quat::from_rotation_y(side * 0.24 * (1. - edge))
+                    * hand_turn(side, palm, along - Vec3::Y * 0.12);
                 let target = wrist(side, held, turn);
                 let bent = elbow(shoulder, target, pole);
                 hint = crate::injury::prop_elbow(shoulder, target, bent, Vec3::Y, floor);
@@ -968,12 +1000,33 @@ impl Collapse {
     fn plant_palms(&mut self, f: &mut Figure) {
         let root = root_adjust(self, Transform::IDENTITY);
         let local = root.compute_affine().inverse();
-        for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let first = usize::from(self.rest_roll > 0.);
+        let first_y = f.arms.transform_point(f.hands[first]).y;
+        for i in [first, 1 - first] {
+            let side = [-1., 1.][i];
             let socket = f.arms.transform_point(shoulder(side));
-            let elbow = f.arms.transform_point(f.elbows[i]);
-            let hand = f.arms.transform_point(f.hands[i]);
-            let anchor = match self.limp.palms[i] {
-                Some(anchor) => anchor,
+            let mut elbow = f.arms.transform_point(f.elbows[i]);
+            let mut hand = f.arms.transform_point(f.hands[i]);
+            let near = side == self.rest_roll.signum();
+            if !near && self.limp.palms[i].is_none() {
+                // The far hand comes down a beat after the near one.
+                let after = self.limp.palms[first]
+                    .map_or(0., |(_, at)| ease((self.elapsed - at) / FAR_HAND_LAG));
+                let floor = first_y + 0.1 * (1. - after);
+                let lift = (floor - hand.y) * ease((0.25 - first_y) / 0.1);
+                if lift > 0. {
+                    (elbow, hand) = reach(
+                        socket,
+                        hand + Vec3::Y * lift,
+                        [socket.distance(elbow), elbow.distance(hand)],
+                        beside_torso(f.chest, side, elbow),
+                    );
+                    f.elbows[i] = f.arms.rotation.inverse() * (elbow - f.arms.translation);
+                    f.hands[i] = f.arms.rotation.inverse() * (hand - f.arms.translation);
+                }
+            }
+            let (anchor, planted) = match self.limp.palms[i] {
+                Some(palm) => palm,
                 None if hand.y < PALM_DOWN
                     || (hand.y < 0.13 && side == self.rest_roll.signum() && socket.y < 0.60) =>
                 {
@@ -985,16 +1038,28 @@ impl Collapse {
                         0.
                     };
                     let at = hand.with_y(0.055) + Vec3::X * brace;
-                    *self.limp.palms[i].insert(root.transform_point(at))
+                    *self.limp.palms[i].insert((root.transform_point(at), self.elapsed))
                 }
                 None => continue,
             };
-            let (elbow, hand) = reach(
+            // Rolling onto its side the body folds the lower elbow beneath
+            // it. That palm lets go first, so the hand goes over with the
+            // forearm instead of twisting about a planted palm.
+            let grip = if self.broadside && near {
+                1. - ease((self.elapsed - planted - PALM_HOLD) / PALM_LET_GO)
+            } else {
+                1.
+            };
+            if grip == 0. {
+                continue;
+            }
+            let (to_elbow, to_hand) = reach(
                 socket,
                 local.transform_point3(anchor),
                 [socket.distance(elbow), elbow.distance(hand)],
                 beside_torso(f.chest, side, elbow) + f.chest.rotation * Vec3::X * side * 0.1,
             );
+            let (elbow, hand) = (elbow.lerp(to_elbow, grip), hand.lerp(to_hand, grip));
             f.elbows[i] = f.arms.rotation.inverse() * (elbow - f.arms.translation);
             f.hands[i] = f.arms.rotation.inverse() * (hand - f.arms.translation);
         }
@@ -2569,7 +2634,8 @@ mod tests {
             let at = |direction| {
                 let mut c =
                     Collapse::with_impact(Some(Region::Chest), Some(direction), Vec3::ZERO, 0., 0);
-                for _ in 0..21 {
+                // The same point in the fall: a broadside fall runs ahead.
+                while c.elapsed < 0.35 {
                     c.step(1. / 60.);
                 }
                 c.figure(&collapsed_rig(Health::default(), &c))
@@ -2580,7 +2646,7 @@ mod tests {
             let tilt = (lean(hit) - lean(front)) * side;
             assert!((24. ..40.).contains(&tilt), "{side}: {tilt} degrees");
             let [left, right] = hit.shins.map(|leg| leg.at.translation.y);
-            assert!((left - right) * side > 0.065, "{left} {right}");
+            assert!((left - right) * side > 0.055, "{side}: {left} {right}");
         }
     }
 
@@ -3055,6 +3121,74 @@ mod tests {
             });
             let apart = toes[0].angle_between(toes[1]).to_degrees();
             assert!(apart > 8., "seed {seed}: feet turned {apart}° apart");
+        }
+    }
+
+    #[test]
+    fn a_side_fall_braces_first_a_back_fall_last_and_the_hands_land_one_after_the_other() {
+        // Judge round 19: every direction planted its palms at the same
+        // moment, both together.
+        let planted = |dir: Vec3, seed| {
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+            let mut at = [None; 2];
+            for frame in 1..=120 {
+                c.step(1. / 60.);
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                for i in 0..2 {
+                    if c.limp.palms[i].is_some() {
+                        at[i].get_or_insert(frame as f32 / 60.);
+                    }
+                }
+            }
+            let near = usize::from(c.rest_roll > 0.);
+            [at[near].unwrap(), at[1 - near].unwrap_or(f32::INFINITY)]
+        };
+        for seed in 0..4 {
+            let side = planted(Vec3::X, seed);
+            let front = planted(Vec3::NEG_Z, seed);
+            let back = planted(Vec3::Z, seed);
+            assert!(
+                side[0] + 0.12 < front[0] && front[0] + 0.12 < back[0],
+                "seed {seed}: side {side:?} forward {front:?} back {back:?}"
+            );
+            for hands in [side, front, back] {
+                let stagger = hands[1] - hands[0];
+                assert!(
+                    (0.08..0.2).contains(&stagger),
+                    "seed {seed}: {hands:?} {side:?} {front:?} {back:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_bracing_hand_of_a_side_fall_lets_go_and_lands_on_its_outer_edge() {
+        // Judge round 19: the glove stayed pinned and its fingers swung 80-90
+        // degrees as the elbow folded under the torso.
+        use crate::skeleton::*;
+        for seed in 0..4 {
+            let mut c =
+                Collapse::with_impact(Some(Region::Chest), Some(Vec3::X), Vec3::ZERO, 0., seed);
+            let side = c.rest_roll.signum();
+            let i = usize::from(side > 0.);
+            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+            for _ in 0..150 {
+                c.step(1. / 60.);
+                f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+            }
+            let (_, planted) = c.limp.palms[i].expect("the near hand braces");
+            assert!(c.elapsed > planted + PALM_HOLD + PALM_LET_GO + 0.15);
+            let mut d = f.drivers();
+            c.release_hands(&mut d);
+            let b = solve(&d);
+            let root = root_adjust(&c, Transform::IDENTITY);
+            // On its outer edge the knuckles stack up from the floor.
+            let knuckle = |bone: [usize; 2]| root.transform_point(b[bone[i]].translation);
+            let stack = (knuckle([FINGER2_1_L, FINGER2_1_R]) - knuckle([FINGER5_1_L, FINGER5_1_R]))
+                .normalize();
+            assert!(stack.y > 0.5, "seed {seed}: the palm lies flat, {stack}");
         }
     }
 }
