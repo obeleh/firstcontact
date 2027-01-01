@@ -377,3 +377,38 @@ The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for Firs
 `embassy-portico.glb` contains original procedural stonework and bronze lanterns from `scripts/make-embassy-portico.py`. The embedded limestone texture was generated for First Contact with OpenAI ImageGen. Run the script with Python 3.10+ from the repository root to reuse the embedded texture, or pass a replacement JPEG path.
 
 `embassy-interior.glb` contains original wallpaper and panelling from `scripts/make-embassy-interior.py`. The damask pattern is drawn by the script.
+
+## Soldier faces, speech and motion
+
+The soldiers’ face shapes use the [MakeHuman faceunits01 targets](https://github.com/makehumancommunity/extra-targets)
+by Mika Suominen and the MakeHuman base mesh under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+The body credits and CC0 terms above also apply to the base mesh.
+
+The following work is covered by the MIT License reproduced below.
+
+- [ICT-FaceKit](https://github.com/ICT-VGL/ICT-FaceKit) — The mouth socket, gums, tongue, teeth and jaw motion in `kit/torso.glb` derive from the ICT Face Model Light neutral and jawOpen meshes.
+  Copyright (c) 2020 USC Institute for Creative Technologies
+- [TalkingHead](https://github.com/met4citizen/TalkingHead) — `src/face_speech.rs` ports the English lip-sync rules, viseme timing, ramps, strengths and ARKit weights.
+  Copyright (c) 2023-2024 Mika Suominen
+- [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) — The development motion references and parade ghost paths derive from the turn, walk and idle animations.
+  Copyright (c) 2020 Microsoft
+
+### MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
