@@ -282,6 +282,7 @@ mod tests {
             assert!(in_view(mode, &map, &[], eye, feet, 1.8));
         }
         let mut cloud = sim::Smoke::new(vec3(0., 0., -4.));
+        cloud.settle(&map);
         // Four seconds in, the cloud has poured and not begun to thin.
         for _ in 0..(4. / net::DT) as usize {
             cloud.step(net::DT);

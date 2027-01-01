@@ -6015,6 +6015,7 @@ fn serve_hosted(
         combat.blasts.retain(|&(_, at, _)| tick - at < 32);
         combat.smokes.retain_mut(|cloud| {
             cloud.tune(&tuning);
+            cloud.settle(&map);
             !cloud.step(DT)
         });
         for p in &mut peers {
@@ -7374,6 +7375,7 @@ mod prediction {
                 for cloud in &mut self.smokes {
                     cloud.tune(&self.channel.tuning);
                     cloud.inherit(&mut before);
+                    cloud.settle(map);
                 }
                 for (tick, by) in torn {
                     let ago = state.tick.saturating_sub(tick) as f32 * DT;
@@ -12221,8 +12223,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC82"),
-            "expected FC82 tag, got {:?}",
+            encoded.starts_with(b"FC84"),
+            "expected FC84 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -12245,7 +12247,8 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81", b"FC82",
+            b"FC83",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -14297,14 +14300,14 @@ mod tests {
         assert_eq!(player.health.hp, 100, "smoke does not hurt");
         assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());
         let last = clouds.last().unwrap();
-        assert!(last.age > 2. && last.density() > 0.5, "{last:?}");
+        assert!(last.age > 2. && last.strength() > 0.5, "{last:?}");
         assert!(last.pos.distance(player.feet) < 15., "{last:?}");
         let at = |c: &Client| c.smokes.iter().map(|s| s.pos).collect::<Vec<_>>();
         assert_eq!(at(&client), vec![last.pos], "both clients see one cloud");
         // A shot into it opens the same tunnel for both, without a word
         // about it on the wire.
         assert_eq!(last.openings().count(), 0);
-        let aim = (last.center() - player.eye()).normalize();
+        let aim = (last.pos + Vec3::Y * 1.3 - player.eye()).normalize();
         let (mut mine, mut theirs) = (0, 0);
         for tick in 0..64 {
             let cmd = Input {

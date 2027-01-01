@@ -23,7 +23,13 @@ avian3d = { version = "=0.8.0", default-features = false, features = ["3d","parr
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
+# Smoke that stops at walls is newer than the last release, 0.2.2.
+smokescreen = { git = "https://github.com/VagabondTech/smokescreen", rev = "55adb66812855359821c1e6fa416f9697a320f8b" }
 
 [[example]]
 name = "solid_queries"
+required-features = ["test-support"]
+
+[[example]]
+name = "smoke_fill"
 required-features = ["test-support"]
