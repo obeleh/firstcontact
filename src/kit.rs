@@ -1320,7 +1320,8 @@ mod tests {
                         (crate::skeleton::LOWERARM01_L, ArmJoint::SupportHand)
                     };
                     let at = hand.pose(&drawn).translation;
-                    assert!(at.distance(injury::glasses_at(aiming)) < 0.105);
+                    let carried = aiming || v.right;
+                    assert_eq!(at.distance(injury::glasses_at(aiming)) < 0.105, carried);
                     assert!(
                         world
                             .transform_point(bones[elbow].translation)

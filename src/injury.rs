@@ -781,17 +781,33 @@ fn barrel_turn(side: f32) -> Quat {
 }
 
 /// Puts a third-person soldier's hands on the binoculars, at the eyes when
-/// `raised` (#723). The elbows drop and spread below the hands, so the
-/// forearms rise to the barrels in a V.
+/// `raised` (#723). Raised, both hands hold the barrels and the elbows drop
+/// below them in front of the chest, so the forearms rise in a V. Lowered,
+/// the right hand carries the pair at the chest and the left arm hangs.
 pub fn hold_glasses(figure: &mut Figure, raised: bool) {
     let at = glasses_at(raised);
     figure.raise = Vec3::ZERO;
     figure.hold = Some([-1., 1.].map(barrel_turn));
     for (i, side) in [-1f32, 1.].into_iter().enumerate() {
         figure.hands[i] = at + GLASSES_GRASP[i];
-        figure.elbows[i] = shoulder(side) + vec3(side * 0.2, -0.3, -0.1);
+        figure.elbows[i] = shoulder(side) + vec3(side * 0.15, -0.4, 0.05);
+    }
+    if !raised {
+        figure.hold = Some([hanging_hand(), barrel_turn(1.)]);
+        figure.hands[0] = shoulder(-1.) + HANGING_HAND;
+        figure.elbows[0] = shoulder(-1.) + vec3(0., -0.3, 0.15);
     }
     figure.settle_arms();
+}
+
+/// Where a hanging left hand's grasp sits below its shoulder, arm nearly
+/// straight.
+const HANGING_HAND: Vec3 = vec3(-0.05, -0.6, -0.04);
+
+/// A hanging left hand's turn from rest: the palm against the thigh, the
+/// fingers down.
+fn hanging_hand() -> Quat {
+    crate::skeleton::hand_turn(-1., vec3(1., 0., 0.1), vec3(0., -0.98, -0.2))
 }
 
 /// Where a knee of two `reach`-long bones sits between `hip` and `ankle`,

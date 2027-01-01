@@ -527,6 +527,13 @@ mod tests {
             let pair = (f.arms * Transform::from_translation(in_arms(raised))).to_matrix();
             let local = |v: Vec3| pair.inverse().transform_point3(v);
             for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+                if !raised && i == 0 {
+                    // Lowered, the right hand carries the pair alone.
+                    let shoulder = crate::injury::shoulder(side);
+                    assert!(f.hands[i].y < shoulder.y - 0.5, "the free arm hangs");
+                    assert!((f.hands[i].x - shoulder.x).abs() < 0.1, "at the side");
+                    continue;
+                }
                 let hand = local(d.held[i]);
                 let wrist = local(posed[[WRIST_L, WRIST_R][i]].translation);
                 let elbow = local(posed[[LOWERARM01_L, LOWERARM01_R][i]].translation);
@@ -535,8 +542,12 @@ mod tests {
                     "{raised} {side}: elbow drops {elbow}"
                 );
                 assert!(
-                    elbow.x * side > hand.x * side + 0.1,
+                    elbow.x * side > hand.x * side + 0.08,
                     "{raised} {side}: elbow spreads {elbow}"
+                );
+                assert!(
+                    !raised || elbow.x * side < 0.2,
+                    "{raised} {side}: elbow tucked, not winged {elbow}"
                 );
                 assert!(
                     (wrist - elbow).x * side < -0.05,
@@ -564,9 +575,9 @@ mod tests {
                     }
                 }
             }
-            // One hand a little ahead of the other.
+            // Raised, one hand a little ahead of the other.
             assert!(
-                f.hands[0].z < f.hands[1].z - 0.015,
+                !raised || f.hands[0].z < f.hands[1].z - 0.015,
                 "{raised}: left hand leads"
             );
         }
