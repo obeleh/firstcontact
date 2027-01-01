@@ -10839,7 +10839,10 @@ mod tests {
             ("temple", Level::Castle),
             ("waldau", Level::Castle),
         ] {
-            let path = format!("{}/assets/maps/{name}.map.json", env!("CARGO_MANIFEST_DIR"));
+            let path = format!(
+                "{}/../../assets/maps/{name}.map.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
             let file: maps::MapFile =
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             let map = file.to_range(level).unwrap();
