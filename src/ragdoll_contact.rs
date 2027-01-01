@@ -227,6 +227,16 @@ pub(super) fn contacts(
             // Query the medial segments directly. Support-mapped capsule
             // contacts can give discontinuous depths at parallel axes.
             let (point, normal, gap) = separation(s, z, b);
+            // The open glove must also clear the outer cargo pocket
+            // and the cuff. Account for the webbing outside the thigh
+            // capsule before the forearm drops past it.
+            let glove =
+                |i: usize, j: usize| matches!(b[i].joint, Joint::Wrist(_)) && THIGH.contains(&j);
+            let gap = if glove(a, z.link) || glove(z.link, a) {
+                gap - 0.032
+            } else {
+                gap
+            };
             if gap > PREDICT {
                 continue;
             }

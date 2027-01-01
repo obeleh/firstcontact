@@ -354,7 +354,7 @@ pub(super) fn drivers(b: &RigBodies, t: f32) -> Drivers {
         d.elbows[i] = b[j + 1].at.translation;
         d.hands[i] = b[j + 2].at.rotation;
         d.held[i] = b[j + 2].at.translation - sk::wrist(s, Vec3::ZERO, d.hands[i]);
-        d.fingers[i] = sk::RIFLE_FINGERS[i].map(|x| x.lerp(0.13, (t / 0.115).min(1.)));
+        d.fingers[i] = sk::RIFLE_FINGERS[i].map(|x| x.lerp(0.13, (t / 0.085).min(1.)));
     }
     d
 }

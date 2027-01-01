@@ -295,7 +295,9 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
         };
         // Implicit PD motor, fading to passive joint friction.
         let k = stiffness * strength;
-        let damping = drag * (1. + strength * 25.);
+        // A stiff boot resists the fast toe-up rebound even after
+        // the powered catch has faded.
+        let damping = drag * (1. + strength * 25.) + if l.joint == Joint::Ankle { 1.1 } else { 0. };
         for a in 0..if l.joint.hinge() { 1 } else { 3 } {
             let j = tree.start[i] + a;
             mass.m[j][j] += H * (damping + H * k);

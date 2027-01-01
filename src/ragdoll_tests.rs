@@ -792,3 +792,82 @@ fn the_sleeves_clear_the_radio_and_the_antenna_through_the_roll() {
     assert!(clearance > 0.03);
     assert!(fastest <= skeleton::UPPER_ARM * limits::RATE + 0.001);
 }
+
+#[test]
+fn the_open_gloves_pass_outside_the_thigh_webbing_on_a_side_hit() {
+    let map = floor();
+    let mut clearance = f32::INFINITY;
+    for dir in [Vec3::X, Vec3::NEG_X] {
+        for seed in 0..5 {
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+            for tick in 1..=108 {
+                c.advance(&map, Transform::IDENTITY, H);
+                if tick < 60 {
+                    continue;
+                }
+                let island = c.island.as_ref().unwrap();
+                for palm in island
+                    .shapes
+                    .iter()
+                    .filter(|s| matches!(island.links[s.link].joint, Joint::Wrist(_)))
+                {
+                    for leg in island.shapes.iter().filter(|s| THIGH.contains(&s.link)) {
+                        clearance =
+                            clearance.min(collision::separation(palm, leg, &island.links).2);
+                    }
+                }
+            }
+        }
+    }
+    println!("Glove to thigh clearance {clearance:.4} m");
+    assert!(clearance >= 0.03);
+}
+
+#[test]
+fn the_forefoot_rolls_off_the_ground_and_the_forward_catch_folds() {
+    let map = floor();
+    let mut roll = 0f32;
+    let mut height = 0f32;
+    let mut separation = f32::INFINITY;
+    let mut spread = f32::INFINITY;
+    for seed in 0..5 {
+        let death =
+            |dir| Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+        let mut front = death(Vec3::Z);
+        let mut back = death(Vec3::NEG_Z);
+        let mut history = [[0f32; 2]; 24];
+        for tick in 0..360 {
+            front.advance(&map, Transform::IDENTITY, H);
+            back.advance(&map, Transform::IDENTITY, H);
+            let f = &front.island.as_ref().unwrap().links;
+            for (i, j) in THIGH.into_iter().enumerate() {
+                let toe = (f[j + 2].at.rotation * Vec3::NEG_Z).y.asin();
+                let previous = &mut history[tick % 24][i];
+                if tick >= 24 {
+                    roll = roll.max(toe - *previous);
+                }
+                *previous = toe;
+            }
+            let island = back.island.as_ref().unwrap();
+            let b = &island.links;
+            if b[SEAT].at.translation.y < 0.3 {
+                height = height.max(b[CHEST].centre().y - b[SEAT].at.translation.y);
+            }
+            if island.quiet >= SLEEP {
+                let [left, right] = THIGH.map(|j| b[j + 2].at.translation);
+                separation = separation.min(left.distance(right));
+                let [left, right] = THIGH.map(|j| b[j + 1].at.rotation * Vec3::Y);
+                spread = spread.min(left.angle_between(right));
+                break;
+            }
+        }
+    }
+    println!(
+        "Peak roll {:.1} deg/0.2s, chest over low pelvis {height:.3} m, resting ankle separation {separation:.3} m, shin angle {:.1} deg",
+        roll.to_degrees(),
+        spread.to_degrees()
+    );
+    assert!(roll.to_degrees() < 45.);
+    assert!(height < 0.2);
+    assert!(separation > 0.22 && spread.to_degrees() > 8.);
+}

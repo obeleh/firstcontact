@@ -160,8 +160,17 @@ impl Collapse {
         let push = (dir + Vec3::X * side * (0.075 + 0.145 * forward)).normalize_or(dir)
             * (1. - 0.8 * f.prone);
         b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
-        b[CHEST].body.linear_velocity += push * (1.9 + variant);
-        b[SEAT].body.linear_velocity += push * 1.2 * forward;
+        let broadside = dir.x.powi(4);
+        // The pack carries the shoulders forward. A direct hip hit
+        // already supplies the pelvis with its share of the impulse.
+        let drive = 1.9 + variant * dir.z.max(0.) - 0.25 * broadside + 0.55 * forward;
+        b[CHEST].body.linear_velocity += push * drive;
+        let follow = if struck == SEAT {
+            0.2 * forward - 0.35 * broadside
+        } else {
+            1.2 * forward
+        };
+        b[SEAT].body.linear_velocity += push * follow;
         b[CHEST].body.angular_velocity += Vec3::Y.cross(push) * 1.5;
 
         b[GUN].body.linear_velocity += vec3(1.42 + 0.83 * forward, -0.38, -1.18);
@@ -176,32 +185,29 @@ impl Collapse {
             let reach = (-dir.z).max(dir.x * s).clamp(0., 1.);
             let j = ARM[i];
             b[j].target = vec3(0.18 + 0.98 * reach, 0.49 + variant * s, -0.18);
-            // On a broadside hit reach past the shoulder before the
+            // On a broadside hit reach ahead of the ribs before the
             // trunk rolls over it. The firing and support hands start
             // on different sides of the stock. Keep the elbow moving
             // out as the palm loads, without pinning either to a path.
             let catch = (s * dir.x).max(0.).powi(4);
-            b[j].target = b[j]
-                .target
-                .lerp(vec3(1.7 - 0.15 * s, 0.04 - 0.04 * s, -0.36), catch);
-            b[j + 1].target.x = 0.59 - 0.29 * reach;
+            b[j].target = b[j].target.lerp(vec3(0.85, 0., -0.36), catch);
+            b[j + 1].target.x = 0.59 - 0.29 * reach + 0.55 * forward;
             b[j + 2].target = Vec3::ZERO;
             let j = THIGH[i];
-            // Flex both knees on a forward catch. Straight knees can
-            // otherwise carry the entire load between toes and helmet.
+            // Leave room between the knees as the elbows yield.
+            // A deep bilateral squat catches the hips above the heels
+            // and keeps the trunk braced on both hands.
             let lateral = dir.x.abs();
             b[j].target = vec3(
-                0.34 + dir.z.max(0.) * 0.34 + forward * 0.11 + s * dir.x * 0.18,
-                0.28 - 0.2 * forward + s * variant,
+                0.34 + dir.z.max(0.) * 0.34 - forward * 0.20 + s * dir.x * 0.18,
+                0.28 + 0.22 * forward + s * variant * (1. - 0.42 * forward),
                 -0.34,
             );
             b[j + 1].target.x =
-                0.78 + 0.62 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * side;
+                0.78 - 0.18 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * side;
             // Keep the loaded knee under the firing shoulder on a
             // rightward fall, as the stock clears that side.
-            if s > 0. {
-                b[j + 1].target.x -= 0.04 * catch;
-            }
+            b[j + 1].target.x += (0.08 + 0.18 * s) * catch;
             b[j + 2].target = vec3(-s * 0.05, -0.24 - 0.34 * forward, 0.);
             let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
             for leg in &mut b[j..j + 3] {
