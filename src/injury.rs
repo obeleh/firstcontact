@@ -989,6 +989,8 @@ pub struct Footing {
     planted: bool,
     last_yaw: f32,
     rate: f32,
+    /// How long the body has kept turning one way, seconds.
+    turning: f32,
 }
 impl Footing {
     /// How far the body turns before a foot steps (~24 deg, matching the
@@ -1004,6 +1006,12 @@ impl Footing {
     /// How far ahead along its arc the outside foot is carried mid-swing, as
     /// a share of its step.
     const ARC: f32 = 0.2;
+
+    /// How long the body has kept turning one way at over 11 deg a second,
+    /// seconds: what [`Figure::lead_held`] settles the head by.
+    pub fn turning(&self) -> f32 {
+        self.turning
+    }
 
     /// Signed load on the supporting foot, right positive. Both feet
     /// stay down as the weight crosses, then the free foot can lift. It
@@ -1032,12 +1040,19 @@ impl Footing {
                 planted: true,
                 last_yaw: yaw,
                 rate: 0.,
+                turning: 0.,
             };
             return ([0.; 2], [0.; 2]);
         }
         if dt > 0. {
             let rate = (wrap(yaw - self.last_yaw) / dt).clamp(-1.6, 1.6);
+            let was = self.rate;
             self.rate = self.rate.lerp(rate, 1. - (-dt * 16.).exp());
+            self.turning = if self.rate.abs() > 0.2 && self.rate * was > 0. {
+                self.turning + dt
+            } else {
+                0.
+            };
         }
         self.last_yaw = yaw;
         let mut lift = [0.; 2];
@@ -1200,16 +1215,32 @@ impl Figure {
     /// slightly behind and the support clavicle protracts around the rib cage.
     /// `spin` is the turn rate, radians a second left positive. Drawn only.
     pub fn lead(&mut self, spin: f32) {
+        self.lead_held(spin, 0.);
+    }
+
+    /// [`Self::lead`] a turn that has kept going for `held` seconds
+    /// ([`Footing::turning`]). Aimed, the cheek stays on the stock: once the
+    /// sight picture has settled, 0.25-0.7 s into the sweep, the face eases
+    /// back from 10-15 deg ahead of the receiver to 3 deg.
+    pub fn lead_held(&mut self, spin: f32, held: f32) {
         // Rocketbox's head leads the pelvis by 17 deg turning 90 deg at up to
         // 115 deg/s and by 29 deg at 145 deg/s: 2-3 deg as the turn sets
         // off, then about a seventh of a second of the turn, up to 26 deg
         // on a flick.
-        let lead = 0.05 * smoothstep(spin.abs() / 0.4) + 0.14 * spin.abs();
-        self.glance += spin.signum() * lead.min(0.45);
-        if spin.abs() < 1e-4 || self.prone > 0.5 || self.hold.is_some() {
+        let lead = (0.05 * smoothstep(spin.abs() / 0.4) + 0.14 * spin.abs()).min(0.45);
+        let dragged = spin.abs() >= 1e-4 && self.prone <= 0.5 && self.hold.is_none();
+        let drag = if dragged {
+            (-0.09 * spin).clamp(-0.14, 0.14)
+        } else {
+            0.
+        };
+        let weld = (self.raise.y / AIM_RAISE.y).clamp(0., 1.);
+        let settled = weld * smoothstep((held - 0.25) / 0.45);
+        let on_stock = drag + spin.signum() * lead.min(0.052);
+        self.glance += (spin.signum() * lead).lerp(on_stock, settled);
+        if !dragged {
             return;
         }
-        let drag = (-0.09 * spin).clamp(-0.14, 0.14);
         let pocket = self.arms.transform_point(self.shoulders[1]);
         let lag = Quat::from_rotation_y(drag);
         self.arms.rotation = lag * self.arms.rotation;
@@ -3245,7 +3276,10 @@ mod tests {
             assert!((lumbar - 0.5 * pelvis).abs() < 0.01, "{lumbar} {pelvis}");
         }
         assert!((5.0..6.5).contains(&seat), "seat roll {seat} deg");
-        assert!((4.0..6.).contains(&back), "small of the back roll {back} deg");
+        assert!(
+            (4.0..6.).contains(&back),
+            "small of the back roll {back} deg"
+        );
     }
 
     #[test]
@@ -5112,6 +5146,37 @@ mod tests {
             false,
         );
         assert_eq!(reloading.figure.raise, Vec3::ZERO);
+    }
+
+    #[test]
+    fn an_aimed_sweep_settles_the_face_onto_the_stock() {
+        // A 40 deg/s sweep with the sights up, the turn rate eased in as
+        // the client does.
+        let dt = 1. / 30.;
+        let rate = 40f32.to_radians();
+        let mut footing = Footing::default();
+        let (mut yaw, mut spin) = (0., 0f32);
+        footing.follow(yaw, 0., dt);
+        for frame in 1..=60 {
+            let seconds = frame as f32 * dt;
+            spin = spin.lerp(rate, 1. - (-dt * 26f32).exp());
+            yaw += spin * dt;
+            footing.follow(yaw, 0., dt);
+            let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
+            f.lead_held(spin, footing.turning());
+            let face = f.head().rotation * Vec3::NEG_Z;
+            // Turning left the face is ahead of the receiver.
+            let over = face
+                .xz()
+                .angle_to((f.arms.rotation * Vec3::NEG_Z).xz())
+                .to_degrees();
+            if frame == 2 {
+                assert!((9.5..14.5).contains(&over), "finding the scan {over} deg");
+            }
+            if seconds > 0.66 {
+                assert!((2.0..4.0).contains(&over), "{seconds} s: {over} deg");
+            }
+        }
     }
 
     #[test]
