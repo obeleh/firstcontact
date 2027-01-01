@@ -418,10 +418,12 @@ type NewFace = (With<bevy::mesh::morph::MorphWeights>, Without<Face>);
 
 /// Blink every few seconds, each soldier on its own beat; wince with a
 /// hit's flinch; lids half shut once dead.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn face(
     mut commands: Commands,
     time: Res<Time>,
     wounds: Res<super::wounds::WoundQueue>,
+    flashes: Res<muzzle_flash::MuzzleFlashes>,
     new: Query<(Entity, &Name), NewFace>,
     parents: Query<&ChildOf>,
     remotes: Query<&kit::Remote>,
@@ -443,7 +445,12 @@ pub(super) fn face(
         let id = remote.id();
         let (blink, wince) = if remote.alive() {
             let flinch = wounds.flinches.get(&id).map_or(0., |f| f.angle());
-            (blink(now, id).max(0.6 * flinch), flinch)
+            // Each shot's report and recoil shut the eyes for a moment.
+            let shot = flashes.remotes.get(&id).map_or(0., |f| f.intensity());
+            (
+                blink(now, id).max(0.6 * flinch).max(0.8 * shot),
+                flinch.max(0.4 * shot),
+            )
         } else {
             (0.75, 0.2)
         };
@@ -453,6 +460,107 @@ pub(super) fn face(
             w[1] = wince;
         }
     }
+}
+
+/// One of the veteran's eyeballs (`scripts/give-veteran-eyeballs.py`),
+/// turned to look like a real eye: at a camera that meets his gaze, else
+/// ahead with small saccades.
+#[derive(Component)]
+pub(super) struct Eye {
+    soldier: Option<Entity>,
+    /// Yaw right and pitch up, radians, in the head's frame.
+    gaze: Vec2,
+}
+
+type NewEye = (Added<Name>, Without<Eye>);
+
+/// Turn each eyeball towards what it looks at.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn eyes(
+    mut commands: Commands,
+    time: Res<Time>,
+    new: Query<(Entity, &Name), NewEye>,
+    parents: Query<&ChildOf>,
+    remotes: Query<&kit::Remote>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    globals: Query<&GlobalTransform>,
+    mut balls: Query<(&mut Eye, &mut Transform, &ChildOf)>,
+) {
+    for (entity, name) in &new {
+        if name.as_str().starts_with("Veteran eye ") {
+            let soldier = parents
+                .iter_ancestors(entity)
+                .find(|e| remotes.contains(*e));
+            commands.entity(entity).insert(Eye {
+                soldier,
+                gaze: Vec2::ZERO,
+            });
+        }
+    }
+    let now = time.elapsed_secs();
+    let ease = 1. - (-30. * time.delta_secs()).exp();
+    let viewer = camera.translation();
+    for (mut eye, mut transform, parent) in &mut balls {
+        let Some(remote) = eye.soldier.and_then(|e| remotes.get(e).ok()) else {
+            continue;
+        };
+        let Ok(head) = globals.get(parent.parent()) else {
+            continue;
+        };
+        let aim = if remote.alive() {
+            gaze(head, transform.translation, viewer, now, remote.id())
+        } else {
+            vec2(0., -0.15)
+        };
+        eye.gaze = eye.gaze.lerp(aim, ease);
+        transform.rotation = look(eye.gaze);
+    }
+}
+
+/// Where an eye at `at` in a head placed by `head` looks, as yaw right and
+/// pitch up: at the viewer when the viewer is close and in front of him,
+/// else straight ahead, glancing about every second or so.
+fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -> Vec2 {
+    let (_, rotation, _) = head.to_scale_rotation_translation();
+    let eye = head.transform_point(at);
+    let to = viewer - eye;
+    let local = (rotation.inverse() * to).normalize_or(Vec3::NEG_Z);
+    let contact = to.length() < 12. && local.z < -(40f32.to_radians().cos());
+    let (glance, size) = saccade(seconds, id);
+    let ahead = if contact {
+        vec2(local.x.atan2(-local.z), local.y.clamp(-1., 1.).asin())
+    } else {
+        Vec2::ZERO
+    };
+    let jitter = if contact { 0.2 } else { 1. };
+    let g = ahead + glance * size * jitter;
+    // The lids do not follow the eye, so it turns only as far as the iris
+    // stays in the opening.
+    vec2(g.x.clamp(-0.35, 0.35), (g.y - 0.05).clamp(-0.18, 0.04))
+}
+
+/// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.
+fn saccade(seconds: f32, id: u64) -> (Vec2, f32) {
+    let mut start = 0.;
+    let mut n = id.wrapping_mul(0xD1B5_4A32_D192_ED03);
+    loop {
+        n = n
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let hold = 0.4 + 1.4 * ((n >> 40) as f32 / (1u64 << 24) as f32);
+        if start + hold > seconds {
+            break;
+        }
+        start += hold;
+    }
+    let x = ((n >> 16) & 0xFFFF) as f32 / 65535. * 2. - 1.;
+    let y = ((n >> 32) & 0xFF) as f32 / 255. * 2. - 1.;
+    (vec2(x, 0.5 * y), 0.06)
+}
+
+/// The rotation that turns an eye's front (-Z) to a yaw right and pitch up.
+fn look(gaze: Vec2) -> Quat {
+    Quat::from_rotation_y(-gaze.x) * Quat::from_rotation_x(gaze.y)
 }
 
 /// How shut the eyes are: a blink of about a sixth of a second every 2.5
@@ -493,6 +601,46 @@ fn lod_due(distance: f32, frame: u32, body: u32) -> bool {
         4
     };
     frame.wrapping_add(body).is_multiple_of(every)
+}
+
+#[cfg(test)]
+mod eye_tests {
+    use super::*;
+
+    #[test]
+    fn eyes_meet_a_close_viewer_in_front_and_otherwise_look_ahead() {
+        // A head facing -Z with the eyes 3 cm either side of the nose.
+        let head = GlobalTransform::from_translation(vec3(0., 1.6, 0.));
+        let (left, right) = (vec3(-0.03, 0., 0.), vec3(0.03, 0., 0.));
+        // A viewer 60 cm away, a little to his right: both eyes turn right,
+        // the nearer one less, so they converge on him.
+        let viewer = vec3(0.1, 1.6, -0.6);
+        let (l, r) = (
+            gaze(&head, left, viewer, 0., 7),
+            gaze(&head, right, viewer, 0., 7),
+        );
+        assert!(l.x > 0.1 && r.x > 0.05 && l.x > r.x, "{l} {r}");
+        // Behind him, or far off: ahead, give or take a glance.
+        for viewer in [vec3(0., 1.6, 3.), vec3(2., 1.6, -30.)] {
+            let g = gaze(&head, left, viewer, 0., 7);
+            assert!(g.x.abs() < 0.07, "{g}");
+        }
+        // The iris never turns out of the lid opening.
+        let up = gaze(&head, left, vec3(0., 3., -0.5), 0., 7);
+        assert!(up.y <= 0.04, "{up}");
+    }
+
+    #[test]
+    fn eyes_glance_about_every_second_or_so() {
+        let glances = (0..600)
+            .map(|i| saccade(i as f32 / 10., 3).0)
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|w| w[0] != w[1])
+            .count();
+        // Over a minute.
+        assert!((30..=150).contains(&glances), "{glances}");
+    }
 }
 
 #[cfg(test)]

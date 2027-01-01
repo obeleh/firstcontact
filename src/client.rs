@@ -1483,6 +1483,7 @@ fn launch(
                         .after(kit::local_shadow)
                         .after(kit::react),
                     skin::face.after(kit::remotes),
+                    skin::eyes.after(kit::remotes),
                 ),
                 (
                     respawn_message,

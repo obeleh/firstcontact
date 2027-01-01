@@ -1497,7 +1497,7 @@ mod face_tests {
     }
 
     #[test]
-    fn the_veterans_eyes_and_lids_shade_as_one_smooth_surface() {
+    fn the_veterans_lids_shade_as_one_smooth_surface_across_the_scans_seams() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let node = kit
             .nodes()
@@ -1506,27 +1506,100 @@ mod face_tests {
         let part = node.mesh().unwrap().primitives().next().unwrap();
         let reader = part.reader(|_| kit.blob.as_deref());
         let normals: Vec<Vec3> = reader.read_normals().unwrap().map(Vec3::from).collect();
-        let mut eyes = 0;
         let mut copies = std::collections::HashMap::<[i32; 3], Vec3>::new();
         for (i, at) in reader.read_positions().unwrap().map(Vec3::from).enumerate() {
             let n = normals[i];
-            // The front of each eye inside the lid opening, in metres in the
-            // head's frame (facing -Z), faces out like an eyeball.
-            let off = vec2(at.x.abs() - 0.0315, at.y - 0.65) / vec2(0.0135, 0.0062);
-            if off.length() < 0.7 && at.z < -0.115 {
-                eyes += 1;
-                assert!(n.z < -0.5, "eye normal {n} at {at}");
-            }
             // Copies of a vertex split along a UV seam share its normal.
             let key = (at / 2e-5).round().as_ivec3().to_array();
-            if let Some(other) = copies.insert(key, n) {
+            // Two sides of a fold meet there too, facing away from each other.
+            if let Some(other) = copies.insert(key, n).filter(|other| other.dot(n) > 0.) {
                 assert!(
                     other.angle_between(n) < 0.02,
                     "seam at {at}: {other} and {n}"
                 );
             }
         }
-        assert!(eyes > 100, "{eyes} eye vertices");
+    }
+
+    /// The nearest hit along a ray into `triangles`, if any.
+    fn hit(triangles: &[[Vec3; 3]], from: Vec3, dir: Vec3) -> Option<f32> {
+        triangles
+            .iter()
+            .filter_map(|[a, b, c]| {
+                let (e1, e2) = (*b - *a, *c - *a);
+                let p = dir.cross(e2);
+                let det = e1.dot(p);
+                if det.abs() < 1e-12 {
+                    return None;
+                }
+                let t = from - *a;
+                let u = t.dot(p) / det;
+                let q = t.cross(e1);
+                let v = dir.dot(q) / det;
+                let d = e2.dot(q) / det;
+                (u >= 0. && v >= 0. && u + v <= 1. && d > 0.).then_some(d)
+            })
+            .min_by(f32::total_cmp)
+    }
+
+    #[test]
+    fn the_veterans_eyeballs_show_through_his_lids_until_he_blinks() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref();
+        let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+        let triangles = |node: gltf::Node, blink: f32| {
+            let part = node.mesh().unwrap().primitives().next().unwrap();
+            let reader = part.reader(|_| blob);
+            let offset = Vec3::from(node.transform().decomposed().0);
+            let mut at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+            if blink > 0. {
+                let (shut, _, _) = reader.read_morph_targets().next().unwrap();
+                for (p, d) in at.iter_mut().zip(shut.unwrap()) {
+                    *p += blink * Vec3::from(d);
+                }
+            }
+            let index: Vec<u32> = reader.read_indices().unwrap().into_u32().collect();
+            index
+                .chunks(3)
+                .map(|t| [0, 1, 2].map(|k| at[t[k] as usize] + offset))
+                .collect::<Vec<_>>()
+        };
+        let head = triangles(node("Veteran head"), 0.);
+        let shut = triangles(node("Veteran head"), 1.);
+        for side in ["L", "R"] {
+            let eye = node(&format!("Veteran eye {side}"));
+            let centre = Vec3::from(eye.transform().decomposed().0);
+            let ball = triangles(eye, 0.);
+            // An eye of about 24 mm, either side of the nose at eye height.
+            let radius = ball
+                .iter()
+                .flatten()
+                .map(|p| p.distance(centre))
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                (0.0115..0.0135).contains(&radius),
+                "{side}: radius {radius}"
+            );
+            assert!((0.025..0.04).contains(&centre.x.abs()) && (0.64..0.66).contains(&centre.y));
+            // Rays from in front onto the iris below the upper lid: the ball
+            // is nearest while the eye is open; the lid covers all of it shut.
+            for dx in [-0.0025, 0., 0.0025] {
+                for dy in [-0.0015, 0., 0.0005] {
+                    let from = centre + vec3(dx, dy, -0.1);
+                    let on_ball = hit(&ball, from, Vec3::Z).unwrap();
+                    let lid = hit(&head, from, Vec3::Z).unwrap_or(f32::INFINITY);
+                    assert!(
+                        on_ball < lid,
+                        "{side} open at {dx},{dy}: ball {on_ball}, lid {lid}"
+                    );
+                    let lid = hit(&shut, from, Vec3::Z).unwrap_or(f32::INFINITY);
+                    assert!(
+                        lid < on_ball,
+                        "{side} shut at {dx},{dy}: ball {on_ball}, lid {lid}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
