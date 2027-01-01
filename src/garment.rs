@@ -81,10 +81,12 @@ impl FromWorld for Wardrobe {
                 perceptual_roughness: 0.55,
                 ..default()
             });
+        // A light olive knit: under the chin it is in his shade, and a
+        // darker one read there as a black band.
         let knit = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
-                base_color: Color::srgb(0.2, 0.21, 0.15),
+                base_color: Color::srgb(0.5, 0.47, 0.35),
                 cull_mode: None,
                 double_sided: true,
                 perceptual_roughness: 0.97,
