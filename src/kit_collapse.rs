@@ -76,6 +76,10 @@ const LEG_FOLD: f32 = 0.44;
 /// of the body and lay parallel to it.
 const FAR_LEG_OPEN: f32 = 0.3;
 const FAR_LEG_FOLD: f32 = 0.5;
+/// How far above the floor a falling shin kicks up off the knee's landing,
+/// in radians, and how long it takes to fall back, in seconds.
+const SHIN_KICK: f32 = 0.2;
+const SHIN_FALL: f32 = 0.3;
 /// How long the lower palm of a body going over onto its side braces, and
 /// how long it takes to let go.
 const PALM_HOLD: f32 = 0.15;
@@ -83,6 +87,8 @@ const PALM_LET_GO: f32 = 0.15;
 /// How high the released palm lifts before it turns, and how long after it
 /// starts up it turns onto its outer edge.
 const PALM_LIFT: f32 = 0.025;
+/// How far the released palm slides out from under the body.
+const PALM_SLIDE: f32 = 0.05;
 const PALM_EDGE_LAG: f32 = 0.12;
 /// How long after the near palm lands the far one follows it down, in
 /// seconds.
@@ -988,14 +994,25 @@ impl Collapse {
                 Some((_, planted)) if self.broadside && near => {
                     let t = self.elapsed - planted - PALM_HOLD;
                     (
-                        ease(t / 0.1),
+                        ease(t / 0.15),
                         ease((t - PALM_EDGE_LAG) / (PALM_LET_GO + 0.15)),
                     )
                 }
                 _ => (0., 0.),
             };
             let height = 0.049 + PALM_LIFT * lift * (1. - edge) + 0.03 * edge;
-            let held = d.held[i].lerp(d.held[i].with_y(height), ground);
+            // Away from the body across the floor.
+            let torso = (d.chest.rotation * Vec3::Y)
+                .with_y(0.)
+                .normalize_or(Vec3::NEG_Z);
+            let away = (d.held[i] - shoulder)
+                .with_y(0.)
+                .reject_from(torso)
+                .normalize_or(Vec3::X * side);
+            // The released palm slides out from under the body over
+            // 0.15 s before it rolls onto its edge.
+            let held = d.held[i] + away * PALM_SLIDE * lift;
+            let held = held.lerp(held.with_y(height), ground);
             let mut hint = d.elbows[i].lerp(pole, contact);
             let mut turn = released;
             let inward = (d.chest.rotation * Vec3::X * -side)
@@ -1713,9 +1730,34 @@ impl Collapse {
             .reject_from_normalized(thigh)
             .normalize_or(back);
         let back = back.slerp(inward, opened);
+        let held = (thigh * hold.cos() + back * hold.sin()) * shin.length();
+        // Nothing holds the shin up once the thigh is down: it kicks up
+        // off the knee's landing, then falls back to the floor under its
+        // own weight.
+        let since = (self.elapsed - down - HIPS_FALL - delay).max(0.) / SHIN_FALL;
+        // Nor does the boot rise above the hips.
+        let below = ((pelvis.y - 0.08 - knee.y) / shin.length())
+            .clamp(0., 1.)
+            .asin();
+        let most = (SHIN_KICK * (1. - since * since).max(0.)).min(below);
+        // Past that the shin falls back toward where the leg would lie.
+        let top = most.sin().max(shin.normalize_or(Vec3::NEG_Y).y);
+        let (held, free) = (held.normalize(), shin.normalize_or(held.normalize()));
+        let mut fall = 0f32;
+        if held.y > top {
+            let mut step = 0.5;
+            for _ in 0..12 {
+                if held.slerp(free, fall).y > top {
+                    fall += step;
+                } else {
+                    fall -= step;
+                }
+                step *= 0.5;
+            }
+        }
         leg_end(
             knee,
-            knee + (thigh * hold.cos() + back * hold.sin()) * shin.length(),
+            knee + held.slerp(free, fall.clamp(0., 1.)) * shin.length(),
         )
     }
 }
@@ -3302,14 +3344,14 @@ mod tests {
     }
 
     #[test]
-    fn a_fall_forward_opens_its_knees_one_after_the_other_and_rests_with_the_boots_apart() {
+    fn a_fall_forward_lays_its_shins_down_and_rests_with_the_boots_apart() {
         // Judge rounds 18-21: both knees snapped from kneeling to straight in
-        // 0.2 s as the hips fell, and the legs settled parallel. The judge's
-        // sheet times run 0.3 s after the hit, so their 1.4 s is 1.1 s here.
+        // 0.2 s as the hips fell, and the legs settled parallel. PM, round
+        // 22: a shin held up off a face-down body; nothing holds it there,
+        // so it falls to the floor as the hips come down.
         for seed in 0..4 {
             let mut c =
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed);
-            let near = usize::from(c.rest_roll > 0.);
             let mut bends = Vec::new();
             let mut lifts = Vec::new();
             let mut f = c.figure(&collapsed_rig(Health::default(), &c));
@@ -3321,29 +3363,12 @@ mod tests {
                 lifts.push(shin_lifts(&c, &f));
             }
             let rest = bends[bends.len() - 1];
-            // When each knee, past its deepest bend, opens beyond `deg`.
-            let opens = |i: usize, deg: f32| {
-                let deepest = (0..bends.len())
-                    .max_by(|&a, &b| bends[a][i].total_cmp(&bends[b][i]))
-                    .unwrap();
-                (deepest..bends.len()).find(|&k| bends[k][i] < deg).unwrap() as f32 / 60.
-            };
-            let far = 1 - near;
-            let lag = opens(near, 100.) - opens(far, 100.);
-            assert!((0.08..0.2).contains(&lag), "seed {seed}: {lag} s");
-            // The near heel is still 20-38 degrees up at 1.1 s, when the far
-            // one already lies flat, and comes down by 1.35 s.
-            let at = |t: f32| lifts[(t * 60.) as usize - 1];
-            assert!(
-                (20. ..38.).contains(&at(1.1)[near]) && at(1.1)[far] < 5.,
-                "seed {seed}: the shins lift {:?} at 1.1 s",
-                at(1.1)
-            );
-            assert!(
-                at(1.35)[near] < 10.,
-                "seed {seed}: the near shin lifts {} at 1.35 s",
-                at(1.35)[near]
-            );
+            // Once the hips are down neither shin stands up off the floor.
+            let most = lifts[(0.8 * 60.) as usize..]
+                .iter()
+                .flatten()
+                .fold(0f32, |m, &l| m.max(l));
+            assert!(most < 10., "seed {seed}: a shin lifts {most} degrees");
             // Both knees stay bent 20-34 degrees: the far leg no longer lies
             // straight beside the other.
             assert!(
@@ -3732,12 +3757,16 @@ mod tests {
                         if let Some(before) = last
                             && when > limits::IMPACT + 1. / hz
                         {
+                            // Each joint's turn since the last frame and
+                            // how fast it may turn: the hip and the knee
+                            // of a leg as their anatomical angles.
                             let turned = [
-                                before.pelvis.angle_between(t.pelvis),
-                                before.head.angle_between(t.head),
+                                (before.pelvis.angle_between(t.pelvis), 1.),
+                                (before.head.angle_between(t.head), 1.),
                             ]
                             .into_iter()
                             .chain((0..2).flat_map(|i| {
+                                let side = [-1., 1.][i];
                                 let (a, b) = (before.legs[i], t.legs[i]);
                                 let (p, q) = (before.arms[i], t.arms[i]);
                                 // A planted palm stays where the ground holds
@@ -3746,29 +3775,36 @@ mod tests {
                                 let roll = (q.roll - p.roll + std::f32::consts::PI)
                                     .rem_euclid(std::f32::consts::TAU)
                                     - std::f32::consts::PI;
+                                let (from, to) =
+                                    (limits::leg_angles(side, a), limits::leg_angles(side, b));
+                                let hip = (from[0] - to[0]).abs().max((from[1] - to[1]).abs());
+                                // The hip's turn moves the shin only as far as the knee is bent.
+                                let bent = from[2].min(to[2]).sin();
+                                let knee =
+                                    (from[2] - to[2]).abs().max((from[3] - to[3]).abs() * bent);
                                 [
-                                    a.0.angle_between(b.0),
-                                    a.1.angle_between(b.1),
-                                    a.2.angle_between(b.2),
-                                    p.upper.angle_between(q.upper) * free,
-                                    roll.abs() * free,
-                                    (q.flex - p.flex).abs() * free,
-                                    p.hand.angle_between(q.hand) * free,
+                                    (hip, limits::LEG_RATE),
+                                    (knee, limits::LEG_RATE),
+                                    (a.2.angle_between(b.2), 1.),
+                                    (p.upper.angle_between(q.upper) * free, 1.),
+                                    (roll.abs() * free, 1.),
+                                    ((q.flex - p.flex).abs() * free, 1.),
+                                    (p.hand.angle_between(q.hand) * free, 1.),
                                 ]
-                            }))
-                            .enumerate()
-                            .fold((0, 0f32), |m, (k, v)| if v > m.1 { (k, v) } else { m });
-                            let (which, turned) = (turned.0, turned.1 * hz);
-                            worst_rate = worst_rate.max(turned);
-                            // Rebuilding the arm from the clamped turns
-                            // rounds by up to a third of a degree.
-                            if turned > limits::RATE + 0.006 * hz {
-                                broken.push(format!(
-                                    "{at}: joint {which} (pelvis, head, then per side thigh, \
-                                     shin, boot, upper arm, its roll, elbow, wrist) turns {:.0} \
-                                     degrees a second",
-                                    turned.to_degrees()
-                                ));
+                            }));
+                            for (which, (turned, times)) in turned.enumerate() {
+                                let turned = turned * hz;
+                                worst_rate = worst_rate.max(turned / times);
+                                // Rebuilding the arm from the clamped turns
+                                // rounds by up to a third of a degree.
+                                if turned > times * limits::RATE + 0.006 * hz {
+                                    broken.push(format!(
+                                        "{at}: joint {which} (pelvis, head, then per side hip, \
+                                         knee, boot, upper arm, its roll, elbow, wrist) turns {:.0} \
+                                         degrees a second",
+                                        turned.to_degrees()
+                                    ));
+                                }
                             }
                         }
                         last = Some(t);
@@ -3776,12 +3812,164 @@ mod tests {
                 }
             }
         }
-        println!("fastest joint {} deg/s", worst_rate.to_degrees());
+        println!(
+            "fastest joint {} deg/s for its limit (legs scaled by LEG_RATE)",
+            worst_rate.to_degrees()
+        );
         assert!(
             broken.is_empty(),
             "{} frames broken:\n{}",
             broken.len(),
             broken.join("\n")
         );
+    }
+
+    /// Plays a fall of `region` from `dir` and hands each drawn, solved
+    /// frame after the hit to `each`, with the root that places it.
+    fn each_drawn_frame(
+        region: Region,
+        dir: Vec3,
+        seed: u64,
+        mut each: impl FnMut(&Collapse, &[Transform], Transform),
+    ) {
+        let mut c = Collapse::with_impact(Some(region), Some(dir), Vec3::ZERO, 0., seed);
+        for _ in 0..180 {
+            c.step(1. / 60.);
+            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+            c.limp(&mut f, 1. / 60.);
+            let bones = crate::skeleton::solve(&drawn(&c, &f));
+            each(&c, &bones, root_adjust(&c, Transform::IDENTITY));
+        }
+    }
+
+    #[test]
+    fn no_boot_of_a_body_falling_forward_or_sideways_rises_above_its_hips() {
+        // PM, round 22: face down a shin stood up with the sole to the sky;
+        // on its side a boot swung high behind him. Both hip joints of a
+        // body lying face down rest about as high as its boots, so a boot
+        // may lie 2 cm above them. Round 23: the joint limits sank a knee
+        // 45 cm through the floor.
+        use crate::skeleton::*;
+        let regions = [
+            Region::Head,
+            Region::Chest,
+            Region::Abdomen,
+            Region::Pelvis,
+            Region::Thigh,
+            Region::Shin,
+            Region::UpperArm,
+        ];
+        let mut highest = (f32::NEG_INFINITY, String::new());
+        let mut lowest = (f32::INFINITY, String::new());
+        for region in regions {
+            for dir in [Vec3::NEG_Z, Vec3::X, Vec3::NEG_X] {
+                for seed in 0..5 {
+                    each_drawn_frame(region, dir, seed, |c, b, root| {
+                        if c.clock < 0.6 {
+                            return;
+                        }
+                        let at = |p: Vec3| root.transform_point(p);
+                        let hips = (at(b[UPPERLEG01_L].translation)
+                            + at(b[UPPERLEG01_R].translation))
+                            / 2.;
+                        for (foot, shin) in [(FOOT_L, LOWERLEG01_L), (FOOT_R, LOWERLEG01_R)] {
+                            let toe =
+                                at(b[foot].transform_point(BONES[foot].tail - BONES[foot].head));
+                            let heel = at(b[foot].translation);
+                            let knee = at(b[shin].translation);
+                            let when =
+                                format!("{region:?} from {dir} seed {seed} at {:.2} s", c.clock);
+                            let up = toe.y.max(heel.y) - hips.y;
+                            if up > highest.0 {
+                                highest = (up, when.clone());
+                            }
+                            let down = knee.y.min(heel.y);
+                            if down < lowest.0 {
+                                lowest = (down, when);
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        assert!(
+            highest.0 < 0.02,
+            "a boot rises {:.3} above the hips: {}",
+            highest.0,
+            highest.1
+        );
+        assert!(
+            lowest.0 > -0.07,
+            "a knee or ankle sinks to {:.3}: {}",
+            lowest.0,
+            lowest.1
+        );
+    }
+
+    #[test]
+    fn the_near_elbow_of_a_side_fall_goes_one_way_out_from_the_ribs() {
+        // Judge 22: the side-fall elbow reversed across the torso. Release
+        // the palm, slide it 5 cm away, and take the elbow out from the ribs
+        // on one path; keep the forearm readable, elbow to wrist 15 cm or
+        // more, through 1.2-1.6 s. Sheet times run 0.3 s after the hit.
+        use crate::skeleton::*;
+        for seed in 0..5 {
+            let mut near = None;
+            let mut path = Vec::new();
+            let mut released = None;
+            each_drawn_frame(Region::Chest, Vec3::X, seed, |c, b, root| {
+                let at = |p: Vec3| root.transform_point(p);
+                if near.is_none() {
+                    near = c.planted().iter().position(|&p| p);
+                }
+                let Some(i) = near else {
+                    return;
+                };
+                let (elbow, wrist) = [(LOWERARM01_L, WRIST_L), (LOWERARM01_R, WRIST_R)][i];
+                let (low, high) = (at(b[SPINE01].translation), at(b[NECK01].translation));
+                let line = (high - low).with_y(0.).normalize_or(Vec3::Z);
+                let out = |p: Vec3| (p - low).with_y(0.).reject_from_normalized(line).length();
+                if released.is_none()
+                    && let Some((_, planted)) = c.limp.palms[i]
+                    && c.elapsed >= planted + PALM_HOLD
+                {
+                    released = Some((c.clock, out(at(b[wrist].translation))));
+                }
+                path.push((
+                    c.clock,
+                    out(at(b[elbow].translation)),
+                    at(b[elbow].translation)
+                        .with_y(0.)
+                        .distance(at(b[wrist].translation).with_y(0.)),
+                    out(at(b[wrist].translation)),
+                ));
+            });
+            assert!(near.is_some(), "seed {seed}: no palm braced the fall");
+            // One way out: never back in by more than a centimetre.
+            let mut furthest = f32::NEG_INFINITY;
+            for &(t, out, _, _) in path.iter().filter(|p| (0.6..=1.3).contains(&p.0)) {
+                furthest = furthest.max(out);
+                assert!(
+                    out > furthest - 0.01,
+                    "seed {seed}: the elbow comes back in to {out:.3} from {furthest:.3} at {t:.2} s"
+                );
+            }
+            for &(t, _, reach, _) in path.iter().filter(|p| (0.9..=1.3).contains(&p.0)) {
+                assert!(
+                    reach >= 0.15,
+                    "seed {seed}: elbow to wrist {reach:.3} at {t:.2} s"
+                );
+            }
+            let (from, was) = released.expect("the palm lets go");
+            let slid = path
+                .iter()
+                .filter(|p| p.0 > from && p.0 <= from + 0.2)
+                .map(|p| p.3 - was)
+                .fold(0f32, f32::max);
+            assert!(
+                slid > 0.03,
+                "seed {seed}: the palm slides {slid:.3} out from {from:.2} s"
+            );
+        }
     }
 }

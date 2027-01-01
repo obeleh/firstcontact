@@ -102,6 +102,10 @@ impl Arm {
 struct Frame {
     chest: Quat,
     hip_lengths: [(f32, f32); 2],
+    hips: [Vec3; 2],
+    /// Where the pose put the knees and ankles before any limit.
+    knees: [Vec3; 2],
+    ankles: [Vec3; 2],
     /// Where the held object sits from the wrist, in the hand's frame.
     grasps: [Vec3; 2],
 }
@@ -282,6 +286,9 @@ fn frame(d: &Drivers) -> Frame {
                 d.ankles[i].distance(d.knees[i]),
             )
         }),
+        hips: d.hips,
+        knees: d.knees,
+        ankles: d.ankles,
         grasps: [0, 1].map(|i| {
             let (_, wrist) = elbow_of(d, i);
             d.hands[i].inverse() * (d.held[i] - wrist)
@@ -317,6 +324,117 @@ fn apply(d: &mut Drivers, f: &Frame, t: &Turns) {
     }
 }
 
+/// How high a knee or an ankle lying on the floor stays.
+const FLOOR: f32 = 0.045;
+
+/// A leg as its hip flexion and abduction and its knee's bend and the
+/// hip's turn that carries it, in radians.
+#[derive(Clone, Copy)]
+struct Reach([f32; 4]);
+
+impl Reach {
+    const LO: [f32; 4] = [HIP_FLEX.0, HIP_ABDUCT.0, 0., -HIP_TURN];
+    const HI: [f32; 4] = [HIP_FLEX.1, HIP_ABDUCT.1, KNEE_FLEX, HIP_TURN];
+
+    fn of(side: f32, (thigh, shin): (Vec3, Vec3)) -> Self {
+        let p = [
+            (-thigh.z).atan2(-thigh.y),
+            (thigh.x * side).clamp(-1., 1.).asin(),
+            (-shin.y).clamp(-1., 1.).acos(),
+            (shin.x * side).atan2(shin.z),
+        ];
+        Self(std::array::from_fn(|k| {
+            p[k].clamp(Self::LO[k], Self::HI[k])
+        }))
+    }
+
+    /// The thigh in the pelvis's frame and the shin in the thigh's.
+    fn leg(self, side: f32) -> (Vec3, Vec3) {
+        let [flex, out, bend, turn] = self.0;
+        (
+            vec3(
+                side * out.sin(),
+                -out.cos() * flex.cos(),
+                -out.cos() * flex.sin(),
+            ),
+            vec3(
+                side * bend.sin() * turn.sin(),
+                -bend.cos(),
+                bend.sin() * turn.cos(),
+            ),
+        )
+    }
+}
+
+/// The hip's flexion and abduction and the knee's bend and turn of a leg
+/// given as turns, in radians.
+#[cfg(test)]
+pub(super) fn leg_angles(side: f32, (thigh, shin, _): (Vec3, Vec3, Quat)) -> [f32; 4] {
+    Reach::of(side, (thigh, shin)).0
+}
+
+/// How much faster than `RATE` a leg may turn at the hip and the knee. The
+/// collapse drops a body from standing to its knees in 0.45 s and onto the
+/// floor 0.12 s later; a leg held to `RATE` through that hovers off the
+/// floor or sinks into it while the body lands on it.
+pub(super) const LEG_RATE: f32 = 3.;
+
+/// What turning a leg away from where it was costs, per radian squared,
+/// against the square metres it misses the pose by.
+const LEG_STIFFNESS: f32 = 0.02;
+
+/// Each leg of `t` turned within its range, no further from `from` than
+/// `max` times `LEG_RATE` at any joint, to put its knee and ankle nearest
+/// where the pose had them. A leg the hip cannot turn that far lies down
+/// rather than hovering, as a limp one does: rising above the pose or
+/// sinking under the floor costs more than lying wide of it. The leg
+/// follows the pose through the world rather than the body above it, so a
+/// torso landing on legs already on the floor does not lift them.
+fn reach(t: &Turns, f: &Frame, from: &Turns, max: f32) -> Turns {
+    let mut t = *t;
+    let pelvis = f.chest * t.pelvis;
+    let step = max * LEG_RATE;
+    let miss = |at: Vec3, to: Vec3| {
+        let rise = (at.y - to.y.max(FLOOR) - 0.02).max(0.);
+        let sink = (FLOOR.min(to.y) - at.y).max(0.);
+        at.distance_squared(to) + 20. * (rise * rise + sink * sink)
+    };
+    for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+        let (upper, lower) = f.hip_lengths[i];
+        let start = Reach::of(side, (from.legs[i].0, from.legs[i].1));
+        let cost = |r: Reach| {
+            let (thigh, shin) = r.leg(side);
+            let knee = f.hips[i] + pelvis * thigh * upper;
+            let ankle = knee + pelvis * (leg_swing(thigh) * shin) * lower;
+            let turned: f32 = (0..4).map(|k| (r.0[k] - start.0[k]).powi(2)).sum();
+            miss(knee, f.knees[i]) + miss(ankle, f.ankles[i]) + LEG_STIFFNESS * turned
+        };
+        // A pattern search from where the leg was, each joint on its own.
+        let (mut r, mut best) = (start, cost(start));
+        let mut h = step.min(0.3);
+        while h > 1e-3 {
+            let mut moved = false;
+            for k in 0..4 {
+                for dir in [-1., 1.] {
+                    let mut next = r;
+                    next.0[k] = (r.0[k] + dir * h)
+                        .clamp(start.0[k] - step, start.0[k] + step)
+                        .clamp(Reach::LO[k], Reach::HI[k]);
+                    let c = cost(next);
+                    if c < best {
+                        (r, best, moved) = (next, c, true);
+                    }
+                }
+            }
+            if !moved {
+                h *= 0.5;
+            }
+        }
+        (t.legs[i].0, t.legs[i].1) = r.leg(side);
+    }
+    t
+}
+
 /// Keeps one component of a unit vector within `[lo, hi]`, sharing the
 /// rest of its length among the other two.
 fn hold_component(v: Vec3, axis: usize, lo: f32, hi: f32) -> Vec3 {
@@ -332,6 +450,20 @@ fn hold_component(v: Vec3, axis: usize, lo: f32, hi: f32) -> Vec3 {
     out
 }
 
+/// `a` within `range`, or the end of it nearer around the circle, so a
+/// leg swung past one end does not jump to the other.
+fn within_arc(a: f32, (lo, hi): (f32, f32)) -> f32 {
+    if (lo..=hi).contains(&a) {
+        return a;
+    }
+    let past = |end: f32| (a - end + PI).rem_euclid(2. * PI) - PI;
+    if past(hi).abs() <= past(lo).abs() {
+        hi
+    } else {
+        lo
+    }
+}
+
 /// Clamps a rotation given as YXZ Euler angles.
 fn clamp_euler(q: Quat, yaw: (f32, f32), pitch: (f32, f32), roll: (f32, f32)) -> Quat {
     let (y, x, z) = q.to_euler(EulerRot::YXZ);
@@ -343,9 +475,84 @@ fn clamp_euler(q: Quat, yaw: (f32, f32), pitch: (f32, f32), roll: (f32, f32)) ->
     )
 }
 
+/// How far the lower back arches to take a leg swung further back than
+/// the hip goes.
+const ARCH: f32 = deg(30.);
+
+/// `t` with the lower back arched as far as the legs swing back past
+/// the hip's range, up to `ARCH` in all: the legs keep where they point.
+fn arch(t: &Turns) -> Turns {
+    let past = t
+        .legs
+        .map(|(thigh, _, _)| HIP_FLEX.0 - (-thigh.z).atan2(-thigh.y))
+        .into_iter()
+        .fold(0f32, f32::max);
+    let (_, pitch, _) = t.pelvis.to_euler(EulerRot::YXZ);
+    let past = past.min(ARCH + pitch);
+    if past <= 0. || past.is_nan() {
+        return *t;
+    }
+    let mut t = *t;
+    let turn = Quat::from_rotation_x(past);
+    t.pelvis *= turn.inverse();
+    for leg in &mut t.legs {
+        let (thigh, shin, boot) = *leg;
+        let swing = leg_swing(thigh);
+        let shin_dir = swing * shin;
+        let foot = Quat::from_rotation_arc(thigh, shin_dir) * swing * boot;
+        let (thigh, shin_dir, foot) = (turn * thigh, turn * shin_dir, turn * foot);
+        let swing = leg_swing(thigh);
+        let knee = Quat::from_rotation_arc(thigh, shin_dir) * swing;
+        *leg = (thigh, swing.inverse() * shin_dir, knee.inverse() * foot);
+    }
+    t
+}
+
+/// A thigh direction, in the pelvis's frame, within the hip's range:
+/// flexion forward, abduction outward.
+fn clamp_thigh(side: f32, thigh: Vec3) -> Vec3 {
+    let flex = within_arc((-thigh.z).atan2(-thigh.y), HIP_FLEX);
+    let out = (thigh.x * side).clamp(-1., 1.).asin();
+    let out = out.clamp(HIP_ABDUCT.0, HIP_ABDUCT.1);
+    let limited = vec3(
+        side * out.sin(),
+        -out.cos() * flex.cos(),
+        -out.cos() * flex.sin(),
+    );
+    if limited.angle_between(thigh) > 1e-4 {
+        limited
+    } else {
+        thigh
+    }
+}
+
+/// A shin direction, in the thigh's frame, within the knee's range: a hinge
+/// that bends the shin back, turned at most `HIP_TURN` either way by the
+/// hip, never forward.
+fn clamp_shin(side: f32, shin: Vec3) -> Vec3 {
+    let bend = Vec2::new(shin.x * side, shin.z);
+    let edge = |s: f32| Vec2::new(s * HIP_TURN.sin(), HIP_TURN.cos());
+    let bend = if bend.y >= bend.x.abs() / HIP_TURN.tan() {
+        bend
+    } else {
+        let e = edge(bend.x.signum());
+        e * bend.dot(e).max(0.)
+    };
+    let mut shin = vec3(bend.x * side, shin.y, bend.y).normalize_or(shin);
+    if (-shin.y).acos() > KNEE_FLEX {
+        let dir = Vec2::new(shin.x * side, shin.z).normalize_or(Vec2::Y);
+        shin = vec3(
+            side * dir.x * KNEE_FLEX.sin(),
+            -KNEE_FLEX.cos(),
+            dir.y * KNEE_FLEX.sin(),
+        );
+    }
+    shin
+}
+
 /// `t` with every joint inside its anatomical range.
 pub(super) fn clamp(t: &Turns, planted: [bool; 2]) -> Turns {
-    let mut t = *t;
+    let mut t = arch(t);
     // Spine: twist about the chest's up axis, and the bend of the rest.
     let q = t.pelvis;
     let twist = Quat::from_xyzw(0., q.y, 0., q.w).normalize();
@@ -363,36 +570,8 @@ pub(super) fn clamp(t: &Turns, planted: [bool; 2]) -> Turns {
     );
     for (i, side) in [-1f32, 1.].into_iter().enumerate() {
         let (thigh, shin, boot) = t.legs[i];
-        // Hip: flexion forward, abduction outward.
-        let flex = (-thigh.z).atan2(-thigh.y).clamp(HIP_FLEX.0, HIP_FLEX.1);
-        let out = (thigh.x * side).clamp(-1., 1.).asin();
-        let out = out.clamp(HIP_ABDUCT.0, HIP_ABDUCT.1);
-        let limited = vec3(
-            side * out.sin(),
-            -out.cos() * flex.cos(),
-            -out.cos() * flex.sin(),
-        );
-        let changed = limited.angle_between(thigh) > 1e-4;
-        let thigh = if changed { limited } else { thigh };
-        // Knee: a hinge that bends the shin back, turned at most
-        // `HIP_TURN` either way by the hip, never forward.
-        let bend = Vec2::new(shin.x * side, shin.z);
-        let edge = |s: f32| Vec2::new(s * HIP_TURN.sin(), HIP_TURN.cos());
-        let bend = if bend.y >= bend.x.abs() / HIP_TURN.tan() {
-            bend
-        } else {
-            let e = edge(bend.x.signum());
-            e * bend.dot(e).max(0.)
-        };
-        let mut shin = vec3(bend.x * side, shin.y, bend.y).normalize_or(shin);
-        if (-shin.y).acos() > KNEE_FLEX {
-            let dir = Vec2::new(shin.x * side, shin.z).normalize_or(Vec2::Y);
-            shin = vec3(
-                side * dir.x * KNEE_FLEX.sin(),
-                -KNEE_FLEX.cos(),
-                dir.y * KNEE_FLEX.sin(),
-            );
-        }
+        let thigh = clamp_thigh(side, thigh);
+        let shin = clamp_shin(side, shin);
         let boot = clamp_euler(
             boot,
             (-ANKLE_TURN, ANKLE_TURN),
@@ -544,7 +723,8 @@ impl Drawn {
                 // Clamping the turned pose again keeps it in range; turning
                 // toward that once more keeps the clamp from outrunning it.
                 let turned = rate_limit(before, &clamp(&raw, planted), max, planted);
-                rate_limit(before, &clamp(&turned, planted), max, planted)
+                let turned = rate_limit(before, &clamp(&turned, planted), max, planted);
+                reach(&turned, &f, before, max)
             }
             Some((at, before)) if elapsed <= at => before,
             Some(_) => clamp(&raw, planted),
