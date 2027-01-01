@@ -17,6 +17,10 @@ pub mod maps;
 pub mod material;
 #[path = "rocket.rs"]
 pub mod rocket;
+#[path = "sidearm.rs"]
+pub mod sidearm;
+#[path = "sight_line.rs"]
+mod sight_line;
 #[path = "smoke_fill.rs"]
 pub mod smoke_fill;
 #[path = "solid_index.rs"]
@@ -761,11 +765,13 @@ impl UnitRole {
                 RifleVariant::Service,
                 RifleVariant::Carbine,
                 RifleVariant::Marksman,
+                RifleVariant::Suppressed,
             ],
             Self::Sniper => &[
                 RifleVariant::SniperBolt,
                 RifleVariant::SniperHeavy,
                 RifleVariant::Marksman,
+                RifleVariant::Suppressed,
             ],
             Self::Medic => &[RifleVariant::Carbine],
             // The M4A1 comes with the rocket launcher (see [`rocket`]).
@@ -954,6 +960,10 @@ pub enum RifleVariant {
     Marksman,
     SniperBolt,
     SniperHeavy,
+    /// The M4A1 with a suppressor and the SOPMOD Block I kit.
+    Suppressed,
+    /// The M18 in the holster. No role picks it as a rifle; see [`sidearm`].
+    Pistol,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -980,13 +990,56 @@ pub struct RifleSpecs {
     /// Share of [`SCOPE_SWAY`] the picture drifts through this rifle's
     /// optic, held steadier by holding breath; 0 without an optic (#614).
     pub optic_sway: f32,
+    /// Share of the damage left at [`FAR_DAMAGE`] and beyond; the loss
+    /// starts at `full_damage`.
+    pub far_damage: f32,
+    /// Share of the usual distance its report carries.
+    pub loudness: f32,
+    /// Metres within which a clean hit to the head kills, for a weapon whose
+    /// damage alone would not.
+    pub lethal_head: f32,
+    /// Metres within which its bullets deal their full damage.
+    pub full_damage: f32,
+    /// Bullet speed in metres per second.
+    pub muzzle_speed: f32,
+    /// Metres at which the sights are zeroed: closer shots strike the aim
+    /// point, farther ones fall below it.
+    pub zero: f32,
+}
+
+/// Metres at which a weaker round has lost all it loses.
+pub const FAR_DAMAGE: f32 = 130.;
+
+impl RifleSpecs {
+    /// The wound multiplier of a bullet that struck `distance` metres out.
+    pub fn power_at(&self, distance: f32) -> f32 {
+        let t = ((distance - self.full_damage) / (FAR_DAMAGE - self.full_damage)).clamp(0., 1.);
+        self.damage_scale * (1. + (self.far_damage - 1.) * t)
+    }
 }
 
 impl RifleVariant {
     /// Whether a flashlight clamps to its handguard: every rifle a rifleman
     /// carries, and neither sniper rifle.
     pub const fn takes_light(self) -> bool {
-        matches!(self, Self::Service | Self::Carbine | Self::Marksman)
+        matches!(
+            self,
+            Self::Service | Self::Carbine | Self::Marksman | Self::Suppressed
+        )
+    }
+
+    /// Fires through a suppressor: quiet far off and almost without flash.
+    pub const fn suppressed(self) -> bool {
+        matches!(self, Self::Suppressed)
+    }
+    /// How loud its report is at any distance, on top of how soon `loudness`
+    /// makes it fade.
+    pub const fn report_volume(self) -> f32 {
+        if self.suppressed() { 0.85 } else { 1. }
+    }
+    /// Share of the usual distance at which bots hear its report.
+    pub const fn heard_share(self) -> f32 {
+        self.specs().loudness * self.report_volume()
     }
 
     /// A rifle by its label, as in `M82A1` or `m24`, without spaces.
@@ -1002,6 +1055,8 @@ impl RifleVariant {
             Self::Marksman,
             Self::SniperBolt,
             Self::SniperHeavy,
+            Self::Suppressed,
+            Self::Pistol,
         ]
         .into_iter()
         .find(|rifle| {
@@ -1027,6 +1082,12 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.018,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -1043,6 +1104,12 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.016,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -1059,6 +1126,12 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.021,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::SniperBolt => RifleSpecs {
                 label: "M24 SWS",
@@ -1075,6 +1148,12 @@ impl RifleVariant {
                 bolt_action: true,
                 damage_scale: 1.85,
                 hip_spread: HIP_SPREAD,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::SniperHeavy => RifleSpecs {
                 label: "M82A1",
@@ -1091,6 +1170,59 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 2.2,
                 hip_spread: 0.035,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
+            },
+            Self::Suppressed => RifleSpecs {
+                label: "M4A1 SOPMOD",
+                capacity: 30,
+                cooldown: 5. / 64.,
+                reload_seconds: 1.35,
+                // The price of a quiet rifle: more kick than the M4A1, and a
+                // heavier muzzle that is 10% slower to aim.
+                recoil_scale: 1.25,
+                ads_speed: 1.125,
+                ads_zoom: 0.51,
+                auto_capable: true,
+                barrel_scale: 1.0,
+                scoped: false,
+                optic_sway: 0.,
+                bolt_action: false,
+                damage_scale: 1.0,
+                hip_spread: 0.020,
+                far_damage: 0.85,
+                loudness: 0.3,
+                lethal_head: f32::INFINITY,
+                full_damage: 60.,
+                muzzle_speed: 850.,
+                zero: 100.,
+            },
+            Self::Pistol => RifleSpecs {
+                label: "M18",
+                capacity: 17,
+                cooldown: 9. / 64.,
+                reload_seconds: 1.25,
+                recoil_scale: 0.9,
+                ads_speed: 1.7,
+                ads_zoom: 0.36,
+                auto_capable: false,
+                barrel_scale: 1.0,
+                scoped: false,
+                optic_sway: 0.,
+                bolt_action: false,
+                // Any two hits to the torso kill within `full_damage`.
+                damage_scale: 0.92,
+                hip_spread: 0.02,
+                far_damage: 0.5,
+                loudness: 0.75,
+                lethal_head: 50.,
+                full_damage: 30.,
+                muzzle_speed: 375.,
+                zero: 25.,
             },
         }
     }
@@ -1113,11 +1245,14 @@ pub enum WeaponSlot {
     Binoculars,
     /// The grenadier's shoulder-fired rocket launcher (see [`rocket`]).
     Rocket,
+    /// The M18 everyone carries (see [`sidearm`]).
+    Pistol,
 }
 impl WeaponSlot {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Rifle,
+        Self::Pistol,
         Self::Frag,
         Self::Launcher,
         Self::Rocket,
@@ -1135,6 +1270,7 @@ impl WeaponSlot {
             Self::Sensor => "SENSOR",
             Self::Binoculars => "BINOCULARS",
             Self::Rocket => "ROCKET",
+            Self::Pistol => "M18",
         }
     }
 }
@@ -1927,6 +2063,11 @@ pub struct Player {
     #[serde(skip)]
     pub steps: f32,
     pub flash: f32,
+    /// Rounds in the firearm not in use: the pistol's, or the rifle's while
+    /// the pistol is in hand (see [`sidearm`]).
+    pub holstered: u8,
+    /// Seconds the holstered firearm still needed before it could fire.
+    pub holstered_cooldown: f32,
     /// Set at takeoff and cleared by the landing it causes.
     pub jumped: bool,
     /// Seconds left to regain balance after landing a jump.
@@ -2003,6 +2144,8 @@ impl Default for Player {
             last: None,
             steps: 0.,
             flash: 0.,
+            holstered: RifleVariant::Pistol.specs().capacity,
+            holstered_cooldown: 0.,
             jumped: false,
             recovery: 0.,
             rifle: RifleVariant::Service,
@@ -2121,7 +2264,7 @@ impl Player {
     }
 
     pub fn rifle_reload_progress(&self) -> f32 {
-        (1. - self.reload / self.rifle.specs().reload_seconds).clamp(0., 1.)
+        (1. - self.reload / self.arm().specs().reload_seconds).clamp(0., 1.)
     }
 
     const PRONE_LIMIT: f32 = 65_f32.to_radians();
@@ -2158,6 +2301,9 @@ impl Player {
 
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
+        self.swap_magazine(WeaponSlot::Rifle);
+        self.slot = WeaponSlot::Rifle;
+        self.issue_pistol();
         self.medkits = role.specs().medkits;
         self.grenade_reload = 0.;
         self.select_rifle(role.specs().default_rifle);
@@ -2188,7 +2334,7 @@ impl Player {
     /// Whether `slot` holds a weapon this soldier can use.
     pub fn carries(&self, slot: WeaponSlot) -> bool {
         match slot {
-            WeaponSlot::Rifle => true,
+            WeaponSlot::Rifle | WeaponSlot::Pistol => true,
             WeaponSlot::Frag => self.frags > 0,
             WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
             WeaponSlot::Rocket => self.rocketeer() && (self.rocket_loaded || self.rockets > 0),
@@ -2205,6 +2351,7 @@ impl Player {
             return false;
         }
         self.equip = self.swap_seconds(slot);
+        self.swap_magazine(slot);
         self.slot = slot;
         self.rocket_reload = 0.;
         // Putting the grenade away cancels its throw and keeps it.
@@ -2237,7 +2384,14 @@ impl Player {
         let kit = self.role.specs();
         self.reload = 0.;
         if self.ammo == 0 {
-            self.ammo = self.rifle.specs().capacity;
+            self.ammo = self.arm().specs().capacity;
+        }
+        if self.holstered == 0 {
+            self.holstered = if self.slot == WeaponSlot::Pistol {
+                self.rifle.specs().capacity
+            } else {
+                RifleVariant::Pistol.specs().capacity
+            };
         }
         self.frags = FRAG_COUNT;
         self.smokes = SMOKE_COUNT;
@@ -2328,7 +2482,7 @@ impl Player {
     /// rifle's hip cone, closing with the square of the sights' travel so
     /// settled sights shoot where they point when steady (#196).
     pub fn hip_cone(&self) -> f32 {
-        let specs = self.rifle.specs();
+        let specs = self.arm().specs();
         let cone = if specs.bolt_action {
             if self.scoped() { 0. } else { specs.hip_spread }
         } else {
@@ -2583,18 +2737,26 @@ impl Player {
         }
     }
     pub fn select_rifle(&mut self, variant: RifleVariant) {
-        if self.rifle == variant {
+        if self.rifle == variant || variant == RifleVariant::Pistol {
             return;
+        }
+        if self.slot == WeaponSlot::Pistol {
+            self.slot = WeaponSlot::Rifle;
+            self.issue_pistol();
         }
         self.rifle = variant;
         self.role = match variant {
             RifleVariant::SniperBolt | RifleVariant::SniperHeavy => UnitRole::Sniper,
             RifleVariant::Service if self.role == UnitRole::Grenadier => UnitRole::Grenadier,
             RifleVariant::Carbine if self.role == UnitRole::Medic => UnitRole::Medic,
-            RifleVariant::Marksman if self.role == UnitRole::Sniper => UnitRole::Sniper,
-            RifleVariant::Service | RifleVariant::Carbine | RifleVariant::Marksman => {
-                UnitRole::Rifleman
+            RifleVariant::Marksman | RifleVariant::Suppressed if self.role == UnitRole::Sniper => {
+                UnitRole::Sniper
             }
+            RifleVariant::Service
+            | RifleVariant::Carbine
+            | RifleVariant::Marksman
+            | RifleVariant::Suppressed
+            | RifleVariant::Pistol => UnitRole::Rifleman,
         };
         self.ammo = variant.specs().capacity;
         self.reload = 0.;
@@ -2605,7 +2767,7 @@ impl Player {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ammo_readout(&self) -> AmmoReadout {
         let (in_magazine, capacity) = match self.slot {
-            WeaponSlot::Rifle => (self.ammo, self.rifle.specs().capacity),
+            WeaponSlot::Rifle | WeaponSlot::Pistol => (self.ammo, self.arm().specs().capacity),
             WeaponSlot::Frag => (self.frags, FRAG_COUNT),
             WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
             WeaponSlot::Smoke => (self.smokes, SMOKE_COUNT),
@@ -2618,7 +2780,7 @@ impl Player {
             capacity,
             reserve: (self.slot == WeaponSlot::Rocket).then_some(self.rockets.into()),
             reloading: match self.slot {
-                WeaponSlot::Rifle => self.reload > 0.,
+                WeaponSlot::Rifle | WeaponSlot::Pistol => self.reload > 0.,
                 WeaponSlot::Rocket => self.rocket_reload > 0.,
                 _ => false,
             },
@@ -2717,7 +2879,12 @@ impl Player {
     /// raised by [`SHOT_LIFT`]. Obstruction checks, the trajectory and
     /// traces all start here.
     pub fn barrel(&self) -> Vec3 {
-        let mut bore = self.weapon_offset() + MUZZLE + Vec3::Y * SHOT_LIFT;
+        let muzzle = if self.arm() == RifleVariant::Pistol {
+            sidearm::MUZZLE + Vec3::Y * sidearm::SHOT_LIFT
+        } else {
+            MUZZLE + Vec3::Y * SHOT_LIFT
+        };
+        let mut bore = self.weapon_offset() + muzzle;
         // Compensate for camera roll so even a narrow vertical gap is usable.
         bore.x += bore.y * (-0.125 * self.lean).tan();
         bore
@@ -3294,8 +3461,8 @@ impl Player {
         self.equip = (self.equip - dt).max(0.);
         // Pulling the trigger on an empty tube also starts changing the round.
         self.work_rocket(reload || fire, dt);
-        let specs = self.rifle.specs();
-        let rifle = self.slot == WeaponSlot::Rifle;
+        let specs = self.arm().specs();
+        let rifle = self.holds_firearm();
         if rifle && reload && !self.endless && self.ammo < specs.capacity && self.reload <= 0. {
             self.reload = specs.reload_seconds;
         }
@@ -3885,7 +4052,7 @@ mod tests {
             !p.switch_weapon(WeaponSlot::Launcher),
             "riflemen carry no launcher"
         );
-        assert_eq!(p.cycle_slot(1), WeaponSlot::Frag);
+        assert_eq!(p.cycle_slot(1), WeaponSlot::Pistol);
         assert_eq!(
             p.cycle_slot(-1),
             WeaponSlot::Binoculars,

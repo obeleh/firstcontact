@@ -1645,6 +1645,8 @@ pub struct MapDetails {
     pub spinners: Vec<super::spinners::Spinner>,
     /// Counts the spinner events a client cannot foresee (#851).
     pub spin_epoch: u32,
+    /// Mean clear distance around the spawns, once measured for the bots.
+    pub sight_line: std::sync::OnceLock<f32>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -2568,6 +2570,7 @@ impl MapFile {
             _ => (None, Vec::new()),
         };
         range.5 = MapDetails {
+            sight_line: std::sync::OnceLock::new(),
             authored_solids: self.solids.len(),
             baked_light: self
                 .baked_light

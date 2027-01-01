@@ -20,6 +20,16 @@ pub const THIRD_PERSON_OFFSET: Vec3 = Vec3::new(
     THIRD_PERSON_RIFLE.y + MUZZLE.y,
     THIRD_PERSON_RIFLE.z + MUZZLE.z - 0.04,
 );
+/// The flash's place in the weapon frame and its size beside a rifle's. The
+/// suppressor burns almost everything off inside.
+fn flash_of(arm: RifleVariant) -> (Vec3, f32) {
+    match arm {
+        RifleVariant::Suppressed => (MUZZLE.with_z(-0.945), 0.16),
+        RifleVariant::Pistol => (crate::sim::sidearm::MUZZLE - Vec3::Z * 0.02, 0.7),
+        _ => (FIRST_PERSON_OFFSET, 1.),
+    }
+}
+
 const LOCAL_LIGHT_LUMENS: f32 = 1600.;
 const REMOTE_LIGHT_LUMENS: f32 = 2200.;
 const FLASH_LIGHT_RANGE: f32 = 5.5;
@@ -52,10 +62,12 @@ pub struct RemoteFlashLight(pub u64);
 pub struct FlashTimer {
     remaining: f32,
     shots: u32,
+    arm: RifleVariant,
 }
 
 impl FlashTimer {
-    pub fn trigger(&mut self) {
+    pub fn trigger(&mut self, arm: RifleVariant) {
+        self.arm = arm;
         self.remaining = FLASH_DURATION;
         self.shots = self.shots.wrapping_add(1);
     }
@@ -93,6 +105,11 @@ impl FlashTimer {
     pub fn shots(&self) -> u32 {
         self.shots
     }
+
+    /// Whether the last shot went through a suppressor.
+    pub fn suppressed(&self) -> bool {
+        self.arm.suppressed()
+    }
 }
 
 #[derive(Resource, Default)]
@@ -105,16 +122,16 @@ pub struct MuzzleFlashes {
 }
 
 impl MuzzleFlashes {
-    pub fn trigger_local(&mut self) {
-        self.local.trigger();
+    pub fn trigger_local(&mut self, arm: RifleVariant) {
+        self.local.trigger(arm);
     }
 
     pub fn clear_local(&mut self) {
         self.local.clear();
     }
 
-    pub fn trigger_remote(&mut self, id: u64) {
-        self.remotes.entry(id).or_default().trigger();
+    pub fn trigger_remote(&mut self, id: u64, arm: RifleVariant) {
+        self.remotes.entry(id).or_default().trigger(arm);
     }
 
     pub fn clear_remote(&mut self, id: u64) {
@@ -515,20 +532,22 @@ pub fn update(
     } else {
         flashes.local.intensity()
     };
+    let (muzzle, size) = flash_of(flashes.local.arm);
+    let light = size * size;
     if local_intensity > 0. {
         let (v_xy, v_z, v_light) = flashes.local.variation();
         *local_flash.0 = Visibility::Visible;
-        local_flash.1.translation = FIRST_PERSON_OFFSET;
+        local_flash.1.translation = muzzle;
         local_flash.1.rotation = Quat::from_rotation_z(flashes.local.roll());
         let ads = match (replay, killer) {
             (Some(_), _) => 0.,
             (None, Some(ads)) => ads,
             (None, None) => p.ads,
         };
-        let base_s = local_scale(local_intensity, ads);
+        let base_s = local_scale(local_intensity, ads) * size;
         local_flash.1.scale = vec3(base_s.x * v_xy, base_s.y * v_xy, base_s.z * v_z);
         local_light.shadow_maps_enabled = shadows;
-        local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light * lumens;
+        local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light * lumens * light;
     } else {
         *local_flash.0 = Visibility::Hidden;
         local_light.intensity = 0.;
@@ -537,7 +556,7 @@ pub fn update(
     // Remote third-person flashes (players and bots).
     let (view, lens) = *camera;
     let observer = view.translation();
-    let mut glare = local_intensity * OWN_FLASH_GLARE;
+    let mut glare = local_intensity * OWN_FLASH_GLARE * light;
     let mut visible_intensity: HashMap<u64, f32> = HashMap::new();
     for (remote, global, mut vis, mut transform) in &mut remote_flashes {
         let timer = flashes.remotes.get(&remote.0).copied();
@@ -546,12 +565,14 @@ pub fn update(
             let t = timer.unwrap();
             let (v_xy, v_z, v_light) = t.variation();
             *vis = Visibility::Visible;
-            transform.translation = THIRD_PERSON_OFFSET;
+            let (muzzle, size) = flash_of(t.arm);
+            let light = size * size;
+            transform.translation = THIRD_PERSON_RIFLE + muzzle;
             transform.rotation = Quat::from_rotation_z(t.roll());
-            let s = 0.72 + 0.45 * intensity;
+            let s = (0.72 + 0.45 * intensity) * size;
             transform.scale = vec3(s * v_xy, s * v_xy, s * 1.15 * v_z);
-            visible_intensity.insert(remote.0, intensity * v_light);
-            glare = glare.max(intensity * glare_weight(view, lens, global.translation()));
+            visible_intensity.insert(remote.0, intensity * v_light * light);
+            glare = glare.max(intensity * light * glare_weight(view, lens, global.translation()));
         } else {
             *vis = Visibility::Hidden;
         }
@@ -574,14 +595,14 @@ mod tests {
         let mut flashes = MuzzleFlashes::default();
         // Simulated local prediction: shot seq 1 fires -> reports = 1.
         let predicted_ids = [1u32];
-        flashes.trigger_local();
+        flashes.trigger_local(RifleVariant::default());
         assert_eq!(flashes.local.shots(), 1);
         assert!(flashes.local.intensity() > 0.99);
 
         // Server confirms seq 1 -> already in predicted_ids, so reports == 0 (no duplicate).
         let server_seq = 1u32;
         if !predicted_ids.contains(&server_seq) {
-            flashes.trigger_local();
+            flashes.trigger_local(RifleVariant::default());
         }
         assert_eq!(flashes.local.shots(), 1);
 
@@ -591,7 +612,7 @@ mod tests {
 
         // Next round in automatic fire triggers a fresh flash with a different roll angle.
         let roll_first = flashes.local.roll();
-        flashes.trigger_local();
+        flashes.trigger_local(RifleVariant::default());
         assert_eq!(flashes.local.shots(), 2);
         assert!(flashes.local.intensity() > 0.99);
         assert_ne!(flashes.local.roll(), roll_first);
@@ -616,6 +637,18 @@ mod tests {
         });
         assert!(weight(2., -10.) > 0.);
         assert_eq!(glare_weight(&eye, &zoom, vec3(2., 0., -10.)), 0.);
+    }
+
+    #[test]
+    fn a_suppressor_hides_nearly_all_of_the_flash() {
+        let (muzzle, size) = flash_of(RifleVariant::Suppressed);
+        assert!(size * size < 0.05);
+        assert!(
+            muzzle.z < FIRST_PERSON_OFFSET.z,
+            "in front of the suppressor"
+        );
+        let (pistol, _) = flash_of(RifleVariant::Pistol);
+        assert!(pistol.z > FIRST_PERSON_OFFSET.z);
     }
 
     #[test]
@@ -748,7 +781,7 @@ mod tests {
                 if frame % 10 == 0 {
                     app.world_mut()
                         .resource_mut::<MuzzleFlashes>()
-                        .trigger_remote(1);
+                        .trigger_remote(1, RifleVariant::default());
                 }
                 app.update();
                 let glare = app.world().resource::<MuzzleFlashes>().glare;
@@ -771,9 +804,9 @@ mod tests {
         // Trigger local and both remote flashes.
         {
             let mut flashes = app.world_mut().resource_mut::<MuzzleFlashes>();
-            flashes.trigger_local();
-            flashes.trigger_remote(1);
-            flashes.trigger_remote(2);
+            flashes.trigger_local(RifleVariant::default());
+            flashes.trigger_remote(1, RifleVariant::default());
+            flashes.trigger_remote(2, RifleVariant::default());
         }
         app.update();
 

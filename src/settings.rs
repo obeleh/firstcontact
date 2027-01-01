@@ -347,6 +347,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Weapons,
+            name: "Pistol",
+            detail: "Draw the M18 pistol. Every soldier carries one with 17 rounds.",
+            default_primary: Digit6,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
             name: "Reload",
             detail: "Insert a fresh magazine. The animation holds through corrections.",
             default_primary: KeyR,

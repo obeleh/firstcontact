@@ -77,7 +77,9 @@ pub fn visible(kills: &[(Instant, Kill)], me: u64, now: Instant) -> Vec<&(Instan
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Rifle,
+    Suppressed,
     Sniper,
+    Pistol,
     Headshot,
     Wallbang,
     Grenade,
@@ -93,9 +95,11 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 12] = [
+    pub const ALL: [Icon; 14] = [
         Icon::Rifle,
+        Icon::Suppressed,
         Icon::Sniper,
+        Icon::Pistol,
         Icon::Headshot,
         Icon::Wallbang,
         Icon::Grenade,
@@ -111,7 +115,8 @@ impl Icon {
     /// Logical pixel size `(width, height)` in the HUD row.
     pub fn hud_size(self) -> (f32, f32) {
         match self {
-            Icon::Rifle | Icon::Sniper | Icon::Rocket => (30., 14.),
+            Icon::Rifle | Icon::Suppressed | Icon::Sniper | Icon::Rocket => (30., 14.),
+            Icon::Pistol => (20., 14.),
             Icon::Flame => (10., 14.),
             _ => (15., 15.),
         }
@@ -120,7 +125,8 @@ impl Icon {
     /// Texture pixel dimensions `(width, height)` at 2x resolution for crisp scaling.
     pub fn tex_size(self) -> (u32, u32) {
         match self {
-            Icon::Rifle | Icon::Sniper | Icon::Rocket => (60, 28),
+            Icon::Rifle | Icon::Suppressed | Icon::Sniper | Icon::Rocket => (60, 28),
+            Icon::Pistol => (40, 28),
             Icon::Flame => (20, 28),
             _ => (30, 30),
         }
@@ -131,7 +137,9 @@ impl Icon {
 pub fn weapon_icon(label: &str) -> Option<Icon> {
     match label {
         "M16A4" | "M4A1" | "MK12" => Some(Icon::Rifle),
+        "M4A1 SOPMOD" => Some(Icon::Suppressed),
         "M24 SWS" | "M82A1" => Some(Icon::Sniper),
+        "M18" => Some(Icon::Pistol),
         _ => None,
     }
 }
@@ -208,6 +216,23 @@ pub fn rasterize_icon(icon: Icon) -> Vec<u8> {
             rect(&mut data, 18, 17, 21, 22);
             rect(&mut data, 27, 17, 31, 24);
         }
+        Icon::Suppressed => {
+            // A short carbine: slim stock, carry handle, magazine and
+            // foregrip, then the suppressor, thicker than the barrel.
+            rect(&mut data, 1, 10, 4, 18);
+            rect(&mut data, 5, 11, 11, 13);
+            rect(&mut data, 12, 10, 25, 15);
+            rect(&mut data, 14, 5, 23, 6);
+            rect(&mut data, 14, 7, 15, 9);
+            rect(&mut data, 22, 7, 23, 9);
+            rect(&mut data, 13, 16, 16, 21);
+            rect(&mut data, 21, 16, 25, 23);
+            rect(&mut data, 26, 10, 36, 14);
+            rect(&mut data, 31, 15, 33, 21);
+            rect(&mut data, 36, 6, 37, 9);
+            rect(&mut data, 37, 12, 41, 13);
+            rect(&mut data, 42, 9, 58, 16);
+        }
         Icon::Sniper => {
             rect(&mut data, 2, 13, 14, 18);
             rect(&mut data, 2, 12, 6, 20);
@@ -219,6 +244,20 @@ pub fn rasterize_icon(icon: Icon) -> Vec<u8> {
             rect(&mut data, 55, 12, 58, 16);
             rect(&mut data, 40, 16, 42, 23);
             rect(&mut data, 25, 17, 29, 21);
+        }
+        Icon::Pistol => {
+            // Sights, slide and frame, then the trigger guard and a raked grip.
+            rect(&mut data, 5, 3, 7, 4);
+            rect(&mut data, 33, 3, 34, 4);
+            rect(&mut data, 4, 5, 36, 10);
+            rect(&mut data, 3, 12, 31, 14);
+            rect(&mut data, 15, 20, 22, 21);
+            rect(&mut data, 22, 15, 23, 21);
+            rect(&mut data, 17, 15, 18, 17);
+            for y in 15..=26 {
+                let back = 6 - (y - 15) / 3;
+                rect(&mut data, back, y, back + 8, y);
+            }
         }
         Icon::Headshot => {
             circle(&mut data, 15.0, 15.0, 10.5, false);
@@ -645,6 +684,21 @@ mod tests {
         assert_eq!(
             row_icons(&sniper),
             (Some(Icon::Sniper), None, vec![Icon::Headshot])
+        );
+        let socom = Cause::Rifle {
+            weapon: crate::sim::RifleVariant::Suppressed.specs().label.into(),
+            headshot: false,
+            wallbang: false,
+        };
+        assert_eq!(row_icons(&socom), (Some(Icon::Suppressed), None, vec![]));
+        let pistol = Cause::Rifle {
+            weapon: crate::sim::RifleVariant::Pistol.specs().label.into(),
+            headshot: true,
+            wallbang: false,
+        };
+        assert_eq!(
+            row_icons(&pistol),
+            (Some(Icon::Pistol), None, vec![Icon::Headshot])
         );
         let custom = Cause::Rifle {
             weapon: "MP5".into(),

@@ -559,6 +559,8 @@ pub struct Figure {
     /// Where the rifle has moved from [`RIFLE`], in the arms frame: zero at
     /// the ready and [`AIM_RAISE`] once the sights are up (#717).
     pub raise: Vec3,
+    /// Both hands hold the pistol instead of the rifle.
+    pub pistol: bool,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -639,6 +641,7 @@ impl Figure {
             hands: [RIFLE + support, RIFLE + GRIP],
             reload,
             raise: Vec3::ZERO,
+            pistol: false,
         };
         figure.carry(stride, speed, aim, rig.crouch);
         figure.aimed(aim)
@@ -983,10 +986,11 @@ impl Body {
     }
 }
 
-/// Bullet speed. Flight time and the arrival of distant impact sounds use it.
+/// A rifle bullet's speed.
+#[cfg(test)]
 pub const MUZZLE_SPEED: f32 = 850.;
-/// The sights are zeroed at this range. Closer shots strike the aim point;
-/// farther shots fall below it.
+/// Where the rifles' sights are zeroed.
+#[cfg(test)]
 pub const ZERO_RANGE: f32 = 100.;
 const FLIGHT_RANGE: f32 = 250.;
 const GRAVITY: f32 = 9.81;
@@ -1038,9 +1042,9 @@ pub fn exit_wound(map: &Range, entry: &Hit, ray: Vec3) -> Option<(Vec3, Vec3)> {
     far_face(map, entry, ray, entry.material.penetration())
 }
 
-/// Fall below the bore line after flying `distance` metres.
-pub fn bullet_drop(distance: f32) -> f32 {
-    let t = distance / MUZZLE_SPEED;
+/// Fall below the bore line after flying `distance` metres at `speed`.
+pub fn bullet_drop(distance: f32, speed: f32) -> f32 {
+    let t = distance / speed;
     0.5 * GRAVITY * t * t
 }
 
@@ -1055,14 +1059,59 @@ pub struct Flight {
     in_barrel: bool,
     /// Share of the muzzle energy left after the surfaces passed so far.
     energy: f32,
-    /// The rifle's wound multiplier.
-    power: f32,
+    /// The rifle that fired it, which scales the wound by distance.
+    rifle: crate::sim::RifleVariant,
+    /// A wound multiplier set by a test in place of the rifle's.
+    #[cfg(test)]
+    power: Option<f32>,
 }
 impl Flight {
     /// Scales the wound this bullet deals by the rifle's damage scale.
+    #[cfg(test)]
     pub fn with_power(mut self, power: f32) -> Self {
-        self.power = power;
+        self.power = Some(power);
         self
+    }
+
+    /// Fires it from `rifle`: at its speed, over its sights and with its
+    /// damage. Only before the flight moves.
+    pub fn with_rifle(mut self, rifle: crate::sim::RifleVariant) -> Self {
+        self.rifle = rifle;
+        let specs = rifle.specs();
+        let shot = &mut self.shot;
+        let to = shot.aim - shot.eye;
+        let sight = to.normalize_or_zero();
+        // Raise the bore by the drop at the aim point, up to the zero range.
+        let lift = Vec3::Y * bullet_drop(to.length().min(specs.zero), specs.muzzle_speed);
+        let mut direction = (shot.aim + lift - shot.muzzle).normalize_or_zero();
+        if direction.dot(sight) <= 0. {
+            direction = sight;
+        }
+        shot.end = shot.muzzle + direction * FLIGHT_RANGE;
+        self.velocity = direction * specs.muzzle_speed;
+        self
+    }
+
+    /// The wound multiplier on a soldier's `region` at `point`.
+    fn power_on(&self, region: Region, point: Vec3) -> f32 {
+        let power = self.power(point);
+        let reach = self.rifle.specs().lethal_head;
+        if region == Region::Head && self.shot.muzzle.distance(point) <= reach {
+            power.max(1.)
+        } else {
+            power
+        }
+    }
+
+    /// The wound multiplier where the bullet strikes `point`.
+    fn power(&self, point: Vec3) -> f32 {
+        #[cfg(test)]
+        if let Some(power) = self.power {
+            return power;
+        }
+        self.rifle
+            .specs()
+            .power_at(self.shot.muzzle.distance(point))
     }
 
     /// Where the bullet will be after `dt`, ignoring what it strikes.
@@ -1108,23 +1157,19 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
         }
     }
     shot.aim = shot.eye + sight * range;
-    // Raise the bore by the drop at the aim point, up to the zero range.
-    let lift = Vec3::Y * bullet_drop(range.min(ZERO_RANGE));
-    let mut direction = (shot.aim + lift - shot.muzzle).normalize_or_zero();
-    if direction.dot(sight) <= 0. {
-        direction = sight;
-    }
     shot.hit = None;
-    shot.end = shot.muzzle + direction * FLIGHT_RANGE;
     Flight {
         shot,
         position: shot.muzzle,
-        velocity: direction * MUZZLE_SPEED,
+        velocity: Vec3::ZERO,
         travelled: 0.,
         in_barrel: true,
         energy: 1.,
-        power: 1.,
+        rifle: default(),
+        #[cfg(test)]
+        power: None,
     }
+    .with_rifle(default())
 }
 
 /// Advances a bullet by `dt`. The first call also checks the barrel, from the
@@ -1198,7 +1243,7 @@ pub fn fly_moving<'a>(
             None => (None, &mut map.2[stations[i - players.len()].0]),
         };
         let previous = health.hp;
-        health.wound_with(region, right, energy * flight.power);
+        health.wound_with(region, right, energy * flight.power_on(region, point));
         flight.shot.hit = None;
         flight.shot.end = point;
         flight.shot.strike = Some(Strike {
@@ -1220,7 +1265,7 @@ pub fn fly_moving<'a>(
     // Spinners it met before any body turn (#851).
     for &(spinner, before, point, ray, energy) in &path.spins {
         if before <= reached {
-            map.strike_spinner(spinner, point, ray, energy * flight.power);
+            map.strike_spinner(spinner, point, ray, energy * flight.power(point));
         }
     }
     if victim.is_some() {
@@ -1574,14 +1619,15 @@ mod tests {
             map.block("wall", vec3(0., 0., -distance), vec3(60., 60., 0.2), 0);
             let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
             resolve(&mut map, &mut shot, std::iter::empty());
-            let below = bullet_drop(distance) - bullet_drop(distance.min(ZERO_RANGE));
+            let below = bullet_drop(distance, MUZZLE_SPEED)
+                - bullet_drop(distance.min(ZERO_RANGE), MUZZLE_SPEED);
             let point = shot.hit.unwrap().point;
             assert!(
                 (point.y - (eye.y - below)).abs() < 0.003 && point.x.abs() < 0.003,
                 "{distance} m: {point}"
             );
         }
-        assert!(bullet_drop(249.) - bullet_drop(ZERO_RANGE) > 0.3);
+        assert!(bullet_drop(249., MUZZLE_SPEED) - bullet_drop(ZERO_RANGE, MUZZLE_SPEED) > 0.3);
     }
     #[test]
     fn bullets_take_time_so_crossing_targets_need_lead() {
@@ -1969,6 +2015,83 @@ mod tests {
         }
         for region in [Region::Chest, Region::Abdomen, Region::Pelvis] {
             assert!(torso.contains(&region), "covered {torso:?}");
+        }
+    }
+    #[test]
+    fn the_suppressed_carbine_kills_with_one_headshot_far_away_and_one_chest_hit_to_sixty_metres() {
+        use crate::sim::RifleVariant::Suppressed;
+        for distance in [20., 59., 120.] {
+            assert_eq!(hit_with(Suppressed, distance, 1.66), (Region::Head, 0));
+        }
+        for (distance, dead) in [(20., true), (59., true), (75., false)] {
+            let (region, left) = hit_with(Suppressed, distance, 1.3);
+            assert_eq!((region, left == 0), (Region::Chest, dead), "{distance} m");
+        }
+    }
+    #[test]
+    fn pistol_bullets_are_slower_and_fall_sooner() {
+        use crate::sim::RifleVariant;
+        let land = |rifle: RifleVariant| {
+            let mut map = Range::default();
+            let shot = map.shoot(vec3(0., 30., 0.), Quat::IDENTITY, MUZZLE);
+            let mut flight = launch(&map, shot, std::iter::empty()).with_rifle(rifle);
+            let mut ticks = 0;
+            while flight.position.z > -100. {
+                fly(&mut map, &mut flight, std::iter::empty(), 1. / 64.);
+                ticks += 1;
+            }
+            (ticks, flight.position.y)
+        };
+        let (rifle, pistol) = (land(RifleVariant::Service), land(RifleVariant::Pistol));
+        assert!(pistol.0 > rifle.0 * 2, "{rifle:?} {pistol:?}");
+        assert!(
+            (0.2..0.5).contains(&(rifle.1 - pistol.1)),
+            "{rifle:?} {pistol:?}"
+        );
+    }
+    /// What one shot of `rifle` at `height` does to a soldier `distance` off.
+    fn hit_with(rifle: crate::sim::RifleVariant, distance: f32, height: f32) -> (Region, u8) {
+        let mut map = Range::default();
+        let target = Player::default();
+        let shot = map.shoot(vec3(0., height, distance), Quat::IDENTITY, MUZZLE);
+        // The server converges the bore on the soldier in the sights.
+        let body = std::iter::once(Body::player(&target));
+        let mut flight = launch(&map, shot, body).with_rifle(rifle);
+        let mut health = target.health;
+        while fly(
+            &mut map,
+            &mut flight,
+            [(7, Body::player(&target), &mut health)].into_iter(),
+            1. / 64.,
+        )
+        .is_none()
+        {}
+        let strike = flight.shot.strike.expect("the round strikes the target");
+        (strike.region, health.hp)
+    }
+    #[test]
+    fn a_pistol_shot_to_the_head_kills_within_fifty_metres() {
+        use crate::sim::RifleVariant::Pistol;
+        for distance in [5., 20., 45.] {
+            assert_eq!(hit_with(Pistol, distance, 1.66), (Region::Head, 0));
+        }
+        assert!(
+            hit_with(Pistol, 65., 1.75).1 > 0,
+            "farther off it only wounds"
+        );
+        let chest = hit_with(Pistol, 20., 1.3);
+        assert_eq!(chest, (Region::Chest, 8), "the chest still takes two");
+    }
+    #[test]
+    fn any_two_pistol_hits_to_the_torso_kill_within_thirty_metres() {
+        let pistol = crate::sim::RifleVariant::Pistol.specs();
+        let torso = [Region::Chest, Region::Abdomen, Region::Pelvis];
+        for (first, second) in torso.iter().flat_map(|a| torso.map(|b| (*a, b))) {
+            let mut health = Health::default();
+            health.wound_with(first, false, pistol.power_at(30.));
+            assert!(health.hp > 0, "one hit to the {first:?} is survivable");
+            health.wound_with(second, false, pistol.power_at(30.));
+            assert_eq!(health.hp, 0, "{first:?} then {second:?}");
         }
     }
     #[test]

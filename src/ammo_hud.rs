@@ -33,7 +33,7 @@ impl FireMode {
     /// The selector setting of the held weapon. None for grenades, smoke
     /// and the launcher, which have no fire selector.
     pub fn of(held: WeaponSlot, specs: RifleSpecs, semi: bool) -> Option<Self> {
-        if held != WeaponSlot::Rifle {
+        if !matches!(held, WeaponSlot::Rifle | WeaponSlot::Pistol) {
             None
         } else if specs.bolt_action {
             Some(Self::Bolt)
@@ -423,7 +423,7 @@ pub fn update(
     };
     let reload_key = prefs.label(KeyCode::KeyR).to_owned();
     let compact = window.width() < 900. || window.height() < 600.;
-    let mode = FireMode::of(readout.held, p.rifle.specs(), c.semi);
+    let mode = FireMode::of(readout.held, p.arm().specs(), c.semi);
     // Hidden, but still laid out, in menus and while down (#188).
     let mode_shown = c.active && p.health.hp > 0;
     let key = CacheKey {

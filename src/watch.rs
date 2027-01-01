@@ -236,7 +236,9 @@ impl Watch {
             self.ads = 0.;
             return;
         };
-        let aiming = poses.iter().find(|p| p.id == id).is_some_and(|p| p.aiming);
+        let pose = poses.iter().find(|p| p.id == id);
+        let aiming = pose.is_some_and(|p| p.aiming);
+        let pistol = pose.is_some_and(|p| p.pistol);
         let dt = if self.sights_of == Some(id) {
             dt
         } else {
@@ -250,6 +252,7 @@ impl Watch {
             .map_or(RifleVariant::Service, |s| {
                 super::rifle_models::Look::of_label(&s.weapon).rifle()
             });
+        let rifle = if pistol { RifleVariant::Pistol } else { rifle };
         self.ads = killcam::ease_sights(self.ads, aiming, rifle, dt);
     }
 
@@ -479,7 +482,8 @@ impl Watch {
             .map_or(super::rifle_models::Look::Charcoal, |s| {
                 super::rifle_models::Look::of_label(&s.weapon)
             });
-        Some((look, killcam::holding(pose, look, self.ads)))
+        let held = killcam::holding(pose, look, self.ads);
+        Some((killcam::in_hand(look, &held), held))
     }
 
     /// Whether the camera looks through the watched soldier's scope (#496).
@@ -1017,20 +1021,20 @@ pub fn effects(
     for (tick, e) in std::mem::take(&mut watch.fresh) {
         let key = (e.shooter, e.seq);
         if !e.landed {
-            c.fire_tracer(key, e.shot);
+            c.fire_tracer(key, e.shot, e.rifle);
             let close = eyes == Some(e.shooter);
             if close {
-                flashes.trigger_local();
+                flashes.trigger_local(e.rifle);
             } else {
-                flashes.trigger_remote(e.shooter);
+                flashes.trigger_remote(e.shooter, e.rifle);
             }
             let away = if close {
                 0.
             } else {
                 listener.eye().distance(e.shot.eye)
             };
-            let report = super::rifle_report(e.rifle, map.3);
-            let mut report = super::Sound::distant(report, now, away, if close { 1. } else { 0.8 });
+            let volume = if close { 1. } else { 0.8 };
+            let mut report = super::Sound::report(e.rifle, map.3, now, away, volume);
             let source = (!close).then_some(e.shot.eye);
             report.source = source;
             c.sounds.push(report);
@@ -1038,7 +1042,7 @@ pub fn effects(
                 .extend(super::bolt_cycle(e.rifle, now, away, source));
             continue;
         }
-        c.land_tracer(key, e.shot);
+        c.land_tracer(key, e.shot, e.rifle);
         let confirmation = e
             .shot
             .strike
