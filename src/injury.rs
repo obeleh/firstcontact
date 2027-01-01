@@ -913,7 +913,9 @@ impl Footing {
             // the weight comes back to centre for the closing step.
             let swing = ((progress - 0.2) / 0.65).clamp(0., 1.);
             self.yaw[foot] = from + (towards - from) * smoothstep(swing);
-            lift[foot] = 0.06 * (swing * std::f32::consts::PI).sin().max(0.);
+            // Up quickly and held clear most of the swing, so the step
+            // reads as a lift and not a slide.
+            lift[foot] = 0.065 * (swing * std::f32::consts::PI).sin().max(0.).powf(0.6);
             self.step = (progress < 1.).then_some((foot, progress, from));
             if progress >= 1. {
                 // The other foot closes up behind it.
@@ -2915,8 +2917,12 @@ mod tests {
             let dt = TURN_STEP_SECONDS * 0.1;
             footing.follow(0., 0., dt);
             footing.follow(yaw, 0., dt);
+            let mut clear = 0;
             for frame in 1..=24 {
                 let (turn, lift) = footing.follow(yaw, 0., dt);
+                if frame <= 10 && lift[usize::from(direction < 0.)] > 0.04 {
+                    clear += 1;
+                }
                 let mut pose = rest;
                 pose.plant(turn, lift, footing.load());
                 let shift = pose.chest.translation - rest.chest.translation;
@@ -2934,6 +2940,8 @@ mod tests {
                     assert_eq!(shift, Vec3::ZERO);
                 }
             }
+            // The stepping sole stays 4 cm up for most of its swing.
+            assert!(clear >= 5, "clear for {clear} of 10 frames");
         }
     }
 
