@@ -1,7 +1,7 @@
 //! Frag grenades, their explosions, smoke clouds and motion sensors as the
 //! player sees them.
 use super::{atmosphere::Sky, scene::Detail};
-use crate::sim::{Opening, Range, SENSOR_HEIGHT, Smoke, smoke_fill::Fill};
+use crate::sim::{Opening, Range, SENSOR_HEIGHT, Smoke, smoke_fill::Cloud};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -376,7 +376,11 @@ enum Motion {
 pub struct SmokeVolume {
     pos: Vec3,
     age: f32,
-    front: f32,
+    /// How far the smoke had spread, and whether it was still leaving the
+    /// space it had before.
+    spread: (f32, bool),
+    pose: Transform,
+    dims: UVec3,
     /// The smoke in its box without billows, which changes only while it
     /// spreads.
     smoke: Vec<f32>,
@@ -384,17 +388,29 @@ pub struct SmokeVolume {
 }
 
 impl SmokeVolume {
-    fn update(&mut self, cloud: &Smoke, fill: &Fill, (pose, cells): (Transform, UVec3)) {
-        let front = cloud.front();
-        if self.smoke.is_empty() || front != self.front {
-            self.smoke = spread(fill, &pose, cells, front);
-        }
-        (self.front, self.age) = (front, cloud.age);
-        self.torn = cloud.openings().next().is_some();
+    /// How many samples to draw it with: as close together in a long cloud
+    /// as in a round one, or each shows as a band.
+    pub fn samples(&self) -> u32 {
+        ((self.pose.scale.length() / SAMPLE).ceil() as u32).clamp(16, 64)
     }
-    fn cells(&self, cloud: &Smoke, billows: &[f32], (pose, dims): (Transform, UVec3)) -> Vec<u8> {
-        let mut cells = billowing(&self.smoke, billows, &pose, dims, cloud.age);
-        tear(&mut cells, dims, &pose, cloud.openings());
+    /// Whether the cloud's smoke is on the move.
+    fn busy(&self, now: &Cloud) -> bool {
+        self.spread != (now.front, now.moving()) || now.moving()
+    }
+    fn update(&mut self, smoke: &Smoke, now: &Cloud) {
+        let (pose, dims) = smoke_box(now);
+        if self.smoke.is_empty() || self.busy(now) || self.pose != pose {
+            self.smoke = spread(now, &pose, dims);
+        }
+        (self.pose, self.dims) = (pose, dims);
+        self.spread = (now.front, now.moving());
+        self.age = smoke.age;
+        self.torn = smoke.openings().next().is_some();
+    }
+    fn cells(&self, smoke: &Smoke, billows: &[f32]) -> Vec<u8> {
+        let (pose, dims) = (&self.pose, self.dims);
+        let mut cells = billowing(&self.smoke, billows, pose, dims, smoke.age);
+        tear(&mut cells, dims, pose, smoke.openings());
         cells
     }
 }
@@ -1080,6 +1096,8 @@ const FINE: f32 = 0.2;
 /// Cells along each side of the billows in smoke, and their size in metres.
 const BILLOWS: usize = 32;
 const BILLOW: f32 = 0.4;
+/// Metres between the samples smoke is drawn with, at most.
+const SAMPLE: f32 = 0.4;
 
 /// Lumps that drift through smoke, from 0 to 1.
 fn billows() -> Vec<f32> {
@@ -1121,15 +1139,15 @@ fn billow(billows: &[f32], at: Vec3) -> f32 {
 }
 
 /// The box a cloud is drawn in, and the cells along its sides.
-fn smoke_box(fill: &Fill) -> (Transform, UVec3) {
-    let size = fill.high - fill.low;
-    let cells = (size / (FINE * (fill.cell / 0.3))).ceil().max(Vec3::ONE);
-    let pose = Transform::from_translation((fill.low + fill.high) * 0.5).with_scale(size);
-    (pose, cells.as_uvec3())
+fn smoke_box(cloud: &Cloud) -> (Transform, UVec3) {
+    let (low, high) = cloud.bounds();
+    let cells = ((high - low) / (FINE * (cloud.fill.cell / 0.3))).ceil();
+    let pose = Transform::from_translation((low + high) * 0.5).with_scale(high - low);
+    (pose, cells.max(Vec3::ONE).as_uvec3())
 }
 
 /// The smoke in each cell of a cloud's box, from 0 to 1, without billows.
-fn spread(fill: &Fill, pose: &Transform, cells: UVec3, front: f32) -> Vec<f32> {
+fn spread(cloud: &Cloud, pose: &Transform, cells: UVec3) -> Vec<f32> {
     let low = pose.translation - pose.scale * 0.5;
     let step = pose.scale / cells.as_vec3();
     let sheet = (cells.x * cells.y) as usize;
@@ -1141,7 +1159,7 @@ fn spread(fill: &Fill, pose: &Transform, cells: UVec3, front: f32) -> Vec<f32> {
                 for (i, one) in sheet.iter_mut().enumerate() {
                     let i = i as u32;
                     let at = UVec3::new(i % cells.x, i / cells.x, z as u32);
-                    *one = fill.density(low + (at.as_vec3() + 0.5) * step, front);
+                    *one = cloud.density(low + (at.as_vec3() + 0.5) * step);
                 }
             });
         }
@@ -1247,7 +1265,12 @@ pub fn smoke(
         ),
         Without<SmokeVolume>,
     >,
-    mut volumes: Query<(Entity, &mut SmokeVolume, &mut bevy::light::FogVolume)>,
+    mut volumes: Query<(
+        Entity,
+        &mut SmokeVolume,
+        &mut Transform,
+        &mut bevy::light::FogVolume,
+    )>,
     mut images: ResMut<Assets<Image>>,
 ) {
     for (entity, mut cloud, mut pose, mut fog) in &mut blasts {
@@ -1269,44 +1292,48 @@ pub fn smoke(
     // or wall. Track the weather and time of day so it fades with the sky.
     let fill = sky.now.ambient_brightness * SMOKE_AMBIENT_REFLECTANCE;
     let ambient_radiance = Color::linear_rgb(fill, fill, fill);
-    for (entity, mut drawn, mut fog) in &mut volumes {
-        let cloud = grenades.smokes.iter().find(|s| s.pos == drawn.pos);
-        let Some((cloud, fill)) = cloud.and_then(|c| Some((c, c.fill()?))) else {
+    for (entity, mut drawn, mut pose, mut fog) in &mut volumes {
+        let smoke = grenades.smokes.iter().find(|s| s.pos == drawn.pos);
+        let Some((smoke, now)) = smoke.and_then(|s| Some((s, s.cloud()?))) else {
             commands.entity(entity).despawn();
             continue;
         };
-        fog.density_factor = SMOKE_DENSITY * cloud.haze();
+        fog.density_factor = SMOKE_DENSITY * smoke.haze();
         fog.ambient_radiance = ambient_radiance;
         // Spreading smoke and holes move fast, billows drift.
-        let front = cloud.front();
-        let busy = front != drawn.front || cloud.openings().next().is_some() || drawn.torn;
+        let busy = drawn.busy(&now) || smoke.openings().next().is_some() || drawn.torn;
         let wait = if busy { 1. / 32. } else { 1. / 12. };
-        if (cloud.age - drawn.age).abs() < wait {
+        if (smoke.age - drawn.age).abs() < wait {
             continue;
         }
-        let pose = smoke_box(fill);
-        drawn.update(cloud, fill, pose);
-        if let Some(mut image) = (fog.density_texture.as_ref()).and_then(|h| images.get_mut(h)) {
-            image.data = Some(drawn.cells(cloud, &looks.billows, pose));
+        let dims = drawn.dims;
+        drawn.update(smoke, &now);
+        pose.set_if_neq(drawn.pose);
+        let cells = drawn.cells(smoke, &looks.billows);
+        if drawn.dims != dims {
+            fog.density_texture = Some(images.add(volume_image(drawn.dims, cells)));
+        } else if let Some(mut image) =
+            (fog.density_texture.as_ref()).and_then(|h| images.get_mut(h))
+        {
+            image.data = Some(cells);
         }
     }
-    for cloud in &grenades.smokes {
-        let Some(fill) = cloud.fill() else { continue };
-        if volumes.iter().any(|(_, drawn, _)| drawn.pos == cloud.pos) {
+    for smoke in &grenades.smokes {
+        let Some(now) = smoke.cloud() else { continue };
+        if volumes.iter().any(|(_, drawn, ..)| drawn.pos == smoke.pos) {
             continue;
         }
-        let pose = smoke_box(fill);
         let mut drawn = SmokeVolume {
-            pos: cloud.pos,
+            pos: smoke.pos,
             ..default()
         };
-        drawn.update(cloud, fill, pose);
-        let image = volume_image(pose.1, drawn.cells(cloud, &looks.billows, pose));
+        drawn.update(smoke, &now);
+        let image = volume_image(drawn.dims, drawn.cells(smoke, &looks.billows));
         commands.spawn((
-            pose.0,
+            drawn.pose,
             bevy::light::FogVolume {
                 density_texture: Some(images.add(image)),
-                density_factor: SMOKE_DENSITY * cloud.haze(),
+                density_factor: SMOKE_DENSITY * smoke.haze(),
                 scattering_asymmetry: 0.,
                 light_intensity: SMOKE_DIRECT_LIGHT,
                 ambient_radiance,
@@ -1770,14 +1797,15 @@ fn holes_thin_exactly_the_cells_they_reach() {
     map.block("ground", vec3(0., 0.5, 0.), vec3(60., 1., 60.), 0);
     cloud[0].settle(&map);
     cloud[0].age = 9.;
-    let fill = cloud[0].fill_now();
-    let (pose, dims) = smoke_box(fill);
-    let smoke = spread(fill, &pose, dims, cloud[0].front());
+    cloud[0].fill_now();
+    let now = cloud[0].cloud().unwrap();
+    let (pose, dims) = smoke_box(&now);
+    let smoke = spread(&now, &pose, dims);
     let whole = billowing(&smoke, &billows(), &pose, dims, 9.);
     assert_eq!(whole.len(), (dims.x * dims.y * dims.z) as usize);
     let cell = (pose.scale / dims.as_vec3()).element_product();
     let thick = whole.iter().filter(|&&c| c > 110).count() as f32 * cell;
-    assert!((130. ..220.).contains(&thick), "{thick} m3 of thick smoke");
+    assert!((190. ..280.).contains(&thick), "{thick} m3 of thick smoke");
     let at = cloud[0].pos + Vec3::Y;
     for by in [
         Puncture::Bullet(at + vec3(9., 0.4, 0.), at - vec3(9., 0.2, 0.)),

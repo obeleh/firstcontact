@@ -6042,7 +6042,10 @@ fn serve_hosted(
                 if combat.smokes.len() >= MAX_SMOKES {
                     combat.smokes.remove(0);
                 }
-                combat.smokes.push(Smoke::new(frag.pos));
+                let mut cloud = Smoke::new(frag.pos);
+                cloud.tune(&tuning);
+                cloud.settle(&map);
+                combat.smokes.push(cloud);
                 println!("smoke {owner} deployed at {}", frag.pos);
                 return false;
             }
@@ -7375,7 +7378,7 @@ mod prediction {
                 for cloud in &mut self.smokes {
                     cloud.tune(&self.channel.tuning);
                     cloud.inherit(&mut before);
-                    cloud.settle(map);
+                    cloud.follow(map);
                 }
                 for (tick, by) in torn {
                     let ago = state.tick.saturating_sub(tick) as f32 * DT;
@@ -12223,8 +12226,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC84"),
-            "expected FC84 tag, got {:?}",
+            encoded.starts_with(b"FC85"),
+            "expected FC85 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -12248,7 +12251,7 @@ mod tests {
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
             b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81", b"FC82",
-            b"FC83",
+            b"FC83", b"FC84",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

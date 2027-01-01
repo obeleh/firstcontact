@@ -21,7 +21,7 @@ The table assumes the default value of every setting that has its own option: am
 | Anti-aliasing | 4× MSAA | SMAA High, which replaces MSAA while ambient occlusion is on | SMAA High, which replaces MSAA while ambient occlusion is on |
 | Depth prepass for objects under 24 px | Skipped, with MSAA and ambient occlusion on Auto | Skipped, with MSAA and ambient occlusion on Auto | Drawn |
 | Light shafts and haze | Off | Off | 32 steps |
-| Smoke | 16 fixed samples, so players in a cloud are not outlined | 16 fixed samples | 16 fixed samples |
+| Smoke | A fixed sample every 0.4 m, so players in a cloud are not outlined | The same | The same |
 | Parallax relief on surfaces | Off | On | On |
 | Close grass patches | On | On | On |
 | Grenade debris, chips and dust | 12 and 4 | 30 and 8 | 30 and 8 |

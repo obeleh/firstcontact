@@ -3,6 +3,10 @@
 //! Smokescreen floods the open space around the canister until it has used up
 //! the cloud's volume, so smoke fills a room, runs through its doorways and
 //! stops at its walls. Every side works the same cloud out from the same map.
+//!
+//! Shut doors and whole windows hold it back too. Those change during play, so
+//! the server says which ones near a cloud have let it through ([`gaps`]),
+//! and the smoke then flows on through them.
 
 use super::{Range, Solid, maps::TerrainMesh, solid_index};
 use avian3d::collision::collider::contact_query::intersection_test;
@@ -15,7 +19,9 @@ use std::sync::{Arc, OnceLock};
 const CELL: f32 = 0.3;
 /// Cubic metres a cloud of the normal size fills, its thin outer veil
 /// included.
-const VOLUME: f32 = 340.;
+const VOLUME: f32 = 335.;
+/// How much harder smoke climbs than it spreads.
+const UP_COST: f32 = 1.2;
 /// How far from the canister smoke runs, in cells: across, and up.
 const ACROSS: u32 = 72;
 const UP: u32 = 28;
@@ -46,21 +52,27 @@ struct Walls {
 }
 
 impl Walls {
-    fn around(map: &Range, low: Vec3, high: Vec3) -> Self {
+    fn around(map: &Range, pos: Vec3, size: f32, gaps: u64) -> Self {
+        let (low, high) = reach(pos, size);
         let mut near = Vec::new();
         let grid = map.6.grid(&map.0);
         grid.near(low.xz(), high.xz(), &mut near);
         let near = near
             .iter()
-            // Doors, panes and spinners move, and not at the same moment for
-            // every player. Smoke passes them, so all see the same cloud.
+            // What moves may stand differently for each player. Doors and
+            // panes follow below, smoke passes the rest.
             .filter(|&&i| !map.6.moves(i, &map.0[i as usize]))
-            .map(|&i| &map.0[i as usize])
+            .map(|&i| map.0[i as usize].clone())
             .filter(|s| !s.disabled)
+            .chain(
+                (barriers(map, pos, size).into_iter().enumerate())
+                    .filter(|(i, _)| gaps & 1 << i == 0)
+                    .map(|(_, (solid, _))| solid),
+            )
             .filter_map(|s| {
-                let half = solid_index::extent(s);
+                let half = solid_index::extent(&s);
                 let (a, b) = (s.pose.translation - half, s.pose.translation + half);
-                (a.cmple(high).all() && b.cmpge(low).all()).then(|| (s.clone(), a, b))
+                (a.cmple(high).all() && b.cmpge(low).all()).then_some((s, a, b))
             })
             .collect();
         Self {
@@ -69,6 +81,50 @@ impl Walls {
             mesh: map.5.collision_trimesh.clone(),
         }
     }
+}
+
+/// How far open a door lets smoke through.
+const AJAR: f32 = 0.15;
+
+/// The box around `pos` that a cloud of `size` stays in.
+fn reach(pos: Vec3, size: f32) -> (Vec3, Vec3) {
+    let half = UVec3::new(ACROSS, 2 * UP, ACROSS).as_vec3() * (0.5 * Fill::cell(size)) + 1.;
+    (pos - half, pos + half)
+}
+
+/// The doors, shut, and windows, whole, in reach of a cloud at `pos`, the
+/// nearest first, and whether each lets smoke through now.
+fn barriers(map: &Range, pos: Vec3, size: f32) -> Vec<(Solid, bool)> {
+    let (low, high) = reach(pos, size);
+    let doors = (map.doors().iter()).map(|d| (d.solid, d.pose(0.), d.open > AJAR));
+    let panes = (map.panes().iter()).map(|p| (p.solid, p.pose, p.state.broken()));
+    let mut near: Vec<_> = (doors.chain(panes))
+        .filter(|(_, pose, _)| {
+            let at = pose.translation;
+            at.cmpge(low).all() && at.cmple(high).all()
+        })
+        .map(|(solid, pose, gap)| {
+            let solid = Solid {
+                pose,
+                ..map.0[solid].clone()
+            };
+            (solid, gap)
+        })
+        .collect();
+    near.sort_by(|(a, _), (b, _)| {
+        let far = |s: &Solid| s.pose.translation.distance_squared(pos);
+        far(a).total_cmp(&far(b))
+    });
+    near.truncate(u64::BITS as usize);
+    near
+}
+
+/// Which doors and windows near a cloud let smoke through now: a bit for
+/// each, the nearest lowest.
+pub fn gaps(map: &Range, pos: Vec3, size: f32) -> u64 {
+    (barriers(map, pos, size).iter().enumerate())
+        .filter(|(_, (_, gap))| *gap)
+        .fold(0, |bits, (i, _)| bits | 1 << i)
 }
 
 impl smokescreen::Level for Walls {
@@ -107,17 +163,13 @@ impl Fill {
     /// Floods the space around a canister at `pos` with a cloud of `size`
     /// metres in radius in the open.
     pub fn new(map: &Range, pos: Vec3, size: f32) -> Self {
-        Self::flood(&Self::walls(map, pos, size), pos, size)
+        let walls = Walls::around(map, pos, size, gaps(map, pos, size));
+        Self::flood(&walls, pos, size)
     }
 
     fn cell(size: f32) -> f32 {
         // A wider cloud has wider cells, so it costs as much.
         CELL * (size / super::SMOKE_RADIUS).max(1.)
-    }
-
-    fn walls(map: &Range, pos: Vec3, size: f32) -> Walls {
-        let reach = UVec3::new(ACROSS, 2 * UP, ACROSS).as_vec3() * (0.5 * Self::cell(size)) + 1.;
-        Walls::around(map, pos - reach, pos + reach)
     }
 
     fn flood(walls: &Walls, pos: Vec3, size: f32) -> Self {
@@ -127,6 +179,7 @@ impl Fill {
         config.tuning.voxel_size = cell;
         config.tuning.grid_dims = UVec3::new(ACROSS, UP, ACROSS);
         config.tuning.volume = VOLUME * scale.powi(3);
+        config.tuning.up_cost = UP_COST;
         let spec = CloudSpec::new(pos, 0, CloudSpec::seed_from_origin(pos), Style::Volumetric);
         let shape = smokescreen::fill_cloud(&config, &spec, walls);
         let grid = &shape.grid;
@@ -182,16 +235,46 @@ impl Fill {
         }
         if open > 1e-4 { sum / open } else { 0. }
     }
+}
 
-    /// The stretch of the way from `from` to `to` inside the cloud's box, as
-    /// shares of it.
-    pub fn crossing(&self, from: Vec3, to: Vec3) -> Option<(f32, f32)> {
-        let inverse = (to - from).recip();
-        let (a, b) = ((self.low - from) * inverse, (self.high - from) * inverse);
-        // A line along a face gives NaN, which `min` and `max` skip.
-        let enter = a.min(b).to_array().into_iter().fold(0., f32::max);
-        let leave = a.max(b).to_array().into_iter().fold(1., f32::min);
-        (enter < leave).then_some((enter, leave))
+/// The stretch of the way from `from` to `to` inside the box from `low` to
+/// `high`, as shares of it.
+pub fn crossing(from: Vec3, to: Vec3, low: Vec3, high: Vec3) -> Option<(f32, f32)> {
+    let inverse = (to - from).recip();
+    let (a, b) = ((low - from) * inverse, (high - from) * inverse);
+    // A line along a face gives NaN, which `min` and `max` skip.
+    let enter = a.min(b).to_array().into_iter().fold(0., f32::max);
+    let leave = a.max(b).to_array().into_iter().fold(1., f32::min);
+    (enter < leave).then_some((enter, leave))
+}
+
+/// A cloud as it hangs at one moment: its space, and the one it had before a
+/// door opened or a window broke, which it is leaving.
+pub struct Cloud<'a> {
+    pub fill: &'a Fill,
+    /// How far it has spread through its space.
+    pub front: f32,
+    pub(super) before: Option<(&'a Fill, f32, f32)>,
+}
+
+impl Cloud<'_> {
+    /// Whether it is flowing on through a new gap.
+    pub fn moving(&self) -> bool {
+        self.before.is_some()
+    }
+    /// The box it stays in.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let (low, high) = (self.fill.low, self.fill.high);
+        self.before.map_or((low, high), |(old, ..)| {
+            (low.min(old.low), high.max(old.high))
+        })
+    }
+    /// The density at `at`, from 0 to 1.
+    pub fn density(&self, at: Vec3) -> f32 {
+        let now = self.fill.density(at, self.front);
+        self.before.map_or(now, |(old, front, left)| {
+            now.max(left * old.density(at, front))
+        })
     }
 }
 
@@ -201,16 +284,19 @@ pub struct Filling {
     walls: Walls,
     pub pos: Vec3,
     pub size: f32,
+    /// The doors and windows that let smoke through, see [`gaps`].
+    pub gaps: u64,
     fill: OnceLock<Fill>,
 }
 
 impl Filling {
     /// Starts on the space around a canister at `pos`.
-    pub fn start(map: &Range, pos: Vec3, size: f32) -> Arc<Self> {
+    pub fn start(map: &Range, pos: Vec3, size: f32, gaps: u64) -> Arc<Self> {
         let filling = Arc::new(Self {
-            walls: Fill::walls(map, pos, size),
+            walls: Walls::around(map, pos, size, gaps),
             pos,
             size,
+            gaps,
             fill: OnceLock::new(),
         });
         let worker = filling.clone();
@@ -236,7 +322,7 @@ impl Filling {
 /// The same canister on the same map fills the same space.
 impl PartialEq for Filling {
     fn eq(&self, other: &Self) -> bool {
-        self.pos == other.pos && self.size == other.size
+        (self.pos, self.size, self.gaps) == (other.pos, other.size, other.gaps)
     }
 }
 
@@ -245,6 +331,7 @@ impl std::fmt::Debug for Filling {
         f.debug_struct("Filling")
             .field("pos", &self.pos)
             .field("size", &self.size)
+            .field("gaps", &self.gaps)
             .finish_non_exhaustive()
     }
 }
@@ -257,7 +344,7 @@ fn thickness(reach: f32, front: f32) -> f32 {
     };
     // Smokescreen marks filled cells 0 to 0.8, so the veil fades out just
     // where they end.
-    ease(0.48, 0.84) * ease(front - 0.25, front)
+    ease(0.6, 0.86) * ease(front - 0.25, front)
 }
 
 #[cfg(test)]
@@ -313,12 +400,13 @@ mod tests {
     }
 
     #[test]
-    fn smoke_in_the_open_keeps_its_size() {
+    fn smoke_in_the_open_has_the_size_asked_for() {
         let mut map = Range::default();
         map.block("ground", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
         let cloud = cloud(&map, Vec3::ZERO);
         // How far to the side of the canister, and above it, it still hides
-        // what is behind it: 4.3 and 3.9 m before it knew of walls.
+        // what is behind it. 4.7 and 4.4 m are a tenth and a seventh more
+        // than before it knew of walls.
         let hides = |by: Vec3| cloud.blocks(by + vec3(0., 0., 15.), by - vec3(0., 0., 15.));
         let reach = |axis: Vec3, from: Vec3| {
             (0..100)
@@ -330,20 +418,95 @@ mod tests {
         let side = [Vec3::X, Vec3::NEG_X].map(|axis| reach(axis, Vec3::Y * 1.3));
         let up = reach(Vec3::Y, Vec3::Y * 0.3) + 0.3;
         println!("side {side:?} up {up} volume {}", cloud.fill_now().volume());
-        assert!(side.iter().all(|d| (4. ..=4.6).contains(d)), "{side:?}");
-        assert!((3.6..=4.2).contains(&up), "{up}");
+        assert!(side.iter().all(|d| (4.5..=5.).contains(d)), "{side:?}");
+        assert!((4.2..=4.6).contains(&up), "{up}");
+    }
+
+    /// Hangs a door in the doorway of [`rooms`].
+    fn hang_door(map: &mut Range) {
+        let door = serde_json::json!({
+            "hinge": [-3.9, 0., 3.1], "yaw": 0., "size": [1.6, 3., 0.05],
+            "swing": 1.6, "color": 0
+        });
+        map.add_door(&serde_json::from_value(door).unwrap());
     }
 
     #[test]
-    fn every_side_fills_the_same_space() {
-        // Doors and glass may stand differently for each player.
-        let (mut mine, mut theirs) = (rooms(), rooms());
-        let pane = super::super::glass::NAME;
-        mine.block(pane, vec3(-3., 1.5, 3.1), vec3(1.8, 3., 0.02), 0);
-        theirs.block(pane, vec3(-3., 1.5, 3.1), vec3(1.8, 3., 0.02), 0);
-        theirs.0.last_mut().unwrap().disabled = true;
+    fn a_shut_door_holds_smoke_until_it_opens() {
+        let mut map = rooms();
+        hang_door(&mut map);
+        let mut smoke = cloud(&map, vec3(-3., 0.05, 0.));
+        smoke.fill_now();
+        let outside = vec3(-3., 1.2, 4.5);
+        let there = |s: &Smoke, at| s.cloud().unwrap().density(at);
+        assert_eq!(there(&smoke, outside), 0., "the door is shut");
+        // Ajar by a crack it still holds.
+        map.set_door_states(&[20]);
+        smoke.settle(&map);
+        smoke.fill_now();
+        assert!(!smoke.cloud().unwrap().moving());
+        // Opened, the smoke flows out over a few seconds, and the room stays
+        // full meanwhile.
+        map.set_door_states(&[255]);
+        smoke.settle(&map);
+        smoke.fill_now();
+        assert_eq!(there(&smoke, outside), 0., "not at once");
+        let mut out = vec![];
+        for _ in 0..32 {
+            assert!(!smoke.step(0.1));
+            out.push(there(&smoke, outside));
+            let (eye, feet) = (vec3(-5.5, 1.6, -2.5), vec3(-0.5, 1.6, 2.5));
+            assert!(smoke.blocks(eye, feet), "{}", out.len());
+        }
+        assert!(out[1] < 0.1 && out[31] > 0.3, "{out:?}");
+        // Shutting it again does not take back what got out.
+        map.set_door_states(&[0]);
+        smoke.settle(&map);
+        smoke.fill_now();
+        assert!(there(&smoke, outside) > 0.3);
+    }
+
+    #[test]
+    fn a_whole_window_holds_smoke_until_it_breaks() {
+        let mut map = rooms();
+        let pane = serde_json::json!({
+            "pos": [-3.1, 1.5, 3.1], "rot": [0., 0., 0., 1.],
+            "size": [1.6, 3., 0.02], "color": 0, "health": 1, "retention": 0.9
+        });
+        map.add_window(&serde_json::from_value(pane).unwrap());
         let at = vec3(-3., 0.05, 0.);
-        assert_eq!(Fill::new(&mine, at, 5.), Fill::new(&theirs, at, 5.));
+        let outside = vec3(-3., 1.2, 4.5);
+        assert_eq!(Fill::new(&map, at, 5.).density(outside, 1.25), 0.);
+        assert!(map.strike_pane(0, Vec3::Z));
+        assert!(Fill::new(&map, at, 5.).density(outside, 1.25) > 0.3);
+    }
+
+    #[test]
+    fn every_side_fills_the_space_the_server_says_is_open() {
+        // The door stands differently for each player, a moment long.
+        let (mut mine, mut theirs) = (rooms(), rooms());
+        hang_door(&mut mine);
+        hang_door(&mut theirs);
+        mine.set_door_states(&[255]);
+        let at = vec3(-3., 0.05, 0.);
+        for gaps in [0, 1] {
+            let [a, b] = [&mine, &theirs].map(|map| Filling::start(map, at, 5., gaps));
+            assert_eq!(a.wait(), b.wait());
+        }
+        assert_eq!((gaps(&mine, at, 5.), gaps(&theirs, at, 5.)), (1, 0));
+    }
+
+    #[test]
+    fn every_door_and_window_near_a_cloud_has_a_bit() {
+        for level in [super::super::Level::Embassy, super::super::Level::Castle] {
+            let map = level.build();
+            let solids =
+                (map.doors().iter().map(|d| d.solid)).chain(map.panes().iter().map(|p| p.solid));
+            let most = solids
+                .map(|i| barriers(&map, map.0[i].pose.translation, 5.).len())
+                .max();
+            assert!(most < Some(64), "{level:?}: {most:?}");
+        }
     }
 
     #[test]

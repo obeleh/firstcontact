@@ -1069,7 +1069,7 @@ pub fn effects(
     grenades.smoking.clear();
     grenades.sensors.clone_from(&watch.world.sensors);
     for cloud in &mut watch.smokes {
-        cloud.settle(&map);
+        cloud.follow(&map);
     }
     grenades.smokes.clone_from(&watch.smokes);
     grenades.clock = now;
