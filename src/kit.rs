@@ -1552,13 +1552,12 @@ impl Joint {
             Self::Head => figure.head(),
             Self::Pelvis => Transform::from_rotation(figure.pelvis),
             Self::Chest => {
-                // The gait already counter-turns the shoulders. Keep just a
-                // small residual twist so the jacket follows the arms.
+                // Keep the jacket's counter-turn through the handoff to
+                // the ragdoll. Steady the grip in this moving frame.
                 let mut chest = figure.chest;
                 let stride = figure.shins[0].end().z - figure.shins[1].end().z;
                 let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
-                chest.rotation *=
-                    Quat::from_rotation_y((stride * 0.055).clamp(-0.1, 0.1) * upright);
+                chest.rotation *= Quat::from_rotation_y((stride * 0.11).clamp(-0.1, 0.1) * upright);
                 chest
             }
             Self::Boot(side) => {
