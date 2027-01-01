@@ -157,11 +157,11 @@ impl Collapse {
         // Transfer momentum to the loaded trunk as well as the struck
         // link. No linear or angular attachment to the rifle survives.
         let forward = (-dir.z).max(0.);
-        let push = (dir + Vec3::X * side * (0.075 + 0.095 * forward)).normalize_or(dir)
+        let push = (dir + Vec3::X * side * (0.075 + 0.145 * forward)).normalize_or(dir)
             * (1. - 0.8 * f.prone);
         b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
         b[CHEST].body.linear_velocity += push * (1.9 + variant);
-        b[SEAT].body.linear_velocity += push * 1.9 * forward;
+        b[SEAT].body.linear_velocity += push * 1.2 * forward;
         b[CHEST].body.angular_velocity += Vec3::Y.cross(push) * 1.5;
 
         b[GUN].body.linear_velocity += vec3(1.42 + 0.83 * forward, -0.38, -1.18);
@@ -179,15 +179,17 @@ impl Collapse {
             b[j + 1].target.x = 0.59 - 0.29 * reach;
             b[j + 2].target = Vec3::ZERO;
             let j = THIGH[i];
+            // Flex both knees on a forward catch. Straight knees can
+            // otherwise carry the entire load between toes and helmet.
             let lateral = dir.x.abs();
             b[j].target = vec3(
-                0.34 + dir.z * 0.34 + s * dir.x * 0.18,
-                0.28 - 0.03 * forward + s * variant,
+                0.34 + dir.z.max(0.) * 0.34 + forward * 0.11 + s * dir.x * 0.18,
+                0.28 - 0.2 * forward + s * variant,
                 -0.34,
             );
             b[j + 1].target.x =
-                0.78 - 0.26 * forward + 0.18 * lateral + 0.22 * s * side * (1. - 0.59 * forward);
-            b[j + 2].target = vec3(-s * 0.05, -0.24 - 0.19 * forward, 0.);
+                0.78 + 0.62 * forward + 0.18 * lateral + (0.22 - 0.02 * forward) * s * side;
+            b[j + 2].target = vec3(-s * 0.05, -0.24 - 0.34 * forward, 0.);
             let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
             for leg in &mut b[j..j + 3] {
                 leg.target = leg.target.lerp(leg.q, low);

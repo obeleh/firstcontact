@@ -236,6 +236,17 @@ fn sweep(h: f32, speed: f32) {
                         }
                     }
                     if island.quiet >= SLEEP || frame == 360 {
+                        if h == STAND_HEIGHT && speed == 0. && n == 4 {
+                            // A folded body balancing on its helmet and toe
+                            // caps can pass the angle and sleep checks.
+                            let seat = b[SEAT].at.translation.y;
+                            let straight = THIGH.iter().all(|&j| b[j + 1].q.x < 0.45);
+                            assert!(
+                                !(straight && seat > 0.45),
+                                "{} hip at {seat} m over two straight knees",
+                                at(SEAT)
+                            );
+                        }
                         peaks[8]
                             .record(if island.quiet >= SLEEP { c.elapsed } else { 4. }, || at(0));
                         break;
