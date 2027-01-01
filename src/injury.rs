@@ -283,6 +283,12 @@ const HEEL: f32 = 0.06;
 const ANKLE: f32 = 0.066;
 /// Contact point at the ball of the foot, relative to the ankle.
 pub const BOOT_BALL: Vec3 = vec3(0., -ANKLE, -BALL);
+/// Ankle to the tip of the toe cap and to the back of the heel counter,
+/// along the sole, as the boot is modelled.
+const TOE_TIP: f32 = 0.202;
+const HEEL_BACK: f32 = 0.068;
+/// The foot's damage volume, inside the boot from heel to toe.
+const FOOT_RADIUS: f32 = 0.04;
 
 /// Where the ankle moves, `(forward, up)`, as the boot tips by `pitch` over
 /// whichever end of the sole is on the ground: the ball for a raised heel
@@ -1291,6 +1297,25 @@ impl Figure {
         }
     }
 
+    /// How a boot is turned in the soldier frame: rolled heel to toe by the
+    /// gait and turned with the planted feet; lying down it turns out and
+    /// rolls onto its side, and on a ladder it follows the shin.
+    pub fn boot(&self, side: f32) -> Quat {
+        let i = usize::from(side > 0.);
+        let shin = self.shins[i];
+        let ankle = shin.end();
+        let lift = ((ankle.y - 0.067) / 0.149).clamp(0., 1.);
+        let follow = if self.climbing { lift } else { self.prone };
+        let rest = Quat::from_rotation_y(self.foot_yaw[i] - side * 0.08)
+            * Quat::from_rotation_x(-self.boots[i]);
+        let lying = if self.climbing {
+            shin.at.rotation
+        } else {
+            prone_boot(side, shin.at.translation, ankle)
+        };
+        rest.slerp(lying, smoothstep(follow))
+    }
+
     /// What the skinned skeleton follows for this figure, in the soldier
     /// frame. The client also reads the boots' roll from the posed kit.
     pub fn drivers(&self) -> crate::skeleton::Drivers {
@@ -1736,6 +1761,18 @@ impl Body {
                 shin.at.translation,
                 shin.end(),
                 0.068 - 0.009 * fold,
+            );
+            // The foot counts as the lower leg, from heel to toe, a little
+            // up from the sole and short of the cap so toes dug in lying
+            // down stay above the ground.
+            let (ankle, boot) = (shin.end(), self.figure.boot(side));
+            let sole = |z| ankle + boot * vec3(0., FOOT_RADIUS + 0.01 - ANKLE, z);
+            test(
+                Region::Shin,
+                side > 0.,
+                sole(HEEL_BACK - FOOT_RADIUS),
+                sole(FOOT_RADIUS + 0.018 - TOE_TIP),
+                FOOT_RADIUS,
             );
         }
     }
@@ -3062,7 +3099,8 @@ mod tests {
             assert!(body.struck_at(v.b - Vec3::X, Vec3::X, 2.).is_some());
             checked += 1;
         });
-        assert_eq!(checked, 8);
+        // Four limbs, two segments each, and the feet.
+        assert_eq!(checked, 10);
         // Straight through the gap just outside the firing ankle.
         let ankle = body.figure.shins[1].end();
         assert_eq!(struck_at(&body, ankle - Vec3::X * 0.064, Vec3::Z), None);
@@ -3070,6 +3108,30 @@ mod tests {
             struck_at(&body, ankle - Vec3::X * 0.05, Vec3::Z),
             Some((Region::Shin, true))
         );
+    }
+
+    #[test]
+    fn a_shot_across_the_boot_hits_the_foot_from_heel_to_toe() {
+        for height in [1.75, 1.25] {
+            let body = Body::player(&Player {
+                height,
+                ..default()
+            });
+            for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+                let ankle = body.figure.shins[i].end();
+                let boot = body.figure.boot(side);
+                // From outside, across the toe cap, the ball and the heel, 3 cm
+                // off the sole.
+                for z in [-0.17, -0.1, 0.04] {
+                    let at = ankle + boot * vec3(0., 0.03 - ANKLE, z);
+                    assert_eq!(
+                        struck_at(&body, at + Vec3::X * side, -Vec3::X * side),
+                        Some((Region::Shin, side > 0.)),
+                        "{height} {side} at {z}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -3091,7 +3153,7 @@ mod tests {
             let body = Body::player(&player);
             let mut volumes = vec![];
             body.visit_volumes(|v| volumes.push(v));
-            assert_eq!(volumes.len(), 12);
+            assert_eq!(volumes.len(), 14);
             let head = volumes.iter().find(|v| v.region == Region::Head).unwrap();
             let axis = (head.b - head.a).normalize();
             let mid = head.a.lerp(head.b, 0.5);

@@ -1125,24 +1125,8 @@ impl Joint {
                 chest
             }
             Self::Boot(side) => {
-                let shin = figure.shins[usize::from(side > 0.)];
-                let ankle = shin.end();
-                // The gait rolls the boot from heel to toe. It follows the
-                // shin only while crawling and on ladders.
-                let lift = ((ankle.y - 0.067) / 0.149).clamp(0., 1.);
-                let follow = if figure.climbing { lift } else { figure.prone };
-                let pitch = figure.boots[usize::from(side > 0.)];
-                let turn = figure.foot_yaw[usize::from(side > 0.)];
-                let rest =
-                    Quat::from_rotation_y(turn - side * 0.08) * Quat::from_rotation_x(-pitch);
-                // Lying down the boot turns out and rolls onto its side.
-                let lying = if figure.climbing {
-                    shin.at.rotation
-                } else {
-                    injury::prone_boot(side, shin.at.translation, ankle)
-                };
-                Transform::from_translation(ankle)
-                    .with_rotation(rest.slerp(lying, follow * follow * (3. - 2. * follow)))
+                let ankle = figure.shins[usize::from(side > 0.)].end();
+                Transform::from_translation(ankle).with_rotation(figure.boot(side))
             }
             Self::Arms => figure.arms,
             Self::Thigh(side) => figure.thighs[usize::from(side > 0.)].at,
