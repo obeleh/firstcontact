@@ -324,7 +324,7 @@ fn chart(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<Grid> {
 
 /// Rasterise the map into RGBA texels. Returns the texture size and the
 /// world rectangle it covers.
-fn draw(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
+pub(super) fn draw(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
     let grid = chart(map, res)?;
     let size = grid.size;
     let mut pixels = vec![0; grid.cells.len() * 4];

@@ -301,7 +301,7 @@ pub fn frag_knockback(blast: Vec3, radius: f32, target_feet: Vec3, target_height
 
 /// A smoke cloud around the grenade at `pos`, `age` seconds after it
 /// started pouring out. It hides whatever is behind or inside it.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Smoke {
     pub pos: Vec3,
     pub age: f32,
@@ -311,7 +311,107 @@ pub struct Smoke {
     size: f32,
     #[serde(skip, default = "smoke_seconds")]
     life: f32,
+    /// Holes torn into it. They stay off the wire too: every side hears of
+    /// the shots and blasts and tears the same ones.
+    #[serde(skip)]
+    holes: Vec<SmokeHole>,
 }
+
+/// What tears a hole into smoke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Puncture {
+    /// A bullet's path from the muzzle to what it struck.
+    Bullet(Vec3, Vec3),
+    /// Where a grenade or warhead went off.
+    Blast(Vec3),
+}
+impl Puncture {
+    /// The path of a shot that has landed.
+    pub fn shot(shot: &Shot) -> Self {
+        Self::Bullet(shot.eye, shot.end)
+    }
+    fn ends(self) -> (Vec3, Vec3) {
+        match self {
+            Self::Bullet(from, to) => (from, to),
+            Self::Blast(at) => (at, at),
+        }
+    }
+    /// How wide and how clear the hole is `age` seconds after, or `None`
+    /// once the smoke has closed over it. The timing is Smokescreen's.
+    fn hole(self, age: f32) -> Option<(f32, f32)> {
+        let ease = |from: f32, to: f32| {
+            let t = ((age - from) / (to - from)).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let (radius, clear) = match self {
+            Self::Bullet(..) => {
+                let (open, left) = (ease(0., 0.05), 1. - ease(0.35, 1.8));
+                (
+                    BULLET_HOLE * (0.55 + 0.45 * left) * (0.5 + 0.5 * open),
+                    open * left,
+                )
+            }
+            Self::Blast(_) => {
+                // It creeps back in from the rim, slowly at first.
+                let refill = ease(0.5, HOLE_SECONDS).powi(2);
+                (
+                    BLAST_HOLE * (0.3 + 0.7 * ease(0., 0.12)) * (1. - 0.6 * refill),
+                    0.98 * (1. - refill),
+                )
+            }
+        };
+        (age >= 0. && clear > 0.).then_some((radius, clear))
+    }
+}
+
+/// A hole in a cloud, torn when the cloud was `born` seconds old.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SmokeHole {
+    by: Puncture,
+    born: f32,
+}
+
+/// A hole as it is now: a capsule from `a` to `b`, `clear` from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub radius: f32,
+    pub clear: f32,
+    /// Share of the radius that is fully clear, before the rim.
+    pub core: f32,
+}
+impl Opening {
+    /// The share of the smoke left at `at`.
+    pub fn keeps(&self, at: Vec3) -> f32 {
+        let along = self.b - self.a;
+        let t = (at - self.a).dot(along) / along.length_squared().max(1e-6);
+        let off = at.distance(self.a + along * t.clamp(0., 1.)) / self.radius;
+        let rim = ((off - self.core) / (1. - self.core)).clamp(0., 1.);
+        1. - self.clear * (1. - rim * rim * (3. - 2. * rim))
+    }
+}
+
+/// Radius of the tunnel a bullet leaves in smoke: Smokescreen's 0.38 m, 30%
+/// wider.
+const BULLET_HOLE: f32 = 0.494;
+/// Radius an explosion clears of smoke, 10% more than a cloud's own: one in
+/// the middle of a cloud opens it from side to side.
+const BLAST_HOLE: f32 = SMOKE_RADIUS * 1.1;
+/// No hole lasts longer than this.
+pub const HOLE_SECONDS: f32 = 5.;
+/// Holes in one cloud at most; the oldest closes for the newest.
+const MAX_HOLES: usize = 48;
+/// Metres of thick smoke one can still see through.
+const SEE_THROUGH: f32 = 1.;
+
+/// Tears a hole into every cloud in reach, `ago` seconds in the past.
+pub fn puncture(clouds: &mut [Smoke], by: Puncture, ago: f32) {
+    for cloud in clouds {
+        cloud.puncture(by, ago);
+    }
+}
+
 fn smoke_radius() -> f32 {
     SMOKE_RADIUS
 }
@@ -325,12 +425,60 @@ impl Smoke {
             age: 0.,
             size: SMOKE_RADIUS,
             life: SMOKE_SECONDS,
+            holes: Vec::new(),
         }
     }
     /// Takes the size and burn time in force, also for a cloud in the air.
     pub fn tune(&mut self, tuning: &Tuning) {
         self.size = tuning.get(Knob::SmokeRadius);
         self.life = tuning.get(Knob::SmokeSeconds);
+    }
+    /// Tears a hole that is `ago` seconds old, if it reaches the cloud.
+    fn puncture(&mut self, by: Puncture, ago: f32) {
+        let born = self.age - ago;
+        if born < 0. || ago > 0.1 && by.hole(ago).is_none() {
+            return;
+        }
+        let (a, b) = by.ends();
+        let reach = match by {
+            Puncture::Bullet(..) => BULLET_HOLE,
+            Puncture::Blast(_) => BLAST_HOLE,
+        };
+        let (c, along) = (self.center(), b - a);
+        let t = (c - a).dot(along) / along.length_squared().max(1e-6);
+        if c.distance(a + along * t.clamp(0., 1.)) > 1.25 * self.radius() + reach {
+            return;
+        }
+        let age = self.age;
+        self.holes
+            .retain(|h| h.by.hole(age - h.born + 0.1).is_some());
+        if self.holes.len() >= MAX_HOLES {
+            self.holes.remove(0);
+        }
+        self.holes.push(SmokeHole { by, born });
+    }
+    /// Keeps the holes this cloud had in an older snapshot.
+    pub fn inherit(&mut self, before: &mut [Smoke]) {
+        if let Some(old) = before.iter_mut().find(|old| old.pos == self.pos) {
+            self.holes = std::mem::take(&mut old.holes);
+        }
+    }
+    /// The holes open now.
+    pub fn openings(&self) -> impl Iterator<Item = Opening> + '_ {
+        self.holes.iter().filter_map(|hole| {
+            let (radius, clear) = hole.by.hole(self.age - hole.born)?;
+            let (a, b) = hole.by.ends();
+            Some(Opening {
+                a,
+                b,
+                radius,
+                clear,
+                core: match hole.by {
+                    Puncture::Bullet(..) => 0.45,
+                    Puncture::Blast(_) => 0.7,
+                },
+            })
+        })
     }
     /// Seconds the cloud takes to pour out. A short burn pours and thins
     /// faster, so it still thickens.
@@ -366,7 +514,7 @@ impl Smoke {
         self.pos + Vec3::Y * (0.25 * self.radius())
     }
     /// Whether the cloud hides `to` from `from`: the sight line crosses its
-    /// thick core while the smoke is dense.
+    /// thick core while the smoke is dense, and no hole opens it.
     pub fn blocks(&self, from: Vec3, to: Vec3) -> bool {
         if self.density() < 0.5 {
             return false;
@@ -377,7 +525,30 @@ impl Smoke {
         let delta = b - a;
         let t = ((c - a).dot(delta) / delta.length_squared().max(1e-6)).clamp(0., 1.);
         let core = 0.8 * self.radius();
-        (a + delta * t).distance_squared(c) < core * core
+        let off = (a + delta * t).distance_squared(c);
+        off < core * core && !self.opened(from, to, core)
+    }
+    /// Whether holes let one see `to` from `from` through the thick core,
+    /// `core` metres in radius.
+    fn opened(&self, from: Vec3, to: Vec3, core: f32) -> bool {
+        const STEP: f32 = 0.2;
+        let holes: Vec<_> = self.openings().collect();
+        if holes.is_empty() {
+            return false;
+        }
+        let squash = vec3(1., 1. / SMOKE_FLAT, 1.);
+        let (c, path) = (self.center(), to - from);
+        let steps = (path.length() / STEP).ceil().max(1.);
+        let piece = path.length() / steps;
+        let (mut whole, mut left) = (0., 0.);
+        for i in 0..steps as usize {
+            let at = from + path * ((i as f32 + 0.5) / steps);
+            if ((at - c) * squash).length_squared() < core * core {
+                whole += piece;
+                left += piece * holes.iter().map(|h| h.keeps(at)).product::<f32>();
+            }
+        }
+        left < SEE_THROUGH.min(0.5 * whole)
     }
 }
 
@@ -1241,8 +1412,10 @@ impl Range {
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
+        self.ground_hit(feet).map(|h| h.name)
+    }
+    pub fn ground_hit(&self, feet: Vec3) -> Option<Hit> {
         self.ray(feet + Vec3::Y * 0.15, Vec3::NEG_Y, 0.45)
-            .map(|h| h.name)
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut hit = self.ray_solids_indexed(origin, dir, limit);
@@ -4150,7 +4323,9 @@ mod tests {
             !cloud.blocks(near + Vec3::Y * 10., far + Vec3::Y * 10.),
             "the cloud hugs the ground"
         );
-        assert!(smoke_hides(&[cloud], near, far) && !smoke_hides(&[], near, far));
+        assert!(
+            smoke_hides(std::slice::from_ref(&cloud), near, far) && !smoke_hides(&[], near, far)
+        );
         let mut thinned = 0.;
         while !cloud.step(1. / 64.) {
             if !cloud.blocks(near, far) && thinned == 0. {
@@ -4162,6 +4337,68 @@ mod tests {
             "the cloud thins out near the end, not at {thinned}"
         );
         assert_eq!(cloud.density(), 0.);
+    }
+
+    #[test]
+    fn bullets_and_blasts_open_smoke_for_a_moment() {
+        let grown = |age| {
+            let mut cloud = Smoke::new(Vec3::ZERO);
+            cloud.age = age;
+            cloud
+        };
+        let (near, far) = (vec3(0., 1.5, 12.), vec3(0., 1.5, -12.));
+        let beside = |p: Vec3| p + Vec3::X * 1.5;
+        // A shot straight through opens its own line, both ways.
+        let mut cloud = grown(8.);
+        puncture(&mut [], Puncture::Bullet(near, far), 0.);
+        cloud.puncture(Puncture::Bullet(near, far), 0.);
+        cloud.step(0.1);
+        assert!(!cloud.blocks(near, far) && !cloud.blocks(far, near));
+        assert!(cloud.blocks(beside(near), beside(far)), "only a tunnel");
+        cloud.step(1.9);
+        assert!(cloud.blocks(near, far), "it closes");
+        assert_eq!(cloud.openings().count(), 0);
+        // A shot that stops halfway leaves the other half standing.
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Bullet(near, vec3(0., 1.5, 0.)), 0.);
+        cloud.step(0.1);
+        assert!(cloud.blocks(near, far));
+        // A grenade in the middle clears it, one beside it only that side.
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Blast(Vec3::Y * 0.1), 0.);
+        cloud.step(0.3);
+        assert!(!cloud.blocks(near, far));
+        cloud.step(5.);
+        assert!(cloud.blocks(near, far), "it fills again");
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Blast(vec3(4.5, 0.1, 0.)), 0.);
+        cloud.step(0.3);
+        let side = Vec3::X * 3.;
+        assert!(!cloud.blocks(near + side, far + side));
+        assert!(cloud.blocks(near - side, far - side));
+        // Far away nothing happens.
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Blast(vec3(20., 0., 0.)), 0.);
+        cloud.puncture(Puncture::Bullet(near + side * 5., far + side * 5.), 0.);
+        assert_eq!(cloud, grown(8.));
+        // One heard of late is as old as it should be, and none is torn
+        // before the smoke was there.
+        let (mut live, mut late) = (grown(8.), grown(9.));
+        live.puncture(Puncture::Blast(Vec3::ZERO), 0.);
+        live.age = 9.;
+        late.puncture(Puncture::Blast(Vec3::ZERO), 1.);
+        assert_eq!(live, late);
+        let mut young = grown(0.5);
+        young.puncture(Puncture::Blast(Vec3::ZERO), 1.);
+        assert_eq!(young, grown(0.5));
+        // A new snapshot keeps them; however many shots, they stay bounded.
+        let mut next = grown(9.1);
+        next.inherit(&mut [live]);
+        assert_eq!(next.openings().count(), 1);
+        for _ in 0..200 {
+            next.puncture(Puncture::Bullet(near, far), 0.);
+        }
+        assert_eq!(next.holes.len(), MAX_HOLES);
     }
 
     #[test]

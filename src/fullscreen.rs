@@ -39,6 +39,10 @@ pub fn toggle(
     };
     let on = matches!(window.mode, WindowMode::Windowed);
     window.mode = mode(on);
+    // A window that started fullscreen opened without a title bar.
+    if !on {
+        window.decorations = true;
+    }
     prefs.set_fullscreen(on);
 }
 

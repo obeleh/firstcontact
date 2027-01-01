@@ -75,6 +75,29 @@ def cabin():
     return s
 
 
+def breadth(y, z):
+    """Half the cabin's width at a height."""
+    t = np.clip((z - 0.38) / 1.36, -1, 1)
+    w = 0.735 * (1 - np.abs(t) ** np.where(t < 0, 3.6, 8.0)) ** (1 / 2.4)
+    sine = np.clip((y - 0.86) / np.maximum(roof(z) - 0.86, 1e-3), 0, 1) ** 1.45
+    return w * np.sqrt(1 - sine**2) ** (2 / 3.3) * (1 - 0.20 * np.clip((y - 0.95) / 0.55, 0, 1) ** 1.2)
+
+
+def even(f):
+    """The region `f` measured in metres along the cabin, so a frame round it
+    is as wide where the glass lies flat as where it stands."""
+    def g(x, y, q):
+        e, v = 1e-4, f(x, y, q)
+        n = np.stack([np.ones_like(y), -(breadth(y + e, q) - breadth(y - e, q)) / (2 * e), -(breadth(y, q + e) - breadth(y, q - e)) / (2 * e)])
+        n = np.nan_to_num(n, posinf=1e6, neginf=-1e6)
+        n /= np.linalg.norm(n, axis=0)
+        d = np.stack([f(x + e, y, q) - f(x - e, y, q), f(x, y + e, q) - f(x, y - e, q), f(x, y, q + e) - f(x, y, q - e)]) / (2 * e)
+        d = np.where(np.abs(d).max(0) > 5, 0, d)  # the edge of where f is defined
+        along = np.linalg.norm(d - n * (d * n).sum(0), axis=0)
+        return np.where(v < 0.99, v / np.clip(along, 0.25, 1.2), v)
+    return g
+
+
 def wheel(z, x, zz):
     s = 1 if x > 0 else -1
     c, R = V(x, TYRE, zz), rot(s * math.pi / 2)
@@ -207,17 +230,19 @@ def main():
     for s in (-1, 1):
         q, n = along((s * 0.60, 0.42), 1, back)
         z.box("lens", q + n * 0.003, (0.10, 0.022, 0.010), (0.5, 0.03, 0.03), rot(math.atan2(n[0], n[2])))
-    # Flanks: doors and the bright line under the windows.
+    # Flanks: doors and the bright line under the windows, which stays below the
+    # cabin's foot at 0.86 and meets the seam of the bonnet.
+    trim = lambda q: 0.846 + (seam(-1.02) - 0.846) * np.clip((-0.55 - q) / 0.47, 0, 1) ** 2  # noqa: E731
     edge = lambda q0, lean: [side(lambda x, y, q: 0.265 - y), lambda x, y, q: y - 0.955, *band(lambda x, y, q: q - q0 - lean * np.clip(0.55 - y, 0, 1) ** 2, 0.0032)]  # noqa: E731
     patch(edge(-0.70, 0.9), "dark", DARK, 0.0010)
     patch(edge(0.535, -0.5), "dark", DARK, 0.0010)
     patch([side(lambda x, y, q: -0.63 - q), lambda x, y, q: q - 0.495, *band(lambda x, y, q: y - 0.265, 0.0032)], "dark", DARK, 0.0010)
-    patch([side(lambda x, y, q: -1.02 - q), lambda x, y, q: q - 1.50, *band(lambda x, y, q: y - 0.868, 0.0058)], "chrome", CHROME, 0.004)
+    patch([side(lambda x, y, q: -1.02 - q), lambda x, y, q: q - 1.50, *band(lambda x, y, q: y - trim(q), 0.0058)], "chrome", CHROME, 0.004)
     for s in (-1, 1):
         at = lambda y, q, d=0.0: V(s * (flank(y, q) + d), y, q)  # noqa: E731
-        patch_box = at(0.822, 0.415, 0.002)
+        patch_box = at(0.806, 0.415, 0.002)
         z.soft("dark", patch_box, (0.012, 0.030, 0.120), 0.005, DARK, n=3)
-        z.tube("chrome", [at(0.826, 0.365, 0.004), at(0.826, 0.380, 0.015), at(0.826, 0.450, 0.015), at(0.826, 0.465, 0.004)], 0.0055, CHROME, 6)
+        z.tube("chrome", [at(0.810, 0.365, 0.004), at(0.810, 0.380, 0.015), at(0.810, 0.450, 0.015), at(0.810, 0.465, 0.004)], 0.0055, CHROME, 6)
         # Mirrors on the corners of the doors.
         c = V(s * 0.835, 1.005, -0.565)
         z.soft("paint", c, (0.155, 0.120, 0.105), 0.050, YELLOW, rot(-s * 0.16), 7)
@@ -240,6 +265,7 @@ def main():
     quarter = lambda x, y, q: np.where(x > 0.40, meet(0.575 - q, (q - 1.16 + 0.55 * (y - 0.97)) * 0.88, 0.972 - y, y - line(q)), 1.0)  # noqa: E731
     rear = lambda x, y, q: np.where(q > 1.15, meet(x - (0.575 - 0.22 * (y - 1.0)), 1.005 - y, y - 1.345), 1.0)  # noqa: E731
     paint = dome
+    screen, rear = even(screen), even(rear)
     for i, (f, rim) in enumerate(((screen, "dark"), (door, "chrome"), (quarter, "chrome"), (rear, "dark"))):
         paint.cut(lambda x, y, q, f=f: -f(x, y, q)).shift(-0.004).both(g, "window", (1, 1, 1))
         piece(dome, band(f, 0.017 if rim == "dark" else 0.0075), 1).shift(0.0025 + 0.0004 * i).both(g, rim, DARK if rim == "dark" else CHROME)

@@ -50,6 +50,8 @@ mod iff;
 mod kill_feed;
 #[path = "lettering.rs"]
 mod lettering;
+#[path = "loading_screen.rs"]
+mod loading_screen;
 #[path = "minimap.rs"]
 mod minimap;
 #[path = "mural.rs"]
@@ -422,6 +424,14 @@ impl Controls {
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
+const PAVEMENT: [&str; 4] = [
+    "pavement0.ogg",
+    "pavement1.ogg",
+    "pavement2.ogg",
+    "pavement3.ogg",
+];
+const TILE: [&str; 4] = ["tile0.ogg", "tile1.ogg", "tile2.ogg", "tile3.ogg"];
+const STEEL: [&str; 4] = ["steel0.ogg", "steel1.ogg", "steel2.ogg", "steel3.ogg"];
 const SPLASH: [&str; 4] = ["splash0.ogg", "splash1.ogg", "splash2.ogg", "splash3.ogg"];
 /// A jump landing in water: one whole plunge, not a footstep (#844).
 const PLUNGE: [&str; 2] = ["plunge0.ogg", "plunge1.ogg"];
@@ -605,6 +615,9 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         paths
             .into_iter()
             .chain(GRAVEL)
+            .chain(PAVEMENT)
+            .chain(TILE)
+            .chain(STEEL)
             .chain(GRASS)
             .chain(SPLASH)
             .chain(PLUNGE)
@@ -894,16 +907,28 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
 /// Sample the surface under the walker, even over water. None silences
 /// the whole footfall, including the impact layer of a jump landing.
 fn footstep_bank(map: &Range, feet: Vec3) -> Option<[&'static str; 4]> {
-    surface_steps(map, feet, map.ground_surface(feet))
+    surface_steps(map, feet, map.ground_hit(feet))
 }
 
-fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'static str; 4]> {
-    Some(match surface {
+fn surface_steps(map: &Range, feet: Vec3, hit: Option<Hit>) -> Option<[&'static str; 4]> {
+    use sim::material::Base;
+    Some(match hit.map(|h| h.name) {
         // Temple's only walkable "bank" solids are the two timber footbridges;
         // they creak underfoot like any boardwalk (#843).
         Some("bank") if map.5.name == "temple" => BOARDS,
         Some("ground") if map.5.name == "temple" => LEAVES,
         Some("stair") if map.5.name == "waldau" => STAIRS,
+        // Embassy shares the ground label between paved streets and bare soil.
+        Some("ground")
+            if map.3 == Level::Embassy
+                && hit
+                    .and_then(|h| map.0.get(h.surface))
+                    .is_some_and(|s| s.color == crate::map_art::COBBLESTONE) =>
+        {
+            PAVEMENT
+        }
+        Some("asphalt") => PAVEMENT,
+        Some("stone" | "floor" | "roof") => TILE,
         Some("water") => SPLASH,
         Some("wood" | "timber" | "beam") => BOARDS,
         Some("cobble" | "stair") => STONE,
@@ -926,7 +951,12 @@ fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'st
             GRAVEL
         }
         Some("ground") | None => GRASS,
-        _ => GRAVEL,
+        _ => match hit.map(|h| h.material.face()) {
+            Some(Base::Steel) => STEEL,
+            Some(Base::Masonry) => PAVEMENT,
+            Some(Base::Wood) => BOARDS,
+            _ => GRAVEL,
+        },
     })
 }
 
@@ -975,6 +1005,9 @@ fn hop_sounds(
         let (path, gain) = if h.name == "bank" && steps == BOARDS {
             // A Temple footbridge deck: land on timber, not earth.
             ("wood.ogg", 0.64)
+        } else if steps == PAVEMENT || steps == TILE {
+            // Asphalt is classified as gravel for bullet strikes.
+            ("stone.ogg", 0.68)
         } else {
             surface_cue(&h)
         };
@@ -1179,6 +1212,8 @@ fn launch(
         ..default()
     });
     let shots = dev_shot::Shots::from_env();
+    // Scripted shots keep their own warm-up and see the world at once.
+    let loader = shots.is_none();
     let fixed_view =
         practice && shots.is_some() && std::env::var("FC_SHOT_FIXED_VIEW").is_ok_and(|v| v == "1");
     if fixed_view {
@@ -1188,7 +1223,8 @@ fn launch(
                 .after(killcam::camera)
                 .after(spectate::update)
                 .after(watch::update)
-                .before(dev_shot::update),
+                .before(dev_shot::update)
+                .in_set(scene::PlaceCamera),
         );
     }
     let menu = menu && shots.is_none() && link.is_none() && !lobby;
@@ -1227,6 +1263,7 @@ fn launch(
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);
+    scene::add_view_detail(&mut app);
     settings::install(&mut app);
     volume::install(&mut app);
     ambience::install(&mut app);
@@ -1302,6 +1339,7 @@ fn launch(
         cull: prefs.occlusion_culling(),
     };
     let window_mode = fullscreen::mode(!reference_size && prefs.fullscreen());
+    let hidden_start = loader && !offscreen && cfg!(target_os = "macos");
     // Request physical pixels at creation, independent of the monitor's DPI.
     let resolution = if reference_size {
         bevy::window::WindowResolution::new(2560, 1440).with_scale_factor_override(2.)
@@ -1389,13 +1427,19 @@ fn launch(
                     primary_window: Some(Window {
                         // Offscreen shots still use the window for sizing. Keep it
                         // hidden from creation so winit never requests focus.
-                        visible: !offscreen,
-                        focused: !offscreen,
+                        // A macOS window opens hidden and windowed: the
+                        // loading screen paints and shows it.
+                        visible: !offscreen && !hidden_start,
+                        focused: !offscreen && !hidden_start,
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
-                        mode: window_mode,
+                        mode: if hidden_start {
+                            bevy::window::WindowMode::Windowed
+                        } else {
+                            window_mode
+                        },
                         resolution,
-                        decorations: !reference_size,
+                        decorations: !reference_size && !hidden_start,
                         position: if reference_size {
                             bevy::window::WindowPosition::Centered(
                                 bevy::window::MonitorSelection::Primary,
@@ -1462,7 +1506,7 @@ fn launch(
                 main_menu::update,
                 host::update,
                 input,
-                scene::scenery,
+                scene::scenery.run_if(loading_screen::may_build),
             )
                 .chain()
                 .after(bevy::input::InputSystems)
@@ -1497,7 +1541,7 @@ fn launch(
         .add_systems(
             Update,
             (
-                display,
+                display.in_set(scene::PlaceCamera),
                 kit::animate.after(watch::update),
                 kit::local_shadow,
                 kit::shadow_casters,
@@ -1542,9 +1586,14 @@ fn launch(
                     (record_matches, show_recording_indicator).chain(),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
-                    killcam::camera.after(display),
-                    main_menu::backdrop.after(display),
-                    spectate::update.after(display).after(kit::remotes),
+                    killcam::camera.after(display).in_set(scene::PlaceCamera),
+                    main_menu::backdrop
+                        .after(display)
+                        .in_set(scene::PlaceCamera),
+                    spectate::update
+                        .after(display)
+                        .after(kit::remotes)
+                        .in_set(scene::PlaceCamera),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 (scene::fps, callout::update, scene::diagnostics),
@@ -1579,7 +1628,10 @@ fn launch(
                     kit_menu::update,
                     theater::update,
                     (
-                        watch::update.after(display).before(kit::remotes),
+                        watch::update
+                            .after(display)
+                            .before(kit::remotes)
+                            .in_set(scene::PlaceCamera),
                         watch::effects,
                         watch::hud,
                         watch::overlay,
@@ -1596,7 +1648,7 @@ fn launch(
                         (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
-                        frag::smoke.after(display),
+                        (frag::smoke, frag::tear_smoke).chain().after(display),
                         frag::zone_haze.after(display),
                         frag::sensors,
                     ),
@@ -1615,8 +1667,6 @@ fn launch(
                 (rustle::rustle, rustle::drift, flag::wave).after(display),
                 (fountain::animate, plume::animate).after(display),
                 security_gate::watch.after(kit::remotes).after(display),
-                scene::tree_lods.after(display),
-                scene::mesh_details.after(display),
                 (
                     (
                         far_shadow::fit,
@@ -1628,7 +1678,9 @@ fn launch(
                         .after(display)
                         .run_if(auto_lod::enabled),
                 ),
-                meadow::stream.after(scene::scenery).after(display),
+                meadow::stream
+                    .after(scene::scenery)
+                    .after(scene::PlaceCamera),
                 scene::mark_scenery_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
@@ -1647,6 +1699,9 @@ fn launch(
     watch::configure(&mut app);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
+    if loader {
+        loading_screen::install(&mut app, hidden_start.then_some(window_mode));
+    }
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);
@@ -2423,7 +2478,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         {
             continue;
         }
-        let Some(surface) = surface_steps(map, o.feet, Some(hit.name)) else {
+        let Some(surface) = surface_steps(map, o.feet, Some(hit)) else {
             continue;
         };
         let mut sound = Sound::distant(
@@ -2509,8 +2564,9 @@ fn simulate(
             return;
         }
         match link.update(input, &mut p, &mut map) {
-            Ok(_) if link.map_switching().is_some() => {
-                // Freeze the old world while the network worker loads the new one.
+            Ok(_) if link.map_switching().is_some() || link.loading() => {
+                // Freeze the old world while the network worker loads the new one,
+                // and the new one while it is built behind the loading screen.
                 // Replaying the last predicted shot here would fire every tick.
                 c.marks.clear();
                 c.predictions.clear();
@@ -2659,6 +2715,7 @@ fn simulate(
         c.flights = flights;
         for (key, shot) in landed {
             c.land_tracer(key, shot, p.arm());
+            sim::puncture(&mut c.smokes, sim::Puncture::shot(&shot), 0.);
         }
         if let Some(door) = door {
             map.use_door(door);
@@ -2755,6 +2812,9 @@ fn simulate(
             false
         });
         c.frags = frags;
+        for &blast in &grenades.blasts[first_blast..] {
+            sim::puncture(&mut c.smokes, sim::Puncture::Blast(blast), 0.);
+        }
         grenades.live = c.frags.iter().map(|f| f.pos).collect();
         grenades.smoking = c.frags.iter().map(|f| f.smoke).collect();
         grenades.smokes.clone_from(&c.smokes);
@@ -3926,6 +3986,34 @@ mod tests {
     }
 
     #[test]
+    fn embassy_footsteps_and_landings_keep_gravel_on_the_ballasted_roof() {
+        let map = Level::Embassy.build();
+        for (feet, name, bank, impact) in [
+            (
+                vec3(-63.95, -0.03, -24.55),
+                "asphalt",
+                PAVEMENT,
+                "stone.ogg",
+            ),
+            (vec3(45., 0., -25.4), "ground", PAVEMENT, "stone.ogg"),
+            (vec3(7., 6.4, -29.), "stone", TILE, "stone.ogg"),
+            (vec3(33.75, 2.45, -13.75), "metal", STEEL, "metal.ogg"),
+            (vec3(-28., 8.2, -18.35), "gravel", GRAVEL, "grit.ogg"),
+        ] {
+            assert_eq!(map.ground_surface(feet), Some(name), "{feet}");
+            assert_eq!(footstep_bank(&map, feet), Some(bank), "{name}");
+            for distance in [0., 6.] {
+                let landing = hop_sounds(&map, feet, true, 0., distance, 0);
+                assert_eq!(
+                    landing.iter().map(|s| s.path).collect::<Vec<_>>(),
+                    [bank[0], bank[1], impact],
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn jumping_into_the_temple_stream_lands_with_a_plunge_not_pitched_steps() {
         let file: sim::maps::MapFile =
             serde_json::from_slice(&std::fs::read("assets/maps/temple.map.json").unwrap()).unwrap();
@@ -4034,7 +4122,7 @@ mod tests {
 
         // Landing on metal plate at (2, 0, 0) plays hard steps + metal thud.
         let metal_land = hop_sounds(&map, vec3(2., 0., 0.), true, 1.0, 0., 0);
-        assert!(metal_land.iter().any(|s| s.path.starts_with("gravel")));
+        assert!(metal_land.iter().any(|s| STEEL.contains(&s.path)));
         assert!(metal_land.iter().any(|s| s.path == "metal.ogg"));
     }
 
