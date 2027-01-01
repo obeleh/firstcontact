@@ -20,6 +20,8 @@ const LIMP_FROM: f32 = 0.8;
 /// hips and then the chest take to follow them down.
 const KNEES_DOWN: f32 = 0.45;
 const LANDING: f32 = 0.6;
+/// How long after the knees reach the ground the hips start down.
+const HIPS_FALL: f32 = 0.12;
 /// How high a fallen soldier's pelvis rests.
 const HIPS_REST: f32 = 0.13;
 /// How high the shoulder joints of a body lying on the ground stay.
@@ -62,6 +64,11 @@ const SETTLE_HIPS: f32 = 1.55;
 const SETTLE_TIME: f32 = 0.85;
 /// How high the middle joint and the end of a leg, then an arm, rest.
 const FLOORS: [[f32; 2]; 2] = [[0.055, 0.065], [0.05, 0.04]];
+/// How far the loaded leg of a body lying face down or on its side falls
+/// open at the hip from the line of the body, and how far its knee stays
+/// bent in the floor plane, in radians.
+const LEG_OPEN: f32 = 0.38;
+const LEG_FOLD: f32 = 0.44;
 /// A hand this low has its palm on the ground.
 const PALM_DOWN: f32 = 0.07;
 
@@ -722,7 +729,7 @@ impl Collapse {
         if self.buckles() || self.supine || side != self.rest_roll.signum() {
             return 0.;
         }
-        ease((self.elapsed - 1.25) / 0.85)
+        ease((self.elapsed - 0.85) / 0.6)
     }
 
     fn reaction(&self) -> f32 {
@@ -1053,15 +1060,28 @@ impl Collapse {
                 ]
             })
         });
+        // Down the body along the floor, and each hip's outward side.
+        let down = -(chest.rotation * Vec3::Y).with_y(0.).normalize_or(Vec3::Z);
+        let mid = (hips[0] + hips[1]) / 2.;
         for i in 0..2 {
-            let [knee, mut ankle] = settled[0][i];
-            // Let the loaded leg fold in the floor plane. Turning about the
-            // knee preserves both the contact height and the shin length.
+            let [mut knee, mut ankle] = settled[0][i];
+            // Let the loaded leg fall open at the hip and fold in the floor
+            // plane, so the boots lie apart. Turning about the hip and the
+            // knee preserves the contact heights and the leg's lengths.
             let roll = self.leg_roll(sides[i]);
             if roll > 0. {
+                let outward = Vec3::Y.cross(down);
+                let outward = outward * (hips[i] - mid).dot(outward).signum();
+                let thigh = (knee - hips[i]).with_y(0.);
+                let open = thigh.dot(outward).atan2(thigh.dot(down));
+                let turn = (LEG_OPEN - open).max(0.) * roll * down.cross(outward).y.signum();
+                let swing = Quat::from_rotation_y(turn);
+                knee = hips[i] + swing * (knee - hips[i]);
+                ankle = hips[i] + swing * (ankle - hips[i]);
                 let thigh = (knee - hips[i]).with_y(0.);
                 let shin = ankle - knee;
-                let target = Quat::from_rotation_y(-sides[i] * 0.31) * thigh;
+                let fold = LEG_FOLD * down.cross(outward).y.signum();
+                let target = Quat::from_rotation_y(-fold) * thigh;
                 let angle = shin.cross(target).y.atan2(shin.dot(target));
                 ankle = knee + Quat::from_rotation_y(angle * roll) * shin;
             }
@@ -1344,7 +1364,7 @@ impl Collapse {
                 0.
             };
             let knee = leg_end(start, knee);
-            let ankle = leg_end(knee, ankle);
+            let ankle = self.trail(near, [pelvis, start], knee, leg_end(knee, ankle), f.chest.rotation);
             f.thighs[i] = Limb::between(start, knee);
             f.shins[i] = Limb::between(knee, ankle);
             let socket = f.arms.transform_point(shoulder(sign));
@@ -1404,6 +1424,45 @@ impl Collapse {
             f.hands[i] = relax_arm(f.hands[i], hand);
         }
         f
+    }
+}
+
+impl Collapse {
+    /// As the hips drop from the knees to the floor the lower legs trail
+    /// them rather than both knees snapping straight as the thighs go down:
+    /// one knee opens over half a second, the loaded one 0.12 s later and
+    /// over 0.4 s, and stays a little bent. A knee held bent lifts its heel
+    /// behind the body.
+    fn trail(&self, near: bool, [pelvis, hip]: [Vec3; 2], knee: Vec3, ankle: Vec3, chest: Quat) -> Vec3 {
+        let Some(down) = self.knees_down else {
+            return ankle;
+        };
+        if self.buckles() || self.supine || self.elapsed < down + HIPS_FALL {
+            return ankle;
+        }
+        let (knelt, delay, spread, rest) = if near {
+            (1.9, 0.12, 0.4, LEG_FOLD)
+        } else {
+            (1.9, 0., 0.5, 0.1)
+        };
+        let opened = ease((self.elapsed - down - HIPS_FALL - delay) / spread);
+        let hold = f32::lerp(knelt, rest, opened) * (1. - self.run);
+        let thigh = (knee - hip).normalize_or(Vec3::NEG_Y);
+        let shin = ankle - knee;
+        if thigh.angle_between(shin) >= hold {
+            return ankle;
+        }
+        // The heel lifts behind the body, then comes down to the floor
+        // beside the other leg as the knee settles.
+        let back = (chest * Vec3::Z)
+            .reject_from_normalized(thigh)
+            .normalize_or(Vec3::Y);
+        let inward = (pelvis - hip)
+            .with_y(0.)
+            .reject_from_normalized(thigh)
+            .normalize_or(back);
+        let back = back.slerp(inward, opened);
+        leg_end(knee, knee + (thigh * hold.cos() + back * hold.sin()) * shin.length())
     }
 }
 
@@ -2612,7 +2671,7 @@ mod tests {
                         let bend = (knee - f.thighs[i].at.translation)
                             .angle_between(shin)
                             .to_degrees();
-                        assert!((15.0..25.).contains(&bend), "{region:?} {bend}");
+                        assert!((20.0..32.).contains(&bend), "{region:?} {bend}");
                         let boot = c.pose(&super::super::Joint::Boot(side), &f);
                         let roll = boot.rotation.angle_between(f.boot(side)).to_degrees();
                         assert!(
@@ -2852,5 +2911,60 @@ mod tests {
             torso(&front_head).angle_between(torso(&side_leg)) > 0.6,
             "front headshot and side leg hit must settle in distinct attitudes"
         );
+    }
+
+    /// How far each knee of `f` is bent, in degrees.
+    fn knee_bends(f: &Figure) -> [f32; 2] {
+        [0, 1].map(|i| {
+            let thigh = f.thighs[i].end() - f.thighs[i].at.translation;
+            let shin = f.shins[i].end() - f.shins[i].at.translation;
+            thigh.angle_between(shin).to_degrees()
+        })
+    }
+
+    #[test]
+    fn a_fall_forward_opens_its_knees_one_after_the_other_and_rests_with_the_boots_apart() {
+        // Judge round 18/19: both knees snapped from kneeling to straight in
+        // 0.2 s as the hips fell, and the legs settled parallel.
+        for seed in 0..4 {
+            let mut c =
+                Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed);
+            let near = usize::from(c.rest_roll > 0.);
+            let mut bends = Vec::new();
+            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+            for _ in 0..180 {
+                c.step(1. / 60.);
+                f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                bends.push(knee_bends(&f));
+            }
+            let rest = bends[bends.len() - 1];
+            // When each knee, past its deepest bend, opens beyond `deg`.
+            let opens = |i: usize, deg: f32| {
+                let deepest = (0..bends.len())
+                    .max_by(|&a, &b| bends[a][i].total_cmp(&bends[b][i]))
+                    .unwrap();
+                (deepest..bends.len()).find(|&k| bends[k][i] < deg).unwrap() as f32 / 60.
+            };
+            let far = 1 - near;
+            // From leaving the kneel to within 10 degrees of rest.
+            let spread = |i: usize| opens(i, rest[i] + 10.) - opens(i, 100.);
+            assert!(
+                spread(far) > 0.22 && spread(near) > 0.28,
+                "seed {seed}: the knees open in {} and {} s",
+                spread(far),
+                spread(near)
+            );
+            let lag = opens(near, 60.) - opens(far, 60.);
+            assert!((0.07..0.2).contains(&lag), "seed {seed}: {lag} s");
+            assert!(
+                (20. ..32.).contains(&rest[near]) && rest[far] < rest[near] - 6.,
+                "seed {seed}: {rest:?}"
+            );
+            let root = root_adjust(&c, Transform::IDENTITY);
+            let ankles = f.shins.map(|s| root.transform_point(s.end()).with_y(0.));
+            let apart = ankles[0].distance(ankles[1]);
+            assert!((0.28..0.45).contains(&apart), "seed {seed}: {apart}");
+        }
     }
 }
