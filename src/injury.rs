@@ -1362,9 +1362,11 @@ impl Figure {
         for hand in &mut self.hands {
             *hand += self.raise;
         }
+        // The elbows stay down under the raised rifle: the support elbow
+        // below the handguard, the firing elbow out but under the shoulder.
         for (elbow, side) in self.elbows.iter_mut().zip([-1., 1.]) {
-            *elbow += vec3(0., self.raise.y, self.raise.z) * 0.75
-                + vec3(side * 0.05, 0.03 * (side + 1.), 0.) * aim;
+            *elbow += vec3(0., self.raise.y, self.raise.z) * 0.3
+                + vec3(side * 0.03, if side < 0. { -0.12 } else { -0.05 }, 0.) * aim;
         }
         self
     }
@@ -2771,7 +2773,9 @@ mod tests {
             // Hands at the eyes, elbows dropped below them.
             assert!(g.hands[i].distance(glasses_at(true)) < 0.12);
             assert!(g.elbows[i].y < g.hands[i].y - 0.15);
-            assert!(g.elbows[i].distance(r.elbows[i]) > 0.05);
+            // Not the aimed rifle's forearms.
+            let mid = |f: &Figure| f.elbows[i].midpoint(f.hands[i]);
+            assert!(mid(&g).distance(mid(&r)) > 0.05);
             let forearm = glass_body
                 .root
                 .transform_point(on_arms(&g, g.elbows[i].midpoint(g.hands[i])));
@@ -3672,16 +3676,28 @@ mod tests {
             stock.x > 0. && stock.x < on_arms(&r, RIFLE).x - 0.05,
             "{stock}"
         );
-        // Both hands go with the rifle and the elbows lift, the firing elbow
-        // out to the side. The support arm reaches far along the handguard,
-        // so its elbow has less room to rise.
-        for (i, lift) in [(0, 0.03), (1, 0.08)] {
+        // Both hands go with the rifle, but the elbows stay down under it
+        // rather than winging up to shoulder height: the support elbow well
+        // below the handguard, the firing elbow out past the shoulder.
+        for i in 0..2 {
             assert!(a.hands[i].distance(r.hands[i] + AIM_RAISE) < 1e-5);
-            assert!(a.elbows[i].y > r.elbows[i].y + lift);
+            assert!(
+                a.elbows[i].y < a.hands[i].y - 0.13,
+                "elbow {i} {}",
+                a.elbows[i]
+            );
         }
-        // The firing elbow comes up beside the stock, outside the shoulder.
-        assert!(a.elbows[1].y > r.elbows[1].y + 0.15);
-        assert!(a.elbows[1].x > shoulder(1.).x);
+        assert!(
+            a.elbows[0].y < shoulder(-1.).y - 0.1,
+            "support elbow {}",
+            a.elbows[0]
+        );
+        assert!(
+            a.elbows[1].y < shoulder(1.).y - 0.05,
+            "firing elbow {}",
+            a.elbows[1]
+        );
+        assert!(a.elbows[1].x > shoulder(1.).x + 0.08);
         // The damage volumes are built from the same figure: a shot that
         // passes over the forearms at the ready meets them on the sights.
         let grip = on_arms(&a, a.hands[1]);
