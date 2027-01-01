@@ -7,3 +7,10 @@
 /admin-password.sha256
 /replays/
 /screenshots/
+/assets-src/ict-facekit/generic_neutral_mesh.obj
+/assets-src/ict-facekit/jawOpen.obj
+/assets-src/makehuman/base.obj
+/assets-src/makehuman/face-poseunits.bvh
+/assets-src/makehuman/face-poseunits.json
+/assets-src/makehuman/faceunits01.json
+/assets-src/makehuman/faceunits01/*.target

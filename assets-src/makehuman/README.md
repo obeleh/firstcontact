@@ -16,5 +16,7 @@ Commits and SHA-256 hashes are in `SOURCES.json`. All of it is released under
 in both repositories): use, modification and redistribution are permitted
 without attribution.
 
-Refresh or verify with `scripts/fetch-face-sources.py` (`--check` verifies
-the hashes and the 52 ARKit names without a download).
+The payloads are downloaded on demand. From the repository root, run
+`python3 scripts/fetch-face-sources.py` to fetch both face sets using the
+committed `SOURCES.json` pins. Run `python3 scripts/fetch-face-sources.py --check`
+to verify the SHA-256 digests and 52 ARKit names offline.

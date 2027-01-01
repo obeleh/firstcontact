@@ -12,6 +12,10 @@ Only the Light model is used; ICT's full model has another licence.
 | `jawOpen.obj` | `FaceXModel/jawOpen.obj` | how far each of those follows the jaw |
 | `LICENSE` | `LICENSE` | the MIT notice |
 
-Units are centimetres, facing +Z. `SOURCES.json` holds each file's SHA-256;
-`scripts/fetch-face-sources.py` downloads them and `--check` verifies them.
-`scripts/add-mouth-interior.py` builds the soldiers' mouths from them.
+Units are centimetres, facing +Z. `scripts/add-mouth-interior.py` builds the
+soldiers’ mouths from these meshes.
+
+The payloads are downloaded on demand. From the repository root, run
+`python3 scripts/fetch-face-sources.py` to fetch both face sets using the
+committed `SOURCES.json` pins. Run `python3 scripts/fetch-face-sources.py --check`
+to verify the SHA-256 digests and 52 ARKit names offline.

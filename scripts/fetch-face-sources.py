@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor the face data the ARKit face shapes and the mouth are made from.
+"""Fetch the face data the ARKit face shapes and the mouth are made from.
 
 Downloads, at pinned commits, into assets-src/makehuman/ (CC0):
 
@@ -20,8 +20,8 @@ and into assets-src/ict-facekit/ (MIT, see its LICENSE):
 SOURCES.json records where each file came from and its SHA-256. The
 download refuses a file whose hash has changed upstream.
 
-    uv run --no-project python scripts/fetch-face-sources.py          # download
-    uv run --no-project python scripts/fetch-face-sources.py --check  # verify only
+    python3 scripts/fetch-face-sources.py          # download
+    python3 scripts/fetch-face-sources.py --check  # verify only
 
 `--check` needs no network: it verifies every hash and that the target set
 is exactly the 52 ARKit names.
@@ -29,6 +29,7 @@ is exactly the 52 ARKit names.
 
 import hashlib
 import json
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -73,18 +74,34 @@ FILES = {
 }
 
 
-def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def pins():
+    """Validate both manifests before the first network request."""
+    pinned = []
+    for out, files, license in ((OUT, FILES, "CC0-1.0"), (ICT_OUT, ICT_FILES, "MIT")):
+        manifest = out / "SOURCES.json"
+        sources = json.loads(manifest.read_text())
+        if sources["license"] != license or set(sources["files"]) != set(files):
+            sys.exit(f"{manifest}: unexpected licence or file list")
+        for name, source in files.items():
+            entry = sources["files"][name]
+            digest = entry.get("sha256", "")
+            if (entry.get("repo"), entry.get("commit"), entry.get("path")) != source or not re.fullmatch(
+                r"[0-9a-f]{64}", digest
+            ):
+                sys.exit(f"{manifest}: missing or invalid pin for {name}")
+            pinned.append((out / name, source, digest))
+    return pinned
+
+
+def verify(path, data, digest):
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit(f"{path}: SHA-256 mismatch")
 
 
 def check():
-    """Every vendored file is present with its recorded hash, and the
-    targets are exactly the 52 ARKit shapes."""
-    for out, files in ((OUT, FILES), (ICT_OUT, ICT_FILES)):
-        sources = json.loads((out / "SOURCES.json").read_text())
-        assert set(sources["files"]) == set(files), f"{out.name}/SOURCES.json lists other files"
-        for name, entry in sources["files"].items():
-            assert sha256(out / name) == entry["sha256"], f"{name} changed"
+    """Verify the pinned files and the 52 ARKit shapes offline."""
+    for path, _, digest in pins():
+        verify(path, path.read_bytes(), digest)
     assert (ICT_OUT / "LICENSE").read_text().startswith("MIT License"), "ICT-FaceKit is not MIT"
     targets = sorted(p.stem for p in (OUT / "faceunits01").glob("*.target"))
     assert targets == sorted(ARKIT), f"not the 52 ARKit names: {set(targets) ^ set(ARKIT)}"
@@ -99,28 +116,16 @@ def check():
 
 
 def fetch():
-    fetch_set(OUT, FILES, "CC0-1.0")
-    fetch_set(ICT_OUT, ICT_FILES, "MIT")
-    check()
-
-
-def fetch_set(OUT, FILES, license):
-    old = {}
-    if (OUT / "SOURCES.json").exists():
-        old = json.loads((OUT / "SOURCES.json").read_text())["files"]
-    files = {}
-    for name, (repo, commit, path) in FILES.items():
+    for dest, (repo, commit, path), digest in pins():
+        if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
+            continue
         url = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
-        with urllib.request.urlopen(url) as response:
+        with urllib.request.urlopen(url, timeout=30) as response:
             data = response.read()
-        digest = hashlib.sha256(data).hexdigest()
-        if name in old and old[name]["sha256"] != digest:
-            sys.exit(f"{name}: upstream hash changed at a pinned commit ({url})")
-        dest = OUT / name
+        verify(dest, data, digest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
-        files[name] = {"repo": repo, "commit": commit, "path": path, "sha256": digest}
-    (OUT / "SOURCES.json").write_text(json.dumps({"license": license, "files": files}, indent=1) + "\n")
+    check()
 
 
 if __name__ == "__main__":
