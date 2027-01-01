@@ -829,7 +829,9 @@ fn hood_shell() -> Mesh {
             // Where the skirt lies over the upper chest, in front of the
             // shoulders, it creases in shallow folds about 4 cm apart.
             let chest = ((0.53 - y) / 0.05).clamp(0., 1.) * (-around.cos()).max(0.).sqrt();
-            let crease = 0.009 * chest * (around * 41. + 9. * (y * 31.).sin()).sin();
+            // Broad bias folds between the upper arm and chest fringe.
+            // Three to four vertices span a ridge at the neckline.
+            let crease = 0.009 * chest * (around * 31. + y * 42. + bias.sin()).sin();
             let fold = (0.009 * gather * (around * 13. + y * 22.).sin()
                 + 0.0045 * bias.sin()
                 + 0.003 * (around * 16. - y * 38.).sin())
@@ -847,7 +849,7 @@ fn hood_shell() -> Mesh {
                 .zip(JUTE[4])
                 .map(|(a, b)| a + (b - a) * patch)
                 .collect::<Vec<_>>();
-            let value = 0.78 + 0.26 * grain + chest * (grain - 0.5) * 0.16;
+            let value = 0.78 + 0.26 * grain + chest * (grain - 0.5) * 0.16 + crease * 14.;
             colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
         }
     }
