@@ -922,8 +922,14 @@ pub fn remotes(
             let settled = figure.prone > 0. || figure.climbing;
             let pace = if settled { 9. } else { actor.speed.length() };
             let (turn, lift) = actor.footing.follow(pose.yaw, pace, dt);
-            figure.plant(turn, lift, actor.footing.load());
             let phase = (actor.id % 97) as f32 * 0.618;
+            let at_ease = if settled || pose.glasses {
+                0.
+            } else {
+                (1. - actor.ads) * (1. - actor.speed.length() / 1.5)
+            };
+            let rest = Figure::rest_load(phase, at_ease);
+            figure.plant(turn, lift, (actor.footing.load() + rest).clamp(-1., 1.));
             figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
             if !pose.glasses {
                 figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));

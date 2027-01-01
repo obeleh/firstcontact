@@ -850,6 +850,12 @@ pub fn knee(hip: Vec3, ankle: Vec3, reach: f32, forward: Vec3) -> Vec3 {
                 .sqrt()
 }
 
+/// A soldier's own fixed draw from -1 to 1 for `phase` and `k`: the same
+/// every frame, different between soldiers and between `k`s.
+fn habit_draw(phase: f32, k: f32) -> f32 {
+    ((phase * k).sin() * 43758.547).rem_euclid(1.) * 2. - 1.
+}
+
 /// How long one foot takes to step round in a turn on the spot.
 pub const TURN_STEP_SECONDS: f32 = 0.3;
 
@@ -1045,14 +1051,22 @@ impl Figure {
     /// out as they aim or move.
     pub fn habit(&mut self, phase: f32, idle: f32) {
         let idle = idle.clamp(0., 1.) * (1. - self.prone);
-        let draw = |k: f32| ((phase * k).sin() * 43758.547).fract() * 2. - 1.;
-        let q = Quat::from_rotation_z(0.03 * draw(1.3) * idle)
-            * Quat::from_rotation_y(0.04 * draw(2.1) * idle);
+        let draw = |k: f32| habit_draw(phase, k);
+        let q = Quat::from_rotation_z(0.055 * draw(1.3) * idle)
+            * Quat::from_rotation_y(0.07 * draw(2.1) * idle);
         let pelvis = self.chest.translation;
         self.chest.rotation = q * self.chest.rotation;
         self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
         self.arms.rotation =
-            q * self.arms.rotation * Quat::from_rotation_x(-0.06 * (draw(3.7) + 0.3) * idle);
+            q * self.arms.rotation * Quat::from_rotation_x(-0.07 * (draw(3.7) + 0.3) * idle);
+    }
+
+    /// How far a soldier standing at ease rests on one boot, for
+    /// [`Figure::plant`]: each has their own side and depth, so a rank does
+    /// not stand in step.
+    pub fn rest_load(phase: f32, idle: f32) -> f32 {
+        let draw = habit_draw(phase, 5.3);
+        (0.35 + 0.35 * draw.abs()) * draw.signum() * idle.clamp(0., 1.)
     }
 
     pub fn with_aim(rig: &Rig, stride: f32, speed: Vec3, reload: f32, aim: f32) -> Self {
@@ -2948,6 +2962,25 @@ mod tests {
         aiming.habit(3.1, 0.);
         assert_eq!(aiming.arms, base.arms);
         assert_eq!(aiming.chest, base.chest);
+        // At ease some rest on the left boot and some on the right, the
+        // hips a couple of centimetres over it; aiming, square on both.
+        let loads: Vec<f32> = (0..16)
+            .map(|id| Figure::rest_load((id % 97) as f32 * 0.618, 1.))
+            .collect();
+        assert!(
+            loads.iter().all(|l| (0.35..=0.7).contains(&l.abs())),
+            "{loads:?}"
+        );
+        let left = loads.iter().filter(|l| **l < 0.).count();
+        assert!(
+            (4..=12).contains(&left),
+            "{left} of 16 on the left: {loads:?}"
+        );
+        assert_eq!(Figure::rest_load(3.1, 0.), 0.);
+        let mut resting = base;
+        resting.plant([0.; 2], [0.; 2], 0.5);
+        let over = resting.chest.translation.x - base.chest.translation.x;
+        assert!(over > 0.015, "hips over the right boot by {over}");
     }
 
     #[test]
