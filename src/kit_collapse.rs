@@ -2311,8 +2311,6 @@ mod tests {
 
     #[test]
     fn a_staggering_trunk_bends_over_the_hips_the_way_the_bullet_went() {
-        // Judge rounds 19-20: the front hit stayed upright over the hips and
-        // the side hit barely moved the shoulders sideways.
         use crate::client::wounds::{FLINCH_DURATION, FlinchState};
         let pose = |point: Vec3, dir: Vec3, elapsed: f32| {
             let mut f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
@@ -2329,8 +2327,7 @@ mod tests {
         };
         let sternum =
             |f: &Figure| f.chest.transform_point(vec3(0., 0.42, -0.1)) - f.chest.translation;
-        // Judge round 20 wants 9 cm and 11 degrees from the side, from the
-        // jolt through the step.
+        // A side hit moves the sternum 9 cm and bends the trunk 11 degrees through the step.
         let (point, dir) = (vec3(-0.15, 1.3, 0.), Vec3::X);
         let rest = pose(point, dir, FLINCH_DURATION);
         for u in [0.18, 0.3, 0.45] {
@@ -2347,10 +2344,8 @@ mod tests {
                 "{dir} at {u}: the trunk bends {bend} degrees"
             );
         }
-        // Judge round 21: from the front the shoulders stayed over the belt
-        // and the head upright, as the ready stance leans into the rifle.
-        // Now the shoulder line ends 6-8 cm behind the pelvis, the trunk
-        // about 10 degrees past vertical, and the head tips back past it.
+        // At peak front recoil the shoulders sit 6-8 cm behind the pelvis.
+        // The trunk tilts about 10 degrees past vertical and the head tips back farther.
         let (point, dir) = (vec3(0.1, 1.3, -0.15), Vec3::Z);
         let rest = pose(point, dir, FLINCH_DURATION);
         let nod = |f: &Figure| (f.head().rotation * Vec3::NEG_Z).y.asin().to_degrees();
@@ -3336,10 +3331,8 @@ mod tests {
 
     #[test]
     fn a_fall_forward_lays_its_shins_down_and_rests_with_the_boots_apart() {
-        // Judge rounds 18-21: both knees snapped from kneeling to straight in
-        // 0.2 s as the hips fell, and the legs settled parallel. PM, round
-        // 22: a shin held up off a face-down body; nothing holds it there,
-        // so it falls to the floor as the hips come down.
+        // Nothing holds a shin up off a face-down body: it falls to the floor
+        // as the hips come down, and the legs do not settle parallel.
         for seed in 0..4 {
             let mut c =
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed);
@@ -3370,7 +3363,6 @@ mod tests {
             let ankles = f.shins.map(|s| root.transform_point(s.end()).with_y(0.));
             let apart = ankles[0].distance(ankles[1]);
             assert!((0.3..0.55).contains(&apart), "seed {seed}: {apart}");
-            // Round 21: the thighs lay only about 26 degrees apart.
             let thighs = f
                 .thighs
                 .map(|t| (root.rotation * (t.end() - t.at.translation)).with_y(0.));
@@ -3394,8 +3386,7 @@ mod tests {
 
     #[test]
     fn a_fall_onto_the_back_straightens_one_knee_after_the_other() {
-        // Judge round 21: sat with both knees bent, then lay with both legs
-        // long within 0.2 s. The sheet's 1.2 s is 0.9 s after the hit.
+        // The 1.2 s frame is 0.9 s after the hit.
         for seed in 0..4 {
             let mut c =
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., seed);
@@ -3433,8 +3424,6 @@ mod tests {
 
     #[test]
     fn a_body_on_its_back_rests_its_heels_with_the_toes_up_and_turned_apart() {
-        // Judge round 19: lying boots kept the standing alignment, laces up,
-        // while the legs lay extended.
         for seed in 0..4 {
             let mut c =
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., seed);
@@ -3470,8 +3459,6 @@ mod tests {
 
     #[test]
     fn a_side_fall_braces_first_a_back_fall_last_and_the_hands_land_one_after_the_other() {
-        // Judge round 19: every direction planted its palms at the same
-        // moment, both together.
         let planted = |dir: Vec3, seed| {
             let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
             let mut at = [None; 2];
@@ -3508,8 +3495,7 @@ mod tests {
 
     #[test]
     fn the_bracing_hand_of_a_side_fall_lets_go_and_lands_on_its_outer_edge() {
-        // Judge round 19: the glove stayed pinned and its fingers swung 80-90
-        // degrees as the elbow folded under the torso.
+        // Release the glove as the elbow folds so the fingers can roll onto their outer edge.
         use crate::skeleton::*;
         for seed in 0..4 {
             let mut c =
@@ -3537,8 +3523,7 @@ mod tests {
     }
     #[test]
     fn the_upper_shoulder_of_a_body_on_its_side_slumps_and_the_arm_turns_off_the_chest() {
-        // Judge round 21: on its side the upper shoulder stood 12-15 cm over
-        // the chest while the elbow folded in against the carrier.
+        // The upper shoulder settles 6-12 cm above the chest when lying on one side.
         use crate::skeleton::*;
         for seed in 0..3 {
             let mut c =

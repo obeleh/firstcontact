@@ -2313,8 +2313,7 @@ mod ghillie_tests {
         dyes.sort();
         dyes.dedup();
         assert_eq!(dyes.len(), JUTE.len(), "every dye, straw included");
-        // The budget for 16 soldiers: under 900 strips a soldier while the
-        // ghillie is still being built up; trim again at the perf pass.
+        // With 16 soldiers, budget fewer than 900 strips per soldier.
         assert!(strips.len() < 900, "{}", strips.len());
     }
 
@@ -2471,8 +2470,7 @@ mod ghillie_tests {
             let around = s.root.x.atan2(s.root.z - HOOD_AXIS_Z).abs();
             s.lie == Lie::Hood && (1.2..2.6).contains(&around) && s.root.y < 0.7
         };
-        // Neighbouring strands of a tuft: the judge asks for 10-20 degrees
-        // between them and free ends 3-5 cm apart in height.
+        // Fan neighbouring strands 10-20 degrees with free ends 3-5 cm apart in height.
         let [mut pairs, mut fanned, mut staggered] = [0; 3];
         for pair in hood.windows(2).filter(|p| cheek(&p[0]) && cheek(&p[1])) {
             let [a, b] = [&pair[0], &pair[1]];
@@ -2917,8 +2915,7 @@ mod face_tests {
                 "{side}: radius {radius}"
             );
             assert!((0.025..0.04).contains(&centre.x.abs()) && (0.64..0.66).contains(&centre.y));
-            // A central ray misses the sliver of sclera that used to
-            // show below the closed margin. Trace the lower arc too.
+            // Trace the lower arc because a central ray can miss exposed sclera.
             for x in [-0.004, 0., 0.004] {
                 for step in 0..=8 {
                     let from = centre + vec3(x, -0.0065 + 0.00025 * step as f32, -0.1);
@@ -3097,9 +3094,7 @@ mod face_tests {
         let upper_lip = forward(0.598);
         let lower_lip = forward(0.584);
         let chin = forward(0.558);
-        // The nose tip stays intact ahead of the brow, while mouth and chin sit
-        // behind the brow vertical (before recessing, upper lip was +7 mm ahead
-        // of the brow and chin +3.5 mm ahead).
+        // The nose projects past the vertical brow plane. The lips and chin stay behind it.
         assert!(nose - brow > 0.017, "nose {nose}, brow {brow}");
         assert!(
             brow - upper_lip > 0.002 && upper_lip > lower_lip && lower_lip > chin,

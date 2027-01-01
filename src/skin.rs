@@ -1,8 +1,6 @@
-//! Each soldier's continuous skinned body, posed every frame from the same
-//! kit joints that place the boots, carrier and head (#164). The joints are
-//! posed by the live, collapse, dummy and shadow systems as before; this
-//! reads them and solves the skeleton in `crate::skeleton`, which keeps the
-//! bone lengths fixed.
+//! Live, collapse, dummy and shadow systems pose the kit joints for the
+//! boots, carrier and head (#164). Each frame, `crate::skeleton` solves the
+//! continuous body from those joints with fixed bone lengths.
 use super::*;
 
 #[path = "face_speech.rs"]
@@ -175,10 +173,9 @@ const BOOT_TERMS: usize = TOE_TERMS + SHAFT_TERMS + ROLL_TERMS;
 /// The top of the boot's collar, metres above the ankle in boot space.
 const COLLAR: f32 = 0.126;
 
-/// How much of the shin's turn off the boot a point of the boot takes: the
-/// top 8 cm of the shaft 100% at the collar to 90% (round 22: 85-100%),
-/// blending out over the next 5 cm through the ankle and instep. The toe
-/// box, the forward 9 cm, stays rigid.
+/// The shaft follows 100% of the shin's turn at the collar, falling to 90%
+/// 8 cm below it and to zero over the next 5 cm at the ankle and instep.
+/// The toe box (the front 9 cm) stays rigid.
 fn shaft_share(offset: Vec3) -> f32 {
     let smooth = |t: f32| {
         let t = t.clamp(0., 1.);
@@ -1567,8 +1564,7 @@ mod eye_tests {
             let [l, r] = [-0.032, 0.032].map(|x| gaze(&head, Vec3::X * x, viewer, 1., 7).x);
             assert!((l - r).abs() < 0.08, "{angle}: {l} {r}");
             if angle == 0. {
-                // A close frontal camera used to steer the image-right
-                // pupil in towards the nose, past the globe centre.
+                // Up close, the image-right pupil must not cross globe centre towards the nose.
                 assert!(l < -0.015 && l > -0.05, "{l}");
             }
             if angle < 40. {

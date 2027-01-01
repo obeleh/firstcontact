@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """Raise the rifleman's lower lip towards the corners of an open mouth.
 
-In `jawOpen` the rifleman's (face1's) lower lip drops 21-25 mm all the way
-out to 15 mm from the centre line, as far as at the centre, so his open
-mouth was a wide box with a 3 cm bright row of lower teeth along its floor.
-
-The lower lip, from its margin down to its fold, now drops LIFT less from
-INNER out to OUTER, easing in over the 6 mm before and out towards the
-corner: the opening narrows towards its ends and the lip covers the side
-teeth, the lower incisors still showing at the centre.
+Keep the 21-25 mm central drop in `jawOpen` so the lower incisors show.
+From the lip margin to the fold, reduce the drop by LIFT between INNER
+and OUTER, easing in over 6 mm and fading towards the corners to cover
+the side teeth.
 
     uv run -q --no-project --with numpy --with scipy python scripts/raise-rifleman-lower-lip.py
 

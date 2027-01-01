@@ -577,8 +577,7 @@ fn prone_leg(side: f32) -> (Vec3, Vec3) {
     if side < 0. {
         (vec3(-0.135, 0.090, 0.412), vec3(0.013, -0.015, 0.400))
     } else {
-        // Reduce right hip abduction ~12 deg from the old 63 deg horizontal
-        // splay (~50.5 deg now) while keeping knee and boot planted on the ground.
+        // About 50.5 degrees of horizontal hip abduction keeps the knee and boot planted.
         (vec3(0.398, 0.085, 0.232), vec3(-0.075, -0.007, 0.393))
     }
 }
