@@ -604,6 +604,10 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "grit.ogg",
         "body.ogg",
         "zing.ogg",
+        "round-tick.ogg",
+        "round-win.ogg",
+        "round-loss.ogg",
+        "wound-limb.ogg",
         "wound.ogg",
         "hit-body.ogg",
         "hit-body-2.ogg",
@@ -868,7 +872,15 @@ fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator
         .map(move |(i, hit)| Sound {
             damp_metal: false,
             source: None,
-            path: "wound.ogg",
+            path: match health.last {
+                Some(
+                    injury::Region::UpperArm
+                    | injury::Region::Forearm
+                    | injury::Region::Thigh
+                    | injury::Region::Shin,
+                ) if hit + 1 == health.hits => "wound-limb.ogg",
+                _ => "wound.ogg",
+            },
             at: now + i as f32 * 0.035,
             speed: if health.hp == 0 && hit + 1 == health.hits {
                 0.83
