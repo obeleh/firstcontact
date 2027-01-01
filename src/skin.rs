@@ -448,6 +448,64 @@ fn hand_fingers(hands: [Vec3; 2], magazine: Vec3, rifle: Transform) -> [[f32; 5]
     ]
 }
 
+/// The 52 ARKit blend shapes, in Apple's `ARFaceAnchor.BlendShapeLocation`
+/// order, as `scripts/add-arkit-shapes.py` names the face targets. "Left"
+/// is the soldier's own left.
+pub(super) const ARKIT: [&str; 52] = [
+    "eyeBlinkLeft",
+    "eyeLookDownLeft",
+    "eyeLookInLeft",
+    "eyeLookOutLeft",
+    "eyeLookUpLeft",
+    "eyeSquintLeft",
+    "eyeWideLeft",
+    "eyeBlinkRight",
+    "eyeLookDownRight",
+    "eyeLookInRight",
+    "eyeLookOutRight",
+    "eyeLookUpRight",
+    "eyeSquintRight",
+    "eyeWideRight",
+    "jawForward",
+    "jawLeft",
+    "jawRight",
+    "jawOpen",
+    "mouthClose",
+    "mouthFunnel",
+    "mouthPucker",
+    "mouthLeft",
+    "mouthRight",
+    "mouthSmileLeft",
+    "mouthSmileRight",
+    "mouthFrownLeft",
+    "mouthFrownRight",
+    "mouthDimpleLeft",
+    "mouthDimpleRight",
+    "mouthStretchLeft",
+    "mouthStretchRight",
+    "mouthRollLower",
+    "mouthRollUpper",
+    "mouthShrugLower",
+    "mouthShrugUpper",
+    "mouthPressLeft",
+    "mouthPressRight",
+    "mouthLowerDownLeft",
+    "mouthLowerDownRight",
+    "mouthUpperUpLeft",
+    "mouthUpperUpRight",
+    "browDownLeft",
+    "browDownRight",
+    "browInnerUp",
+    "browOuterUpLeft",
+    "browOuterUpRight",
+    "cheekPuff",
+    "cheekSquintLeft",
+    "cheekSquintRight",
+    "noseSneerLeft",
+    "noseSneerRight",
+    "tongueOut",
+];
+
 /// A scanned face whose `blink` and `wince` shapes (from
 /// `scripts/add-face-shapes.py`) follow its soldier.
 #[derive(Component)]
@@ -507,7 +565,9 @@ pub(super) fn face(
 /// about 2 mm below full aperture. The residual belongs to the combined
 /// pose, so an ordinary blink never compresses the lower lid or brow.
 fn expression(targets: usize, blink: f32, wince: f32) -> [f32; 3] {
-    if targets == 3 {
+    // The 52 ARKit shapes follow these (`scripts/add-arkit-shapes.py`).
+    let legacy = targets.checked_sub(ARKIT.len()).unwrap_or(targets);
+    if legacy == 3 {
         let shut = 0.24 + 0.76 * blink;
         [shut, wince, shut * wince]
     } else {
@@ -750,6 +810,8 @@ mod eye_tests {
         assert_eq!(expression(2, 0., 0.), [0.; 3]);
         assert_eq!(expression(3, 1., 0.), [1., 0., 0.]);
         assert_eq!(expression(3, 1., 1.), [1.; 3]);
+        assert_eq!(expression(55, 1., 1.), [1.; 3]);
+        assert_eq!(expression(54, 1., 1.), [1., 1., 0.]);
         let [lid, _, fold] = expression(3, 0.5, 0.5);
         assert!(fold > 0. && fold < lid && (fold - lid * 0.5).abs() < 1e-6);
     }
@@ -764,6 +826,131 @@ mod eye_tests {
             .count();
         // Over a minute.
         assert!((30..=150).contains(&glances), "{glances}");
+    }
+}
+
+#[cfg(test)]
+pub(super) mod arkit_tests {
+    use super::ARKIT;
+    use bevy::prelude::*;
+
+    /// A scanned head in `kit/torso.glb`: rest positions, triangles, and
+    /// each morph target by name.
+    pub(crate) struct Head {
+        pub at: Vec<Vec3>,
+        pub index: Vec<usize>,
+        pub targets: Vec<(String, Vec<Vec3>)>,
+    }
+
+    impl Head {
+        pub fn load(name: &str) -> Self {
+            let bytes = std::fs::read("assets/kit/torso.glb").unwrap();
+            let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+            let kit = gltf::Gltf::from_slice(&bytes).unwrap();
+            let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+            let mesh = node.mesh().unwrap();
+            let names: Vec<String> =
+                serde_json::from_value(json["meshes"][mesh.index()]["extras"]["targetNames"].clone())
+                    .unwrap();
+            let part = mesh.primitives().next().unwrap();
+            let reader = part.reader(|_| kit.blob.as_deref());
+            let at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+            let targets = names
+                .into_iter()
+                .zip(reader.read_morph_targets())
+                .map(|(name, (d, _, _))| (name, d.unwrap().map(Vec3::from).collect()))
+                .collect();
+            let index = reader
+                .read_indices()
+                .unwrap()
+                .into_u32()
+                .map(|i| i as usize)
+                .collect();
+            Self { at, index, targets }
+        }
+
+        pub fn shape(&self, name: &str) -> &[Vec3] {
+            &self.targets.iter().find(|(n, _)| n == name).unwrap().1
+        }
+
+        /// The vertices on the scan's open edge, where it meets the neck.
+        fn seam(&self) -> Vec<usize> {
+            let key = |i: usize| (self.at[i] / 2e-5).round().as_ivec3().to_array();
+            let mut edges = std::collections::HashMap::<_, (u32, usize)>::new();
+            for t in self.index.chunks(3) {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    let pair = if key(a) < key(b) { (key(a), key(b)) } else { (key(b), key(a)) };
+                    edges.entry(pair).or_insert((0, a)).0 += 1;
+                }
+            }
+            let open: std::collections::HashSet<_> = edges
+                .iter()
+                .filter(|(_, (n, _))| *n == 1)
+                .flat_map(|((a, b), _)| [*a, *b])
+                .collect();
+            (0..self.at.len()).filter(|&i| open.contains(&key(i))).collect()
+        }
+    }
+
+    #[test]
+    fn both_faces_carry_the_52_arkit_shapes_still_at_the_neck_seam() {
+        for name in ["face1", "Veteran head"] {
+            let head = Head::load(name);
+            let names: Vec<&str> = head.targets.iter().map(|(n, _)| n.as_str()).collect();
+            for shape in ARKIT {
+                assert_eq!(names.iter().filter(|n| **n == shape).count(), 1, "{name}: {shape}");
+            }
+            let seam = head.seam();
+            assert!(seam.len() > 50, "{name}: {} seam vertices", seam.len());
+            for shape in ARKIT {
+                let d = head.shape(shape);
+                for &i in &seam {
+                    assert!(d[i].length() < 1e-6, "{name} {shape} moves the seam at {}", head.at[i]);
+                }
+            }
+            // And the shapes do move the face: a jaw drop of a few
+            // centimetres at the chin, a smile of over a centimetre.
+            let most = |shape| head.shape(shape).iter().map(|d| d.length()).fold(0., f32::max);
+            assert!((0.025..0.045).contains(&most("jawOpen")), "{name}");
+            assert!(most("mouthSmileLeft") > 0.01, "{name}");
+        }
+    }
+
+    #[test]
+    fn left_and_right_shapes_mirror_each_other_within_a_millimetre() {
+        let eyes = [vec3(0.032, 0.6496, -0.114), vec3(-0.0315, 0.6497, -0.114)];
+        for name in ["face1", "Veteran head"] {
+            let head = Head::load(name);
+            // Skin on the front of the face whose mirror image is a vertex
+            // too. The lid openings are left out: the hand-fitted blink
+            // and the two eyeballs are not quite symmetric.
+            let pairs: Vec<(usize, usize)> = (0..head.at.len())
+                .filter(|&i| {
+                    let p = head.at[i];
+                    // The closed lips' contact line and the infold behind
+                    // it: a vertex there is upper or lower lip by a hair.
+                    let contact = p.x.abs() < 0.028 && (p.y - 0.5905).abs() < 0.004 && p.z > -0.142;
+                    p.z < -0.09 && !contact && eyes.iter().all(|e| p.distance(*e) > 0.022)
+                })
+                .filter_map(|i| {
+                    let m = head.at[i] * vec3(-1., 1., 1.);
+                    let j = (0..head.at.len())
+                        .min_by(|a, b| head.at[*a].distance(m).total_cmp(&head.at[*b].distance(m)))?;
+                    (head.at[j].distance(m) < 0.001).then_some((i, j))
+                })
+                .collect();
+            assert!(pairs.len() > 300, "{name}: {} pairs", pairs.len());
+            for left in ARKIT.iter().filter(|n| n.ends_with("Left")) {
+                let right = left.replace("Left", "Right");
+                let (l, r) = (head.shape(left), head.shape(&right));
+                for &(i, j) in &pairs {
+                    let miss = (l[i] * vec3(-1., 1., 1.)).distance(r[j]);
+                    assert!(miss < 0.001, "{name} {left}: {miss} m at {}", head.at[i]);
+                }
+            }
+        }
     }
 }
 
