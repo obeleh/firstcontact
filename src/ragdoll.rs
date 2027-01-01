@@ -247,20 +247,12 @@ impl Collapse {
             // The live rig can roll a heel past its ankle stop. Resolve
             // initial overlaps without adding separation energy.
             let b = &mut island.links;
-            let velocity = std::array::from_fn::<_, COUNT, _>(|i| b[i].body.clone());
-            for _ in 0..16 {
+            for _ in 0..6 {
                 let c = contacts(b, &island.shapes, map, base, 0);
                 if !c.iter().any(|c| c.gap < -0.003) {
                     break;
                 }
-                for l in &mut *b {
-                    l.body.linear_velocity = Vec3::Y * (9.81 * H);
-                    l.body.angular_velocity = Vec3::ZERO;
-                }
                 solver::step(b, &c, None);
-            }
-            for (l, v) in b.iter_mut().zip(velocity) {
-                l.body = v;
             }
         }
         let dt = dt.clamp(0., 0.25);

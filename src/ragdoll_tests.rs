@@ -871,3 +871,40 @@ fn the_forefoot_rolls_off_the_ground_and_the_forward_catch_folds() {
     assert!(height < 0.2);
     assert!(separation > 0.22 && spread.to_degrees() > 8.);
 }
+
+#[test]
+fn the_contact_fit_keeps_the_live_ankles_and_impact_velocity() {
+    // Include advance(0): starting the links alone misses the contact
+    // projection that raised the running and prone boots on the first draw.
+    let map = floor();
+    for (height, speed) in [(STAND_HEIGHT, 0.), (STAND_HEIGHT, 3.4), (0.5, 0.)] {
+        let mut worst = 0f32;
+        let v = Vec3::NEG_Z * speed;
+        for stride in [0.2, 1.8, 3.6, 5.] {
+            let f = Figure::new(&Rig::new(height, 0., 0.), stride, v, 0.);
+            let mut motion = History::default();
+            motion.sample(&f, 0., 1. / 60.);
+            let mut c = Collapse::new(Some(Region::Chest), v, 0.)
+                .with_stance(height)
+                .with_stride(stride)
+                .from_live(&mut motion);
+            let before = c
+                .island
+                .as_ref()
+                .unwrap()
+                .links
+                .each_ref()
+                .map(|l| (l.body.linear_velocity, l.body.angular_velocity));
+            let root = c.advance(&map, Transform::IDENTITY, 0.);
+            let d = c.pose();
+            for (p, shin) in d.ankles.into_iter().zip(f.shins) {
+                worst = worst.max(root.transform_point(p).distance(shin.end()));
+            }
+            for (l, expected) in c.island.as_ref().unwrap().links.iter().zip(before) {
+                assert_eq!((l.body.linear_velocity, l.body.angular_velocity), expected);
+            }
+        }
+        println!("Handoff {height} m, {speed} m/s: max ankle displacement {worst:.5} m");
+        assert!(worst < 0.02);
+    }
+}

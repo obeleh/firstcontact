@@ -242,6 +242,14 @@ pub(super) fn contacts(
             }
             let rel = b[a].body.velocity_at_point(point - b[a].centre())
                 - b[z.link].body.velocity_at_point(point - b[z.link].centre());
+            // A fast hand can be trapped between the falling vest and
+            // the ground. Reserve part of its next step before the wrist
+            // reaches the hard contact, while it can still turn away.
+            let gap = if z.link == CHEST && matches!(b[a].joint, Joint::Wrist(_)) {
+                gap - (-rel.dot(normal) * H * 0.4).clamp(0., 0.009)
+            } else {
+                gap
+            };
             if gap + H * rel.dot(normal).min(0.) > 0.015 {
                 continue;
             }

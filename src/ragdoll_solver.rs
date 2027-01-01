@@ -194,7 +194,7 @@ struct Constraint {
 }
 
 impl Constraint {
-    fn new(c: &Contact, tree: &Tree, m: &Mass) -> Option<Self> {
+    fn new(c: &Contact, tree: &Tree, m: &Mass, fit: bool) -> Option<Self> {
         let (u, w) = c.normal.any_orthonormal_pair();
         let at = c.plant.map_or(c.point, |p| p.0);
         let row = [
@@ -217,7 +217,7 @@ impl Constraint {
                 impulse: 0.,
                 total_impulse: 0.,
                 softness: SoftnessCoefficients {
-                    bias: 0.35 / H,
+                    bias: if fit { 0.92 / H } else { 0.35 / H },
                     mass_scale: 1.,
                     impulse_scale: 0.,
                 },
@@ -232,14 +232,21 @@ impl Constraint {
         })
     }
 
-    fn solve(&mut self, v: &mut Row) {
+    fn solve(&mut self, v: &mut Row, fit: bool) {
         // Contact coordinates: X is the normal. Avian also handles
         // speculative contacts before fast toes and muzzles hit a wall.
         let speed = dot(&self.row[0], v);
-        let impulse = self
-            .normal
-            .solve_impulse::<true>(self.gap, Vec3::X * speed, Vec3::X, 1.8, H);
+        let impulse = self.normal.solve_impulse::<true>(
+            self.gap,
+            Vec3::X * speed,
+            Vec3::X,
+            if fit { 13. } else { 1.8 },
+            H,
+        );
         apply(v, &self.response[0], impulse);
+        if fit {
+            return;
+        }
         let slip = vec2(dot(&self.row[1], v), dot(&self.row[2], v));
         let next = match self.anchor {
             Some(target) => self.shear - self.tangent_mass * (slip - target),
@@ -265,9 +272,32 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
     for (i, l) in b.iter().enumerate() {
         let r = Mat3::from_quat(l.at.rotation);
         let inertia = r * l.inertia * r.transpose();
-        let centre = l.centre();
-        let p = l.mass * (l.body.linear_velocity + Vec3::NEG_Y * (9.81 * H));
-        let spin = inertia * l.body.angular_velocity * (1. - H * 0.9);
+        // On the handoff the objective is displacement, not momentum.
+        // Penalize moving the ankle socket when a tread edge is buried.
+        // On a deeply folded leg keep the knee in the fit too, otherwise
+        // a straight ankle target can flick the knee out by 15 cm.
+        let (centre, weight) = match (project, l.joint) {
+            (true, Joint::Ankle) => {
+                let depth = contacts
+                    .iter()
+                    .filter(|c| c.a == i && c.b == COUNT)
+                    .map(|c| -c.gap)
+                    .fold(0., f32::max);
+                let deep = ((depth - 0.02) / 0.025).clamp(0., 1.);
+                (l.at.translation, 28. + 112. * deep)
+            }
+            (true, Joint::Knee) if l.q.x > 1.8 => (l.at.translation, 18.),
+            (true, Joint::Wrist(_)) => (l.at.translation, 1.),
+            _ => (l.centre(), l.mass),
+        };
+        let (p, spin) = if project {
+            (Vec3::ZERO, Vec3::ZERO)
+        } else {
+            (
+                weight * (l.body.linear_velocity + Vec3::NEG_Y * (9.81 * H)),
+                inertia * l.body.angular_velocity * (1. - H * 0.9),
+            )
+        };
         for j in each(tree.path[i]) {
             let a = tree.axes[j];
             let linear = a.at(centre);
@@ -276,7 +306,7 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
             mass.path[j] = tree.path[i] & ((1 << j) - 1);
             for k in each(mass.path[j] | 1 << j) {
                 let c = tree.axes[k];
-                mass.m[j][k] += l.mass * linear.dot(c.at(centre)) + angular.dot(c.angular);
+                mass.m[j][k] += weight * linear.dot(c.at(centre)) + angular.dot(c.angular);
             }
         }
         if l.joint == Joint::Free {
@@ -302,7 +332,7 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
             let j = tree.start[i] + a;
             mass.m[j][j] += H * (damping + H * k);
             momentum[j] += H * k * (l.target[a] - l.q[a]);
-            let speed = if project { 28. } else { limits::RATE }
+            let speed = if project { 72. } else { limits::RATE }
                 * if l.joint.hinge() { 0.98 } else { 0.56 };
             stops.push(Stop {
                 axis: j,
@@ -317,12 +347,12 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
     let mut v = mass.solve(momentum);
     let mut constraints: Vec<_> = contacts
         .iter()
-        .filter_map(|c| Constraint::new(c, &tree, &mass))
+        .filter_map(|c| Constraint::new(c, &tree, &mass, project))
         .collect();
     for iteration in 0..90 {
         let old = v;
         for c in &mut constraints {
-            c.solve(&mut v);
+            c.solve(&mut v, project);
         }
         for s in &mut stops {
             s.solve(&mass, &mut v);
@@ -365,6 +395,9 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
                     .clamp(lo, hi)
             };
             l.place(parent);
+        }
+        if project {
+            continue;
         }
         l.body.linear_velocity = (l.centre() - centre) / H;
         l.body.angular_velocity = (l.at.rotation * at.rotation.inverse()).to_scaled_axis() / H;
