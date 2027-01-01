@@ -339,6 +339,10 @@ pub fn shoulder_roll(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> f32 {
     0.032 * (t - TAU * 0.159).cos() * moving
 }
 
+/// How far the shoulders turn against the pelvis through a walking stride,
+/// radians each way.
+const SHOULDER_TURN: f32 = 0.055;
+
 /// Where a stride is from the left heel strike in radians, how much of the
 /// gait shows and how far the pace is above a walk.
 fn gait_clock(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> (f32, f32, f32) {
@@ -1118,6 +1122,18 @@ impl Figure {
             rig.chest.rotation = Quat::from_rotation_z(roll) * rig.chest.rotation;
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
             pelvis = rig.pelvis * Quat::from_rotation_z(-roll);
+            // Walking, the shoulders turn against the pelvis, the rifle with
+            // them until the sights come up; a run pumps the rifle instead.
+            // The pelvis keeps its own turn.
+            let (t, moving, _) = gait_clock(stride, speed, rig.crouch, rig.prone);
+            let square = (1. - smoothstep(aim)) * (1. - run);
+            let turn = -SHOULDER_TURN * (t - std::f32::consts::TAU * 0.627).cos() * moving;
+            let chest = Quat::from_rotation_y(turn * weight * square);
+            let hub = rig.chest.translation;
+            rig.chest.rotation = chest * rig.chest.rotation;
+            rig.arms.translation = hub + chest * (rig.arms.translation - hub);
+            rig.arms.rotation = chest * rig.arms.rotation;
+            pelvis = chest.inverse() * pelvis;
             // At the ready the knees give and the chest leans over the toes,
             // the hips back to balance it.
             let ready = ready_stance(speed, rig.prone) * (1. - rig.crouch) * standing;
@@ -1378,9 +1394,11 @@ impl Figure {
         let swing = (stride - 0.28).sin();
         let impact = (2. * stride - 0.65).cos();
         let pitch = (0.045 + 0.19 * run + (0.027 + 0.048 * run) * impact) * weight + low;
+        // The muzzle trails the shoulders' turn a little.
+        let trail = 0.02 * (stride - 1.2).cos() * weight * (1. - run);
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
         let shoulder_offset = self.arms.rotation * pivot;
-        self.arms.rotation *= Quat::from_rotation_x(-pitch);
+        self.arms.rotation *= Quat::from_rotation_y(trail) * Quat::from_rotation_x(-pitch);
         self.arms.translation += shoulder_offset - self.arms.rotation * pivot;
 
         // Swivel around each shoulder-to-hand axis. Both limb lengths and
@@ -3699,6 +3717,32 @@ mod tests {
         assert!(rib(PI).x - rib(0.).x > 0.08);
         let muzzle = |phase| (run(phase).arms.rotation * Vec3::NEG_Z).y;
         assert!(muzzle(FRAC_PI_2) - muzzle(0.) > 0.09);
+    }
+
+    #[test]
+    fn walking_shoulders_turn_against_the_pelvis_and_square_up_on_aim() {
+        let rig = Rig::new(1.75, 0., 0.);
+        let speed = Vec3::NEG_Z * 1.4;
+        let yaw = |q: Quat| (q * Vec3::NEG_Z).xz().perp_dot(Vec2::NEG_Y).asin();
+        let (mut widest, mut aimed_widest) = (0f32, 0f32);
+        for i in 0..32 {
+            let phase = i as f32 * std::f32::consts::TAU / 32.;
+            let walk = Figure::new(&rig, phase, speed, 0.);
+            let shoulders = yaw(walk.chest.rotation);
+            let hips = yaw(walk.pelvis * walk.chest.rotation);
+            // Opposite ways whenever either has turned noticeably.
+            if shoulders.abs() > 0.01 && hips.abs() > 0.01 {
+                assert!(
+                    shoulders * hips < 0.,
+                    "{phase}: shoulders {shoulders} hips {hips}"
+                );
+            }
+            widest = widest.max(shoulders.abs());
+            let aimed = Figure::with_aim(&rig, phase, speed, 0., 1.);
+            aimed_widest = aimed_widest.max(yaw(aimed.chest.rotation).abs());
+        }
+        assert!((0.045..0.07).contains(&widest), "shoulders turn {widest}");
+        assert!(aimed_widest < 0.01, "aimed shoulders turn {aimed_widest}");
     }
 
     #[test]
