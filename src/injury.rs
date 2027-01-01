@@ -1719,6 +1719,16 @@ impl Figure {
         let shoulder_offset = self.arms.rotation * pivot;
         self.arms.rotation *= Quat::from_rotation_y(trail) * Quat::from_rotation_x(-pitch);
         self.arms.translation += shoulder_offset - self.arms.rotation * pivot;
+        // A runner's footfall drops the rifle, the arms and the shoulder
+        // girdle 2.5 cm back along the rib cage within 30 ms, with the muzzle's
+        // dip, and they ease forward again over the next 85 ms, so the
+        // elbows travel 3-5 cm fore and aft.
+        let per_second = gait_rate(speed, 1.75) * pace;
+        if run > 0. && per_second > 0. {
+            let since = (stride - peak + 0.3).rem_euclid(std::f32::consts::PI) / per_second;
+            let surge = smoothstep(since / 0.03) * (1. - smoothstep((since - 0.03) / 0.085));
+            self.arms.translation += self.chest.rotation * Vec3::Z * (0.025 * run * weight * surge);
+        }
 
         // Swivel around each shoulder-to-hand axis. Both limb lengths and
         // the grip stay fixed, even with the support hand farther forward.
@@ -4917,6 +4927,34 @@ mod tests {
     }
 
     #[test]
+    fn a_running_elbow_is_thrown_back_at_each_footfall_and_eases_forward() {
+        use std::f32::consts::PI;
+        let rig = Rig::new(1.75, 0., 0.);
+        let speed = Vec3::NEG_Z * 3.5;
+        let per_second = gait_rate(speed, 1.75) * 3.5;
+        // The firing elbow along the rib cage through one step, every 5 ms.
+        let frames = (PI / per_second / 0.005) as usize;
+        let along: Vec<f32> = (0..frames)
+            .map(|k| {
+                let f = Figure::new(&rig, k as f32 * 0.005 * per_second, speed, 0.);
+                (f.chest.rotation.inverse()
+                    * (f.arms.transform_point(f.elbows[1]) - f.chest.translation))
+                    .z
+            })
+            .collect();
+        let back = along.iter().copied().fold(f32::MIN, f32::max);
+        let forward = along.iter().copied().fold(f32::MAX, f32::min);
+        let travel = back - forward;
+        assert!((0.03..0.05).contains(&travel), "elbow travels {travel} m");
+        // It is thrown back and held there 70-120 ms before it comes forward.
+        let held = along.iter().filter(|&&z| z > forward + 0.015).count() as f32 * 0.005;
+        assert!(
+            (0.07..0.12).contains(&held),
+            "the elbow is back for {held} s"
+        );
+    }
+
+    #[test]
     fn a_running_boot_comes_up_under_the_shin_before_the_knee_passes_the_hip() {
         let rig = Rig::new(1.75, 0., 0.);
         let mut checked = 0;
@@ -4958,7 +4996,14 @@ mod tests {
             dips.push((run.arms.rotation * Vec3::NEG_Z).y);
             for (j, side) in [-1., 1.].into_iter().enumerate() {
                 let pivot = shoulder(side);
-                assert!(on_arms(&run, pivot).abs_diff_eq(on_arms(&aimed, pivot), 1e-5));
+                // The shoulders stay put but for the footfall's surge back
+                // along the rib cage, at most 2.5 cm.
+                let surge =
+                    run.chest.rotation.inverse() * (on_arms(&run, pivot) - on_arms(&aimed, pivot));
+                assert!(
+                    surge.xy().length() < 1e-4 && (-1e-4..0.0251).contains(&surge.z),
+                    "{surge}"
+                );
                 // The skeleton's arm bones keep their lengths through the stride.
                 let lengths = |f: &Figure| {
                     let wrist = crate::skeleton::wrist(side, f.hands[j], f.hand_rotations()[j]);
