@@ -1482,7 +1482,13 @@ impl Collapse {
                 0.
             };
             let knee = leg_end(start, knee);
-            let ankle = self.trail(near, [pelvis, start], knee, leg_end(knee, ankle), f.chest.rotation);
+            let ankle = self.trail(
+                near,
+                [pelvis, start],
+                knee,
+                leg_end(knee, ankle),
+                f.chest.rotation,
+            );
             f.thighs[i] = Limb::between(start, knee);
             f.shins[i] = Limb::between(knee, ankle);
             let socket = f.arms.transform_point(shoulder(sign));
@@ -1551,7 +1557,14 @@ impl Collapse {
     /// one knee opens over half a second, the loaded one 0.12 s later and
     /// over 0.4 s, and stays a little bent. A knee held bent lifts its heel
     /// behind the body.
-    fn trail(&self, near: bool, [pelvis, hip]: [Vec3; 2], knee: Vec3, ankle: Vec3, chest: Quat) -> Vec3 {
+    fn trail(
+        &self,
+        near: bool,
+        [pelvis, hip]: [Vec3; 2],
+        knee: Vec3,
+        ankle: Vec3,
+        chest: Quat,
+    ) -> Vec3 {
         let Some(down) = self.knees_down else {
             return ankle;
         };
@@ -1580,7 +1593,10 @@ impl Collapse {
             .reject_from_normalized(thigh)
             .normalize_or(back);
         let back = back.slerp(inward, opened);
-        leg_end(knee, knee + (thigh * hold.cos() + back * hold.sin()) * shin.length())
+        leg_end(
+            knee,
+            knee + (thigh * hold.cos() + back * hold.sin()) * shin.length(),
+        )
     }
 }
 
