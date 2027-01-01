@@ -85,7 +85,9 @@ The parallax depth maps come from the 1K displacement maps of the same Poly Have
 
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
-The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the same credited CC BY 3.0 rifle recording, by `scripts/make-sniper-sounds.py`: slowed, given more low end and a longer echo tail. The M82A1's goes deepest. The M24's bolt is worked with the credited reload bolt cue.
+The M24 and M82A1 reports use the same credited CC BY 3.0 recording as `shot.ogg`. The script `scripts/make-sniper-sounds.py` slows the recording and adds bass and echoes.
+
+The M4 and MK12 reports, the hall and distance layers, both near-miss snaps, the dry trigger and weapon draw, and the pistol and sniper magazine and lock sounds were generated with OpenAI Sound for First Contact. Individual effects were isolated, filtered, levelled and converted to mono. No third-party recordings were used in these assets.
 
 The suppressed M4A1's and the M18's reports shot-sopmod.ogg and shot-m18.ogg are made from the same shot.ogg by `scripts/make-sopmod-and-pistol-sounds.py`: the first filtered to a short, dull thump with the credited reload bolt cue under it, the second higher and shorter.
 
