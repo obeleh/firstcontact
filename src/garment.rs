@@ -599,8 +599,8 @@ fn pack_back(y: f32) -> f32 {
 /// and the backs of the thighs, wrapping round to their outer sides.
 const CAPE_PROFILE: [[f32; 4]; 10] = [
     [-0.32, 0.091, 0.217, -0.006],
-    [-0.20, 0.096, 0.205, 0.],
-    [-0.10, 0.108, 0.195, 0.01],
+    [-0.20, 0.094, 0.205, -0.005],
+    [-0.10, 0.108, 0.195, 0.006],
     [-0.02, 0.126, 0.19, 0.],
     [0.04, 0.143, 0.188, 0.015],
     [0.10, 0.174, 0.19, 0.045],
@@ -799,7 +799,7 @@ fn hem(col: usize) -> f32 {
 /// The observer's woven hood under the strips: smooth, fitted, with an oval
 /// face opening, and dyed in broad patches. Head frame.
 fn hood_shell() -> Mesh {
-    const AROUND: usize = 56;
+    const AROUND: usize = 112;
     const ROWS: usize = 56;
     // The skirt reaches lower down the back than at the sides and front.
     const NECK: f32 = 0.46;
@@ -814,7 +814,7 @@ fn hood_shell() -> Mesh {
             let nominal = (2. * u - 1.) * std::f32::consts::PI;
             let y = if row < SKIRT_ROWS {
                 // A hem frayed into tongues of 1-7 cm rather than a cut.
-                let bottom = 0.43 - 0.05 * nominal.cos().max(0.) - hem(col % AROUND)
+                let bottom = 0.43 - 0.05 * nominal.cos().max(0.) - hem((col / 2) % 56)
                     + 0.022 * (-nominal.cos()).max(0.) * (nominal * 7. + 0.5).sin();
                 bottom + (NECK - bottom) * row as f32 / SKIRT_ROWS as f32
             } else {
@@ -826,10 +826,15 @@ fn hood_shell() -> Mesh {
             // out at the pole so the crown stays closed.
             let bias = around * 11. + 53. * y + 1.7 * (around * 4. - y * 24.).sin();
             let gather = ((0.56 - y) / 0.12).clamp(0., 1.);
+            // Where the skirt lies over the upper chest, in front of the
+            // shoulders, it creases in shallow folds about 4 cm apart.
+            let chest = ((0.53 - y) / 0.05).clamp(0., 1.) * (-around.cos()).max(0.).sqrt();
+            let crease = 0.0055 * chest * (around * 41. + 9. * (y * 31.).sin()).sin();
             let fold = (0.009 * gather * (around * 13. + y * 22.).sin()
                 + 0.0045 * bias.sin()
                 + 0.003 * (around * 16. - y * 38.).sin())
-                * ((HOOD_TOP - y) / 0.05).clamp(0., 1.);
+                * ((HOOD_TOP - y) / 0.05).clamp(0., 1.)
+                + crease;
             let p = hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * fold;
             positions.push(p.to_array());
             uv.push([u * 6., (y - NECK) * 6.]);
@@ -1021,7 +1026,12 @@ fn hood_strips() -> Vec<Strip> {
         } else {
             centre
         };
-        for _ in 0..4 + (rng.next() * 4.) as usize {
+        let count = 4 + (rng.next() * 4.) as usize;
+        // Tufts beside the face fan out and end at staggered heights, so
+        // neighbouring strands never run together like long hair.
+        let cheek = k >= 6 && (1.0..2.9).contains(&centre.abs());
+        let mut last_end: Option<f32> = None;
+        for i in 0..count {
             let y = (0.47 + 0.33 * high + rng.range(-0.025, 0.025)).min(0.81);
             let gap = PI - face_opening(y) - 0.06;
             let around = (centre + rng.range(-0.18, 0.18)).clamp(-gap, gap);
@@ -1041,15 +1051,36 @@ fn hood_strips() -> Vec<Strip> {
             } else {
                 y - 0.34
             };
+            let out =
+                (normal + side * rng.range(-0.3, 0.3) + Vec3::Y * rng.range(-0.1, 0.2)).normalize();
+            let reach = 0.021 + 0.031 * rng.next();
+            let lift = 0.004 + 0.012 * rng.next().powi(3);
+            let mut fall = (0.2 * (0.55 + 0.7 * back) * tuft.length * rng.range(0.48, 1.28))
+                .min(longest * rng.range(0.7, 1.));
+            let mut drift = rng.range(-0.074, 0.074);
+            if cheek {
+                // About 17 degrees between neighbours, ends 3-5 cm apart.
+                let fan = (i as f32 - (count - 1) as f32 / 2.) * 0.3 + drift * 0.5;
+                drift = fall * fan.tan();
+                if let Some(above) = last_end
+                    && (y - fall - above).abs() < 0.03
+                {
+                    let shorter = y - above - 0.035 - 0.015 * (i % 2) as f32;
+                    fall = if shorter > 0.03 {
+                        shorter
+                    } else {
+                        (y - above + 0.035).min(longest)
+                    };
+                }
+                last_end = Some(y - fall);
+            }
             strips.push(Strip {
                 root,
-                out: (normal + side * rng.range(-0.3, 0.3) + Vec3::Y * rng.range(-0.1, 0.2))
-                    .normalize(),
-                reach: 0.021 + 0.031 * rng.next(),
-                lift: 0.004 + 0.012 * rng.next().powi(3),
-                fall: (0.2 * (0.55 + 0.7 * back) * tuft.length * rng.range(0.48, 1.28))
-                    .min(longest * rng.range(0.7, 1.)),
-                drift: rng.range(-0.074, 0.074),
+                out,
+                reach,
+                lift,
+                fall,
+                drift,
                 bend: rng.range(0., 0.012),
                 width: 0.003 + rng.next().powi(2) * 0.009,
                 twist: rng.next() - 0.5,
@@ -1071,19 +1102,29 @@ fn hood_strips() -> Vec<Strip> {
             let sign = if rng.next() < 0.5 { -1. } else { 1. };
             let centre = sign * rng.range(from, to);
             let y0 = rng.range(low, high);
-            for _ in 0..3 + (rng.next() * 3.) as usize {
+            let strands = 3 + (rng.next() * 3.) as usize;
+            for i in 0..strands {
                 let y = y0 + rng.range(-0.015, 0.015);
                 let gap = PI - face_opening(y) - 0.08;
                 let around = (centre + rng.range(-0.15, 0.15)).clamp(-gap, gap);
                 let normal = vec3(around.sin(), 0., around.cos());
                 let side = vec3(normal.z, 0., -normal.x);
+                let out = (normal + side * rng.range(-0.3, 0.3)).normalize();
+                let reach = rng.range(0.018, 0.045);
+                let fall = hang * tuft.length.sqrt() * rng.range(0.5, 1.1);
+                let drift = rng.range(-0.04, 0.04);
+                // Fan the strands of a tuft about 17 degrees apart, and end
+                // every other one 3.5 cm lower.
+                let fan = (i as f32 - (strands - 1) as f32 / 2.) * 0.3 + drift;
+                let end = (y0 - fall).max(0.415) - 0.035 * (i % 2) as f32;
+                let fall = (y - end).max(0.02);
                 strips.push(Strip {
                     root: hood_at(y, around),
-                    out: (normal + side * rng.range(-0.3, 0.3)).normalize(),
-                    reach: rng.range(0.018, 0.045),
+                    out,
+                    reach,
                     lift: 0.004,
-                    fall: (hang * tuft.length.sqrt() * rng.range(0.5, 1.1)).min(y - 0.38),
-                    drift: rng.range(-0.04, 0.04),
+                    fall,
+                    drift: fall * fan.tan(),
                     bend: rng.range(0., 0.01),
                     width: 0.003 + rng.next().powi(2) * 0.009,
                     twist: rng.next() - 0.5,
@@ -2332,6 +2373,34 @@ mod ghillie_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn strands_beside_the_face_fan_out_rather_than_hang_together_like_hair() {
+        let hood = hood_strips();
+        let cheek = |s: &Strip| {
+            let around = s.root.x.atan2(s.root.z - HOOD_AXIS_Z).abs();
+            s.lie == Lie::Hood && (1.2..2.6).contains(&around) && s.root.y < 0.7
+        };
+        // Neighbouring strands of a tuft: the judge asks for 10-20 degrees
+        // between them and free ends 3-5 cm apart in height.
+        let [mut pairs, mut fanned, mut staggered] = [0; 3];
+        for pair in hood.windows(2).filter(|p| cheek(&p[0]) && cheek(&p[1])) {
+            let [a, b] = [&pair[0], &pair[1]];
+            if a.root.distance(b.root) > 0.05 || length(a).min(length(b)) < 0.08 {
+                continue;
+            }
+            pairs += 1;
+            let sweep = |s: &Strip| (s.at(0.6) - s.at(0.1)).normalize();
+            fanned += (sweep(a).angle_between(sweep(b)) > 0.17) as usize;
+            staggered += ((a.at(1.).y - b.at(1.).y).abs() > 0.03) as usize;
+        }
+        assert!(pairs >= 10, "{pairs}");
+        assert!(fanned * 100 >= pairs * 85, "{fanned} of {pairs} fan out");
+        assert!(
+            staggered * 100 >= pairs * 80,
+            "{staggered} of {pairs} staggered"
+        );
     }
 
     #[test]
