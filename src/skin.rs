@@ -2,6 +2,7 @@
 //! boots, carrier and head (#164). Each frame, `crate::skeleton` solves the
 //! continuous body from those joints with fixed bone lengths.
 use super::*;
+use fc_sim::character_profile::FaceDriver;
 
 #[path = "face_speech.rs"]
 mod face_speech;
@@ -844,7 +845,7 @@ struct Cue<'a> {
 }
 
 /// Every driver in turn: a soldier's face for one frame.
-fn drive(cue: &Cue<'_>) -> FaceRig {
+fn drive_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
     let mut rig = FaceRig::default();
     if !cue.alive {
         // Lids most of the way shut and the jaw slack.
@@ -853,21 +854,21 @@ fn drive(cue: &Cue<'_>) -> FaceRig {
         return rig;
     }
     let calm = 1. - cue.flinch.max(cue.ads).clamp(0., 1.);
-    idle(&mut rig, cue.seconds, cue.id, calm);
-    let blink = blink(cue.seconds, cue.id).max(0.8 * cue.shot);
+    idle(&mut rig, cue.seconds, cue.id, calm, driver);
+    let blink = blink_with(cue.seconds, cue.id, driver).max(0.8 * cue.shot);
     let shut = blink.max(cue.flinch);
-    let lid = 0.1 * lid_drift(cue.seconds, cue.id);
+    let lid = driver.lid_drift * lid_drift(cue.seconds, cue.id);
     rig.both(BLINK, lid + (1. - lid) * shut);
     // The lids follow the eyes up and down, less so as they shut.
     for (eye, right) in [(cue.gaze[0], false), (cue.gaze[1], true)] {
-        for (name, w) in lids(eye, right) {
+        for (name, w) in lids_with(eye, right, driver) {
             rig.add(arkit_index(name), w * (1. - shut));
         }
     }
-    brows_follow(&mut rig, cue.gaze);
+    brows_follow(&mut rig, cue.gaze, driver);
     pain(&mut rig, cue.flinch.max(0.4 * cue.shot));
     aim(&mut rig, cue.ads);
-    breathe(&mut rig, cue.seconds, cue.id, cue.speed);
+    breathe(&mut rig, cue.seconds, cue.id, cue.speed, driver);
     if let Some((t, line)) = cue.speech {
         for (viseme, w) in face_speech::weights(line, t) {
             for &(name, mix) in viseme.mix() {
@@ -919,13 +920,16 @@ fn aim(rig: &mut FaceRig, ads: f32) {
 /// Breath through a mouth that opens a little on each breath in, in step
 /// with the chest (`injury::Figure::breathe`), further when running; and a
 /// running soldier's effort: the mouth pulled wide and the brows down.
-fn breathe(rig: &mut FaceRig, seconds: f32, id: u64, speed: f32) {
+fn breathe(rig: &mut FaceRig, seconds: f32, id: u64, speed: f32, driver: &FaceDriver) {
     use std::f32::consts::TAU;
     let effort = (speed / 6.).clamp(0., 1.);
     let phase = (id % 97) as f32 * 0.618;
-    let breath = (TAU * (0.26 + 0.3 * effort) * seconds + phase).sin();
+    let breath = (TAU * (driver.breath_hz + 0.3 * effort) * seconds + phase).sin();
     let run = ((speed - 2.) / 1.5).clamp(0., 1.);
-    rig.add(JAW_OPEN, (0.015 + 0.065 * run) * (0.5 + 0.5 * breath));
+    rig.add(
+        JAW_OPEN,
+        (driver.jaw_open + 0.065 * run) * (0.5 + 0.5 * breath),
+    );
     rig.both(STRETCH, 0.35 * run);
     rig.both(BROW_DOWN, 0.3 * run);
     rig.both(SNEER, 0.15 * run);
@@ -937,20 +941,20 @@ fn breathe(rig: &mut FaceRig, seconds: f32, id: u64, speed: f32) {
 /// TalkingHead's idle `mouth` and `misc` animations, scaled to read at a
 /// few metres: 2-4 mm of brow and 1-2 mm of lid and cheek, each eased over
 /// half a second. `calm`, 0 to 1, scales it: pain and aiming hold the face.
-fn idle(rig: &mut FaceRig, seconds: f32, id: u64, calm: f32) {
+fn idle(rig: &mut FaceRig, seconds: f32, id: u64, calm: f32, driver: &FaceDriver) {
     let channels: [(usize, f32); 12] = [
-        (BROW_OUTER[0], 0.8),
-        (BROW_OUTER[1], 0.8),
-        (arkit("browInnerUp"), 0.6),
-        (BROW_DOWN[0], 0.35),
-        (BROW_DOWN[1], 0.35),
-        (SQUINT[0], 0.5),
-        (SQUINT[1], 0.5),
-        (CHEEK[0], 0.4),
-        (CHEEK[1], 0.4),
-        (arkit("mouthRollLower"), 0.2),
-        (PRESS[0], 0.15),
-        (PRESS[1], 0.15),
+        (BROW_OUTER[0], driver.brow_outer),
+        (BROW_OUTER[1], driver.brow_outer),
+        (arkit("browInnerUp"), driver.brow_inner),
+        (BROW_DOWN[0], driver.brow_down),
+        (BROW_DOWN[1], driver.brow_down),
+        (SQUINT[0], driver.squint),
+        (SQUINT[1], driver.squint),
+        (CHEEK[0], driver.cheek),
+        (CHEEK[1], driver.cheek),
+        (arkit("mouthRollLower"), driver.mouth_roll),
+        (PRESS[0], driver.press),
+        (PRESS[1], driver.press),
     ];
     for (k, (shape, most)) in channels.into_iter().enumerate() {
         let seed = id.wrapping_mul(31).wrapping_add(k as u64 * 0x9E37);
@@ -960,9 +964,9 @@ fn idle(rig: &mut FaceRig, seconds: f32, id: u64, calm: f32) {
 
 /// The brows go with the eyes: each outer brow lifts as its eye looks up,
 /// up to 2-3 mm at the lids' full travel, and the inner brows a little.
-fn brows_follow(rig: &mut FaceRig, gaze: [Vec2; 2]) {
+fn brows_follow(rig: &mut FaceRig, gaze: [Vec2; 2], driver: &FaceDriver) {
     for (side, eye) in gaze.into_iter().enumerate() {
-        let up = ((eye.y - REST_PITCH) / 0.45).clamp(0., 1.);
+        let up = ((eye.y - driver.rest_pitch_rad) / 0.45).clamp(0., 1.);
         rig.add(BROW_OUTER[side], 0.35 * up);
         rig.add(arkit("browInnerUp"), 0.1 * up);
     }
@@ -1121,6 +1125,7 @@ fn held_speech() -> Option<&'static [Spoken]> {
 /// small idle movement; lids most of the way shut once dead.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn face(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     wounds: Res<super::wounds::WoundQueue>,
@@ -1140,21 +1145,17 @@ pub(super) fn face(
     ),
 ) {
     for (entity, name) in &new {
-        match name.as_str() {
-            "face1" | "Veteran head" => {
-                let soldier = parents
-                    .iter_ancestors(entity)
-                    .find(|e| remotes.contains(*e));
-                commands.entity(entity).insert(Face {
-                    soldier,
-                    gaze: [Vec2::ZERO; 2],
-                    rig: FaceRig::default(),
-                });
-            }
-            "face1 mouth" | "Veteran head mouth" => {
-                commands.entity(entity).insert(Mouth);
-            }
-            _ => {}
+        if profiles.all.iter().any(|p| p.head.face == name.as_str()) {
+            let soldier = parents
+                .iter_ancestors(entity)
+                .find(|e| remotes.contains(*e));
+            commands.entity(entity).insert(Face {
+                soldier,
+                gaze: [Vec2::ZERO; 2],
+                rig: FaceRig::default(),
+            });
+        } else if profiles.all.iter().any(|p| p.head.mouth == name.as_str()) {
+            commands.entity(entity).insert(Mouth);
         }
     }
     let now = time.elapsed_secs();
@@ -1180,7 +1181,8 @@ pub(super) fn face(
             gaze: face.gaze,
             speech: Speech::at(speech.as_deref(), id, now),
         };
-        let mut rig = drive(&held_cue(cue));
+        let driver = &profiles.all[remote.profile].face_driver;
+        let mut rig = drive_with(&held_cue(cue), driver);
         for &(k, w) in held_shapes() {
             rig.0[k] = w;
         }
@@ -1290,6 +1292,7 @@ type NewEye = (Added<Name>, Without<Eye>);
 /// Turn each eyeball towards what it looks at, and its lids with it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eyes(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     new: Query<(Entity, &Name), NewEye>,
@@ -1301,7 +1304,11 @@ pub(super) fn eyes(
     mut faces: Query<(&ChildOf, &mut Face)>,
 ) {
     for (entity, name) in &new {
-        if name.as_str().starts_with("Veteran eye ") || name.as_str().starts_with("face1 eye ") {
+        if profiles
+            .all
+            .iter()
+            .any(|p| p.head.eyes.iter().any(|eye| eye == name.as_str()))
+        {
             let soldier = parents
                 .iter_ancestors(entity)
                 .find(|e| remotes.contains(*e));
@@ -1321,10 +1328,18 @@ pub(super) fn eyes(
         let Ok(head) = globals.get(parent.parent()) else {
             continue;
         };
+        let driver = &profiles.all[remote.profile].face_driver;
         let aim = if let Some(held) = held_gaze() {
-            vec2(held.x, held.y + REST_PITCH)
+            vec2(held.x, held.y + driver.rest_pitch_rad)
         } else if remote.alive() {
-            gaze(head, transform.translation, viewer, now, remote.id())
+            gaze_with(
+                head,
+                transform.translation,
+                viewer,
+                now,
+                remote.id(),
+                driver,
+            )
         } else {
             vec2(0., -0.15)
         };
@@ -1340,16 +1355,11 @@ pub(super) fn eyes(
     }
 }
 
-/// The pitch, up or down from rest, at which the lids' `eyeLook*` shapes
-/// reach their full 2.7 mm (Rocketbox's 2.4 to 3.0 mm): as far as the iris
-/// top moves on a 12 mm ball, so the upper lid keeps to it as the eye turns.
-const LID_PITCH: f32 = 0.23;
-
 /// How far the lids follow a gaze, as the face's `eyeLook*` weights for
-/// the eye on the subject's right (+X) or left: fully at `LID_PITCH` up or
+/// the eye on the subject's right (+X) or left: fully at `driver.lid_pitch_rad` up or
 /// down from the resting pitch and at 0.6 rad across.
-fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
-    let up = (gaze.y - REST_PITCH) / LID_PITCH;
+fn lids_with(gaze: Vec2, right: bool, driver: &FaceDriver) -> [(&'static str, f32); 4] {
+    let up = (gaze.y - driver.rest_pitch_rad) / driver.lid_pitch_rad;
     let across = gaze.x / 0.6;
     // Yaw right turns the subject's right eye out, his left eye in.
     let (out, inward) = if right {
@@ -1372,15 +1382,17 @@ fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
     ]
 }
 
-/// The pitch at which an eye rests: level. The veteran's lids rest where a
-/// relaxed eye's do (scripts/level-veteran-eyes.py), the upper lid over the
-/// top of the iris and the lower lid at its bottom.
-const REST_PITCH: f32 = 0.;
-
 /// Where an eye at `at` in a head placed by `head` looks, as yaw right and
 /// pitch up: at the viewer when the viewer is close and in front of him,
 /// else straight ahead, glancing about every second or so.
-fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -> Vec2 {
+fn gaze_with(
+    head: &GlobalTransform,
+    at: Vec3,
+    viewer: Vec3,
+    seconds: f32,
+    id: u64,
+    driver: &FaceDriver,
+) -> Vec2 {
     let (_, rotation, _) = head.to_scale_rotation_translation();
     // Make the contact decision and saccade once in the mid-eye
     // frame. Independent cutoffs make one eye look away before the other.
@@ -1402,7 +1414,10 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
     };
     // The lids follow the eye up and down (see `lids`), so it may turn a
     // little further than the opening alone would allow.
-    vec2(g.x.clamp(-0.4, 0.4), (g.y + REST_PITCH).clamp(-0.4, 0.3))
+    vec2(
+        g.x.clamp(-0.4, 0.4),
+        (g.y + driver.rest_pitch_rad).clamp(-0.4, 0.3),
+    )
 }
 
 /// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.
@@ -1431,14 +1446,16 @@ fn look(gaze: Vec2) -> Quat {
 
 /// How shut the eyes are: a blink of about a sixth of a second every 2.5
 /// to 5.5 seconds, its timing drawn per soldier and per blink.
-fn blink(seconds: f32, id: u64) -> f32 {
+fn blink_with(seconds: f32, id: u64, driver: &FaceDriver) -> f32 {
     let mut start = 0.;
     let mut n = id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     loop {
         n = n
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        let gap = 2.5 + 3. * ((n >> 40) as f32 / (1u64 << 24) as f32);
+        let gap = driver
+            .blink_gap_s
+            .sample((n >> 40) as f32 / (1u64 << 24) as f32);
         if start + gap > seconds {
             break;
         }
@@ -1468,6 +1485,46 @@ fn lod_due(distance: f32, frame: u32, body: u32) -> bool {
     };
     frame.wrapping_add(body).is_multiple_of(every)
 }
+
+#[cfg(test)]
+fn drive(cue: &Cue<'_>) -> FaceRig {
+    drive_with(cue, &fc_sim::character_profile::standard().face_driver)
+}
+
+#[cfg(test)]
+fn blink(seconds: f32, id: u64) -> f32 {
+    blink_with(
+        seconds,
+        id,
+        &fc_sim::character_profile::standard().face_driver,
+    )
+}
+
+#[cfg(test)]
+fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -> Vec2 {
+    gaze_with(
+        head,
+        at,
+        viewer,
+        seconds,
+        id,
+        &fc_sim::character_profile::standard().face_driver,
+    )
+}
+
+#[cfg(test)]
+fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
+    lids_with(
+        gaze,
+        right,
+        &fc_sim::character_profile::standard().face_driver,
+    )
+}
+
+#[cfg(test)]
+const REST_PITCH: f32 = 0.;
+#[cfg(test)]
+const LID_PITCH: f32 = 0.23;
 
 #[cfg(test)]
 mod eye_tests {
