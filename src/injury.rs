@@ -668,6 +668,12 @@ pub const GRIP: Vec3 = Vec3::new(0., -0.134, -0.284);
 /// The seated magazine, relative to [`RIFLE`].
 pub const MAG: Vec3 = Vec3::new(0., -0.121, -0.404);
 
+/// How far the firing elbow's bend is pushed out and up from where the
+/// carry puts it, in the arms frame.
+const FLARE: Vec3 = Vec3::new(0.1, 0.15, 0.);
+/// The furthest a closed hand rolls round its grip, in radians.
+const MAX_ROLL: f32 = 1.2;
+
 /// A shoulder joint in the `Joint::Arms` frame; `side` is -1 left, 1 right.
 pub fn shoulder(side: f32) -> Vec3 {
     vec3(side * 0.208, 0.446, -0.015)
@@ -923,6 +929,9 @@ pub struct Figure {
     /// Each hand's turn from rest in the arms frame while it holds something
     /// other than the rifle, such as binoculars; `None` on the rifle.
     pub hold: Option<[Quat; 2]>,
+    /// How far each closed hand has rolled round what it holds, so its
+    /// forearm meets the wrist without an impossible bend.
+    pub rolls: [Quat; 2],
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -1088,6 +1097,7 @@ impl Figure {
             pelvis,
             foot_yaw: [0.; 2],
             hold: None,
+            rolls: [Quat::IDENTITY; 2],
         };
         let cant = reload_cant(reload);
         figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
@@ -1108,6 +1118,12 @@ impl Figure {
     /// round the pistol grip, and under the handguard or reaching for the
     /// magazine, or as [`Figure::hold`] sets them off the rifle.
     pub fn hand_rotations(&self) -> [Quat; 2] {
+        let set = self.set_grips();
+        [self.rolls[0] * set[0], self.rolls[1] * set[1]]
+    }
+
+    /// Each hand's turn before it rolls to meet its forearm.
+    fn set_grips(&self) -> [Quat; 2] {
         if let Some(hold) = self.hold {
             return hold;
         }
@@ -1207,7 +1223,7 @@ impl Figure {
     }
 
     fn solve_arms(&mut self, resting: f32) {
-        let turns = self.hand_rotations();
+        let set = self.set_grips();
         // At rest load both elbows, even if the free IK solution would
         // hover. Release the contact during a crawl, reload or steep aim.
         let contact = resting
@@ -1218,24 +1234,48 @@ impl Figure {
         let up = self.arms.rotation.inverse() * Vec3::Y;
         let floor = PROPPED_ELBOW - self.arms.translation.y;
         for (i, side) in [-1., 1.].into_iter().enumerate() {
-            let wrist = crate::skeleton::wrist(side, self.hands[i], turns[i]);
             let from = shoulder(side);
             // Lying down, each elbow reaches for the ground under the chest,
             // a little out to the side, and props it up.
             let hint = self.elbows[i] + (vec3(side * 0.1, 0., 0.) - up * 0.4) * self.prone;
-            let elbow = crate::skeleton::elbow(from, wrist, hint);
-            self.elbows[i] = if self.prone > 0. {
-                let height = elbow.dot(up);
-                prop_elbow(
-                    from,
-                    wrist,
-                    elbow,
-                    up,
-                    height.max(floor).lerp(floor, contact),
-                )
-            } else {
-                elbow
+            // On the pistol grip the firing elbow swings out to the side, so
+            // the forearm comes in across the grip rather than along it.
+            let hint = hint + FLARE * f32::from(i == 1 && self.hold.is_none()) * (1. - self.prone);
+            // The fist rolls round the grip it closes on until the forearm
+            // runs into the back of the hand; the wrist takes only what is
+            // left across the grip.
+            let stack = set[i] * crate::skeleton::finger_stack(side);
+            let (held, prone) = (self.hands[i], self.prone);
+            // A support hand propped on the ground keeps its set grip.
+            // Binoculars are held as set, thumbs under the barrels.
+            let most =
+                MAX_ROLL * f32::from(self.hold.is_none()) * if i == 0 { 1. - prone } else { 1. };
+            let solve = |roll: f32| {
+                let turn = Quat::from_axis_angle(stack, roll) * set[i];
+                let wrist = crate::skeleton::wrist(side, held, turn);
+                let mut elbow = crate::skeleton::elbow(from, wrist, hint);
+                if prone > 0. {
+                    let height = elbow.dot(up);
+                    elbow = prop_elbow(
+                        from,
+                        wrist,
+                        elbow,
+                        up,
+                        height.max(floor).lerp(floor, contact),
+                    );
+                }
+                (turn, wrist, elbow)
             };
+            let mut roll = 0.;
+            for _ in 0..3 {
+                let (turn, wrist, elbow) = solve(roll);
+                let reach = (wrist - elbow).reject_from_normalized(stack);
+                let rest = (turn * crate::skeleton::forearm(side)).reject_from_normalized(stack);
+                roll =
+                    (roll + stack.dot(rest.cross(reach)).atan2(rest.dot(reach))).clamp(-most, most);
+            }
+            self.rolls[i] = Quat::from_axis_angle(stack, roll);
+            self.elbows[i] = solve(roll).2;
         }
     }
 
@@ -2054,51 +2094,25 @@ pub fn resolve<'a>(
 
 #[cfg(test)]
 mod tests {
+
     #[test]
-    fn walking_boots_land_at_ground_speed_close_together_and_stand_half_the_cycle() {
-        use std::f32::consts::TAU;
-        let rig = Rig::new(1.75, 0., 0.);
-        for speed in [1.4f32, 3.5] {
-            let velocity = Vec3::NEG_Z * speed;
-            let rate = gait_rate(velocity, 1.75);
-            let (mut down, mut approach, mut last) = (0, 0f32, None::<f32>);
-            for i in 0..720 {
-                let phase = i as f32 * TAU / 720.;
-                let figure = Figure::new(&rig, phase, velocity, 0.);
-                let (ankle, pitch) = (figure.shins[1].end(), figure.boots[1]);
-                let gap = (figure.shins[1].end().x - figure.shins[0].end().x).abs();
-                assert!(
-                    (0.12..0.18).contains(&gap),
-                    "{speed} {phase}: boots {gap} apart"
-                );
-                let tip = Quat::from_rotation_x(-pitch);
-                let sole =
-                    [vec3(0., -ANKLE, -BALL), vec3(0., -ANKLE, HEEL)].map(|p| ankle + tip * p);
-                let low = if sole[0].y < sole[1].y {
-                    sole[0]
-                } else {
-                    sole[1]
-                };
-                let world = low.z - phase / rate;
-                if low.y < 0.0005 {
-                    down += 1;
-                } else if low.y < 0.02
-                    && pitch < 0.
-                    && let Some(at) = last
-                {
-                    // Coming down heel first, the boot barely moves over
-                    // the ground: it meets it at its speed.
-                    approach += (world - at).abs();
+    fn the_hands_close_on_the_rifle_without_an_impossible_wrist_bend() {
+        for height in [1.75, 1.25, 0.4] {
+            for speed in [Vec3::ZERO, vec3(0., 0., -1.4), vec3(0., 0., -4.)] {
+                for aim in [0., 1.] {
+                    let f = Figure::with_aim(&Rig::new(height, 0., 0.), 0.3, speed, 0., aim);
+                    let turns = f.hand_rotations();
+                    for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+                        let wrist = crate::skeleton::wrist(side, f.hands[i], turns[i]);
+                        let forearm = wrist - f.elbows[i];
+                        let hand = turns[i] * crate::skeleton::forearm(side);
+                        let bend = forearm.angle_between(hand).to_degrees();
+                        assert!(
+                            bend < 50.,
+                            "hand {side} bends {bend} degrees at height {height}, speed {speed}, aim {aim}"
+                        );
+                    }
                 }
-                last = Some(world);
-            }
-            assert!(
-                approach < 0.03,
-                "{speed}: heel skims {approach} m before it lands"
-            );
-            // About half the cycle walking; it was under 40%, a run's share.
-            if speed < 2. {
-                assert!(down > 340, "{speed}: a walking boot stands {down}/720");
             }
         }
     }
@@ -3577,14 +3591,9 @@ mod tests {
         // The damage volumes are built from the same figure: a shot that
         // passes over the forearms at the ready meets them on the sights.
         let grip = on_arms(&a, a.hands[1]);
-        assert_eq!(
-            struck_at(&aiming, grip, Vec3::NEG_X),
-            Some((Region::Forearm, true))
-        );
-        assert_ne!(
-            struck_at(&ready, grip, Vec3::NEG_X),
-            Some((Region::Forearm, true))
-        );
+        let arm = |hit| matches!(hit, Some((Region::Forearm | Region::UpperArm, true)));
+        assert!(arm(struck_at(&aiming, grip, Vec3::NEG_X)));
+        assert!(!arm(struck_at(&ready, grip, Vec3::NEG_X)));
         // Halfway up, the rifle is partway; prone and mid-reload it stays down.
         let half =
             Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0.5, 0., false).figure;

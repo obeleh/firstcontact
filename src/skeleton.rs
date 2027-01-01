@@ -171,6 +171,19 @@ pub fn hand_turn(side: f32, palm: Vec3, knuckles: Vec3) -> Quat {
     aim(rest_knuckles, rest_palm, knuckles, palm)
 }
 
+/// The rest forearm, elbow to wrist, as a unit vector.
+pub fn forearm(side: f32) -> Vec3 {
+    let arm = &ARMS[usize::from(side > 0.)];
+    (head(arm.wrist) - head(arm.lower[0])).normalize()
+}
+
+/// Index to little finger knuckle at rest, as a unit vector: the axis a
+/// closed hand wraps round.
+pub fn finger_stack(side: f32) -> Vec3 {
+    let arm = &ARMS[usize::from(side > 0.)];
+    (head(arm.fingers[4][0]) - head(arm.fingers[1][0])).normalize()
+}
+
 /// The wrist of a hand turned by `rotation` that holds an object at `held`.
 pub fn wrist(side: f32, held: Vec3, rotation: Quat) -> Vec3 {
     held - rotation * grasp(usize::from(side > 0.))
