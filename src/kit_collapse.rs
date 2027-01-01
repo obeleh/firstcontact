@@ -1011,16 +1011,19 @@ impl Collapse {
             // fold inward after contact instead of finishing in a push-up.
             let reach = if near { 0.27 } else { 0.03 + low * 0.10 };
             let lag = ease((self.elapsed - if near { 0.41 } else { 0.56 }) / 0.58);
+            // The supporting palm stays planted ahead of the face and slides
+            // a little outward as the chest comes down over it, so the
+            // elbow opens under the load instead of folding shut.
             let elbow = vec3(
                 sign * (0.42 - 0.06 * lag - low * 0.09),
                 0.085,
-                socket.z + 0.18 - reach + 0.17 * lag,
+                socket.z + 0.18 - reach + if near { 0.09 } else { 0.17 } * lag,
             );
             let elbow = socket + (elbow - socket).clamp_length_max(0.32);
             let hand = vec3(
-                elbow.x + sign * (0.17 - 0.29 * lag - 0.11 * low),
+                elbow.x + sign * (0.17 - 0.11 * low + if near { 0.04 * lag } else { -0.29 * lag }),
                 0.055,
-                elbow.z - 0.23 + low * 0.03 + if near { 0.04 * lag } else { 0.42 * lag },
+                elbow.z - 0.23 + low * 0.03 + if near { -0.06 * lag } else { 0.42 * lag },
             );
             let hand = elbow + (hand - elbow).clamp_length_max(0.32);
             // Keep a planted forearm beside the helmet. Its endpoint must
@@ -1467,6 +1470,47 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_supporting_palm_stays_ahead_and_its_elbow_opens_under_the_falling_chest() {
+        for seed in 1..5 {
+            let mut c =
+                Collapse::with_impact(None, None, Vec3::ZERO, 0., seed).with_stance(STAND_HEIGHT);
+            let mut planted: Option<[Vec3; 2]> = None;
+            let mut least = [f32::INFINITY; 2];
+            let mut back = [0f32; 2];
+            for _ in 0..90 {
+                c.step(1. / 60.);
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                if c.elapsed < 0.95 {
+                    continue;
+                }
+                let hands = [0, 1].map(|i| f.arms.transform_point(f.hands[i]));
+                let at = *planted.get_or_insert(hands);
+                for (i, side) in [-1., 1.].into_iter().enumerate() {
+                    let socket = f.arms.transform_point(shoulder(side));
+                    let elbow = f.arms.transform_point(f.elbows[i]);
+                    let bend = (socket - elbow)
+                        .angle_between(hands[i] - elbow)
+                        .to_degrees();
+                    least[i] = least[i].min(bend);
+                    back[i] = back[i].max(hands[i].z - at[i].z);
+                }
+            }
+            let near = usize::from(c.rest_roll > 0.);
+            assert!(
+                least[near] > 90.,
+                "seed {seed}: elbow folds to {}°",
+                least[near]
+            );
+            assert!(
+                back[near] < 0.03,
+                "seed {seed}: palm slides back {} m",
+                back[near]
+            );
         }
     }
 
