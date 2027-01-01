@@ -744,6 +744,9 @@ pub struct RifleSpecs {
     pub far_damage: f32,
     /// Share of the usual distance its report carries.
     pub loudness: f32,
+    /// Metres within which a clean hit to the head kills, for a weapon whose
+    /// damage alone would not.
+    pub lethal_head: f32,
 }
 
 /// Metres within which every firearm deals its full damage.
@@ -816,6 +819,7 @@ impl RifleVariant {
                 hip_spread: 0.018,
                 far_damage: 1.,
                 loudness: 1.,
+                lethal_head: 0.,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -834,6 +838,7 @@ impl RifleVariant {
                 hip_spread: 0.016,
                 far_damage: 1.,
                 loudness: 1.,
+                lethal_head: 0.,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -852,6 +857,7 @@ impl RifleVariant {
                 hip_spread: 0.021,
                 far_damage: 1.,
                 loudness: 1.,
+                lethal_head: 0.,
             },
             Self::SniperBolt => RifleSpecs {
                 label: "M24 SWS",
@@ -870,6 +876,7 @@ impl RifleVariant {
                 hip_spread: HIP_SPREAD,
                 far_damage: 1.,
                 loudness: 1.,
+                lethal_head: 0.,
             },
             Self::SniperHeavy => RifleSpecs {
                 label: "M82A1",
@@ -888,6 +895,7 @@ impl RifleVariant {
                 hip_spread: 0.035,
                 far_damage: 1.,
                 loudness: 1.,
+                lethal_head: 0.,
             },
             Self::Suppressed => RifleSpecs {
                 label: "M4A1 SOPMOD",
@@ -907,6 +915,7 @@ impl RifleVariant {
                 hip_spread: 0.016,
                 far_damage: 0.85,
                 loudness: 0.3,
+                lethal_head: 0.,
             },
             Self::Pistol => RifleSpecs {
                 label: "M18",
@@ -921,10 +930,11 @@ impl RifleVariant {
                 scoped: false,
                 optic_sway: 0.,
                 bolt_action: false,
-                damage_scale: 0.62,
+                damage_scale: 0.682,
                 hip_spread: 0.02,
                 far_damage: 0.5,
                 loudness: 0.75,
+                lethal_head: 50.,
             },
         }
     }

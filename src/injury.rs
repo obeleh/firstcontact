@@ -1082,6 +1082,17 @@ impl Flight {
         self
     }
 
+    /// The wound multiplier on a soldier's `region` at `point`.
+    fn power_on(&self, region: Region, point: Vec3) -> f32 {
+        let power = self.power(point);
+        let reach = self.rifle.specs().lethal_head;
+        if region == Region::Head && self.shot.muzzle.distance(point) <= reach {
+            power.max(1.)
+        } else {
+            power
+        }
+    }
+
     /// The wound multiplier where the bullet strikes `point`.
     fn power(&self, point: Vec3) -> f32 {
         #[cfg(test)]
@@ -1228,7 +1239,7 @@ pub fn fly_moving<'a>(
             None => (None, &mut map.2[stations[i - players.len()].0]),
         };
         let previous = health.hp;
-        health.wound_with(region, right, energy * flight.power(point));
+        health.wound_with(region, right, energy * flight.power_on(region, point));
         flight.shot.hit = None;
         flight.shot.end = point;
         flight.shot.strike = Some(Strike {
@@ -1912,6 +1923,35 @@ mod tests {
         for region in [Region::Chest, Region::Abdomen, Region::Pelvis] {
             assert!(torso.contains(&region), "covered {torso:?}");
         }
+    }
+    #[test]
+    fn a_pistol_shot_to_the_head_kills_within_fifty_metres() {
+        use crate::sim::RifleVariant;
+        let hit = |distance: f32, height: f32| {
+            let mut map = Range::default();
+            let target = Player::default();
+            let eye = vec3(0., height, distance);
+            let shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+            let mut flight =
+                launch(&map, shot, std::iter::empty()).with_rifle(RifleVariant::Pistol);
+            let mut health = target.health;
+            while fly(
+                &mut map,
+                &mut flight,
+                [(7, Body::player(&target), &mut health)].into_iter(),
+                1. / 64.,
+            )
+            .is_none()
+            {}
+            let strike = flight.shot.strike.expect("the round strikes the target");
+            (strike.region, health.hp)
+        };
+        for distance in [5., 20., 45.] {
+            assert_eq!(hit(distance, 1.66), (Region::Head, 0), "{distance} m");
+        }
+        let (region, left) = hit(65., 1.66);
+        assert!(region == Region::Head && left > 0, "{region:?} {left}");
+        assert_eq!(hit(20., 1.3), (Region::Chest, 32), "chest still takes two");
     }
     #[test]
     fn heavy_sniper_hits_harder_than_the_m24_but_limb_hits_are_survivable() {
