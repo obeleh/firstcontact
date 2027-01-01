@@ -560,6 +560,14 @@ impl Remote {
     pub fn alive(&self) -> bool {
         self.alive
     }
+    /// How far the sights are up, 0 to 1, eased like the server raises them.
+    pub fn ads(&self) -> f32 {
+        self.ads
+    }
+    /// Ground speed, metres a second.
+    pub fn speed(&self) -> f32 {
+        self.speed.length()
+    }
 }
 #[derive(Component)]
 pub enum Joint {
