@@ -16,7 +16,9 @@ arch is a parabola through their centres.
 The canines, premolars and molars of both rows stood in the opening's outer
 ends as pale fragments 5-8 mm from the incisors. They go back, in and
 towards the gum, behind the mouth corners, and the veteran's upper incisors
-come down 1.5 mm below his low upper lip.
+come down 1.5 mm below his low upper lip. His wider mouth still showed the
+side teeth as grey wedges beside the tongue, so his go 3-4 mm further, the
+lower ones down behind his lower lip.
 
     uv run -q --no-project --with numpy --with scipy python scripts/shape-teeth.py
 
@@ -51,6 +53,14 @@ MOST = 2.2
 # The side teeth go this far back, in towards the centre line and towards
 # the gum, metres, in full from SIDE out and ramped in over the 1 mm before.
 RECESS = np.array([0.0015, 0.001, 0.0035])
+# And the veteran's this much more, upper and lower rows.
+MORE = {
+    "face1 mouth": {"upper": np.zeros(3), "lower": np.zeros(3)},
+    "Veteran head mouth": {
+        "upper": np.array([0.001, 0.001, 0.003]),
+        "lower": np.array([0.001, 0.003, 0.004]),
+    },
+}
 # From the canines out, both rows: at the corners of an open mouth the
 # canines were the pale wedges and slabs.
 SIDE = {"upper": 0.0125, "lower": 0.0115}
@@ -149,12 +159,14 @@ def main():
         for tooth in pieces:
             x = rest[tooth, 0].mean()
             lower = moves[tooth].any()
-            start = SIDE["lower" if lower else "upper"]
+            row = "lower" if lower else "upper"
+            start = SIDE[row]
             share = np.clip((abs(x) - start + 0.001) / 0.001, 0.0, 1.0)
             if share == 0:
                 continue
             gum = -1.0 if lower else 1.0
-            out[tooth] += share * RECESS * [-np.sign(x), gum, 1.0]
+            recess = RECESS + MORE[name][row]
+            out[tooth] += share * recess * [-np.sign(x), gum, 1.0]
             side += 1
         positions[:] = out.astype(np.float32)
         glb.view(prim["attributes"]["NORMAL"])[:] = arkit.vertex_normals(
