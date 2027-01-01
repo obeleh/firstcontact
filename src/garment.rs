@@ -444,6 +444,13 @@ fn pack_back(y: f32) -> f32 {
     a[1] + (b[1] - a[1]) * (y - a[0]) / (b[0] - a[0])
 }
 
+/// How far below its line the hood's hem hangs at column `col`: mostly
+/// 1-2 cm, with a longer tongue every few columns.
+fn hem(col: usize) -> f32 {
+    let h = |k: usize| ((col * k + 11) * 2_654_435_761 % 1000) as f32 / 1000.;
+    0.01 + 0.012 * h(7) + if h(13) > 0.65 { 0.05 * h(17) } else { 0. }
+}
+
 /// The observer's woven hood under the strips: smooth, fitted, with an oval
 /// face opening, and dyed in broad patches. Head frame.
 fn hood_shell() -> Mesh {
@@ -460,18 +467,27 @@ fn hood_shell() -> Mesh {
             let u = col as f32 / AROUND as f32;
             let nominal = (2. * u - 1.) * std::f32::consts::PI;
             let y = if row < SKIRT_ROWS {
-                let bottom = 0.43 - 0.05 * nominal.cos().max(0.);
+                // A hem frayed into tongues of 1-7 cm rather than a cut.
+                let bottom = 0.43 - 0.05 * nominal.cos().max(0.) - hem(col);
                 bottom + (NECK - bottom) * row as f32 / SKIRT_ROWS as f32
             } else {
                 let v = (row - SKIRT_ROWS) as f32 / (ROWS - SKIRT_ROWS) as f32;
                 NECK + (HOOD_TOP - NECK) * v
             };
             let around = (2. * u - 1.) * (std::f32::consts::PI - face_opening(y));
-            let p = hood_at(y, around);
+            // Soft folds: vertical ones where the skirt hangs, shallow
+            // compressed ones across the sides of the head.
+            let fold = if y < 0.54 {
+                0.005 * (around * 9. + y * 25.).sin() * ((0.54 - y) / 0.08).min(1.)
+            } else {
+                0.0025 * (y * 150. + 2. * (around * 3.).sin()).sin() * around.sin().abs()
+            };
+            let p = hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * fold;
             positions.push(p.to_array());
             // Broad dyed patches over a dark weave.
             let patch = (p.x * 31.).sin() * (p.y * 23. + p.z * 17.).cos() * 0.5 + 0.5;
-            let grain = ((col * 7 + row * 13) % 5) as f32 / 5.;
+            // The weave's grain, and darker in the folds' hollows.
+            let grain = ((col * 7 + row * 13) % 5) as f32 / 5. + fold * 40.;
             let dye = JUTE[1]
                 .iter()
                 .zip(JUTE[4])
@@ -614,7 +630,7 @@ fn hood_strips() -> Vec<Strip> {
     use std::f32::consts::PI;
     let mut rng = Lcg(570);
     let mut strips = vec![];
-    for k in 0..56 {
+    for k in 0..47 {
         let tuft = Tuft::new(&mut rng);
         // The first few cover the brow above the face opening.
         let (high, centre) = if k < 6 {
@@ -637,8 +653,13 @@ fn hood_strips() -> Vec<Strip> {
             let back = around.cos().max(0.);
             // Over the brow, a fringe that ends above the glasses.
             let brow = PI - around.abs() < 0.95 && y > 0.7;
+            // From the skull they end at the nape, so the hood shows the
+            // neck's taper below the ears; lower down they spread over the
+            // collar and shoulders.
             let longest = if brow {
                 (y - 0.705).max(0.01)
+            } else if y > 0.6 {
+                (y - 0.56).max(0.02) + 0.2 * (1. - back)
             } else {
                 y - 0.34
             };
@@ -658,6 +679,41 @@ fn hood_strips() -> Vec<Strip> {
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.78, 1.22),
             });
+        }
+    }
+    // Tufts over the temples and cheeks, and hanging from the hem over the
+    // chest: 3-8 cm, so neither shows a bare stretch of the woven shell.
+    for (count, low, high, from, to, hang) in [
+        (7, 0.6, 0.74, 1.45, 2.2, 0.04),
+        (8, 0.44, 0.5, 2.0, PI, 0.08),
+    ] {
+        for _ in 0..count {
+            let tuft = Tuft::new(&mut rng);
+            let sign = if rng.next() < 0.5 { -1. } else { 1. };
+            let centre = sign * rng.range(from, to);
+            let y0 = rng.range(low, high);
+            for _ in 0..3 + (rng.next() * 3.) as usize {
+                let y = y0 + rng.range(-0.015, 0.015);
+                let gap = PI - face_opening(y) - 0.08;
+                let around = (centre + rng.range(-0.15, 0.15)).clamp(-gap, gap);
+                let normal = vec3(around.sin(), 0., around.cos());
+                let side = vec3(normal.z, 0., -normal.x);
+                strips.push(Strip {
+                    root: hood_at(y, around),
+                    out: (normal + side * rng.range(-0.3, 0.3)).normalize(),
+                    reach: rng.range(0.006, 0.016),
+                    lift: 0.004,
+                    fall: (hang * tuft.length.sqrt() * rng.range(0.5, 1.1)).min(y - 0.38),
+                    drift: rng.range(-0.02, 0.02),
+                    bend: rng.range(0., 0.01),
+                    width: 0.003 + rng.next().powi(2) * 0.009,
+                    twist: rng.next() - 0.5,
+                    flat: false,
+                    lie: Lie::Hood,
+                    jute: tuft.jute(&mut rng),
+                    value: rng.range(0.78, 1.22),
+                });
+            }
         }
     }
     // Tufts over the crown, some standing a little and splaying, so the top
@@ -1283,6 +1339,23 @@ mod ghillie_tests {
             .flat_map(|s| [0.25, 0.5, 0.75].map(|t| s.at(t).y))
             .fold(f32::MIN, f32::max);
         assert!(top < 0.845, "the crown tops out at {top}");
+        // Strips off the back of the skull end at the nape, so the hood
+        // narrows below the ears rather than falling like long hair.
+        for s in hood
+            .iter()
+            .filter(|s| s.root.y > 0.62 && s.root.z > 0.05 && s.root.x.abs() < 0.06)
+        {
+            assert!(
+                s.at(1.).y > 0.5,
+                "a strip from {} falls to {}",
+                s.root,
+                s.at(1.)
+            );
+        }
+        // The hood's own hem frays into tongues rather than a straight cut.
+        let tongues: Vec<f32> = (0..56).map(hem).collect();
+        let longest = tongues.iter().copied().fold(0., f32::max);
+        assert!(longest > 0.04 && tongues.iter().filter(|&&h| h > 0.03).count() >= 8);
         // The lowest tip in each of eight slices round the back of the cape.
         let cape = cape_strips();
         let hem: Vec<f32> = (0..8)
