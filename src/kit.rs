@@ -544,8 +544,8 @@ pub struct Remote {
     ads: f32,
     /// Seconds left on the rifle's reload, zero when not reloading.
     reload: f32,
-    /// Smoothed change of speed, for the drawn lean into starts and stops.
-    accel: Vec3,
+    /// The change of pace the drawn upper body leans into.
+    surge: injury::Surge,
     /// Smoothed turn rate, radians a second left positive, for the head
     /// leading a turn.
     spin: f32,
@@ -912,8 +912,6 @@ pub fn remotes(
             root.rotation = Quat::from_rotation_y(pose.yaw);
             actor.height = pose.height;
             if dt > 0. {
-                let change = ((pose.speed - actor.speed) / dt).clamp_length_max(20.);
-                actor.accel = actor.accel.lerp(change, 1. - (-dt * 6.).exp());
                 let turned = (pose.yaw - actor.rest_yaw + PI).rem_euclid(TAU) - PI;
                 let rate = (turned / dt).clamp(-8., 8.);
                 actor.spin = scan_rate(actor.spin, rate, dt);
@@ -953,7 +951,7 @@ pub fn remotes(
             if !pose.glasses {
                 figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
             }
-            figure.brace(root.rotation.inverse() * actor.accel);
+            figure.lean_into(actor.surge.follow(root.rotation.inverse() * pose.speed, dt));
             figure.look_around(
                 time.elapsed_secs(),
                 phase,
@@ -1046,7 +1044,7 @@ pub fn remotes(
                     rest_yaw: pose.yaw,
                     ads: 0.,
                     reload: 0.,
-                    accel: Vec3::ZERO,
+                    surge: default(),
                     spin: 0.,
                     footing: default(),
                 },
