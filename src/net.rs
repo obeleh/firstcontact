@@ -9834,6 +9834,7 @@ mod tests {
         assert!(!bytes.is_empty());
     }
 
+    #[cfg(feature = "client")]
     #[test]
     fn a_held_client_stays_out_of_the_world_until_it_spawns() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

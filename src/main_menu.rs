@@ -11,7 +11,8 @@ use bevy::render::view::ColorGrading;
 
 /// A preview must not make a missing optional map prevent startup.
 pub(super) fn preview(seed: u64) -> (Range, Player) {
-    let levels = [Level::Range, Level::Embassy, Level::Castle];
+    // The converted Castle does not hold up as a backdrop.
+    let levels = [Level::Range, Level::Embassy];
     let level = levels[seed as usize % levels.len()];
     if let Ok(world) = maps::load(level) {
         return (world, level.spawn(0));

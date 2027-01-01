@@ -1158,6 +1158,8 @@ fn launch(
         ..default()
     });
     let shots = dev_shot::Shots::from_env();
+    // Scripted shots keep their own warm-up and see the world at once.
+    let loader = shots.is_none();
     let fixed_view =
         practice && shots.is_some() && std::env::var("FC_SHOT_FIXED_VIEW").is_ok_and(|v| v == "1");
     if fixed_view {
@@ -1267,11 +1269,9 @@ fn launch(
                 console::setup,
                 main_menu::setup,
                 escape_menu::setup,
-                loading_screen::setup,
             ),
         )
-        .add_systems(Update, (chat_display, kill_feed::update, console::update))
-        .add_systems(Update, loading_screen::update.after(scene::scenery));
+        .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
     // The mixer starts at the saved level, before the first sound (#598).
     let volume = prefs.volume();
@@ -1369,8 +1369,10 @@ fn launch(
                     primary_window: Some(Window {
                         // Offscreen shots still use the window for sizing. Keep it
                         // hidden from creation so winit never requests focus.
-                        visible: !offscreen,
-                        focused: !offscreen,
+                        // The loading screen shows the window once it has
+                        // drawn itself into it.
+                        visible: !offscreen && !loader,
+                        focused: !offscreen && !loader,
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
                         mode: window_mode,
@@ -1442,7 +1444,7 @@ fn launch(
                 main_menu::update,
                 host::update,
                 input,
-                scene::scenery,
+                scene::scenery.run_if(loading_screen::may_build),
             )
                 .chain()
                 .after(bevy::input::InputSystems)
@@ -1627,6 +1629,9 @@ fn launch(
     watch::configure(&mut app);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
+    if loader {
+        loading_screen::install(&mut app, true);
+    }
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);

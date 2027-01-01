@@ -71,6 +71,7 @@ pub(super) struct SkyLight(pub bool);
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LocalLight>()
         .init_resource::<Lit>()
+        .init_resource::<Relighting>()
         .init_resource::<package::Atlas>()
         .add_systems(Update, package::apply.after(relight));
     let bounce = std::env::var("FC_BOUNCE").as_deref() != Ok("0");
@@ -290,6 +291,10 @@ struct Baking {
 #[derive(Resource, Default)]
 struct Lit(Option<LitScene>);
 
+/// Whether a bake is under way, so the loading screen can wait for it.
+#[derive(Resource, Default)]
+pub(super) struct Relighting(pub bool);
+
 struct LitScene {
     /// Counts bakes, so a room knows when its reflections are out of date.
     generation: u32,
@@ -313,8 +318,10 @@ fn relight(
     mut lit: ResMut<Lit>,
     enhanced: Res<Enhanced>,
     detail: Res<scene::Detail>,
+    mut relighting: ResMut<Relighting>,
 ) {
     if !enhanced.0 && *detail == scene::Detail::Performance {
+        relighting.0 = false;
         if baking.key.take().is_some() {
             baking.task = None;
             baking.scene = None;
@@ -371,10 +378,12 @@ fn relight(
                 None
             };
     }
+    relighting.0 = baking.task.is_some();
     if let Some(task) = &mut baking.task
         && let Some(mut baked) = block_on(poll_once(task))
     {
         baking.task = None;
+        relighting.0 = false;
         for volume in &volumes {
             commands.entity(volume).despawn();
         }

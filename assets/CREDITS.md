@@ -359,3 +359,7 @@ The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for Firs
 `embassy-portico.glb` contains original procedural stonework and bronze lanterns from `scripts/make-embassy-portico.py`. The embedded limestone texture was generated for First Contact with OpenAI ImageGen. Run the script with Python 3.10+ from the repository root to reuse the embedded texture, or pass a replacement JPEG path.
 
 `embassy-interior.glb` contains original wallpaper and panelling from `scripts/make-embassy-interior.py`. The damask pattern is drawn by the script.
+
+## Loading screen
+
+`loading/startup.png` is an original painting generated for First Contact with OpenAI ImageGen (through Codex), in the style of the lobby website header. The prompt is kept next to it in `loading/startup-prompt.txt`.

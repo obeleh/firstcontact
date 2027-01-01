@@ -1,20 +1,31 @@
-//! Loading screen (#183). It covers the world while the client builds the map
-//! it joined or switched to, and holds the spawn until the machine settles.
+//! Loading screen (#183). It covers the world while the game builds a map,
+//! at startup and after a join, until the world is finished, and it holds the
+//! spawn until then.
 //!
-//! Building a large map can occupy the main thread, and with it the network,
-//! for many seconds. The server keeps a loading player out of the world and
-//! tolerates the silence. The client asks to spawn only once the scene is
-//! built, frames arrive on time again and the CPU has stayed below
-//! [`CPU_LIMIT`] for [`CALM`].
+//! The window opens hidden and appears once the screen has been drawn into
+//! it, so the first thing the player sees is the art, not a grey window.
+//! Building a large map then occupies the main thread, and with it the
+//! network and the renderer, for many seconds. The screen stays up after the
+//! build while shaders compile, the light bakes and textures stream in, and
+//! until frames arrive on time again and the CPU has stayed below
+//! [`CPU_LIMIT`] for [`CALM`]. The server keeps a loading player out of the
+//! world and tolerates the silence.
 //!
-//! The art is `assets/loading/<map>.jpg` or `.png` when there is one, and
-//! otherwise the map's minimap chart.
+//! The backdrop is `assets/loading/<map>.jpg|png` when there is one, else
+//! `assets/loading/startup.png`. The map's minimap chart sits in front of it.
 
-use super::{minimap, scene};
+use super::{indirect, minimap, scene, texture_stream};
 use crate::net;
 use crate::sim::Range;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat,
+};
+use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::window::PrimaryWindow;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, RefreshKind, System};
 
@@ -28,13 +39,27 @@ const SLOW_FRAME: Duration = Duration::from_millis(100);
 /// machine kept busy by other programs can still play. It stays well inside
 /// the server's loading deadline.
 const MAX_SETTLE: Duration = Duration::from_secs(45);
+/// Frames the screen is shown before a map build may block the main thread.
+/// Rendering is pipelined, so the first shown frame reaches the window a
+/// frame or two later.
+const SHOWN_BEFORE_BUILD: u32 = 3;
+/// The renderer compiles the screen's shaders in the background and draws
+/// nothing until they are ready. The screen counts as drawn once no shader
+/// is waiting, at least this long after it appeared...
+const DRAW_AT_LEAST: Duration = Duration::from_millis(250);
+/// ...or after this long in any case.
+const DRAW_AT_MOST: Duration = Duration::from_secs(3);
 /// The longest side of the chart drawn as art.
-const CHART_RES: u32 = 1024;
+const CHART_RES: u32 = 768;
+/// Backdrop for maps without their own painting.
+const STARTUP_ART: &str = "startup.png";
 
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
-pub(super) struct Art;
+pub(super) struct Backdrop;
+#[derive(Component)]
+pub(super) struct Chart;
 #[derive(Component)]
 pub(super) struct Title;
 #[derive(Component)]
@@ -61,27 +86,117 @@ impl Settle {
     }
 }
 
+/// A map and its revision.
+type Key = (crate::sim::Level, Option<[u8; 32]>);
+
+/// The renderer's progress, counted in the render world.
+#[derive(Resource)]
+struct Progress(Arc<Compiling>);
+
+#[derive(Default)]
+struct Compiling {
+    /// Pipelines still compiling.
+    waiting: AtomicUsize,
+    /// Pipelines ready to draw.
+    ready: AtomicUsize,
+    /// Frames rendered.
+    frames: AtomicUsize,
+}
+
+impl Compiling {
+    fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Relaxed)
+    }
+    /// Whether the renderer has drawn with every pipeline it asked for. The
+    /// counts start at zero before the first rendered frame asks for any.
+    fn drawing(&self) -> bool {
+        self.frames.load(Ordering::Relaxed) >= SHOWN_BEFORE_BUILD as usize
+            && self.ready.load(Ordering::Relaxed) > 0
+            && self.waiting() == 0
+    }
+}
+
 #[derive(Resource)]
 pub(super) struct Loading {
     system: Option<System>,
     sampled: Option<Instant>,
     settle: Settle,
     /// The map the art shows.
-    drawn: Option<(crate::sim::Level, Option<[u8; 32]>)>,
-    image: Handle<Image>,
-    shown: bool,
+    drawn: Option<Key>,
+    /// The map whose world is finished.
+    ready: Option<Key>,
+    chart: Handle<Image>,
+    /// Frames shown since the screen last appeared.
+    frames: u32,
+    /// When the screen last appeared.
+    since: Option<Instant>,
+    /// The frame by which the screen had been drawn.
+    shown: Option<u32>,
+    /// The window waits hidden for the screen's first drawing.
+    reveal: bool,
 }
 
-pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let image = images.add(Image::default());
+/// Adds the screen. With `reveal` the window was opened hidden and the
+/// screen shows it once it has drawn itself.
+pub(super) fn install(app: &mut App, reveal: bool) {
+    let compiling = Arc::new(Compiling::default());
+    let count = compiling.clone();
+    app.insert_resource(Progress(compiling))
+        .add_systems(
+            Startup,
+            move |commands: Commands, images: ResMut<Assets<Image>>, assets: Res<AssetServer>| {
+                setup(commands, images, assets, reveal)
+            },
+        )
+        .add_systems(Update, update.after(scene::scenery));
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render.add_systems(
+            Render,
+            (move |cache: Res<PipelineCache>| {
+                count
+                    .waiting
+                    .store(cache.waiting_pipelines().count(), Ordering::Relaxed);
+                let ready = cache
+                    .pipelines()
+                    .filter(|p| matches!(p.state, CachedPipelineState::Ok(_)))
+                    .count();
+                count.ready.store(ready, Ordering::Relaxed);
+                count.frames.fetch_add(1, Ordering::Relaxed);
+            })
+            .in_set(RenderSystems::Cleanup),
+        );
+    }
+}
+
+/// A file under `assets/loading`, if the game ships one.
+fn loading_file(assets: &AssetServer, file: &str) -> Option<Handle<Image>> {
+    Path::new("assets/loading")
+        .join(file)
+        .is_file()
+        .then(|| assets.load(format!("loading/{file}")))
+}
+
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    assets: Res<AssetServer>,
+    reveal: bool,
+) {
+    let chart = images.add(Image::default());
     commands.insert_resource(Loading {
         system: None,
         sampled: None,
         settle: default(),
         drawn: None,
-        image: image.clone(),
-        shown: false,
+        ready: None,
+        chart: chart.clone(),
+        frames: 0,
+        since: None,
+        shown: None,
+        reveal,
     });
+    let backdrop = loading_file(&assets, STARTUP_ART);
+    // Shown from the first frame: the first map is built right after it.
     commands
         .spawn((
             Root,
@@ -90,74 +205,133 @@ pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 position_type: PositionType::Absolute,
                 width: percent(100),
                 height: percent(100),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                row_gap: px(18),
-                display: Display::None,
                 ..default()
             },
             BackgroundColor(Color::srgb(0.015, 0.025, 0.02)),
         ))
         .with_children(|root| {
             root.spawn((
-                Art,
-                ImageNode::new(image),
+                Backdrop,
                 Node {
-                    max_width: percent(80),
-                    max_height: percent(70),
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    // Without art the plain background shows.
+                    display: if backdrop.is_some() {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
                     ..default()
                 },
+                ImageNode::new(backdrop.unwrap_or_default()),
             ));
-            root.spawn((
-                Title,
-                Text::default(),
-                TextFont {
-                    font_size: FontSize::Px(30.),
-                    ..default()
-                },
-                TextColor(super::hud_style::MENU_TITLE),
-            ));
+            // Darken the lower half so the text reads over any painting.
             root.spawn((
                 Node {
-                    width: px(420),
-                    max_width: percent(80),
-                    height: px(4),
-                    ..default()
-                },
-                BackgroundColor(super::hud_style::MENU_BUTTON),
-            ))
-            .with_child((
-                Bar,
-                Node {
-                    width: percent(0),
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
                     height: percent(100),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.49, 0.77, 0.63)),
+                BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                    ColorStop::new(Color::NONE, percent(35)),
+                    ColorStop::new(Color::srgba(0.01, 0.02, 0.015, 0.88), percent(100)),
+                ])),
             ));
-            root.spawn((
-                Status,
-                Text::default(),
-                TextFont {
-                    font_size: FontSize::Px(16.),
-                    ..default()
-                },
-                TextColor(super::hud_style::MENU_TEXT),
-            ));
+            root.spawn(Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::FlexEnd,
+                padding: UiRect::all(percent(5)),
+                row_gap: px(12),
+                ..default()
+            })
+            .with_children(|column| {
+                column.spawn((
+                    Chart,
+                    ImageNode::new(chart),
+                    Node {
+                        width: px(240),
+                        height: px(240),
+                        margin: UiRect::bottom(px(12)),
+                        display: Display::None,
+                        ..default()
+                    },
+                    Outline::new(px(1), px(0), super::hud_style::BORDER_NORMAL),
+                ));
+                column.spawn((
+                    Title,
+                    Text::new("FIRST CONTACT"),
+                    TextFont {
+                        font_size: FontSize::Px(44.),
+                        ..default()
+                    },
+                    TextColor(super::hud_style::MENU_TITLE),
+                ));
+                column
+                    .spawn((
+                        Node {
+                            width: px(520),
+                            max_width: percent(90),
+                            height: px(4),
+                            ..default()
+                        },
+                        BackgroundColor(super::hud_style::MENU_BUTTON),
+                    ))
+                    .with_child((
+                        Bar,
+                        Node {
+                            width: percent(10),
+                            height: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.49, 0.77, 0.63)),
+                    ));
+                column.spawn((
+                    Status,
+                    Text::new("Starting"),
+                    TextFont {
+                        font_size: FontSize::Px(18.),
+                        ..default()
+                    },
+                    TextColor(super::hud_style::MENU_TEXT),
+                ));
+            });
         });
 }
 
-/// The loading art for `map`: its painting when there is one, else its
-/// chart drawn into `chart`.
-fn art(
-    map: &Range,
-    assets: &AssetServer,
-    images: &mut Assets<Image>,
-    chart: &Handle<Image>,
-) -> Handle<Image> {
-    let name: String = map
-        .5
+/// Whether the screen must stay up: a joined map is loading, a reconnection
+/// or switch is under way, or, away from a server, the map's world is not
+/// finished yet.
+fn needed(link: Option<&net::Client>, ready: bool) -> bool {
+    match link {
+        Some(l) if l.error.is_none() => l.loading() || l.join_progress().is_some(),
+        _ => !ready,
+    }
+}
+
+/// Run condition for the map build: wait until the screen has been drawn,
+/// so the build's long frame freezes on the screen and not on a grey window.
+pub(super) fn may_build(
+    state: Option<Res<Loading>>,
+    link: Option<Res<net::Client>>,
+    map: Res<Range>,
+) -> bool {
+    let Some(state) = state else {
+        return true;
+    };
+    !needed(link.as_deref(), state.ready == Some((map.3, map.4)))
+        || state
+            .shown
+            .is_some_and(|at| state.frames >= at + SHOWN_BEFORE_BUILD + 2)
+}
+
+/// The map's name as a file stem.
+fn stem(map: &Range) -> String {
+    map.5
         .name
         .chars()
         .map(|c| {
@@ -167,90 +341,159 @@ fn art(
                 '-'
             }
         })
-        .collect();
-    let root = std::path::Path::new("assets/loading");
-    for ext in ["jpg", "png"] {
-        let file = format!("{name}.{ext}");
-        if !name.is_empty() && root.join(&file).is_file() {
-            return assets.load(format!("loading/{file}"));
-        }
-    }
-    let image = match minimap::draw(map, |_| CHART_RES) {
-        Some((size, pixels, _, _)) => Image::new(
-            Extent3d {
-                width: size.x,
-                height: size.y,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            pixels,
-            TextureFormat::Rgba8UnormSrgb,
-            default(),
-        ),
-        None => Image::default(),
+        .collect()
+}
+
+/// Draws `map`'s minimap chart into `chart`. False when it has none.
+fn draw_chart(map: &Range, images: &mut Assets<Image>, chart: &Handle<Image>) -> bool {
+    let Some((size, pixels, _, _)) = minimap::draw(map, |_| CHART_RES) else {
+        return false;
     };
-    let _ = images.insert(chart, image);
-    chart.clone()
+    let image = Image::new(
+        Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    );
+    images.insert(chart, image).is_ok()
+}
+
+/// What the finished scene still waits for, if anything.
+fn unfinished(compiling: usize, relighting: bool, streaming: bool) -> Option<&'static str> {
+    if compiling > 0 {
+        Some("Compiling shaders")
+    } else if relighting {
+        Some("Baking the light")
+    } else if streaming {
+        Some("Loading textures")
+    } else {
+        None
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn update(
+fn update(
     link: Option<ResMut<net::Client>>,
     map: Res<Range>,
     time: Res<Time<Real>>,
     scenery: Query<&scene::Scenery>,
     mut state: ResMut<Loading>,
+    compiling: Res<Progress>,
+    (relighting, textures): (
+        Option<Res<indirect::Relighting>>,
+        Option<Res<texture_stream::Stream>>,
+    ),
     assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
-    mut root: Single<&mut Node, (With<Root>, Without<Bar>)>,
-    mut bar: Single<&mut Node, (With<Bar>, Without<Root>)>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+    mut root: Single<&mut Node, (With<Root>, Without<Bar>, Without<Chart>)>,
+    mut bar: Single<&mut Node, (With<Bar>, Without<Root>, Without<Chart>)>,
+    mut chart: Single<&mut Node, (With<Chart>, Without<Root>, Without<Bar>)>,
+    mut backdrop: Single<
+        (&mut ImageNode, &mut Node),
+        (With<Backdrop>, Without<Root>, Without<Bar>, Without<Chart>),
+    >,
     mut title: Single<&mut Text, (With<Title>, Without<Status>)>,
     mut status: Single<&mut Text, (With<Status>, Without<Title>)>,
-    mut shown_art: Single<&mut ImageNode, With<Art>>,
 ) {
-    let Some(mut link) = link else {
-        hide(&mut state, &mut root);
-        return;
-    };
-    let now = Instant::now();
-    let joining = link.join_progress();
-    if link.error.is_some() || !link.loading() && joining.is_none() {
-        hide(&mut state, &mut root);
+    let key = (map.3, map.4);
+    let built = scenery.iter().any(|s| (s.0, s.1) == key);
+    if !needed(link.as_deref(), state.ready == Some(key)) {
+        // The map in use needs no screen if the link drops back to it.
+        state.ready = Some(key);
+        if root.display != Display::None {
+            root.display = Display::None;
+            state.frames = 0;
+            state.since = None;
+            state.shown = None;
+            state.settle = default();
+        }
         return;
     }
-    if !state.shown {
-        state.shown = true;
-        state.settle = default();
+    if root.display == Display::None {
         root.display = Display::Flex;
     }
+    state.frames = state.frames.saturating_add(1);
+    let now = Instant::now();
+    let since = *state.since.get_or_insert(now);
+    let pipelines = compiling.0.waiting();
+    if state.drawn != Some(key) {
+        state.drawn = Some(key);
+        let painted = ["jpg", "png"]
+            .into_iter()
+            .find_map(|ext| loading_file(&assets, &format!("{}.{ext}", stem(&map))))
+            .or_else(|| loading_file(&assets, STARTUP_ART));
+        let (image, node) = &mut *backdrop;
+        node.display = if painted.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if let Some(painted) = painted {
+            image.image = painted;
+        }
+        let shown = link.is_some() && draw_chart(&map, &mut images, &state.chart);
+        chart.display = if shown { Display::Flex } else { Display::None };
+    }
+    if state.shown.is_none() {
+        let art = backdrop.1.display == Display::None || images.contains(&backdrop.0.image);
+        let waited = now.duration_since(since);
+        if state.frames >= SHOWN_BEFORE_BUILD
+            && (art && compiling.0.drawing() && waited >= DRAW_AT_LEAST || waited >= DRAW_AT_MOST)
+        {
+            state.shown = Some(state.frames);
+        }
+    }
+    // Reveal a frame later, once the drawing has reached the window.
+    if state.reveal && state.shown.is_some_and(|at| state.frames > at + 1) {
+        state.reveal = false;
+        info!(
+            "loading screen drawn after {} ms",
+            since.elapsed().as_millis()
+        );
+        window.visible = true;
+        window.focused = true;
+    }
     // While a reconnection or switch downloads, the old map is still loaded.
-    if let Some(progress) = joining {
+    if let Some(link) = link.as_deref()
+        && link.error.is_none()
+        && let Some(progress) = link.join_progress()
+    {
         title.0 = match link.map_switching() {
             Some(slug) => format!("Switching to {slug}"),
             None => "Reconnecting".into(),
         };
         status.0 = progress.label();
-        bar.width = percent(progress.percent as f32 * 0.5);
+        bar.width = percent(progress.percent as f32 * 0.4);
         return;
     }
-    let key = (map.3, map.4);
-    if state.drawn != Some(key) {
-        state.drawn = Some(key);
-        let chart = state.image.clone();
-        shown_art.image = art(&map, &assets, &mut images, &chart);
-    }
-    title.0 = map.title();
-    let built =
-        map.4 == Some(link.revision()) && scenery.iter().any(|s| s.0 == map.3 && s.1 == map.4);
-    if !built {
-        status.0 = "Building the map".into();
-        bar.width = percent(50);
+    let mut link = link.filter(|l| l.error.is_none());
+    title.0 = match link {
+        Some(_) => map.title().to_uppercase(),
+        None => "FIRST CONTACT".into(),
+    };
+    if !built || link.as_ref().is_some_and(|l| map.4 != Some(l.revision())) {
+        status.0 = match link {
+            Some(_) => "Building the map".into(),
+            None => format!("Building {}", map.title()),
+        };
+        bar.width = percent(40);
         return;
     }
     let built_at = *state.settle.built_at.get_or_insert(now);
-    // A slow frame resets the calm as a busy CPU does.
+    let waiting = unfinished(
+        pipelines,
+        relighting.is_some_and(|r| r.0),
+        textures.is_some_and(|t| t.busy()),
+    );
+    // Unfinished work or a slow frame resets the calm as a busy CPU does.
     let slow = time.delta() > SLOW_FRAME;
-    let mut calm = state.settle.observe(now, slow);
+    let mut calm = state.settle.observe(now, slow || waiting.is_some());
     if state
         .sampled
         .is_none_or(|at| now.duration_since(at) >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL)
@@ -265,33 +508,35 @@ pub(super) fn update(
         let cpu = system.global_cpu_usage();
         // The first reading has no earlier one to compare with.
         if state.settle.cpu.is_some() {
-            calm = state.settle.observe(now, cpu >= CPU_LIMIT);
+            calm = state.settle.observe(now, cpu >= CPU_LIMIT) && calm;
         }
         state.settle.cpu = Some(cpu);
     }
     let waited = now.duration_since(built_at);
     let progress = waited.as_secs_f32() / MAX_SETTLE.as_secs_f32();
     bar.width = percent(50. + 50. * progress.min(1.));
-    status.0 = match state.settle.cpu {
-        Some(cpu) if cpu >= CPU_LIMIT => {
+    status.0 = match (waiting, state.settle.cpu) {
+        (Some(what), _) => what.into(),
+        (None, Some(cpu)) if cpu >= CPU_LIMIT => {
             format!("Waiting for the computer to settle (CPU {cpu:.0}%)")
         }
         _ => "Getting ready".into(),
     };
     if calm || waited >= MAX_SETTLE {
-        if let Err(e) = link.spawn() {
+        info!(
+            "{} ready {:.1} s after it was built",
+            map.title(),
+            waited.as_secs_f32()
+        );
+        state.ready = Some(key);
+        if let Some(link) = link.as_deref_mut()
+            && let Err(e) = link.spawn()
+        {
             link.error = Some(e.to_string());
         }
-        // The sampler is only needed during a join.
+        // The sampler is only needed while loading.
         state.system = None;
         state.sampled = None;
-    }
-}
-
-fn hide(state: &mut Loading, root: &mut Node) {
-    if state.shown {
-        state.shown = false;
-        root.display = Display::None;
     }
 }
 
@@ -309,5 +554,15 @@ mod tests {
         assert!(!settle.observe(start + Duration::from_millis(950), true));
         assert!(!settle.observe(start + Duration::from_millis(1500), false));
         assert!(settle.observe(start + Duration::from_millis(1950), false));
+    }
+
+    #[test]
+    fn the_screen_stays_up_until_the_world_is_finished() {
+        assert!(needed(None, false));
+        assert!(!needed(None, true));
+        assert_eq!(unfinished(2, true, true), Some("Compiling shaders"));
+        assert_eq!(unfinished(0, true, false), Some("Baking the light"));
+        assert_eq!(unfinished(0, false, true), Some("Loading textures"));
+        assert_eq!(unfinished(0, false, false), None);
     }
 }
