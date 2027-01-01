@@ -5,7 +5,7 @@ use crate::{
     client::muzzle_flash::MuzzleFlashes,
     injury::Figure,
     net::Pose,
-    sim::{DT, Player, Range},
+    sim::{DT, Player, Range, WeaponSlot},
 };
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -18,6 +18,9 @@ struct Plan {
     aim: [u32; 2],
     fire: [u32; 2],
     reload: Option<u32>,
+    binoculars: Option<[u32; 2]>,
+    flinch: Option<u32>,
+    pitch: Vec<(u32, f32)>,
     head: Vec<(u32, f32)>,
     eyes: Vec<(u32, f32)>,
 }
@@ -58,6 +61,9 @@ impl Plan {
     fn apply(&self, i: u32, pose: &mut Pose, map: &Range) -> bool {
         let aiming = |f| (self.aim[0]..self.aim[1]).contains(&f);
         pose.aiming = pose.alive() && aiming(i);
+        if let Some(pitch) = angle(&self.pitch, i) {
+            pose.pitch = pitch;
+        }
         let [first, end] = self.fire;
         if first >= end || i < first {
             return false;
@@ -75,6 +81,13 @@ impl Plan {
             // Assign every sim tick to exactly one recorded interval.
             let last = ((frame - first) as f32 / RECORDING_RATE / DT).round() as u32;
             p.ads = f32::from(aiming(frame));
+            if let Some([on, off]) = self.binoculars {
+                if frame == on {
+                    p.switch_weapon(WeaponSlot::Binoculars);
+                } else if frame == off {
+                    p.switch_weapon(WeaponSlot::Rifle);
+                }
+            }
             while next <= last {
                 let shot = p.tick(
                     map,
@@ -86,6 +99,7 @@ impl Plan {
                 next += 1;
             }
         }
+        pose.glasses = p.slot == WeaponSlot::Binoculars;
         pose.ammo = p.ammo;
         pose.recoil = p.recoil.hypot(p.kick);
         pose.pitch = p.pitch;
@@ -108,6 +122,16 @@ pub(in crate::client) fn parade(shots: &Shots, map: &Range) -> Option<Vec<Pose>>
     let shot = plan.apply(index, pose, map);
     sample(|s| s.cue = Cue { index, shot });
     Some(poses)
+}
+
+// A timed wound enters once. WoundQueue advances it from then on.
+// Without a timed key, retain the original held-peak parade.
+#[inline]
+pub(in crate::client) fn flinch_elapsed(shots: &Shots, held: f32) -> Option<f32> {
+    match plan().and_then(|p| p.flinch) {
+        Some(i) => (shots.recorded_frame() == Some(i)).then_some(0.),
+        None => Some(held),
+    }
 }
 
 #[inline]
@@ -165,6 +189,28 @@ mod tests {
             shots += u8::from(fired);
         }
         assert!(shots > 5);
+    }
+
+    #[test]
+    fn optical_switch_cancels_the_magazine_transfer() {
+        let map = Range::default();
+        let plan = Plan {
+            pitch: vec![(3, 0.), (6, 55.), (10, 0.)],
+            fire: [15, 16],
+            reload: Some(33),
+            binoculars: Some([50, 72]),
+            ..default()
+        };
+        let sample = |i| {
+            let mut pose = Pose::of(1, &Player::default());
+            plan.apply(i, &mut pose, &map);
+            pose
+        };
+        assert_eq!(sample(6).pitch, 55f32.to_radians());
+        assert!(sample(49).reload > 0.);
+        assert!(sample(50).glasses && sample(50).reload == 0.);
+        assert!(!sample(72).glasses);
+        assert_eq!(sample(90).ammo, sample(49).ammo);
     }
 
     #[test]

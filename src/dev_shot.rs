@@ -515,6 +515,10 @@ pub(super) fn flinch(shots: Option<Res<Shots>>, mut queue: ResMut<super::wounds:
     let (Some(shots), Some(spec)) = (shots, std::env::var("FC_PARADE_FLINCH").ok()) else {
         return;
     };
+    let peak = 0.18 * super::wounds::FLINCH_DURATION;
+    let Some(elapsed) = super::trace::sequence::flinch_elapsed(&shots, peak) else {
+        return;
+    };
     let Some(parade) = shots.parade() else {
         return;
     };
@@ -542,7 +546,7 @@ pub(super) fn flinch(shots: Option<Res<Shots>>, mut queue: ResMut<super::wounds:
             pose.id,
             super::wounds::FlinchState {
                 region,
-                elapsed: 0.18 * super::wounds::FLINCH_DURATION,
+                elapsed,
                 last_trigger: 0.,
                 point,
                 dir,

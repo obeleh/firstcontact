@@ -141,3 +141,37 @@ posture and intent separately from smoothness. Watch for an upright chest,
 deliberate low-ready footfalls, a decisive brake and turn, then a loss of
 support on impact. Record obscured details as unseen and keep the weakest
 view in the review.
+
+## Adversarial review (8.13)
+
+```bash
+scripts/animation-audit/sequence.sh tmp/adversarial --adversarial
+scripts/animation-audit/sequence.sh tmp/burst --adversarial --group weapon --view difficult
+uv run -q --no-project --with pillow python -B scripts/animation-audit/test_sequence.py
+```
+
+Open index.html in either set. Each full trio gets a silent side-by-side
+stream, ordered rifleman, veteran, ghillie. The exporter checks the frame,
+simulation tick, camera and inputs before stacking. Use the individual takes
+for full resolution. A subset still gets links to its evidence.
+
+The adversarial command records 27 takes. Nine cases share three timelines
+at gameplay distance, close up and from low behind the soldier. The first
+two cameras see the approach and the third challenges limb occlusion.
+Case windows in measurements.json include the lead-in. Event sheets centre
+on the input changes and observed transitions.
+
+| Group | Cases and controls |
+|---|---|
+| movement | Cancel a start after four simulation ticks, brake to rest and restart, run an 85° curve at 3.23 m/s, reverse from forward to backward without waiting for a stop |
+| weapon | Aim up 58° and down 50°, fire a burst, interrupt a reload by switching to binoculars, return to rifle, take a fatal hit |
+| crawl | Move prone at 0.55 m/s with left-leg limp set, take one leg hit and continue through recovery |
+
+Pitch keys use the same frame and degree convention as head keys. The
+binocular interval invokes Player::switch_weapon, which cancels reload.
+The optional flinch index triggers the existing parade wound once. The
+trace reports the limp bits and elapsed wound time at the end of the frame.
+The prone gait does not use the standing limp offsets. The timed leg hit
+makes the reaction observable independently of the limp flag. The cases
+exercise the rendered response to scripted inputs. They do not model an
+opponent, test bullet damage or certify prop collisions.

@@ -68,13 +68,79 @@ JUDGE = {
 }
 
 
+# Combine related cases into continuous takes. The first run reuses a single
+# movement history through braking, restarting, cornering and reversing.
+ADVERSARIAL = {
+    "movement": {
+        "frames": 136,
+        "plan": (
+            "0.25:0:0;0.0625:3.23:0;0.3125:0:0;"
+            "0.75:3.23:0;0.1875:0:0;0.5:3.23:0;"
+            "1:3.23:85;0.875:-3.23:0;0.625:0:0"
+        ),
+        "track": {},
+        "steps": {
+            "start-cancel": 0,
+            "stop-restart": 19,
+            "curved-run": 62,
+            "reversal": 92,
+        },
+        "marks": {"cancel": 10, "restart": 48, "reverse": 96},
+    },
+    "weapon": {
+        "frames": 294,
+        "plan": "10:0:0",
+        "track": {
+            "aim": [5, 132],
+            "pitch": [[10, 0], [30, 58], [39, 58], [68, -50], [78, -50], [98, 0]],
+            "fire": [110, 126],
+            "reload": 146,
+            "binoculars": [165, 190],
+        },
+        "steps": {"vertical-aim": 0, "recoil": 110, "interruption": 146, "death": 208},
+        "marks": {
+            "aim high": 30,
+            "aim low": 68,
+            "reload": 146,
+            "switch": 165,
+            "return": 190,
+        },
+        "death": 208,
+    },
+    "crawl": {
+        "frames": 93,
+        "track": {"flinch": 31},
+        "steps": {"wounded-crawl": 0},
+        "marks": {"hit": 31, "recovery": 44, "pull": 70},
+    },
+}
+
+
 def inputs(case, actor, view):
-    yaw, distance, height, pitch = VIEWS[view]
+    # Hold the subject's world path constant when changing the camera.
+    if case is JUDGE:
+        yaw, distance, height, pitch = VIEWS[view]
+        shift = {"side": -0.8, "close": -0.25, "gameplay": -1.1}[view]
+        origin = 8.5, -26.5
+    else:
+        # Flat lane clear of boards. Difficult view looks up from ground
+        # level behind the support arm. Lower the lens for the prone sweep.
+        crawl = "flinch" in case["track"]
+        yaw, distance, height, pitch, shift = {
+            "gameplay": (
+                90,
+                14 if "plan" in case and "death" not in case else 9,
+                0,
+                -6,
+                -1.2,
+            ),
+            "close": (130, 2.85, 0, -23 if crawl else -12, -0.45),
+            "difficult": (220, 3.2, -1.16, -2 if crawl else 8, -0.4),
+        }[view]
+        origin = 9.0, -40.0
     a = math.radians(yaw)
-    # Start on the range bank and walk across its contour in world +X.
-    shift = {"side": -0.8, "close": -0.25, "gameplay": -1.1}[view]
-    x = 8.5 + math.sin(a) * distance - shift * math.cos(a)
-    z = -26.5 + math.cos(a) * distance + shift * math.sin(a)
+    x = origin[0] + math.sin(a) * distance - shift * math.cos(a)
+    z = origin[1] + math.cos(a) * distance + shift * math.sin(a)
     env = controls(
         str(270 - yaw),
         distance,
@@ -82,12 +148,27 @@ def inputs(case, actor, view):
         case["frames"],
         ACTORS[actor],
         FC_PARADE_X=str(shift),
-        FC_PARADE_PLAN=case["plan"],
         FC_PARADE_GROUND="1",
         FC_SHOT_WEATHER="day,clear,sun50",
         FC_PARADE_SEQUENCE=json.dumps(case["track"], separators=(",", ":")),
     )
     env["FC_SHOT"] = f"{x},{height},{z},{yaw},{pitch}"
+    if "plan" in case:
+        env["FC_PARADE_PLAN"] = case["plan"]
+    else:
+        # FC_PARADE_MOVE reaches the origin on the final still. The
+        # flinch bearing is relative to the *untracked* observer position.
+        speed = 0.55
+        hit = case["track"]["flinch"]
+        dx = origin[0] + (hit + 1 - case["frames"]) / 30 * speed - x
+        dz = origin[1] - z
+        bearing = math.degrees(math.atan2(dz, dx)) + 180
+        env.update(
+            FC_SHOT_GAIT=f"{speed},0.68,0,{distance}",
+            FC_PARADE_MOVE="1",
+            FC_PARADE_LIMP="left",
+            FC_PARADE_FLINCH=f"leg,{bearing}",
+        )
     if view != "gameplay":
         env["FC_PARADE_TRACK"] = "1"
     if "death" in case:
@@ -229,6 +310,43 @@ def verify(rows, case):
         if max(floor) - min(floor) < 0.02:
             raise ValueError("Expected uneven ground")
 
+    if case is ADVERSARIAL["movement"]:
+
+        def speed(i):
+            return math.hypot(*rows[i]["input"]["speed"])
+
+        if not (
+            speed(9) > 0
+            and speed(14) < 0.05
+            and speed(41) > 3
+            and speed(46) < 0.05
+            and speed(55) > 3
+            and speed(85) > 3
+            and rows[90]["input"]["yaw"] - rows[61]["input"]["yaw"] > 1.3
+            and rows[90]["input"]["speed"][2] < -2
+            and rows[110]["input"]["speed"][2] > 2
+        ):
+            raise ValueError("Movement did not cancel, restart, curve and reverse")
+    if case is ADVERSARIAL["weapon"] and not (
+        rows[30]["input"]["pitch"] > 0.95
+        and rows[68]["input"]["pitch"] < -0.85
+        and sum(r["input"]["shot"] for r in rows) >= 5
+        and rows[164]["input"]["reload"] > 0
+        and rows[165]["input"]["reload"] == 0
+        and rows[165]["input"]["glasses"]
+        and not rows[190]["input"]["glasses"]
+    ):
+        raise ValueError("Missing vertical sweep, burst or interrupted reload")
+    if case is ADVERSARIAL["crawl"]:
+        hits = [r for r in rows if r["input"]["flinch"] is not None]
+        if not (
+            hits
+            and abs(hits[0]["index"] - 31) <= 1
+            and all(r["input"]["limp"] and r["input"]["height"] < 0.7 for r in rows)
+            and rows[-1]["input"]["feet"][0] - rows[0]["input"]["feet"][0] > 1.6
+        ):
+            raise ValueError("Missing wound or crawl")
+
 
 def export(raw, case, actor, folder):
     tracks = load(raw, 0, ROOT / "assets/kit/torso.glb")
@@ -239,7 +357,17 @@ def export(raw, case, actor, folder):
     analyze(rows)
     verify(rows, case)
     steps = case["steps"]
-    marks = steps.copy()
+    marks = {**steps, **case.get("marks", {})}
+    # Case windows include the lead-in. Label the actual input edges.
+    if case is ADVERSARIAL["movement"]:
+        marks.update({"start-cancel": 8, "stop-restart": 42})
+    if case is ADVERSARIAL["weapon"]:
+        marks.update({"vertical-aim": 10, "interruption": 165})
+        del marks["switch"]
+    if case is ADVERSARIAL["crawl"]:
+        marks["hit"] = next(
+            r["index"] for r in rows if r["input"]["flinch"] is not None
+        )
     for r in rows:
         for event in r["metrics"]["events"]:
             if event not in ("death", "turn", "raise"):
@@ -277,6 +405,82 @@ def summarize(folder):
     (folder / "worst.json").write_text(json.dumps(summary, indent=2))
 
 
+def compare_variants(folder):
+    """Align the three variants by index only after checking their inputs."""
+    inputs = json.loads((folder / "manifest.json").read_text())["inputs"]
+    sets = {}
+    for name in inputs:
+        *prefix, actor, view = name.split("-")
+        group = "-".join([*prefix, view])
+        sets.setdefault(group, {})[actor] = name
+
+    page = [
+        """<!doctype html><meta charset="utf-8"><title>First Contact · Motion review</title>
+<style>body{background:#121820;color:#f4f4f4;font:16px system-ui;margin:3vw}
+h2{margin-top:2em}a{color:#8edfc7}video{width:100%}nav{display:flex;gap:12px}
+section{display:grid;grid-template-columns:repeat(3,1fr);margin:1em 0;gap:8px}
+small{display:block;color:#b1bfce;margin:5px 0}</style><h1>Motion review</h1>
+<p>Camera and controls match within each row. Peak measurements link to a take and frame in
+<a href="worst.json">worst.json</a>. See <a href="manifest.json">capture inputs</a>.</p>"""
+    ]
+    for group, names in sets.items():
+        page.append(f"<h2>{group.replace('-', ' · ').title()}</h2>")
+        page.append("<section>")
+        for actor in ACTORS:
+            if actor in names:
+                name = names[actor]
+                page.append(
+                    f"<div><strong>{actor.title()}</strong><small>30 fps · 1440p</small>"
+                    f'<a href="{name}/take.mp4">Take</a> · <a href="{name}/events.jpg">Events</a> · '
+                    f'<a href="{name}/trace.jsonl">Trace</a> · <a href="{name}/measurements.json">Peaks</a></div>'
+                )
+        page.append("</section>")
+        if names.keys() != ACTORS.keys():
+            continue
+        tracks = []
+        cmd = ["ffmpeg", "-v", "error", "-nostdin"]
+        for actor in ACTORS:
+            take = folder / names[actor]
+            cmd.extend(["-threads", "2", "-i", take / "take.mp4"])
+            with (take / "trace.jsonl").open() as source:
+                tracks.append(
+                    [
+                        (r["frame"], r["tick"], r["camera"], r["input"])
+                        for r in map(json.loads, source)
+                    ]
+                )
+        if not tracks[0] == tracks[1] == tracks[2]:
+            raise ValueError(f"Unmatched clock, camera or controls for {group}")
+        movie = f"{group}.mp4"
+        filters = ";".join(f"[{i}:v]scale=768:432[v{i}]" for i in range(3))
+        sp.run(
+            [
+                *cmd,
+                "-filter_complex",
+                filters + ";[v0][v1][v2]hstack=inputs=3",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "6",
+                "-crf",
+                "17",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                folder / movie,
+            ],
+            check=True,
+        )
+        page.append(
+            f'<video src="{movie}" controls muted playsinline preload="metadata"></video>'
+        )
+    (folder / "index.html").write_text("\n".join(page))
+
+
 def finish(scratch, raw, case, actor, folder):
     try:
         export(raw, case, actor, folder)
@@ -289,8 +493,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--actor", choices=ACTORS, action="append")
-    parser.add_argument("--view", choices=VIEWS, action="append")
+    parser.add_argument(
+        "--adversarial",
+        action="store_true",
+        help="Row 8.13 grouped movement, weapon and crawl cases",
+    )
+    parser.add_argument("--group", choices=ADVERSARIAL, action="append")
+    parser.add_argument("--view", choices=[*VIEWS, "difficult"], action="append")
     args = parser.parse_args()
+    groups = {"": JUDGE}
+    views = list(VIEWS)
+    if args.adversarial:
+        groups = {k: ADVERSARIAL[k] for k in args.group or ADVERSARIAL}
+        views = ["gameplay", "close", "difficult"]
+    elif args.group:
+        parser.error("--group requires --adversarial")
+    if args.view and set(args.view) - set(views):
+        parser.error(f"Choose from {views} for this set")
     settings()
     binary = ROOT / "target/release/first-contact"
     game = sp.check_output(["scripts/background-app.sh", binary], text=True).strip()
@@ -302,30 +521,31 @@ def main():
     # keeping at most two sets of raw images on disk.
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = None
-        for actor in args.actor or ACTORS:
-            for view in args.view or VIEWS:
-                case = JUDGE
-                name = f"{actor}-{view}"
-                folder = args.out / name
-                folder.mkdir()
-                env = inputs(case, actor, view)
-                manifest["inputs"][name] = env
-                (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-                print(f"Recording {name}", flush=True)
-                scratch = tempfile.TemporaryDirectory(dir=ROOT / "tmp")
-                raw = Path(scratch.name) / name
-                try:
-                    capture(raw, ROOT, game, settings(), env)
-                    (raw / "game.log").replace(folder / "game.log")
-                    if pending:
-                        pending.result()
-                    pending = pool.submit(finish, scratch, raw, case, actor, folder)
-                except BaseException:
-                    scratch.cleanup()
-                    raise
+        for (prefix, case), actor, view in itertools.product(
+            groups.items(), args.actor or ACTORS, args.view or views
+        ):
+            name = "-".join(filter(None, [prefix, actor, view]))
+            folder = args.out / name
+            folder.mkdir()
+            env = inputs(case, actor, view)
+            manifest["inputs"][name] = env
+            (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+            print(f"Recording {name}", flush=True)
+            scratch = tempfile.TemporaryDirectory(dir=ROOT / "tmp")
+            raw = Path(scratch.name) / name
+            try:
+                capture(raw, ROOT, game, settings(), env)
+                (raw / "game.log").replace(folder / "game.log")
+                if pending:
+                    pending.result()
+                pending = pool.submit(finish, scratch, raw, case, actor, folder)
+            except BaseException:
+                scratch.cleanup()
+                raise
         if pending:
             pending.result()
     summarize(args.out)
+    compare_variants(args.out)
 
 
 if __name__ == "__main__":
