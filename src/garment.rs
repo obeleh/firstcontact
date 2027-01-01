@@ -1487,19 +1487,26 @@ fn cape_strips() -> Vec<Strip> {
                 let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt())
                     .max(0.06)
                     .min(y - hem);
+                // Pull alternating folds off the lower panel. On
+                // the curved sides, shorten the normal offset so the
+                // cloth remains within 25 mm of the woven backing.
+                let outer = y < 0. && strand % 2 == 0;
                 let strip = Strip {
                     root: cape_at(y, angle),
                     out: vec3(s, 0., c).normalize(),
                     reach: if lap {
                         rng.range(0.016, 0.020) * c
-                    } else if y < 0. && angle.abs() < 0.88 && strand % 2 == 0 {
-                        rng.range(0.013, 0.017)
+                    } else if outer {
+                        rng.range(0.018, 0.022) * c.max(0.52)
                     } else {
                         rng.range(0.004, 0.012)
                     },
                     lift: 0.002,
                     fall: if lap {
                         y - 0.07 + 0.015 * (j as f32 * 4.).cos()
+                    } else if outer {
+                        let stagger = 0.043 + 0.013 * (angle * 17.).sin();
+                        (fall - stagger).max(0.052).min(fall)
                     } else {
                         fall
                     },
