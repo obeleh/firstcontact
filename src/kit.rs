@@ -315,7 +315,7 @@ pub fn animate(
 #[derive(Component)]
 pub struct LocalShadowBody {
     alive: bool,
-    collapse: Option<Collapse>,
+    pub(super) collapse: Option<Collapse>,
     rest_feet: Vec3,
     rest_yaw: f32,
 }
@@ -537,7 +537,7 @@ pub struct Remote {
     stride: f32,
     speed: Vec3,
     alive: bool,
-    collapse: Option<Collapse>,
+    pub(super) collapse: Option<Collapse>,
     rest_feet: Vec3,
     rest_yaw: f32,
     /// How far the sights are up, eased like the server raises them.
@@ -1166,7 +1166,7 @@ pub struct Dummy {
     index: usize,
     hits: u8,
     elapsed: f32,
-    collapse: Option<Collapse>,
+    pub(super) collapse: Option<Collapse>,
 }
 impl Dummy {
     pub fn new(index: usize) -> Self {

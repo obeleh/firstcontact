@@ -596,15 +596,6 @@ impl Collapse {
         1. - ease((self.start_height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT))
     }
 
-    /// The last slow give after landing, from 0 to 1: it reaches the head
-    /// first, then the shoulders, then the pelvis, and is over before the
-    /// body stops being stepped.
-    fn settle(&self, from: f32) -> f32 {
-        let t = ((self.elapsed - from) / SETTLE_TIME).clamp(0., 1.);
-        // Eases in and comes to rest with a slight overshoot.
-        ease(t) + 0.12 * (std::f32::consts::PI * t).sin() * (1. - t)
-    }
-
     // Compress quickly, give back part of the travel, then settle under load.
     fn compress(&self, from: f32) -> f32 {
         let t = (self.elapsed - from) / SETTLE_TIME;
@@ -638,12 +629,9 @@ impl Collapse {
             } else {
                 0.18
             };
-            // After the body lands, the helmet's weight rolls it a last
-            // 17 degrees off the ground before it comes to rest.
             let turn = self.rest_roll.signum()
                 * (snap * self.reaction() + 0.68 * ease(self.elapsed / 0.56)
-                    - 0.17 * ease((self.elapsed - 0.64) / 0.49)
-                    - 0.3 * self.settle(SETTLE_HEAD));
+                    - 0.17 * ease((self.elapsed - 0.64) / 0.49));
             pose.rotation *= Quat::from_rotation_y(turn)
                 * Quat::from_rotation_x(-0.74 * ease(self.elapsed / 0.48));
             // A lateral impulse leads with the helmet. Pivot at the base of
@@ -660,8 +648,73 @@ impl Collapse {
             } else {
                 pose.translation = pivot - pose.rotation * neck;
             }
+            // The helmet rolls onto its side after the shoulder makes
+            // contact. Keep the nose clear and let the padding compress.
+            let down = ease((self.progress() - 0.82) / 0.18);
+            let settle = self.compress(SETTLE_HEAD);
+            let centre = crate::injury::HEAD_PIVOT;
+            let mut at = pose.transform_point(centre);
+            let spine = figure.chest.rotation * Vec3::Y;
+            let heading = (-spine.x).atan2(-spine.z);
+            let roll = self.rest_roll.signum() * (1.04 + 0.32 * settle);
+            let rest = Quat::from_euler(EulerRot::YXY, heading, -1.49, roll);
+            pose.rotation = pose.rotation.slerp(rest, down);
+            at = at.lerp(
+                figure
+                    .chest
+                    .transform_point(centre)
+                    .with_y(0.184 - 0.031 * settle),
+                down,
+            );
+            pose.translation = at - pose.rotation * centre;
         }
         pose
+    }
+
+    // A pin fixes the centre of the grasp in the ground plane. The skinned
+    // arm ends at the wrist, several centimetres short of that centre. Solve
+    // again with the released palm instead of the old pistol-grip offset.
+    pub(in crate::client) fn release_hands(&self, d: &mut crate::skeleton::Drivers) {
+        use crate::skeleton::{elbow, hand_turn, wrist};
+        let free = ease((self.elapsed - 0.06) / 0.34);
+        if free == 0. {
+            return;
+        }
+        d.rifle = None;
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let near = side == self.rest_roll.signum();
+            let shoulder = d.shoulders[i];
+            let contact = ease((0.2 - d.held[i].y) / 0.13) * free;
+            let loose = [0.05, 0.105, 0.095, 0.12, 0.17];
+            for (finger, curl) in d.fingers[i].iter_mut().enumerate() {
+                *curl = curl.lerp(loose[finger], free);
+            }
+            if contact == 0. {
+                continue;
+            }
+            // Let the elbow fold back beside the jacket. The high arm
+            // yields later as the shoulders roll over the supporting arm.
+            let drop = ease((self.elapsed - if near { 0.72 } else { 1.12 }) / 0.49);
+            let floor = 0.068 + if near { 0.04 } else { 0.14 } * (1. - drop);
+            let pole = shoulder + vec3(side * 0.28, 0., if near { 0.3 } else { -0.04 });
+            let held = d.held[i].lerp(d.held[i].with_y(0.049), contact);
+            let released = d.hands[i];
+            let mut hint = d.elbows[i].lerp(pole, contact);
+            let mut turn = released;
+            // Turning the hand moves the wrist. Feed its offset back
+            // into the bend until the palm follows the forearm.
+            for _ in 0..4 {
+                let along = (held - hint).with_y(0.).normalize_or(Vec3::NEG_Z);
+                turn = Quat::from_rotation_y(side * 0.24)
+                    * hand_turn(side, Vec3::NEG_Y, along - Vec3::Y * 0.12);
+                let target = wrist(side, held, turn);
+                let bent = elbow(shoulder, target, pole);
+                hint = crate::injury::prop_elbow(shoulder, target, bent, Vec3::Y, floor);
+            }
+            d.hands[i] = released.slerp(turn, contact);
+            d.elbows[i] = d.elbows[i].lerp(hint, contact);
+            d.held[i] = held;
+        }
     }
 
     fn rifle_drop(&self) -> f32 {
@@ -685,12 +738,12 @@ impl Collapse {
             0.12 + 0.30 * self.upright()
         };
         let flight = ((self.elapsed - delay) / duration).clamp(0., 1.);
-        let skid = ease((self.elapsed - delay - duration) / 0.10);
+        let skid = ease((self.elapsed - delay - duration) / 0.24);
         (flight, skid)
     }
 
     pub(super) fn weapon_rotation(&self, figure: &Figure) -> Quat {
-        let flight = self.weapon_timing().0;
+        let (flight, skid) = self.weapon_timing();
         let side = self.rest_roll.signum();
         // Once the hands open, the barrel's weight ahead of the grip tips
         // the muzzle down. The muzzle meets the floor first, which levels
@@ -698,15 +751,18 @@ impl Collapse {
         let butt = figure.arms.transform_point(RIFLE + figure.raise).y;
         let room = ((butt - 0.06) / 0.9).clamp(0., 1.).asin();
         let pitch = -((0.45 + 0.34 * self.run).lerp(0.15, self.prone_share())
-            * (std::f32::consts::PI * flight).sin()
-            * (1. - ease((flight - 0.47) / 0.45)))
+            * ease(flight / 0.56))
         .min(room);
         let yaw = (0.72 + 0.22 * (1. - self.upright())) * side * flight
             - self.rest_yaw_twist * self.progress();
         // An already prone soldier releases the stock almost vertically.
         // Roll about the barrel without sweeping the muzzle across the ground.
         let yaw = yaw.lerp(-self.rest_yaw_twist * self.progress(), self.prone_share());
-        let spin = Quat::from_euler(EulerRot::YXZ, yaw, pitch, -side * 1.5 * flight);
+        // The muzzle arrests the pitch first. The receiver rolls onto
+        // its side while the stock bounces and skids to a stop.
+        let rebound = (std::f32::consts::PI * skid).sin();
+        let roll = 1.12 * flight + 0.41 * skid + 0.14 * rebound;
+        let spin = Quat::from_euler(EulerRot::YXZ, yaw, pitch, -side * roll);
         Quat::IDENTITY.slerp(figure.arms.rotation.inverse() * spin, ease(flight / 0.35))
     }
 
@@ -1017,7 +1073,7 @@ impl Collapse {
             * vec3(
                 (-side * (0.52 + 0.045 * skid) * (1. - self.run) + side * self.run * 0.53)
                     .lerp(-side * 0.24, low),
-                0.055 + 0.10 * skid * (1. - skid),
+                0.055 + 0.20 * skid * (1. - skid),
                 (-0.58 - 0.06 * skid - self.run * 0.54).lerp(-0.46 - 0.045 * skid, low),
             );
         let held = f.arms.transform_point(RIFLE);
@@ -1646,6 +1702,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn planted_gloves_keep_the_skinned_sleeve_clear_and_fingers_on_the_ground() {
+        use crate::skeleton::*;
+        for seed in 1..=4 {
+            let mut c = Collapse::with_impact(None, None, Vec3::ZERO, 0., seed);
+            let near = usize::from(c.rest_roll > 0.);
+            let mut high = 0.;
+            for frame in 1..=150 {
+                c.step(1. / 60.);
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                if frame < 60 {
+                    continue;
+                }
+                let mut d = f.drivers();
+                c.release_hands(&mut d);
+                let b = solve(&d);
+                let elbows = [LOWERARM01_L, LOWERARM01_R].map(|i| b[i].translation);
+                if frame == 68 {
+                    high = elbows[1 - near].y;
+                }
+                if frame == 102 {
+                    assert!(
+                        high - elbows[1 - near].y > 0.115,
+                        "far elbow {high} to {elbows:?}"
+                    );
+                }
+                for (i, side) in [-1., 1.].into_iter().enumerate() {
+                    let wrist = b[[WRIST_L, WRIST_R][i]];
+                    let elbow = elbows[i];
+                    let bend = (wrist.translation - elbow)
+                        .angle_between(wrist.rotation * forearm(side))
+                        .to_degrees();
+                    assert!(
+                        elbow.y > 0.057 && wrist.translation.y > 0.04,
+                        "seed {seed} frame {frame}: {elbow} {wrist:?}"
+                    );
+                    if i == near || frame >= 102 {
+                        assert!(bend < 30., "seed {seed} frame {frame}: wrist {bend}");
+                        assert!(
+                            elbow.y < 0.12 && (elbow - d.shoulders[i]).xz().length() > 0.21,
+                            "{elbow}"
+                        );
+                        let tips = [
+                            [FINGER2_3_L, FINGER3_3_L, FINGER5_3_L],
+                            [FINGER2_3_R, FINGER3_3_R, FINGER5_3_R],
+                        ][i]
+                            .map(|j| b[j].transform_point(BONES[j].tail - BONES[j].head).y);
+                        // Finger centres include the thickness of the glove.
+                        assert!(
+                            tips[..2].iter().all(|h| (0.006..0.016).contains(h))
+                                && tips[2] > tips[1] + 0.006,
+                            "{tips:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn helmet_rolls_onto_the_earcup_and_compresses_after_the_shoulders_land() {
+        for seed in 1..=4 {
+            let mut c = Collapse::with_impact(None, None, Vec3::ZERO, 0., seed);
+            let head = |c: &mut Collapse, frame| {
+                while c.elapsed < frame as f32 / 60. {
+                    c.step(1. / 60.);
+                }
+                c.pose(
+                    &super::super::Joint::Head,
+                    &c.figure(&collapsed_rig(Health::default(), c)),
+                )
+            };
+            let first = head(&mut c, 80);
+            let last = head(&mut c, 126);
+            let centre = crate::injury::HEAD_PIVOT;
+            assert!(first.transform_point(centre).y - last.transform_point(centre).y > 0.024);
+            assert!(first.rotation.angle_between(last.rotation) > 0.24);
+            let nose = last.transform_point(vec3(0., 0.635, -0.14));
+            let ear = last.transform_point(centre + Vec3::X * c.rest_roll.signum() * 0.145);
+            assert!(
+                nose.y > 0.09 && (0.0..0.025).contains(&ear.y),
+                "{nose} {ear}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_muzzle_lands_before_the_stock_bounces_and_the_receiver_rolls_over() {
+        let mut c = Collapse::new(None, Vec3::ZERO, 0.);
+        let weapon = |c: &mut Collapse, seconds| {
+            while c.elapsed < seconds {
+                c.step(1. / 120.);
+            }
+            let f = c.figure(&collapsed_rig(Health::default(), c));
+            let butt = f.arms.transform_point(RIFLE + f.raise);
+            let rot = root_adjust(c, Transform::IDENTITY).rotation
+                * f.arms.rotation
+                * c.weapon_rotation(&f);
+            (butt.y, (butt + rot * Vec3::NEG_Z * 0.9).y, rot)
+        };
+        let (butt, muzzle, _) = weapon(&mut c, 0.40);
+        let (hit, _, roll) = weapon(&mut c, 0.46);
+        let (bounce, tip, _) = weapon(&mut c, 0.57);
+        let (rest, _, landed) = weapon(&mut c, 0.72);
+        assert!(muzzle < 0.07 && butt > 0.20, "{muzzle} {butt}");
+        assert!(bounce > hit + 0.035 && bounce > rest + 0.035 && tip < 0.07);
+        assert!((15.0..30.).contains(&roll.angle_between(landed).to_degrees()));
     }
 
     #[test]

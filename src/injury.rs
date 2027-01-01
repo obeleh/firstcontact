@@ -519,7 +519,7 @@ const PROPPED_ELBOW: f32 = 0.075;
 /// Turns an `elbow` between `shoulder` and `wrist` about the line through
 /// them to reach `floor` along `up`, by the shortest way round. Arm
 /// lengths and the hand stay put. Clamp to the reachable height range.
-fn prop_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, up: Vec3, floor: f32) -> Vec3 {
+pub fn prop_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, up: Vec3, floor: f32) -> Vec3 {
     if (elbow.dot(up) - floor).abs() < 1e-5 {
         return elbow;
     }

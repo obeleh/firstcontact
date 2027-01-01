@@ -307,6 +307,11 @@ pub(super) fn pose(
     mut commands: Commands,
     mut bodies: Query<(Entity, &mut SkinnedBody, &ChildOf)>,
     soldiers: Query<&Children>,
+    falls: Query<(
+        Option<&kit::Remote>,
+        Option<&kit::LocalShadowBody>,
+        Option<&kit::Dummy>,
+    )>,
     joints: KitJoints,
     arm_joints: KitArms,
     names: Query<&Name>,
@@ -375,9 +380,17 @@ pub(super) fn pose(
                 continue;
             }
         }
-        let Some(d) = drivers(soldier, &joints, &arm_joints, &glasses) else {
+        let Some(mut d) = drivers(soldier, &joints, &arm_joints, &glasses) else {
             continue;
         };
+        if let Ok((remote, shadow, dummy)) = falls.get(parent.parent())
+            && let Some(fall) = remote
+                .and_then(|r| r.collapse.as_ref())
+                .or_else(|| shadow.and_then(|s| s.collapse.as_ref()))
+                .or_else(|| dummy.and_then(|d| d.collapse.as_ref()))
+        {
+            fall.release_hands(&mut d);
+        }
         let mut solved = skeleton::solve(&d);
         shape_sleeves(&mut solved);
         let posed = skeleton::local(&solved);
