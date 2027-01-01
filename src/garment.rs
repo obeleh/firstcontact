@@ -1599,7 +1599,8 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         // into a notch, rather than cut to a point.
         let panel = strip.lie == Lie::Pleat;
         let shoulder = strip.lie == Lie::Pack && strip.root.x.abs() > 0.19;
-        let torn = strip.width > 0.006 || (shoulder && phase > 0.42);
+        let torn = strip.width > 0.006 || (shoulder && phase > 0.18);
+        let ragged = shoulder || matches!(strip.lie, Lie::Leg(_));
         let root = strip.at(0.);
         let section = |t: f32, w: f32| {
             // Average over a few centimetres of the path to turn
@@ -1608,11 +1609,22 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             let rib = strip
                 .at(t)
                 .lerp(strip.at(t - span).midpoint(strip.at(t + span)), 0.48);
-            let edge = (side + fold * (strip.twist * (3. * t - 1.5))) * (strip.width * w);
+            // Roll selected ends 20–40 degrees from the centre fold.
+            // Rotate the edge instead of widening it as it twists.
+            let edge = if ragged && phase > 0.42 {
+                let turn = (0.35 + (phase - 0.42) * 0.6).copysign(strip.twist);
+                let (s, c) = (turn * (2. * t - 1.)).sin_cos();
+                side * c + fold * s
+            } else {
+                side + fold * (strip.twist * (3. * t - 1.5))
+            } * (strip.width * w);
             let slant = if panel {
                 Vec3::Y * (strip.twist * 0.036 * t)
-            } else if shoulder {
-                Vec3::Y * (strip.twist * 0.018 * t.powi(3))
+            } else if ragged {
+                // Unequal tails on a diagonal tear. Keep the low edge
+                // clear of cuffs on the shorter trouser strips.
+                let cut = strip.fall.min(0.1) * (0.04 + 0.12 * phase);
+                Vec3::Y * cut.copysign(strip.twist) * t.powi(3)
             } else {
                 Vec3::ZERO
             };
@@ -1622,7 +1634,13 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
                 rib + edge + slant,
             ]
         };
-        let tip = if torn { 0.34 + 0.12 * phase } else { 0.16 };
+        let tip = if ragged && torn {
+            0.36 + 0.44 * phase
+        } else if torn {
+            0.34 + 0.12 * phase
+        } else {
+            0.16
+        };
         let [r, g, b] = JUTE[strip.jute].map(|c| c * strip.value);
         for (s, (t, w)) in [
             (0., if panel { 0.82 } else { 0.35 }),
