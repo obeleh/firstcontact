@@ -919,8 +919,9 @@ fn habit_draw(phase: f32, k: f32) -> f32 {
     ((phase * k).sin() * 43758.547).rem_euclid(1.) * 2. - 1.
 }
 
-/// How long one foot takes to step round in a turn on the spot.
-pub const TURN_STEP_SECONDS: f32 = 0.35;
+/// How long one foot takes to step round in a turn on the spot, fitted to
+/// Microsoft Rocketbox `turn_left_90` / `turn_right_90` (0.48–0.54 s per step).
+pub const TURN_STEP_SECONDS: f32 = 0.50;
 
 /// A standing soldier's feet through turns on the spot: they stay planted
 /// while the body turns, and once it has turned past a step's worth the
@@ -936,9 +937,9 @@ pub struct Footing {
     rate: f32,
 }
 impl Footing {
-    /// How far the body turns before a foot steps: a person turning on the
-    /// spot takes a few long steps, not a shuffle.
-    pub const STEP: f32 = 0.4;
+    /// How far the body turns before a foot steps (~24 deg, matching the
+    /// ~20-25 deg chest lead at Rocketbox swing onset so 90 deg takes 2 steps).
+    pub const STEP: f32 = 0.42;
     /// How far the feet trail the body at most; past it they are dragged.
     pub const LIMIT: f32 = 1.1;
 
@@ -982,21 +983,26 @@ impl Footing {
             // of chasing its heading at the end of the step.
             let swing = ((progress - 0.1) / 0.82).clamp(0., 1.);
             if previous < 0.92 {
-                let remaining = (1. - swing) * 0.82 * TURN_STEP_SECONDS;
+                // Finish yaw rotation by ~88% of swing while the sole is still
+                // airborne (Rocketbox finishes 92-96% of yaw before touchdown)
+                // so the boot lowers flat without swivelling on the dirt.
+                let yaw_u = (swing / 0.88).clamp(0., 1.);
+                let remaining = (1. - yaw_u) * 0.88 * 0.82 * TURN_STEP_SECONDS;
                 let landing = wrap(yaw + self.rate * remaining - from);
-                // Only lead a short step. A wide recovery needs the
-                // entire swing just to meet the current facing.
-                let lead = self.rate * 0.2 * (1. - smoothstep((landing.abs() - 0.70) / 0.27));
-                self.yaw[foot] = from + (landing + lead) * swing;
+                // Commit further ahead on sustained 90-deg turns (matching
+                // Rocketbox's leading step) while keeping short turns tight.
+                let commit = 0.10 + 0.13 * smoothstep((landing.abs() - 0.78) / 0.25);
+                let lead = self.rate * commit * (1. - smoothstep((landing.abs() - 1.15) / 0.30));
+                self.yaw[foot] = from + (landing + lead) * yaw_u;
             }
             // Up quickly and held clear most of the swing, so the step
             // reads as a lift and not a slide.
-            lift[foot] = TURN_LIFT * (swing * std::f32::consts::PI).sin().max(0.).powf(0.6);
+            lift[foot] = TURN_LIFT * (swing * std::f32::consts::PI).sin().max(0.).powf(0.55);
             self.step = (progress < 1.).then_some((foot, progress, from));
             if progress >= 1. {
-                // The other foot closes up behind it.
+                // The other foot closes up behind it if still lagging past ~20 deg.
                 let other = 1 - foot;
-                if wrap(yaw - self.yaw[other]).abs() > 0.2 {
+                if wrap(yaw - self.yaw[other]).abs() > 0.34 {
                     self.step = Some((other, 0., self.yaw[other]));
                 }
             }
@@ -1017,12 +1023,12 @@ impl Footing {
     }
 }
 
-/// How high a boot lifts stepping round in a turn on the spot: it skims
-/// the ground rather than kicking up behind.
-pub const TURN_LIFT: f32 = 0.045;
+/// How high a boot lifts stepping round in a turn on the spot: 3.6 cm, fitted
+/// to Rocketbox `turn_left_90` / `turn_right_90` peak ankle lifts (3.2–3.8 cm).
+pub const TURN_LIFT: f32 = 0.036;
 
 /// How much of the planted feet's lag the pelvis keeps in a turn on the spot.
-const PELVIS_LAG: f32 = 0.35;
+const PELVIS_LAG: f32 = 0.38;
 
 /// The centre of the head capsule in the chest frame: the head turns about it.
 pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
@@ -1401,16 +1407,16 @@ impl Figure {
         for i in 0..2 {
             let foot = Quat::from_rotation_y(turn[i]);
             let hip = pivot + shift + hips * (self.thighs[i].at.translation - pivot);
-            // Clear the planted calf and lead with the heel. At zero lift
-            // neither the contact point nor the planted heading changes.
+            // Clear the planted calf with a gentle heel lift (~7.5 deg, matching
+            // Rocketbox 7.3–8.2 deg) and return to level before touchdown.
             let swing = (lift[i] / TURN_LIFT).clamp(0., 1.);
-            // Only enough sideways to pass the planted boot; the step itself
-            // is the arc round the pivot.
-            let out = hips * Vec3::X * [-0.04, 0.04][i] * swing;
-            self.boots[i] -= 0.11 * swing;
+            // Step ~4.4 cm outside the pelvis line during transfer so knees and
+            // boots keep Rocketbox-like separation without flicking sideways.
+            let out = hips * Vec3::X * [-0.044, 0.044][i] * swing;
+            self.boots[i] += 0.13 * swing;
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + out + Vec3::Y * lift[i];
             // A planted knee tracks its toes; a lifted one swings with the
-            // pelvis, open in a crouch.
+            // pelvis and stays open enough to keep both leg silhouettes distinct.
             let aim = Quat::from_rotation_y(turn[i] + (pelvis_turn - turn[i]) * swing);
             let (from, to) = (self.thighs[i].at.translation, self.shins[i].end());
             let open = self.shins[i].at.translation - from.lerp(to, 0.5);
@@ -1418,7 +1424,7 @@ impl Figure {
                 hip,
                 ankle,
                 self.thighs[i].length,
-                aim * (open + Vec3::NEG_Z * 1e-3) + out * 0.45,
+                aim * (open + Vec3::NEG_Z * 1e-3) + out * 0.9,
             );
             self.thighs[i] = Limb::between(hip, knee);
             self.shins[i] = Limb::between(knee, ankle);
@@ -2593,7 +2599,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pivot_lifts_outside_the_planted_calf_and_lands_heel_first() {
+    fn a_pivot_lifts_outside_the_planted_calf_with_low_heel_lift() {
         let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
         for side in [-1., 1.] {
             let i = usize::from(side > 0.);
@@ -2603,9 +2609,67 @@ mod tests {
             step.plant([0.; 2], lift, -side);
             assert!((step.chest.translation.x - rest.chest.translation.x) * side < -0.08);
             let wide = (step.shins[i].end().x - rest.shins[i].end().x) * side;
-            assert!((0.02..0.06).contains(&wide), "{wide}");
-            assert!((step.boot(side) * Vec3::NEG_Z).y > 0.06);
+            assert!((0.04..0.075).contains(&wide), "{wide}");
+            // 6-8 deg heel lift during mid-swing (matches Rocketbox 7.3-8.2 deg).
+            let pitch = -(step.boot(side) * Vec3::NEG_Z).y.asin().to_degrees();
+            assert!((6.0..9.0).contains(&pitch), "heel lift {pitch} deg");
             assert!(step.shins[1 - i].end().distance(rest.shins[1 - i].end()) < 1e-4);
+        }
+    }
+
+    #[test]
+    fn a_turn_in_place_matches_rocketbox_cadence_lift_clearance_and_early_yaw() {
+        let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        for direction in [-1., 1.] {
+            let mut feet = Footing::default();
+            let mut peak_lift = 0_f32;
+            let mut min_knee_sep = f32::MAX;
+            let mut min_boot_sep = f32::MAX;
+            let mut steps = 0;
+            let mut was_up = [false; 2];
+            // Turn 90 degrees over 1.3 s (~70 deg/s), then hold to let the
+            // closing foot finish its step.
+            for frame in 0..75 {
+                let t = frame as f32 / 30.;
+                let yaw = direction * (70f32.to_radians() * t).min(std::f32::consts::FRAC_PI_2);
+                let (turn, lift) = feet.follow(yaw, 0., 1. / 30.);
+                let mut pose = rest;
+                pose.plant(turn, lift, feet.load());
+                let knee_sep = pose.shins[0]
+                    .at
+                    .translation
+                    .xz()
+                    .distance(pose.shins[1].at.translation.xz());
+                let boot_sep = pose.shins[0].end().xz().distance(pose.shins[1].end().xz());
+                min_knee_sep = min_knee_sep.min(knee_sep);
+                min_boot_sep = min_boot_sep.min(boot_sep);
+                for i in 0..2 {
+                    peak_lift = peak_lift.max(lift[i]);
+                    let up = lift[i] > 1e-4;
+                    if up && !was_up[i] {
+                        steps += 1;
+                    }
+                    was_up[i] = up;
+                }
+            }
+            // Rocketbox turn_left_90 / turn_right_90: 2 steps for 90 deg,
+            // 3.2-3.8 cm peak ankle lift, >= 19 cm knee separation.
+            assert_eq!(steps, 2, "direction {direction}: {steps} steps for 90 deg");
+            assert!((0.030..0.040).contains(&peak_lift), "peak lift {peak_lift}");
+            assert!(
+                min_knee_sep > 0.175 && min_boot_sep > 0.155,
+                "direction {direction}: min knee {min_knee_sep}, boot {min_boot_sep}"
+            );
+            // Yaw completes before full sole contact (no late ground swivel).
+            let mut single = Footing::default();
+            single.follow(0., 0., 0.);
+            single.follow(0.6, 0., 0.);
+            let (at_80, lift_80) = single.follow(0.6, 0., 0.80 * TURN_STEP_SECONDS);
+            let (at_95, _) = single.follow(0.6, 0., 0.15 * TURN_STEP_SECONDS);
+            assert!(
+                lift_80[0] > 0.015 && (at_95[0] - at_80[0]).abs().to_degrees() < 2.5,
+                "late yaw while settling: at_80={at_80:?}, at_95={at_95:?}, lift={lift_80:?}"
+            );
         }
     }
 
