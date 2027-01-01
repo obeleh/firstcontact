@@ -956,7 +956,7 @@ pub struct Figure {
     /// Where the soldier looks, up positive, from [`Rig::looking`].
     pub look: f32,
     /// A drawn-only turn of the head about its hit capsule's centre, left
-    /// positive: idle glances. The capsule does not move.
+    /// positive: idle glances and leading a turn. The capsule does not move.
     pub glance: f32,
     /// The pelvis bone's turn and tilt through the stride, in the soldier
     /// frame on top of the chest's. The spine twists back up to the chest.
@@ -987,6 +987,15 @@ impl Figure {
     pub fn look_around(&mut self, seconds: f32, phase: f32, calm: f32) {
         let slow = (seconds * 0.23 + phase).sin() + 0.5 * (seconds * 0.61 + 1.7 * phase).sin();
         self.glance = 0.16 * (slow / 1.5).clamp(-1., 1.) * calm.clamp(0., 1.);
+    }
+
+    /// Turn the head ahead of the body into a turn: the eyes find the new
+    /// heading first. `spin` is the turn rate, radians a second left
+    /// positive. The head runs about a sixth of a second ahead, so a slow
+    /// sweep leads by some 7 degrees. Drawn only, like a glance, and held
+    /// under 12 degrees.
+    pub fn lead(&mut self, spin: f32) {
+        self.glance += (0.17 * spin).clamp(-0.2, 0.2);
     }
 
     /// Lean the upper body into a change of speed, in the soldier's frame:
@@ -3760,6 +3769,15 @@ mod tests {
         let mut f = still;
         f.look_around(3., 0.9, 0.);
         assert_eq!(f.glance, 0.);
+        // Turning left the head looks ahead into the turn, a few degrees on
+        // a slow sweep and never far.
+        let nose = |f: &Figure| f.head().rotation * Vec3::NEG_Z;
+        for (spin, least, most) in [(0.7, 0.09, 0.15), (6., 0.18, 0.21), (-0.7, -0.15, -0.09)] {
+            let mut f = still;
+            f.lead(spin);
+            let turned = nose(&still).cross(nose(&f)).y.asin();
+            assert!((least..most).contains(&turned), "{turned} at {spin}");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ use bevy::mesh::morph::MeshMorphWeights;
 #[path = "kit_collapse.rs"]
 pub(super) mod collapse;
 use collapse::Collapse;
+use std::f32::consts::{PI, TAU};
 
 pub fn model(assets: &AssetServer, name: &str) -> WorldAssetRoot {
     WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(format!("kit/{name}.glb"))))
@@ -542,6 +543,9 @@ pub struct Remote {
     ads: f32,
     /// Smoothed change of speed, for the drawn lean into starts and stops.
     accel: Vec3,
+    /// Smoothed turn rate, radians a second left positive, for the head
+    /// leading a turn.
+    spin: f32,
     /// The feet through turns on the spot.
     footing: injury::Footing,
 }
@@ -892,6 +896,9 @@ pub fn remotes(
             if dt > 0. {
                 let change = ((pose.speed - actor.speed) / dt).clamp_length_max(20.);
                 actor.accel = actor.accel.lerp(change, 1. - (-dt * 6.).exp());
+                let turned = (pose.yaw - actor.rest_yaw + PI).rem_euclid(TAU) - PI;
+                let rate = (turned / dt).clamp(-8., 8.);
+                actor.spin += (rate - actor.spin) * (1. - (-dt * 10.).exp());
             }
             actor.speed = pose.speed;
             actor.stride = pose.stride;
@@ -927,6 +934,7 @@ pub fn remotes(
                 phase,
                 (1. - actor.ads) * (1. - actor.speed.length() / 3.),
             );
+            figure.lead(actor.spin);
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
             }
@@ -1010,6 +1018,7 @@ pub fn remotes(
                     rest_yaw: pose.yaw,
                     ads: 0.,
                     accel: Vec3::ZERO,
+                    spin: 0.,
                     footing: default(),
                 },
                 Transform::from_translation(pose.feet)
