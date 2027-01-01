@@ -2552,18 +2552,30 @@ fn nearby_actions(c: &mut Controls, others: &[net::Pose], eye: Vec3) {
             state.crawl = 0.;
             continue;
         }
-        let mut play = |path, volume| {
+        let mut play_at_speed = |path, volume, speed| {
             let gain = volume * (1. - distance / 18.).powi(2);
             let mut cue = Sound::distant(path, c.elapsed, distance, gain);
             cue.source = Some(source);
+            cue.speed = speed;
             c.sounds.push(cue);
         };
-        if previous.reload <= 0. && o.reload > 0. {
-            play("reload-out.ogg", 0.48);
-        } else if previous.reload > 0.56 && o.reload > 0. && o.reload <= 0.56 {
-            play("reload-in.ogg", 0.48);
-        } else if previous.reload > 0.37 && o.reload > 0. && o.reload <= 0.37 && o.ammo == 0 {
-            play("reload-bolt.ogg", 0.42);
+        if o.rocket && previous.rocket {
+            let stage = |left: f32| (left > 0.).then(|| sim::rocket::Stage::at(left).0);
+            if let Some((path, speed)) =
+                rocket_launcher::reload_clip(stage(previous.reload), stage(o.reload), o.ammo > 0)
+            {
+                play_at_speed(path, 0.6, speed);
+            }
+        }
+        let mut play = |path, volume| play_at_speed(path, volume, 1.);
+        if !o.rocket && !previous.rocket && o.reload > 0. {
+            if (previous.reload <= 0. || previous.reload > 1.22) && o.reload <= 1.22 {
+                play("reload-out.ogg", 0.48);
+            } else if previous.reload > 0.56 && o.reload <= 0.56 {
+                play("reload-in.ogg", 0.48);
+            } else if previous.reload > 0.37 && o.reload <= 0.37 && o.ammo == 0 {
+                play("reload-bolt.ogg", 0.42);
+            }
         }
         for (height, lower, raise, gain) in [
             (1.50, "crouch.ogg", "stand.ogg", 0.39),
@@ -4939,6 +4951,9 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     o.feet = Vec3::X * 4.;
     remote_steps(&mut c, &[o], &map, eye);
     o.reload = 1.5;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert!(c.sounds.is_empty());
+    o.reload = 1.21;
     for _ in 0..3 {
         remote_steps(&mut c, &[o], &map, eye);
     }
@@ -4954,6 +4969,24 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     o.hp = 0;
     remote_steps(&mut c, &[o], &map, eye);
     assert!(c.walkers.is_empty() && c.movement_audio.is_empty());
+    c.sounds.clear();
+    o.hp = 100;
+    o.rocket = true;
+    o.speed = Vec3::ZERO;
+    for left in [0., 4., 3.9, 2.8, 1., 0.5, 0.] {
+        o.reload = left;
+        o.ammo = u8::from(left == 0.);
+        nearby_actions(&mut c, &[o], eye);
+    }
+    assert_eq!(
+        c.sounds.iter().map(|s| s.path).collect::<Vec<_>>(),
+        [
+            "rocket-latch.ogg",
+            "rocket-load.ogg",
+            "rocket-lock.ogg",
+            "rocket-latch.ogg"
+        ]
+    );
 }
 
 #[test]

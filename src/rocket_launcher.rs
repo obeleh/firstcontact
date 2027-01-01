@@ -861,22 +861,30 @@ pub fn fire_offline(c: &mut Controls, p: &mut Player, map: &mut Range) {
 /// Sounds of the player's own reload, as each stage begins.
 pub fn reload_sounds(c: &mut Controls, p: &Player) {
     let stage = p.rocket_stage().map(|(stage, _)| stage);
-    if stage == c.rocket_stage {
-        return;
-    }
-    let clip = match (c.rocket_stage, stage) {
-        (_, Some(Stage::Unlatch)) => Some(("rocket-latch.ogg", 0.78)),
-        (_, Some(Stage::Load)) => Some(("rocket-load.ogg", 0.69)),
-        (_, Some(Stage::Lock)) => Some(("rocket-lock.ogg", 0.88)),
-        // Locked, not abandoned.
-        (Some(Stage::Lock), None) if p.rocket_loaded => Some(("rocket-latch.ogg", 1.1)),
-        _ => None,
-    };
+    let clip = reload_clip(c.rocket_stage, stage, p.rocket_loaded);
     c.rocket_stage = stage;
     if let Some((path, speed)) = clip {
         let mut sound = Sound::distant(path, c.elapsed, 0., 0.6);
         sound.speed = speed;
         c.sounds.push(sound);
+    }
+}
+
+pub(super) fn reload_clip(
+    previous: Option<Stage>,
+    stage: Option<Stage>,
+    loaded: bool,
+) -> Option<(&'static str, f32)> {
+    if previous == stage {
+        return None;
+    }
+    match (previous, stage) {
+        (_, Some(Stage::Unlatch)) => Some(("rocket-latch.ogg", 0.78)),
+        (_, Some(Stage::Load)) => Some(("rocket-load.ogg", 0.69)),
+        (_, Some(Stage::Lock)) => Some(("rocket-lock.ogg", 0.88)),
+        // Locked, not abandoned.
+        (Some(Stage::Lock), None) if loaded => Some(("rocket-latch.ogg", 1.1)),
+        _ => None,
     }
 }
 
