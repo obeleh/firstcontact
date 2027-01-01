@@ -1346,7 +1346,12 @@ pub(super) struct Eye {
     gaze: Vec2,
 }
 
-type NewEye = (Added<Name>, Without<Eye>);
+/// A new eye node. Its mesh primitive, a child named after the mesh and
+/// its material, or after the mesh alone when the material has no name,
+/// can carry the eye's name too: turned as well, it turned the eyeball
+/// about twice as far as its gaze (up to 8.6 degrees off in lane 8's
+/// trace) and wrote its gaze to the wrong eye's lids.
+type NewEye = (Added<Name>, Without<Eye>, Without<Mesh3d>);
 
 /// Turn each eyeball towards what it looks at, and its lids with it.
 #[allow(clippy::too_many_arguments)]
