@@ -418,6 +418,20 @@ SEAMS = [
 ]
 
 
+# How far out from the neck's axis the neck reaches. The collar plane alone
+# met the flat tops of the shoulders 10-14 cm out at the sides, so the neck
+# ran down onto each shoulder in a point that the collar covered in a flat
+# patch. Past this the jacket covers the shoulders, and the seam runs round
+# the neck just under the collar line.
+NECK_R = 0.08
+
+
+def neck_out(p, rest):
+    """Horizontal distance of points from the neck's axis."""
+    axis = rest["neck01"]
+    return np.hypot(p[:, 0] - axis[0], p[:, 2] - axis[2])
+
+
 def classify(p, arm, base, rest):
     """Garment region of points: by height on the body, by distance past the
     wrist on the arms."""
@@ -425,6 +439,7 @@ def classify(p, arm, base, rest):
     body = np.full(len(p), "cut", dtype=object)
     for _, upper, a, b in SEAMS:
         body[y >= a + b * z] = upper
+    body[(body == "neck") & (neck_out(p, rest) > NECK_R)] = "jacket"
     along = cuff_along(p, rest)
     hand = (along > 0) | (base == "glove") & (along > -0.004)
     out = np.where(arm, np.where(hand, "glove", "jacket"), body)
@@ -440,6 +455,10 @@ def cuff_along(p, rest):
         side = np.sign(p[:, 0]) == sign
         out[side] = (p[side] - w) @ ax
     return out
+
+
+# How far above the collar plane a jacket/neck seam vertex still moves onto it.
+SNAP = 0.006
 
 
 def snap_seams(p, tri_v, fregion, tri_arm, rest):
@@ -462,6 +481,10 @@ def snap_seams(p, tri_v, fregion, tri_arm, rest):
             p[v] -= along[v] * (w - e) / np.linalg.norm(w - e)
         elif not family[v] and frozenset(rs) in planes:
             a, b = planes[frozenset(rs)]
+            # Only where the seam is the plane, not where the jacket meets
+            # the neck round its side at NECK_R.
+            if rs == {"jacket", "neck"} and p[v, 1] - (a + b * p[v, 2]) > SNAP:
+                continue
             p[v, 1] = a + b * p[v, 2]
     return p
 
