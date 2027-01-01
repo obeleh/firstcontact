@@ -245,6 +245,9 @@ impl Collapse {
         // under the shoulders instead.
         let extension = ((1. - b[ARM[0] + 1].q.x) / 0.2).clamp(0., 1.);
         let folded = forward * (1. - extension);
+        // When the support elbow is tucked across the vest it cannot
+        // catch outside the leading leg. Yield onto the trailing knee.
+        let tucked = ((-b[ARM[0]].q.y - 0.28) / 0.14).clamp(0., 1.);
         // Drive only relative angles. Nothing prescribes the trajectory
         // or the support points. Catch forward, guard going backwards,
         // reach with the lower arm on a lateral fall.
@@ -263,7 +266,7 @@ impl Collapse {
             // on different sides of the stock. Keep the elbow moving
             // out as the palm loads, without pinning either to a path.
             let catch = (s * dir.x).max(0.).powi(4);
-            b[j].target = b[j].target.lerp(vec3(0.15, 0., -0.36), catch);
+            b[j].target = b[j].target.lerp(vec3(0.12, 0., -0.36), catch);
             b[j + 1].target.x = 0.59 - 0.29 * reach + 0.55 * forward - 0.20 * folded;
             b[j + 2].target = Vec3::ZERO;
             let j = THIGH[i];
@@ -276,8 +279,12 @@ impl Collapse {
                 0.28 + 0.24 * forward + s * variant * (1. - 0.65 * forward),
                 -0.34,
             );
-            b[j + 1].target.x =
-                0.78 - 0.14 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * brace;
+            b[j + 1].target.x = 0.78 - 0.14 * forward
+                + 0.24 * lateral
+                + (0.22 - 0.02 * forward + 0.56 * load * tucked) * s * brace;
+            // As the trailing knee folds, let the leading leg extend
+            // without driving it past the stop.
+            b[j + 1].target.x = b[j + 1].target.x.max(0.04);
             // Keep the loaded knee under the firing shoulder on a
             // rightward fall, as the stock clears that side.
             b[j + 1].target.x += (0.08 + 0.18 * s) * catch;
