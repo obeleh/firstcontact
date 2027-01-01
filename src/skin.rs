@@ -152,14 +152,18 @@ pub(super) fn bind_boot(
         .insert(MorphWeights::new(vec![0.; 2], None).unwrap());
 }
 
+/// How far the toe box reaches past the ball of the boot, metres.
+const TOE: f32 = 0.107;
+
 fn toe_weights(boot: &Transform) -> [f32; 2] {
-    // Release the bend as the sole leaves the ground. A boot rolled onto
-    // its side in prone cannot take load across the ball.
+    // The toe tip stays on the ground while the ball lifts, until the ball
+    // is a toe's length up. A boot rolled onto its side in prone cannot take
+    // load across the ball.
     let clearance = boot.transform_point(crate::injury::BOOT_BALL).y;
-    let load = (1. - clearance.abs() / 0.05).clamp(0., 1.);
     let up = (boot.rotation * Vec3::Y).y;
     let sin = (boot.rotation * Vec3::Z).y.max(0.);
-    let pitch = sin.atan2(up.max(0.)) * load * ((up - 0.25) / 0.25).clamp(0., 1.);
+    let toe = (clearance.abs() / TOE).min(1.).asin();
+    let pitch = (sin.atan2(up.max(0.)) - toe).max(0.) * ((up - 0.25) / 0.25).clamp(0., 1.);
     let (sin, cos) = pitch.sin_cos();
     [sin, 1. - cos]
 }
@@ -535,6 +539,55 @@ mod tests {
             }
             assert!(toes > 10);
             assert_eq!(super::toe_weights(&boot.with_translation(Vec3::Y)), [0.; 2]);
+        }
+    }
+
+    #[test]
+    fn a_walking_boot_bends_at_the_ball_and_keeps_its_toe_out_of_the_ground() {
+        use bevy::prelude::*;
+        let glb = gltf::Gltf::from_slice(include_bytes!("../assets/kit/shin.glb")).unwrap();
+        let sole = glb
+            .scenes()
+            .nth(1)
+            .unwrap()
+            .nodes()
+            .find(|n| n.name() == Some("shin_272821"))
+            .unwrap();
+        let node = Transform::from_matrix(Mat4::from_cols_array_2d(&sole.transform().matrix()));
+        let mesh = sole.mesh().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        let reader = primitive.reader(|_| glb.blob.as_deref());
+        let positions: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        let rig = crate::injury::Rig::new(1.75, 0., 0.);
+        for speed in [1.4, 3.5] {
+            let mut bent = 0f32;
+            for i in 0..144 {
+                let phase = i as f32 * std::f32::consts::TAU / 144.;
+                let f = crate::injury::Figure::new(&rig, phase, Vec3::NEG_Z * speed, 0.);
+                let boot = Transform::from_translation(f.shins[1].end())
+                    .with_rotation(Quat::from_rotation_x(-f.boots[1]));
+                let [sin, cos] = super::toe_weights(&boot);
+                bent = bent.max(sin.asin());
+                // Only the toe box, past the ball.
+                for &p in positions
+                    .iter()
+                    .filter(|&&p| node.transform_point(p).z < crate::injury::BOOT_BALL.z)
+                {
+                    let [a, b] = super::toe_shapes(p, Vec3::NEG_Y, &node);
+                    let at = boot.transform_point(
+                        node.transform_point(p + sin * a.position + cos * b.position),
+                    );
+                    assert!(
+                        at.y > -0.004,
+                        "{speed} m/s at {phase}: buried toe {at}, pitch {}, ball {}, bend {}",
+                        f.boots[1],
+                        boot.transform_point(crate::injury::BOOT_BALL).y,
+                        sin.asin()
+                    );
+                }
+            }
+            // A boot's sole gives about 30 degrees at the ball.
+            assert!(bent > 0.45, "{speed} m/s: the toes bend {bent} rad at most");
         }
     }
 
