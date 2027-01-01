@@ -709,6 +709,45 @@ fn reach(root: Vec3, target: Vec3, [upper, lower]: [f32; 2], pole: Vec3) -> (Vec
     )
 }
 
+/// How far a lying boot points past square to its shin, in radians: an
+/// ankle of about 105 degrees, as a relaxed foot rests.
+const LYING_POINT: f32 = 0.26;
+
+/// A limp boot on a leg lying from `knee` to `ankle` of a body whose chest
+/// is `chest`: its toe points the way the body faces, turned `out` radians
+/// to its own side and pointed past square to the shin. Lying face down
+/// the toe cannot go into the ground, so the boot lies on its instep as a
+/// prone soldier's does.
+fn lying_boot(side: f32, knee: Vec3, ankle: Vec3, chest: Transform, out: f32) -> Quat {
+    let up = (knee - ankle).normalize_or(Vec3::NEG_Z);
+    // A relaxed foot falls over with gravity less than the chest rolls.
+    let front = (chest.rotation * Vec3::NEG_Z + Vec3::Y * 0.8).reject_from_normalized(up);
+    let lateral = (chest.rotation * Vec3::X * side).reject_from_normalized(up);
+    let toe = (front.normalize_or(Vec3::Y) * out.cos() + lateral.normalize_or(Vec3::X) * out.sin())
+        .normalize_or(Vec3::Y);
+    let toe = toe * LYING_POINT.cos() - up * LYING_POINT.sin();
+    let back = -toe;
+    let rise = up.reject_from_normalized(back).normalize_or(Vec3::Y);
+    let relaxed = Quat::from_mat3(&Mat3::from_cols(rise.cross(back), rise, back));
+    let face_down = ease((-(chest.rotation * Vec3::NEG_Z).y - 0.2) / 0.5);
+    let mut boot = relaxed.slerp(crate::injury::prone_boot(side, knee, ankle), face_down);
+    // Tip the sole about the ankle until neither end is in the ground.
+    let lowest = |q: Quat| {
+        [vec3(0., -0.066, -0.13), vec3(0., -0.066, 0.06)]
+            .map(|p| ankle.y + (q * p).y)
+            .into_iter()
+            .fold(f32::INFINITY, f32::min)
+    };
+    for _ in 0..12 {
+        if lowest(boot) >= -0.02 {
+            break;
+        }
+        let [a, b] = [0.04, -0.04].map(|turn| boot * Quat::from_rotation_x(turn));
+        boot = if lowest(a) > lowest(b) { a } else { b };
+    }
+    boot
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -741,6 +780,20 @@ impl Collapse {
         if let super::Joint::Boot(side) = *joint {
             let shin = figure.shins[usize::from(side > 0.)];
             let axis = (shin.at.translation - shin.end()).normalize_or(Vec3::NEG_Z);
+            // A standing boot stays flat on the floor. Lying down it lets go
+            // of the floor and follows the shin instead, the far foot a
+            // tenth of a second after the near one.
+            let far = side != self.rest_roll.signum();
+            let lag = if far { 0.1 } else { 0. };
+            // A shin standing up from a raised knee keeps its sole flat.
+            let lie = ease((self.elapsed - 0.55 - lag) / 0.3)
+                * (1. - self.prone_share())
+                * (1. - ease((axis.y - 0.35) / 0.35));
+            if lie > 0. && !self.buckles() {
+                let out = if far { 0.24 } else { 0.5 };
+                let lying = lying_boot(side, shin.at.translation, shin.end(), figure.chest, out);
+                pose.rotation = pose.rotation.slerp(lying, lie);
+            }
             pose.rotation =
                 Quat::from_axis_angle(axis, -side * 0.35 * self.leg_roll(side)) * pose.rotation;
         }
@@ -2965,6 +3018,43 @@ mod tests {
             let ankles = f.shins.map(|s| root.transform_point(s.end()).with_y(0.));
             let apart = ankles[0].distance(ankles[1]);
             assert!((0.28..0.45).contains(&apart), "seed {seed}: {apart}");
+        }
+    }
+
+    #[test]
+    fn a_body_on_its_back_rests_its_heels_with_the_toes_up_and_turned_apart() {
+        // Judge round 19: lying boots kept the standing alignment, laces up,
+        // while the legs lay extended.
+        for seed in 0..4 {
+            let mut c =
+                Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., seed);
+            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+            for _ in 0..120 {
+                c.step(1. / 60.);
+                f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+            }
+            assert!(c.supine);
+            let root = root_adjust(&c, Transform::IDENTITY);
+            let toes = [-1., 1.].map(|side: f32| {
+                let i = usize::from(side > 0.);
+                let boot = c.pose(&super::super::Joint::Boot(side), &f);
+                let toe = root.rotation * boot.rotation * Vec3::NEG_Z;
+                let up = root.rotation * (f.shins[i].at.translation - f.shins[i].end());
+                let lift = toe.y.asin().to_degrees();
+                let ankle = toe.angle_between(up).to_degrees();
+                assert!(
+                    (42. ..72.).contains(&lift) && (95. ..118.).contains(&ankle),
+                    "seed {seed} side {side}: toe {lift}° up, ankle {ankle}°"
+                );
+                for heel in [vec3(0., -0.066, 0.06), vec3(0., -0.066, -0.13)] {
+                    let y = root.transform_point(boot.transform_point(heel)).y;
+                    assert!(y > -0.025, "seed {seed} side {side}: sole at {y}");
+                }
+                toe.with_y(0.).normalize()
+            });
+            let apart = toes[0].angle_between(toes[1]).to_degrees();
+            assert!(apart > 8., "seed {seed}: feet turned {apart}° apart");
         }
     }
 }
