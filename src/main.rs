@@ -177,7 +177,7 @@ fn main() -> std::io::Result<()> {
         #[cfg(feature = "client")]
         Some("--connect") => {
             client::run(
-                Some(net::Client::with_latency(&address, latency)?),
+                Some(net::Client::join_held(&address, latency, None, |_| {})?),
                 false,
                 latency,
                 level,

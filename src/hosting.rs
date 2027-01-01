@@ -654,7 +654,7 @@ pub fn join_own(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    super::Client::join(address, 0, secret, &mut progress)
+    super::Client::join_held(address, 0, secret, &mut progress)
 }
 
 /// Runs the server for `--host`: settings on standard input, gone when that

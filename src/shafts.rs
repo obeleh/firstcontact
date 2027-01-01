@@ -132,7 +132,14 @@ fn apply(
     detail: Res<Detail>,
     sky: Option<Res<Sky>>,
     mut camera: Query<(&Transform, &mut VolumetricFog), WorldCamera>,
-    smoke: Query<(Entity, Has<FogVolumeSteps>), With<super::frag::SmokeVolume>>,
+    mut smoke: Query<
+        (
+            Entity,
+            &super::frag::SmokeVolume,
+            Option<&mut FogVolumeSteps>,
+        ),
+        Without<WorldHaze>,
+    >,
     mut volume: Query<
         (Entity, &mut Transform, &mut FogVolume, &mut FogVolumeSteps),
         With<WorldHaze>,
@@ -145,13 +152,20 @@ fn apply(
     // Sample a grenade at fixed positions along the ray. Re-spacing the
     // samples at every depth change can outline players inside the cloud.
     let fixed_smoke = choice == Shafts::Auto;
-    for (entity, fixed) in &smoke {
-        if fixed_smoke && !fixed {
-            commands
-                .entity(entity)
-                .insert(FogVolumeSteps::Fixed(NonZeroU32::new(16).unwrap()));
-        } else if !fixed_smoke && fixed {
-            commands.entity(entity).remove::<FogVolumeSteps>();
+    for (entity, drawn, steps) in &mut smoke {
+        let samples = NonZeroU32::new(drawn.samples()).unwrap_or(NonZeroU32::MIN);
+        let fixed = FogVolumeSteps::Fixed(samples);
+        match steps {
+            Some(mut steps) if fixed_smoke => {
+                steps.set_if_neq(fixed);
+            }
+            None if fixed_smoke => {
+                commands.entity(entity).insert(fixed);
+            }
+            Some(_) => {
+                commands.entity(entity).remove::<FogVolumeSteps>();
+            }
+            None => {}
         }
     }
     let wanted = sky.as_deref().and_then(|sky| {

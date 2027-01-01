@@ -2883,10 +2883,12 @@ dependencies = [
  "gltf",
  "image",
  "meshopt-pure",
+ "objc2 0.6.5",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
- "smokescreen",
+ "sysinfo",
  "thread_local",
  "tracing",
 ]
@@ -2931,6 +2933,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smokescreen",
 ]
 
 [[package]]
@@ -5688,9 +5691,8 @@ dependencies = [
 
 [[package]]
 name = "smokescreen"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "681fe668d9878d837243a1ec0d7f51d3a93e35f9d8d1adc16ac10326bd4d7643"
+version = "0.2.2"
+source = "git+https://github.com/VagabondTech/smokescreen?rev=55adb66812855359821c1e6fa416f9697a320f8b#55adb66812855359821c1e6fa416f9697a320f8b"
 dependencies = [
  "glam",
  "libm",

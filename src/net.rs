@@ -66,7 +66,11 @@ struct Wire {
     output: Vec<u8>,
     last_read: Instant,
     last_edit: Option<Instant>,
+    /// How long the peer may send nothing before it counts as stalled.
+    patience: Duration,
 }
+/// A peer that sends nothing for this long has stalled.
+const STALL: Duration = Duration::from_secs(8);
 impl Wire {
     fn new(socket: TcpStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
@@ -77,6 +81,7 @@ impl Wire {
             output: vec![],
             last_read: Instant::now(),
             last_edit: None,
+            patience: STALL,
         })
     }
     // A client rebuilding a large imported scene can miss several input
@@ -113,11 +118,12 @@ impl Wire {
                     self.input.extend_from_slice(&buf[..n]);
                     self.last_read = Instant::now();
                 }
-                // Stalled means the peer has sent nothing for 8 s. Data that
-                // waits in the socket while this side is busy (a client
-                // loading a map) is read above, not taken for a stall.
+                // Stalled means the peer has sent nothing for `patience`
+                // (8 s, longer while it loads a map). Data that waits in the
+                // socket while this side is busy is read above, not taken
+                // for a stall.
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.last_read.elapsed() > Duration::from_secs(8)
+                    if self.last_read.elapsed() > self.patience
                         && self
                             .last_edit
                             .is_none_or(|sent| sent.elapsed() > Duration::from_secs(30))
@@ -2914,7 +2920,9 @@ impl Peer {
             };
             match request {
                 // Only the door asks for proof, before a player has a seat.
-                transport::Request::Unlock(_) | transport::Request::MapAck => {}
+                transport::Request::Unlock(_)
+                | transport::Request::MapAck
+                | transport::Request::Spawn => {}
                 transport::Request::Movement(clip) => self.clips.push(clip),
                 transport::Request::Inputs(batch) => {
                     if let Some(stats) = &mut self.stats {
@@ -5255,7 +5263,7 @@ fn serve_hosted(
                         .any(|s| s.id != sender && s.name.eq_ignore_ascii_case(raw))
                         || joining
                             .iter()
-                            .filter_map(|j| j.returning.as_ref()?.name.as_ref())
+                            .filter_map(map_join::Joining::name)
                             .any(|name| name.eq_ignore_ascii_case(raw))
                 };
                 match (words.next(), words.next()) {
@@ -5771,6 +5779,7 @@ fn serve_hosted(
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
             {
                 b.brain.hear(&map, &b.player, e.shooter, e.shot.muzzle);
+                b.brain.near_miss(&b.player, e.shot.muzzle, e.shot.end);
             }
         }
         let messages: Vec<_> = peers
@@ -6015,6 +6024,7 @@ fn serve_hosted(
         combat.blasts.retain(|&(_, at, _)| tick - at < 32);
         combat.smokes.retain_mut(|cloud| {
             cloud.tune(&tuning);
+            cloud.settle(&map);
             !cloud.step(DT)
         });
         for p in &mut peers {
@@ -6041,7 +6051,10 @@ fn serve_hosted(
                 if combat.smokes.len() >= MAX_SMOKES {
                     combat.smokes.remove(0);
                 }
-                combat.smokes.push(Smoke::new(frag.pos));
+                let mut cloud = Smoke::new(frag.pos);
+                cloud.tune(&tuning);
+                cloud.settle(&map);
+                combat.smokes.push(cloud);
                 println!("smoke {owner} deployed at {}", frag.pos);
                 return false;
             }
@@ -6102,6 +6115,9 @@ fn serve_hosted(
             false
         });
         let landed: Vec<Shot> = events.iter().filter(|e| e.landed).map(|e| e.shot).collect();
+        for shot in &landed {
+            puncture(&mut combat.smokes, Puncture::shot(shot), 0.);
+        }
         for event in cues {
             let sound = transport::Reply::Grenade(event);
             for peer in &mut peers {
@@ -6114,6 +6130,9 @@ fn serve_hosted(
             .filter(|&&(_, at, _)| at == tick)
             .map(|&(_, _, pos)| pos)
             .collect();
+        for &at in &fresh {
+            puncture(&mut combat.smokes, Puncture::Blast(at), 0.);
+        }
         combat.sensors.retain_mut(|sensor| {
             sensor.age += DT;
             let struck = sensor.struck(&landed, &fresh);
@@ -6507,7 +6526,8 @@ fn serve_hosted(
             }
             let mut pending = joining.swap_remove(i);
             let peer_ip = pending.wire.socket.peer_addr().ok().map(|a| a.ip());
-            let session = pending.returning.take().unwrap_or_else(|| {
+            let proved = pending.identity.take();
+            let mut session = pending.returning.take().unwrap_or_else(|| {
                 id += 1;
                 Session {
                     id,
@@ -6519,6 +6539,13 @@ fn serve_hosted(
                     team: None,
                 }
             });
+            let lobby_admin = proved.as_ref().is_some_and(|(_, admin)| *admin);
+            if let Some((name, admin)) = proved
+                && session.name.is_none()
+            {
+                session.name = Some(name);
+                session.admin |= admin;
+            }
             if pending.previous.is_some() {
                 pending.returning = Some(session);
                 joining.extend(pending.switch(&current_slug, level));
@@ -6537,6 +6564,9 @@ fn serve_hosted(
             } = session;
             if let Some(ref name) = restored_name {
                 let _ = wire.send(&transport::Reply::Identity(name.clone()));
+            }
+            if lobby_admin {
+                let _ = wire.send(&transport::Reply::Notice(LOBBY_ADMIN.into()));
             }
             if let Some(hosting) = hosting
                 && peer_ip.is_some_and(|ip| ip.is_loopback())
@@ -6740,6 +6770,11 @@ mod prediction {
         demo: Option<demo::Recorder>,
         /// The demo this session plays instead of a connection.
         play: Option<Play>,
+        /// Whether the server has been asked to put this player in the world.
+        spawned: bool,
+        /// Wait for [`Client::spawn`] instead of spawning on the first
+        /// update, so the game can build the map first (#183).
+        hold: bool,
     }
 
     /// An encoded snapshot and messages that set up a session.
@@ -6811,15 +6846,36 @@ mod prediction {
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
             Self::join(address, latency_ms, None, |_| {})
         }
+        /// Joins and enters the world at once.
         pub fn join(
             address: &str,
             latency_ms: u64,
             secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            Self::join_at(address, latency_ms, secret, false, progress)
+        }
+        /// Joins, but stays out of the world until [`Client::spawn`], so
+        /// the game can build the map first. Reconnections and map switches
+        /// of this connection wait the same way (#183).
+        pub fn join_held(
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            Self::join_at(address, latency_ms, secret, true, progress)
+        }
+        fn join_at(
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            hold: bool,
             mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             progress(Progress::default());
             let wire = Wire::new(TcpStream::connect(address)?)?;
-            Self::join_on(wire, address, latency_ms, secret, progress)
+            Self::join_on(wire, address, latency_ms, secret, hold, progress)
         }
 
         fn join_on(
@@ -6827,17 +6883,23 @@ mod prediction {
             address: &str,
             latency_ms: u64,
             secret: Option<String>,
+            hold: bool,
             progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             let mut channel = transport::Channel::open(wire.socket.peer_addr()?, latency_ms);
             let (level, slot, server_revision) = channel.welcome(&mut wire, secret.as_deref())?;
             let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
+            if !hold {
+                wire.send(&transport::Request::Spawn)?;
+            }
             Ok(Self {
                 latency_ms,
                 secret,
                 wire: Some(wire),
                 address: address.into(),
                 trace: net_trace::Trace::open(level, latency_ms),
+                spawned: !hold,
+                hold,
                 ..Self::fresh(file, (level, slot, server_revision), channel)
             })
         }
@@ -6896,12 +6958,36 @@ mod prediction {
                 recorded_kill: None,
                 demo: None,
                 play: None,
+                spawned: true,
+                hold: false,
             }
         }
 
         /// Now, or the time in the demo being played: what the HUD ages by.
         pub fn clock(&self) -> Instant {
             self.channel.now()
+        }
+
+        /// Whether the map is loaded but the player is not in the world yet.
+        pub fn loading(&self) -> bool {
+            self.wire.is_some() && !self.spawned
+        }
+        /// The revision of the map this connection plays.
+        pub fn revision(&self) -> [u8; 32] {
+            self.revision
+        }
+        /// Asks the server to put this player in the world. The server has
+        /// waited without reading this connection, so restart its clock.
+        pub fn spawn(&mut self) -> io::Result<()> {
+            let Some(wire) = &mut self.wire else {
+                return Ok(());
+            };
+            if !self.spawned {
+                self.spawned = true;
+                wire.last_read = Instant::now();
+                wire.send(&transport::Request::Spawn)?;
+            }
+            Ok(())
         }
 
         /// Starts recording a demo of this player's own game to `dir`.
@@ -7440,6 +7526,7 @@ mod prediction {
                 let address = self.address.clone();
                 let ms = self.latency_ms;
                 let secret = self.secret.clone();
+                let hold = self.hold;
                 let saved = self
                     .channel
                     .rejoin_name()
@@ -7448,7 +7535,7 @@ mod prediction {
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
-                    let mut client = Self::join(&address, ms, secret, |p| {
+                    let mut client = Self::join_at(&address, ms, secret, hold, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     if let Some(name) = saved {
@@ -7493,7 +7580,14 @@ mod prediction {
                 (*map, *p) = self.world();
                 cmd.yaw = p.yaw;
             }
+            if !self.spawned {
+                // The server sends nothing until the spawn, and reads
+                // nothing but the spawn and a name.
+                return Ok(vec![]);
+            }
             let mut events = vec![];
+            // What tore into smoke, and when.
+            let mut torn = vec![];
             self.blasts.clear();
             self.shift = Vec3::ZERO;
             self.correction = 0.;
@@ -7548,11 +7642,12 @@ mod prediction {
                 let secret = self.secret.clone();
                 let lobby = self.channel.lobby;
                 let lobby_name = self.channel.lobby_name.clone();
+                let hold = self.hold;
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
                     wire.send(&transport::Request::MapAck)?;
-                    let mut client = Self::join_on(wire, &address, ms, secret, |p| {
+                    let mut client = Self::join_on(wire, &address, ms, secret, hold, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     client.channel.lobby = lobby;
@@ -7593,6 +7688,7 @@ mod prediction {
                     if id > self.last_blast {
                         self.last_blast = id;
                         self.blasts.push(pos);
+                        torn.push((state.tick, Puncture::Blast(pos)));
                     }
                 }
                 for mut event in state.events.drain(..) {
@@ -7621,6 +7717,9 @@ mod prediction {
                         self.fire_times.retain(|(seq, _)| *seq > event.seq);
                     }
                     self.recording.event(event);
+                    if event.landed {
+                        torn.push((event.tick, Puncture::shot(&event.shot)));
+                    }
                     events.push(event);
                 }
                 if state.tick <= self.authoritative_tick {
@@ -7648,9 +7747,15 @@ mod prediction {
                 }
                 self.others = state.others;
                 (self.grenades, self.smoking) = state.grenades.into_iter().unzip();
-                self.smokes = state.smokes;
+                let mut before = std::mem::replace(&mut self.smokes, state.smokes);
                 for cloud in &mut self.smokes {
                     cloud.tune(&self.channel.tuning);
+                    cloud.inherit(&mut before);
+                    cloud.follow(map);
+                }
+                for (tick, by) in torn {
+                    let ago = state.tick.saturating_sub(tick) as f32 * DT;
+                    puncture(&mut self.smokes, by, ago);
                 }
                 self.own_sensors = (state.sensors.iter().enumerate())
                     .filter(|(i, _)| state.ours & 1 << i != 0)
@@ -10050,6 +10155,47 @@ mod tests {
         assert!(!bytes.is_empty());
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_held_client_stays_out_of_the_world_until_it_spawns() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || serve(listener, Level::Range, &[], GameMode::Deathmatch));
+        let mut seen = Client::with_latency(&addr, 0).unwrap();
+        let mut held = Client::join_held(&addr, 0, None, |_| {}).unwrap();
+        assert!(held.loading());
+        // A name given while loading arrives with the spawn.
+        held.identify("name:Finch".into()).unwrap();
+        let (mut seen_world, mut held_world) = (seen.world(), held.world());
+        let mut tick = |seen: &mut Client, held: &mut Client| {
+            seen.update(Input::default(), &mut seen_world.1, &mut seen_world.0)
+                .unwrap();
+            held.update(Input::default(), &mut held_world.1, &mut held_world.0)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            tick(&mut seen, &mut held);
+            assert!(
+                seen.others.is_empty(),
+                "a loading player is not in the world"
+            );
+            assert_eq!(held.id, 0);
+        }
+        held.spawn().unwrap();
+        assert!(!held.loading());
+        let start = Instant::now();
+        while seen.others.is_empty() || held.id == 0 || held.verified_name() != Some("Finch") {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the spawn never landed"
+            );
+            tick(&mut seen, &mut held);
+        }
+        assert!(held.error.is_none() && seen.error.is_none());
+    }
+
     #[test]
     fn server_metrics_render_valid_prometheus_text() {
         let out = format_server_metrics(3, 1, 2, 6400, 4, 1850);
@@ -10680,6 +10826,7 @@ mod tests {
         map_join::prepare(&mut slow, old, revision, |_| {}).unwrap();
         slow.send(&transport::Request::Identify("name:Finch".into()))
             .unwrap();
+        slow.send(&transport::Request::Spawn).unwrap();
         let start = Instant::now();
         while channel.map_switching.is_none() {
             assert!(channel.frames(&mut slow).unwrap().is_empty());
@@ -10690,6 +10837,7 @@ mod tests {
         let (level, slot, revision) = channel.welcome(&mut slow, None).unwrap();
         assert_eq!((level, slot), (Level::Range, seat));
         map_join::prepare(&mut slow, level, revision, |_| {}).unwrap();
+        slow.send(&transport::Request::Spawn).unwrap();
         let start = Instant::now();
         while channel.name.is_none() {
             channel.frames(&mut slow).unwrap();
@@ -12499,8 +12647,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC82"),
-            "expected FC82 tag, got {:?}",
+            encoded.starts_with(b"FC85"),
+            "expected FC85 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -12523,7 +12671,8 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81", b"FC82",
+            b"FC83", b"FC84",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -14706,7 +14855,7 @@ mod tests {
                 slots.push(player.slot);
             }
             if let Some(cloud) = watcher.smokes.first() {
-                clouds.push(*cloud);
+                clouds.push(cloud.clone());
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
@@ -14725,10 +14874,33 @@ mod tests {
         assert_eq!(player.health.hp, 100, "smoke does not hurt");
         assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());
         let last = clouds.last().unwrap();
-        assert!(last.age > 2. && last.density() > 0.5, "{last:?}");
+        assert!(last.age > 2. && last.strength() > 0.5, "{last:?}");
         assert!(last.pos.distance(player.feet) < 15., "{last:?}");
         let at = |c: &Client| c.smokes.iter().map(|s| s.pos).collect::<Vec<_>>();
         assert_eq!(at(&client), vec![last.pos], "both clients see one cloud");
+        // A shot into it opens the same tunnel for both, without a word
+        // about it on the wire.
+        assert_eq!(last.openings().count(), 0);
+        let aim = (last.pos + Vec3::Y * 1.3 - player.eye()).normalize();
+        let (mut mine, mut theirs) = (0, 0);
+        for tick in 0..64 {
+            let cmd = Input {
+                fire: tick == 8,
+                yaw: f32::atan2(-aim.x, -aim.z),
+                pitch: aim.y.asin(),
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            let idle = Input {
+                yaw: other.yaw,
+                ..default()
+            };
+            watcher.update(idle, &mut other, &mut other_map).unwrap();
+            mine = mine.max(client.smokes[0].openings().count());
+            theirs = theirs.max(watcher.smokes[0].openings().count());
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!((mine, theirs), (1, 1));
     }
 
     #[cfg(feature = "client")]

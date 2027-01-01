@@ -23,8 +23,13 @@
 //! degrees left of where they face, so a change to the walk can be compared.
 //! A fourth value, as in `0,1.75,0,50`, stands them that many metres away
 //! instead of 7, so haze and fog can be judged at a fighting distance.
-//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point
+//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point,
+//! or one as many seconds old as `FC_SHOT_SMOKE_AGE` says, and burning on and
+//! over again when that ends in `+`,
 //! offline, so a change to fog or light can be checked against smoke.
+//! `FC_SHOT_PUNCTURE` tears holes into it: `x,y,z` for a blast there or
+//! `x,y,z,x,y,z` for a bullet's path, separated by `;`, each torn
+//! `FC_SHOT_PUNCTURE_AGO` seconds before (0.2).
 //! `FC_SHOT_ROCKET` puts the rocket launcher in hand, and in the hands of the
 //! `FC_SHOT_GAIT` soldiers: 0 holds it ready, and a share such as `0.35`
 //! holds it that far through the reload, by pose. `FC_SHOT_LAUNCH` fires it
@@ -294,11 +299,41 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
 }
 
 /// Holds a smoke cloud where `FC_SHOT_SMOKE` puts it, after each step.
-pub(super) fn smoke(shots: Option<Res<Shots>>, mut grenades: ResMut<super::frag::Grenades>) {
+pub(super) fn smoke(
+    shots: Option<Res<Shots>>,
+    map: Res<crate::sim::Range>,
+    time: Res<Time<Real>>,
+    mut grenades: ResMut<super::frag::Grenades>,
+) {
     if let Some(pos) = shots.and_then(|s| s.smoke) {
         let mut cloud = crate::sim::Smoke::new(pos);
-        cloud.age = 8.;
+        let age = std::env::var("FC_SHOT_SMOKE_AGE").unwrap_or("8".into());
+        let (age, live) = match age.strip_suffix('+') {
+            Some(age) => (age, time.elapsed_secs()),
+            None => (&age[..], 0.),
+        };
+        let age: f32 = age.parse().expect("FC_SHOT_SMOKE_AGE: seconds");
+        cloud.age = (age + live) % crate::sim::SMOKE_SECONDS;
+        cloud.keep_fill(&grenades.smokes);
+        cloud.settle(&map);
         grenades.smokes = vec![cloud];
+        let ago = std::env::var("FC_SHOT_PUNCTURE_AGO")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.2);
+        let holes = std::env::var("FC_SHOT_PUNCTURE").unwrap_or_default();
+        for hole in holes.split(';').filter(|h| !h.is_empty()) {
+            let v: Vec<f32> = hole
+                .split(',')
+                .map(|n| n.trim().parse().expect("FC_SHOT_PUNCTURE: numbers"))
+                .collect();
+            let by = match v[..] {
+                [x, y, z] => crate::sim::Puncture::Blast(vec3(x, y, z)),
+                [x, y, z, i, j, k] => crate::sim::Puncture::Bullet(vec3(x, y, z), vec3(i, j, k)),
+                _ => panic!("FC_SHOT_PUNCTURE must hold 3 or 6 numbers, got {hole:?}"),
+            };
+            crate::sim::puncture(&mut grenades.smokes, by, ago);
+        }
     }
 }
 

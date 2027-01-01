@@ -223,7 +223,7 @@ impl Browser {
                 }
                 (None, None) => return Err(io::Error::other("No server to join.")),
             };
-            let mut client = net::Client::join(&address, latency, secret, |p| {
+            let mut client = net::Client::join_held(&address, latency, secret, |p| {
                 *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
             })?;
             if let Some(name) = net::saved_nickname() {
