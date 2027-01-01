@@ -1562,6 +1562,69 @@ impl Collapse {
     }
 }
 
+/// How far a standing soldier's stagger step reaches when a full-weight
+/// bullet knocks the body off balance.
+const STAGGER_STEP: f32 = 0.2;
+
+/// A non-lethal hit pushes the body the way the bullet travelled. The
+/// weight goes over the struck side and that foot takes a quick step to
+/// catch it, then the soldier steps back into place, all inside the flinch.
+/// It runs on top of [`FlinchState::apply`]'s turn of the upper body. Leg
+/// hits buckle the knee instead, and a soldier lying down has nothing to
+/// step with. Only the drawn pose moves; the hit volumes do not.
+///
+/// [`FlinchState::apply`]: crate::client::wounds::FlinchState::apply
+pub(in crate::client) fn stagger(
+    flinch: &crate::client::wounds::FlinchState,
+    root: &Transform,
+    f: &mut Figure,
+) {
+    use crate::client::wounds::FLINCH_DURATION;
+    let weight = match flinch.region {
+        Region::Thigh | Region::Shin => return,
+        Region::Head => 0.5,
+        Region::UpperArm | Region::Forearm => 0.6,
+        Region::Chest | Region::Abdomen | Region::Pelvis => 1.,
+    } * (1. - f.prone);
+    let u = flinch.elapsed / FLINCH_DURATION;
+    let inverse = root.rotation.inverse();
+    let push = (inverse * flinch.dir).with_y(0.).normalize_or_zero();
+    if weight <= 0. || !(0. ..1.).contains(&u) || push == Vec3::ZERO {
+        return;
+    }
+    let struck = inverse * (flinch.point - root.translation) - f.chest.translation;
+    // Sideways the foot on the side the body goes steps; otherwise the
+    // struck side's foot, whose shoulder the bullet turned.
+    let i = if push.x.abs() > 0.5 {
+        usize::from(push.x > 0.)
+    } else {
+        usize::from(struck.x >= 0.)
+    };
+    // Out over the first third of the flinch, about 0.15 s, and back over
+    // its last.
+    let (out, back) = ((u - 0.04) / 0.36, (u - 0.58) / 0.42);
+    let step = ease(out) * (1. - ease(back));
+    let arc = |t: f32| (std::f32::consts::PI * t.clamp(0., 1.)).sin();
+    let lift = 0.045 * arc(out).max(arc(back)) * weight;
+    let reach = STAGGER_STEP * weight * step;
+    // The hips ride over towards the new base and sink into the catch.
+    let shift = push * (0.04 * weight * step + 0.35 * reach) - Vec3::Y * 0.025 * weight * step;
+    f.chest.translation += shift;
+    f.arms.translation += shift;
+    for leg in 0..2 {
+        let hip = f.thighs[leg].at.translation + shift;
+        let mut ankle = f.shins[leg].end();
+        if leg == i {
+            ankle += push * reach + Vec3::Y * lift;
+        }
+        let (upper, lower) = (f.thighs[leg].length, f.shins[leg].length);
+        let ankle = hip + (ankle - hip).clamp_length_max(upper + lower - 0.01);
+        let knee = crate::injury::knee(hip, ankle, upper, Vec3::NEG_Z);
+        f.thighs[leg] = Limb::between(hip, knee);
+        f.shins[leg] = Limb::between(knee, ankle);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1770,6 +1833,93 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn struck(region: Region, point: Vec3, dir: Vec3, elapsed: f32) -> Figure {
+        let mut f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+        let flinch = crate::client::wounds::FlinchState {
+            region,
+            elapsed,
+            last_trigger: 0.,
+            point,
+            dir,
+        };
+        stagger(&flinch, &Transform::IDENTITY, &mut f);
+        f
+    }
+
+    #[test]
+    fn a_body_shot_soldier_staggers_a_step_the_way_the_bullet_went_and_back() {
+        use crate::client::wounds::FLINCH_DURATION;
+        let rest = struck(Region::Chest, Vec3::ZERO, Vec3::Z, FLINCH_DURATION);
+        let ankles = |f: &Figure| [f.shins[0].end(), f.shins[1].end()];
+        // From the front into the right chest: the right boot steps back
+        // and the left one stays where it stood.
+        let peak = struck(
+            Region::Chest,
+            vec3(0.1, 1.3, -0.15),
+            Vec3::Z,
+            0.45 * FLINCH_DURATION,
+        );
+        let [left, right] = ankles(&peak);
+        assert!(right.z - ankles(&rest)[1].z > 0.15, "{right}");
+        assert!(left.distance(ankles(&rest)[0]) < 1e-3, "{left}");
+        assert!(peak.chest.translation.z > rest.chest.translation.z + 0.05);
+        // From the left: the right boot steps out to the right.
+        let side = struck(
+            Region::Abdomen,
+            vec3(-0.15, 1.1, 0.),
+            Vec3::X,
+            0.45 * FLINCH_DURATION,
+        );
+        assert!(ankles(&side)[1].x - ankles(&rest)[1].x > 0.15);
+        // An arm or head hit steps less, a leg hit buckles instead.
+        let arm = struck(
+            Region::UpperArm,
+            vec3(0.2, 1.3, 0.),
+            Vec3::Z,
+            0.45 * FLINCH_DURATION,
+        );
+        let step = |f: &Figure| ankles(f)[1].distance(ankles(&rest)[1]);
+        assert!(step(&arm) < 0.8 * step(&peak) && step(&arm) > 0.08);
+        let leg = struck(
+            Region::Thigh,
+            vec3(0.1, 0.6, 0.),
+            Vec3::Z,
+            0.45 * FLINCH_DURATION,
+        );
+        assert_eq!(ankles(&leg), ankles(&rest));
+        // The step lifts the boot and keeps every bone its length; frame to
+        // frame at 60 Hz nothing jumps, and it ends back where it began.
+        let mut last = ankles(&rest);
+        let mut lifted: f32 = 0.;
+        for frame in 0..=(FLINCH_DURATION * 60.).ceil() as usize {
+            let f = struck(
+                Region::Chest,
+                vec3(0.1, 1.3, -0.15),
+                Vec3::Z,
+                frame as f32 / 60.,
+            );
+            for leg in 0..2 {
+                assert!((f.thighs[leg].length - 0.4).abs() < 0.01);
+                assert!((f.shins[leg].length - 0.4).abs() < 0.01);
+                assert!(f.thighs[leg].end().distance(f.shins[leg].at.translation) < 1e-3);
+            }
+            let now = ankles(&f);
+            assert!(
+                now[1].distance(last[1]) < 0.035,
+                "frame {frame}: {} to {}",
+                last[1],
+                now[1]
+            );
+            lifted = lifted.max(now[1].y - ankles(&rest)[1].y);
+            last = now;
+        }
+        assert!(
+            lifted > 0.03,
+            "the boot skids instead of stepping: {lifted}"
+        );
+        assert!(last[1].distance(ankles(&rest)[1]) < 1e-3);
     }
 
     #[test]
