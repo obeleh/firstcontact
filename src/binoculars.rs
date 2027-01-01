@@ -282,19 +282,41 @@ pub(super) fn local(p: &Player, raise: f32) -> crate::injury::Figure {
         .looking(p.pitch)
         .limping(p.health.limp);
     let speed = crate::injury::gait_velocity(p.speed, p.yaw, p.jumped);
-    pose(rig, p.stride, Quat::from_rotation_y(-p.yaw) * speed, raise)
+    pose(
+        rig,
+        p.stride,
+        Quat::from_rotation_y(-p.yaw) * speed,
+        raise,
+        fc_sim::character_profile::standard().gait,
+    )
 }
 
-pub(super) fn remote(p: &crate::net::Pose, raise: f32) -> crate::injury::Figure {
+pub(super) fn remote(
+    p: &crate::net::Pose,
+    raise: f32,
+    gait: fc_sim::character_profile::Gait,
+) -> crate::injury::Figure {
     let rig = crate::injury::Rig::new(p.height, p.lean, 0.)
         .looking(p.pitch)
         .limping(p.limp);
     let speed = crate::injury::gait_velocity(p.speed, p.yaw, p.jumped);
-    pose(rig, p.stride, Quat::from_rotation_y(-p.yaw) * speed, raise)
+    pose(
+        rig,
+        p.stride,
+        Quat::from_rotation_y(-p.yaw) * speed,
+        raise,
+        gait,
+    )
 }
 
-fn pose(rig: crate::injury::Rig, stride: f32, speed: Vec3, raise: f32) -> crate::injury::Figure {
-    let mut f = crate::injury::Figure::with_aim(&rig, stride, speed, 0., raise);
+fn pose(
+    rig: crate::injury::Rig,
+    stride: f32,
+    speed: Vec3,
+    raise: f32,
+    gait: fc_sim::character_profile::Gait,
+) -> crate::injury::Figure {
+    let mut f = crate::injury::Figure::with_gait(&rig, stride, speed, 0., raise, gait);
     lift(&mut f, raise);
     f
 }
@@ -1068,7 +1090,11 @@ mod tests {
                         };
                         progress = travel(progress, p.ads, dt);
                         let figure = if snapshot {
-                            super::remote(&crate::net::Pose::of(1, &p), progress)
+                            super::remote(
+                                &crate::net::Pose::of(1, &p),
+                                progress,
+                                fc_sim::character_profile::standard().gait,
+                            )
                         } else {
                             super::local(&p, progress)
                         };

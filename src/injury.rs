@@ -1,3 +1,4 @@
+use crate::character_profile::{Gait, Turn, standard};
 use crate::sim::{Hit, Player, Range, Shot};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
@@ -402,10 +403,6 @@ pub fn shoulder_roll(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> f32 {
     let (t, moving, _) = gait_clock(stride, speed, crouch, prone);
     0.032 * (t - TAU * 0.159).cos() * moving
 }
-
-/// How far the shoulders turn against the pelvis through a walking stride,
-/// radians each way.
-const SHOULDER_TURN: f32 = 0.095;
 
 /// Where a stride is from the left heel strike in radians, how much of the
 /// gait shows and how far the pace is above a walk.
@@ -1087,11 +1084,6 @@ impl IdleProfile {
     }
 }
 
-/// How long one foot takes to step round in a turn on the spot, fitted to
-/// Microsoft Rocketbox `turn_left_90` / `turn_right_90`: each boot is off the
-/// ground 0.53-0.67 s, and the second lands 1.33-1.6 s into the turn.
-pub const TURN_STEP_SECONDS: f32 = 0.66;
-
 /// A change of pace the upper body leans into, drawn only: the soldier-frame
 /// velocity through a quick and a slow follower, their difference a swell
 /// that peaks about 0.2 s after the pace steps and is gone within a second.
@@ -1141,23 +1133,8 @@ pub struct Footing {
     landed: Option<(usize, f32)>,
 }
 impl Footing {
-    /// How far the body turns before a foot steps (~24 deg, matching the
-    /// ~20-25 deg chest lead at Rocketbox swing onset so 90 deg takes 2 steps).
-    pub const STEP: f32 = 0.42;
     /// How far the feet trail the body at most; past it they are dragged.
     pub const LIMIT: f32 = 1.1;
-    /// The most one step turns a foot (92 deg): Rocketbox turns each foot
-    /// 89-92 deg in one step of a 90 deg turn.
-    pub const REACH: f32 = 1.6;
-    /// How far ahead a sustained turn is read when deciding to step, seconds.
-    const ANTICIPATE: f32 = 0.5;
-    /// How far ahead along its arc the outside foot is carried mid-swing, as
-    /// a share of its step.
-    const ARC: f32 = 0.2;
-    /// The same for the inside foot, which turns further: about 4 cm ahead
-    /// at the ankle, so it sweeps round rather than pivoting in place.
-    const INSIDE_ARC: f32 = 0.15;
-
     /// How long the body has kept turning one way at over 11 deg a second,
     /// seconds: what [`Figure::lead_held`] settles the head by.
     pub fn turning(&self) -> f32 {
@@ -1193,6 +1170,16 @@ impl Footing {
     /// m/s. Returns each foot's turn from the body (for [`Figure::plant`])
     /// and how high it is lifted.
     pub fn follow(&mut self, yaw: f32, speed: f32, dt: f32) -> ([f32; 2], [f32; 2]) {
+        self.follow_with(yaw, speed, dt, standard().turn)
+    }
+
+    pub fn follow_with(
+        &mut self,
+        yaw: f32,
+        speed: f32,
+        dt: f32,
+        tune: Turn,
+    ) -> ([f32; 2], [f32; 2]) {
         let wrap = |a: f32| {
             (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
         };
@@ -1221,20 +1208,20 @@ impl Footing {
         self.last_yaw = yaw;
         self.landed = self
             .landed
-            .map(|(foot, progress)| (foot, progress + dt / TURN_STEP_SECONDS))
+            .map(|(foot, progress)| (foot, progress + dt / tune.step_s))
             .filter(|&(_, progress)| progress < 1.);
         // Up quickly and held clear most of the swing, so the step reads as
         // a lift and not a slide.
         let raise = |progress: f32| {
             let swing = ((progress - 0.1) / 0.82).clamp(0., 1.);
-            TURN_LIFT * (swing * std::f32::consts::PI).sin().max(0.).powf(0.55)
+            tune.lift_m * (swing * std::f32::consts::PI).sin().max(0.).powf(0.55)
         };
         let mut lift = [0.; 2];
         if let Some((foot, progress)) = self.landed {
             lift[foot] = raise(progress);
         }
         if let Some((foot, previous, from)) = self.step {
-            let progress = (previous + dt / TURN_STEP_SECONDS).min(1.);
+            let progress = (previous + dt / tune.step_s).min(1.);
             // Start the swing after transferring weight. Look ahead to
             // touchdown so the recovery knee turns with the body instead
             // of chasing its heading at the end of the step.
@@ -1244,7 +1231,7 @@ impl Footing {
                 // airborne (Rocketbox finishes 92-96% of yaw before touchdown)
                 // so the boot lowers flat without swivelling on the dirt.
                 let yaw_u = (swing / 0.88).clamp(0., 1.);
-                let remaining = (1. - yaw_u) * 0.88 * 0.82 * TURN_STEP_SECONDS;
+                let remaining = (1. - yaw_u) * 0.88 * 0.82 * tune.step_s;
                 let landing = wrap(yaw + self.rate * remaining - from);
                 // Commit further ahead on sustained turns: Rocketbox's feet
                 // each turn the whole 60 or 90 deg in one step, the inside
@@ -1254,12 +1241,15 @@ impl Footing {
                 let outside = if landing > 0. { foot == 1 } else { foot == 0 };
                 let reach = if outside { 0.15 } else { 0.40 };
                 let commit = 0.10 + reach * smoothstep((landing.abs() - 0.5) / 0.45);
-                let total = (landing + self.rate * commit).clamp(-Self::REACH, Self::REACH);
+                let total = (landing + self.rate * commit).clamp(-tune.reach_rad, tune.reach_rad);
                 // It comes round behind the planted leg: carry it ahead along
                 // its arc mid-swing (~5 cm at the ankle) so the knee and boot
                 // clear the near shin instead of hiding behind it.
-                let carry = if outside { Self::ARC } else { Self::INSIDE_ARC }
-                    * (yaw_u * std::f32::consts::PI).sin();
+                let carry = if outside {
+                    tune.outside_arc
+                } else {
+                    tune.inside_arc
+                } * (yaw_u * std::f32::consts::PI).sin();
                 self.yaw[foot] = from + total * (yaw_u + carry);
             }
             lift[foot] = raise(progress);
@@ -1279,11 +1269,11 @@ impl Footing {
             // is: Rocketbox's inside heel rises once the pelvis has turned
             // 5-10 deg of a sustained turn. A short glance turns no foot.
             // Only at the start of a turn, with both feet behind the body.
-            let coming = twist.map(|t| t + self.rate * Self::ANTICIPATE);
+            let coming = twist.map(|t| t + self.rate * tune.anticipate_s);
             let predicted = coming[0].abs().max(coming[1].abs());
-            let starting =
-                twist[0] * twist[1] > 0. && twist[0].abs().min(twist[1].abs()) > 0.2 * Self::STEP;
-            if widest > Self::STEP || (starting && predicted > Self::STEP) {
+            let starting = twist[0] * twist[1] > 0.
+                && twist[0].abs().min(twist[1].abs()) > 0.2 * tune.trigger_rad;
+            if widest > tune.trigger_rad || (starting && predicted > tune.trigger_rad) {
                 // Turning left the left foot leads.
                 let foot = if twist[0] + twist[1] > 0. { 0 } else { 1 };
                 self.step = Some((foot, 0., self.yaw[foot]));
@@ -1303,14 +1293,6 @@ pub const FIRST_STRIDE: [f32; 2] = [
     std::f32::consts::FRAC_PI_2,
     3. * std::f32::consts::FRAC_PI_2,
 ];
-
-/// How high a boot lifts stepping round in a turn on the spot: 3.6 cm, fitted
-/// to Rocketbox `turn_left_90` / `turn_right_90` peak ankle lifts (3.2–3.8 cm).
-pub const TURN_LIFT: f32 = 0.036;
-
-/// How much of the planted feet's lag the pelvis keeps in a turn on the spot:
-/// Rocketbox's pelvis stays within 3-5 deg of the chest through a 90 deg turn.
-const PELVIS_LAG: f32 = 0.25;
 
 /// The centre of the head capsule in the chest frame: the head turns about it.
 pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
@@ -1646,6 +1628,17 @@ impl Figure {
 
     /// Build the same moving pose for the visible soldier and hit volumes.
     pub fn with_aim(rig: &Rig, stride: f32, speed: Vec3, reload: f32, aim: f32) -> Self {
+        Self::with_gait(rig, stride, speed, reload, aim, standard().gait)
+    }
+
+    pub fn with_gait(
+        rig: &Rig,
+        stride: f32,
+        speed: Vec3,
+        reload: f32,
+        aim: f32,
+        gait: Gait,
+    ) -> Self {
         let movement = speed.clamp_length_max(3.) / 3.;
         // On a ladder the arms reach for the rungs and the knees lift in
         // turn (#113).
@@ -1679,7 +1672,7 @@ impl Figure {
             // same few centimetres, so the chest and head remain where
             // players aim.
             let ahead = smoothstep(-speed.z / pace.max(1e-3)) * standing * (1. - rig.crouch);
-            let vault = (0.032 + 0.017 * ahead) * phase * phase;
+            let vault = (0.032 + gait.forward_vault_m * ahead) * phase * phase;
             // Delay peak compression until just past mid-stance. Recover
             // higher in flight without lowering the chest seam at impact.
             let spring = 0.005 + 0.0629 * (stride - 0.08).cos().powi(4);
@@ -1689,7 +1682,7 @@ impl Figure {
             // The hips move about 2 cm over the planted boot (Perry: 2-2.5
             // cm each way at 1.3-1.5 m/s).
             let shift = vec3(
-                -(0.014.lerp(0.021, run) * c + 0.008 * mid_stance * walk_only),
+                -(gait.shift_m.lerp(0.021, run) * c + gait.mid_stance_m * mid_stance * walk_only),
                 // A walk vaults over the planted leg with gentle hip compliance
                 // for the loaded-side pelvic lift; a run sinks lower.
                 -vault.lerp(spring, run) - 0.009 * mid_stance * mid_stance * walk_only,
@@ -1700,7 +1693,8 @@ impl Figure {
             // level at double support: human pelvic obliquity is 3-4 deg
             // each way (Perry; Rocketbox m_walk_neutral 7.9 deg in all).
             let walk_roll = (1. - run) * (1. - 0.5 * rig.crouch);
-            let mid_roll = Quat::from_rotation_z(-0.061 * mid_stance * weight * walk_roll);
+            let mid_roll =
+                Quat::from_rotation_z(-gait.pelvis_roll_rad * mid_stance * weight * walk_roll);
             rig.pelvis *= mid_roll * pelvis_swing(stride, speed, rig.crouch, rig.prone);
             rig.chest.translation += shift;
             rig.arms.translation += shift;
@@ -1719,7 +1713,7 @@ impl Figure {
             // The pelvis keeps its own turn.
             let (t, moving, _) = gait_clock(stride, speed, rig.crouch, rig.prone);
             let square = (1. - smoothstep(aim)) * (1. - run);
-            let turn = -SHOULDER_TURN * (t - std::f32::consts::TAU * 0.627).cos() * moving;
+            let turn = -gait.shoulder_turn_rad * (t - std::f32::consts::TAU * 0.627).cos() * moving;
             let chest = Quat::from_rotation_y(turn * weight * square);
             let hub = rig.chest.translation;
             rig.chest.rotation = chest * rig.chest.rotation;
@@ -1948,6 +1942,10 @@ impl Figure {
     /// boot lifts by `lift` metres; the pelvis follows the feet and the
     /// spine twists back up to the chest.
     pub fn plant(&mut self, turn: [f32; 2], lift: [f32; 2], load: f32) {
+        self.plant_with(turn, lift, load, standard().turn)
+    }
+
+    pub fn plant_with(&mut self, turn: [f32; 2], lift: [f32; 2], load: f32, tune: Turn) {
         if turn == [0.; 2] && lift == [0.; 2] && load == 0. {
             return;
         }
@@ -1957,9 +1955,9 @@ impl Figure {
         // The pelvis leads the turn: it keeps only a third of the planted
         // feet's lag, and the thighs twist in the hip joints for the rest.
         // A lifted boot's swing ahead does not pull the pelvis round.
-        let planted = lift.map(|l| 1. - 0.5 * (l / TURN_LIFT).clamp(0., 1.));
-        let pelvis_turn =
-            (turn[0] * planted[0] + turn[1] * planted[1]) / (planted[0] + planted[1]) * PELVIS_LAG;
+        let planted = lift.map(|l| 1. - 0.5 * (l / tune.lift_m).clamp(0., 1.));
+        let pelvis_turn = (turn[0] * planted[0] + turn[1] * planted[1]) / (planted[0] + planted[1])
+            * tune.pelvis_lag;
         let hips = Quat::from_rotation_y(pelvis_turn);
         // The hip over the loaded boot rides up and the free one drops, the
         // free knee bending (Rocketbox's idles roll the pelvis 2.5 deg).
@@ -1972,9 +1970,9 @@ impl Figure {
         // little under the load, and 1.8 cm in all while a foot is up
         // (Rocketbox's pelvis sits 1-2 cm low through its steps).
         let load = load.clamp(-1., 1.);
-        let up = (lift[0].max(lift[1]) / TURN_LIFT).clamp(0., 1.);
+        let up = (lift[0].max(lift[1]) / tune.lift_m).clamp(0., 1.);
         let sink = 0.008 * load.abs() + 0.010 * up;
-        let shift = hips * vec3(0.055 * load, -sink, 0.);
+        let shift = hips * vec3(tune.shift_m * load, -sink, 0.);
         self.chest.translation += shift;
         self.arms.translation += shift;
         for i in 0..2 {
@@ -1983,7 +1981,7 @@ impl Figure {
             let hip = centre + shift + hips * tilt * (self.thighs[i].at.translation - centre);
             // Clear the planted calf with a gentle heel lift (~7.5 deg, matching
             // Rocketbox 7.3–8.2 deg) and return to level before touchdown.
-            let swing = (lift[i] / TURN_LIFT).clamp(0., 1.);
+            let swing = (lift[i] / tune.lift_m).clamp(0., 1.);
             // Step ~4.4 cm outside the pelvis line during transfer so knees and
             // boots keep Rocketbox-like separation without flicking sideways.
             let out = hips * Vec3::X * [-0.044, 0.044][i] * swing;
@@ -2289,6 +2287,7 @@ impl Body {
             p.pitch,
             p.slot == crate::sim::WeaponSlot::Binoculars,
             p.health.limp,
+            standard().gait,
         )
     }
 
@@ -2319,6 +2318,7 @@ impl Body {
             pitch,
             glasses,
             Limp::None,
+            standard().gait,
         )
     }
 
@@ -2336,6 +2336,7 @@ impl Body {
         pitch: f32,
         glasses: bool,
         limp: Limp,
+        gait: Gait,
     ) -> Self {
         let yaw = Quat::from_rotation_y(yaw);
         let rig = Rig::new(height, lean, 0.).looking(pitch).limping(limp);
@@ -2343,7 +2344,7 @@ impl Body {
         // same threshold as Pose::of, including during local ADS transitions.
         let raised = aim >= 0.5;
         let aim = if glasses { f32::from(raised) } else { aim };
-        let mut figure = Figure::with_aim(&rig, stride, yaw.inverse() * speed, reload, aim);
+        let mut figure = Figure::with_gait(&rig, stride, yaw.inverse() * speed, reload, aim, gait);
         if glasses {
             hold_glasses(&mut figure, raised);
         }
@@ -3404,8 +3405,8 @@ mod tests {
         let mut feet = Footing::default();
         feet.follow(0., 0., 0.);
         feet.follow(0.9, 0., 0.);
-        let (turn, _) = feet.follow(0.9, 0., 0.94 * TURN_STEP_SECONDS);
-        let (later, _) = feet.follow(1., 0., 0.14 * TURN_STEP_SECONDS);
+        let (turn, _) = feet.follow(0.9, 0., 0.94 * standard().turn.step_s);
+        let (later, _) = feet.follow(1., 0., 0.14 * standard().turn.step_s);
         assert!(
             turn[0].abs() < 0.001 && (later[0] + 0.1).abs() < 0.001,
             "{turn:?} {later:?}"
@@ -3419,7 +3420,7 @@ mod tests {
             let i = usize::from(side > 0.);
             let mut step = rest;
             let mut lift = [0.; 2];
-            lift[i] = TURN_LIFT;
+            lift[i] = standard().turn.lift_m;
             step.plant([0.; 2], lift, -side);
             // The hips move 5.5 cm over the planted boot (Rocketbox: 2-7 cm).
             let over = (rest.chest.translation.x - step.chest.translation.x) * side;
@@ -3480,8 +3481,8 @@ mod tests {
             let mut single = Footing::default();
             single.follow(0., 0., 0.);
             single.follow(0.6, 0., 0.);
-            let (at_80, lift_80) = single.follow(0.6, 0., 0.80 * TURN_STEP_SECONDS);
-            let (at_95, _) = single.follow(0.6, 0., 0.15 * TURN_STEP_SECONDS);
+            let (at_80, lift_80) = single.follow(0.6, 0., 0.80 * standard().turn.step_s);
+            let (at_95, _) = single.follow(0.6, 0., 0.15 * standard().turn.step_s);
             assert!(
                 lift_80[0] > 0.015 && (at_95[0] - at_80[0]).abs().to_degrees() < 2.5,
                 "late yaw while settling: at_80={at_80:?}, at_95={at_95:?}, lift={lift_80:?}"
@@ -4680,7 +4681,7 @@ mod tests {
         for direction in [-1., 1.] {
             let mut footing = Footing::default();
             let yaw = direction * 0.6;
-            let dt = TURN_STEP_SECONDS * 0.1;
+            let dt = standard().turn.step_s * 0.1;
             footing.follow(0., 0., dt);
             footing.follow(yaw, 0., dt);
             let mut clear = 0;

@@ -345,6 +345,11 @@ pub fn body(p: &Pose) -> Body {
 /// Playback eases the rifle onto the sights. Binoculars always follow the
 /// snapshot flag, just like the held prop and the server's rewind.
 pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
+    body_with_gait(p, rifle_aim, fc_sim::character_profile::standard().gait)
+}
+
+/// A rendered profile uses the same pose reconstruction as server rewind.
+pub fn body_with_gait(p: &Pose, rifle_aim: f32, gait: fc_sim::character_profile::Gait) -> Body {
     Body::from_pose_limping(
         p.feet,
         p.yaw,
@@ -361,6 +366,7 @@ pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
         p.pitch,
         p.glasses,
         p.limp,
+        gait,
     )
 }
 

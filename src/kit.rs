@@ -959,9 +959,10 @@ pub fn remotes(
             actor.reload = pose.rifle_reload();
             // The network only carries the binocular endpoints. Time the
             // reach here so a reversal starts at the current drawn pose.
+            let profile = &profiles.all[actor.profile];
             let mut figure = if pose.glasses {
                 actor.ads = super::binoculars::travel(actor.ads, f32::from(pose.aiming), dt);
-                super::binoculars::remote(pose, actor.ads)
+                super::binoculars::remote(pose, actor.ads, profile.gait)
             } else {
                 actor.ads = super::killcam::ease_sights(
                     actor.ads,
@@ -969,7 +970,7 @@ pub fn remotes(
                     crate::sim::RifleVariant::default(),
                     dt,
                 );
-                fc_server::rewind::body_with_aim(pose, actor.ads).figure
+                fc_server::rewind::body_with_gait(pose, actor.ads, profile.gait).figure
             };
             if pose.rocket {
                 super::rocket_launcher::hold(&mut figure, super::rocket_launcher::Carry::of(pose));
@@ -977,7 +978,7 @@ pub fn remotes(
             // Prone and on ladders the feet do not step round.
             let settled = figure.prone > 0. || figure.climbing;
             let pace = if settled { 9. } else { actor.speed.length() };
-            let (turn, lift) = actor.footing.follow(pose.yaw, pace, dt);
+            let (turn, lift) = actor.footing.follow_with(pose.yaw, pace, dt, profile.turn);
             let phase = (actor.id % 97) as f32 * 0.618;
             let at_ease = if settled || pose.glasses {
                 0.
@@ -985,7 +986,12 @@ pub fn remotes(
                 (1. - actor.ads) * (1. - actor.speed.length() / 1.5)
             };
             let rest = Figure::rest_load(phase, at_ease);
-            figure.plant(turn, lift, (actor.footing.load() + rest).clamp(-1., 1.));
+            figure.plant_with(
+                turn,
+                lift,
+                (actor.footing.load() + rest).clamp(-1., 1.),
+                profile.turn,
+            );
             figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
             if !pose.glasses {
                 figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
