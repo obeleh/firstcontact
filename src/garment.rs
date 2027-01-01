@@ -2323,6 +2323,42 @@ mod face_tests {
     }
 
     #[test]
+    fn the_veterans_mouth_and_chin_sit_behind_his_brow_and_nose_line() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let head = kit
+            .nodes()
+            .find(|n| n.name() == Some("Veteran head"))
+            .unwrap();
+        let part = head.mesh().unwrap().primitives().next().unwrap();
+        let read = part.reader(|_| kit.blob.as_deref());
+        let points: Vec<Vec3> = read.read_positions().unwrap().map(Vec3::from).collect();
+        let forward = |y: f32| {
+            points
+                .iter()
+                .filter(|p| p.x.abs() < 0.008 && (p.y - y).abs() < 0.005 && p.z < 0.)
+                .map(|p| -p.z)
+                .fold(0_f32, f32::max)
+        };
+        let brow = forward(0.680);
+        let nose = forward(0.625);
+        let upper_lip = forward(0.598);
+        let lower_lip = forward(0.584);
+        let chin = forward(0.558);
+        // The nose tip stays intact ahead of the brow, while mouth and chin sit
+        // behind the brow vertical (before recessing, upper lip was +7 mm ahead
+        // of the brow and chin +3.5 mm ahead).
+        assert!(nose - brow > 0.017, "nose {nose}, brow {brow}");
+        assert!(
+            brow - upper_lip > 0.002 && upper_lip > lower_lip && lower_lip > chin,
+            "brow {brow}, upper {upper_lip}, lower {lower_lip}, chin {chin}"
+        );
+        assert!(
+            nose - upper_lip > 0.020 && brow - chin > 0.007,
+            "nose {nose}, brow {brow}, upper {upper_lip}, chin {chin}"
+        );
+    }
+
+    #[test]
     fn the_veterans_crop_thins_down_onto_his_scalp_without_a_ledge() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let blob = kit.blob.as_deref();
