@@ -297,8 +297,17 @@ def back_profile(p, arm, vregion):
     taper = 0.026 * smoothstep((y - 0.79) / 0.13) * np.clip((1.0 - y) / 0.015, 0, 1)
     belt = -0.004 * np.exp(-(((y - 0.945) / 0.012) ** 2))
     under = (taper + belt) * np.exp(-((x / 0.2) ** 2))
+    # The seat ended in a level crease over the thighs, 13-15 cm across, and a
+    # crouch folded it into a square corner. The gluteal fold rises 3.5 cm
+    # over 10 cm towards the hip: the seat comes in 1.5 cm above it and the
+    # back of the thigh fills out 1.5 cm below, so the seat rounds into the
+    # thigh along a diagonal.
+    fold = 0.795 + 0.35 * np.clip(np.abs(x) - 0.02, 0, 0.1)
+    cheek = np.exp(-(((np.abs(x) - 0.075) / 0.07) ** 2))
+    gluteal = (-0.015 * np.exp(-(((y - fold - 0.045) / 0.035) ** 2))
+               + 0.015 * np.exp(-(((y - fold + 0.025) / 0.035) ** 2))) * cheek
     out = np.zeros_like(p)
-    out[:, 2] = back * (seat + lumbar + under)
+    out[:, 2] = back * (seat + lumbar + under + gluteal)
     return out
 
 
