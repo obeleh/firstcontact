@@ -700,3 +700,95 @@ fn falling_carrier_stays_in_front_of_the_jacket() {
     println!("Centre seam clearance {rigid:.4} -> {closest:.4} m");
     assert!(closest > 0.045);
 }
+
+#[test]
+fn the_pack_and_plate_carrier_are_inside_the_rigid_chest_contacts() {
+    // Check indexed mesh vertices, including the rear corners the old
+    // spine capsule missed. Exclude the straps above the shoulder line.
+    let f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+    let shapes = collision::shapes(&spawn(&f));
+    let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+    for name in ["Comms and webbing0", "Veteran 18", "carrier", "Veteran 20"] {
+        let mesh = kit
+            .nodes()
+            .find(|node| node.name() == Some(name))
+            .unwrap()
+            .mesh()
+            .unwrap();
+        let mut worst = f32::NEG_INFINITY;
+        for primitive in mesh.primitives() {
+            let read = primitive.reader(|_| kit.blob.as_deref());
+            let vertices: Vec<_> = read.read_positions().unwrap().map(Vec3::from).collect();
+            for index in read.read_indices().unwrap().into_u32() {
+                let p = vertices[index as usize];
+                if p.y > 0.45 {
+                    continue;
+                }
+                let gap = shapes
+                    .iter()
+                    .filter(|s| s.link == CHEST)
+                    .map(|s| {
+                        let [a, b] = s.ends;
+                        let ab = b - a;
+                        let along = (p - a).dot(ab) / ab.length_squared();
+                        p.distance(a + ab * along.clamp(0., 1.)) - s.radius
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                worst = worst.max(gap);
+            }
+        }
+        println!("{name} furthest outside chest support {worst:.5} m");
+        assert!(worst.is_finite() && worst <= 0.001);
+    }
+}
+
+#[test]
+fn the_sleeves_clear_the_radio_and_the_antenna_through_the_roll() {
+    // Match garment::SOCKET and the curved whip at rest, including
+    // its 40 mm spring. The spring chain also deflects around sleeves.
+    let lean = Quat::from_rotation_x(0.22) * Quat::from_rotation_z(0.08);
+    let mount = vec3(-0.094, 0.428, 0.175) + lean * Vec3::Y * 0.012;
+    let antenna = std::array::from_fn::<_, 24, _>(|i| {
+        let y = i as f32 * 0.02;
+        mount + lean * vec3(0., y, 0.055 * ((y - 0.04) / 0.42).max(0.).powf(2.6))
+    });
+    let map = floor();
+    let mut clearance = f32::INFINITY;
+    let mut fastest = 0f32;
+    for dir in [Vec3::Z, Vec3::NEG_Z, Vec3::X, Vec3::NEG_X] {
+        for seed in 0..5 {
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+            let mut last = None;
+            for tick in 0..=360 {
+                c.advance(&map, Transform::IDENTITY, if tick == 0 { 0. } else { H });
+                let island = c.island.as_ref().unwrap();
+                let b = &island.links;
+                let chest = b[CHEST].at;
+                let local =
+                    |i: usize| chest.rotation.inverse() * (b[i].at.translation - chest.translation);
+                let elbows = ARM.map(|j| local(j + 1));
+                if let Some(previous) = last {
+                    for (p, q) in elbows.into_iter().zip(previous) {
+                        fastest = fastest.max(p.distance(q) / H);
+                    }
+                }
+                last = Some(elbows);
+                for (i, j) in ARM.into_iter().enumerate() {
+                    let elbow = elbows[i];
+                    let forearm = local(j + 2) - elbow;
+                    for p in antenna {
+                        let t = (p - elbow).dot(forearm) / forearm.length_squared();
+                        let gap = p.distance(elbow + forearm * t.clamp(0., 1.)) - 0.061;
+                        clearance = clearance.min(gap.min(p.distance(elbow) - 0.072));
+                    }
+                }
+                if island.quiet >= SLEEP {
+                    break;
+                }
+            }
+        }
+    }
+    println!("Sleeve to antenna axis {clearance:.4} m, peak elbow travel {fastest:.3} m/s");
+    assert!(clearance > 0.03);
+    assert!(fastest <= skeleton::UPPER_ARM * limits::RATE + 0.001);
+}

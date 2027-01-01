@@ -46,13 +46,53 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
         0.113,
     );
     add(CHEST, vec3(-0.066, 0.36, 0.), vec3(0.066, 0.36, 0.), 0.138);
+    // torso.glb in the chest frame. Separate the front pouches from
+    // the higher plate, and support both corners of the radio pack.
+    // A single spine capsule lets a sleeve sweep behind the webbing
+    // and leaves the pack buried up to its handle on a backward fall.
     add(
         CHEST,
-        vec3(-0.105, 0.24, -0.149),
-        vec3(0.105, 0.24, -0.149),
+        vec3(-0.094, 0.224, -0.163),
+        vec3(0.094, 0.224, -0.163),
+        0.079,
+    );
+    add(
+        CHEST,
+        vec3(-0.08, 0.397, -0.149),
+        vec3(0.08, 0.397, -0.149),
+        0.074,
+    );
+    add(
+        CHEST,
+        vec3(-0.066, 0.311, -0.144),
+        vec3(0.066, 0.311, -0.144),
         0.065,
     );
-    add(CHEST, vec3(0., 0.22, 0.108), vec3(0., 0.4, 0.108), 0.105);
+    for side in SIDES {
+        let x = 0.085 * side;
+        add(
+            CHEST,
+            vec3(side * 0.108, 0.29, -0.144),
+            vec3(side * 0.108, 0.418, -0.144),
+            0.068,
+        );
+        add(CHEST, vec3(x, 0.242, 0.19), vec3(x, 0.35, 0.19), 0.084);
+        add(
+            CHEST,
+            vec3(side * 0.124, 0.236, 0.089),
+            vec3(side * 0.124, 0.36, 0.089),
+            0.059,
+        );
+    }
+    add(CHEST, vec3(0., 0.23, 0.19), vec3(0., 0.354, 0.19), 0.079);
+    // Radio, carry handle and the fixed socket under the flexible
+    // antenna. The two whip segments bend in spring_chain on impact.
+    add(
+        CHEST,
+        vec3(-0.098, 0.399, 0.172),
+        vec3(0.074, 0.399, 0.172),
+        0.067,
+    );
     add(
         SKULL,
         vec3(0., 0.622, -0.035) - neck(),
