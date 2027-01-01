@@ -553,6 +553,7 @@ pub fn local_shadow(
 
 #[derive(Component)]
 pub struct Remote {
+    pub(super) profile: usize,
     id: u64,
     height: f32,
     stride: f32,
@@ -875,13 +876,15 @@ pub fn remotes(
     ),
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
-    (watch, shots, mut belts): (
+    (watch, shots, mut belts, profiles): (
         Res<super::watch::Watch>,
         Option<Res<super::dev_shot::Shots>>,
         Query<(&Belt, &mut MeshMorphWeights)>,
+        Res<Profiles>,
     ),
 ) {
     let parade = shots.and_then(|shots| shots.parade());
+    let preview = parade.is_some() && link.is_none() && watch.shown().is_none();
     // A recording being watched shows everyone as recorded, except the
     // player whose eyes the camera looks through (#255).
     let (poses, hidden) = if let Some((poses, eyes)) = watch.shown() {
@@ -1049,8 +1052,9 @@ pub fn remotes(
             }
             let base = Transform::from_translation(actor.rest_feet)
                 .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
+            let scale = root.scale;
             let collapse = actor.collapse.as_mut().unwrap();
-            *root = collapse.advance(&map, base, dt);
+            *root = collapse.advance(&map, base, dt).with_scale(scale);
             let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
             let figure = collapse.figure(&rig);
             let dressed = collapse::dressed(collapse, &figure);
@@ -1078,9 +1082,11 @@ pub fn remotes(
             // tracking disconnected peers, so their dead body wouldn't ever clear.
             continue;
         }
+        let profile = profiles.index(pose.id.saturating_sub(1) as usize, preview);
         commands
             .spawn((
                 Remote {
+                    profile,
                     id: pose.id,
                     height: pose.height,
                     stride: pose.stride,
@@ -1100,7 +1106,8 @@ pub fn remotes(
                     footing: default(),
                 },
                 Transform::from_translation(pose.feet)
-                    .with_rotation(Quat::from_rotation_y(pose.yaw)),
+                    .with_rotation(Quat::from_rotation_y(pose.yaw))
+                    .with_scale(profiles.scale(profile)),
                 Visibility::default(),
             ))
             .with_children(|body| {

@@ -27,6 +27,21 @@ impl Default for Profiles {
     }
 }
 
+// A single root transform keeps the gear, skin and joints together.
+// This rig permits one vertical and one horizontal scale. A different
+// leg-to-height or hip-to-shoulder ratio requires a different bind pose.
+fn fit(body: fc_sim::reference::Body) -> Result<Vec3, String> {
+    let base = standard().body;
+    let height = body.height_m / base.height_m;
+    let width = body.shoulder_width_m / base.shoulder_width_m;
+    if (height * base.leg_length_m - body.leg_length_m).abs() > 0.0005
+        || (width * base.hip_width_m - body.hip_width_m).abs() > 0.0005
+    {
+        return Err("body proportions do not fit the soldier bind pose".into());
+    }
+    Ok(Vec3::new(width, height, width))
+}
+
 impl Profiles {
     fn load(assets: &Path, parade: Option<&str>) -> Result<Self, String> {
         let torso = torso_metadata(&assets.join("kit/torso.glb"))
@@ -46,6 +61,7 @@ impl Profiles {
             let json = fs::read_to_string(&path).map_err(|e| fail(e.to_string()))?;
             let p = Profile::parse(&json).map_err(&fail)?;
             check_nodes(&torso, &p).map_err(&fail)?;
+            fit(p.body).map_err(&fail)?;
             if STOCK.contains(&name) && (p.body != standard().body || p.gait != standard().gait) {
                 return Err(fail(
                     "live body and gait must match the simulation fit".into(),
@@ -79,6 +95,10 @@ impl Profiles {
             all,
             parade: selected,
         })
+    }
+
+    pub fn scale(&self, index: usize) -> Vec3 {
+        fit(self.all[index].body).expect("validated standing measurements")
     }
 
     pub fn index(&self, appearance: usize, parade: bool) -> usize {
@@ -149,6 +169,12 @@ mod tests {
     #[test]
     fn character_profiles_match_rig_and_motion_sources() {
         let profiles = Profiles::load(Path::new("assets"), None).unwrap();
+        assert_eq!(profiles.scale(0), Vec3::ONE);
+        let mut taller = standard().body;
+        taller.height_m *= 1.05;
+        assert!(fit(taller).is_err());
+        taller.leg_length_m *= 1.05;
+        assert_eq!(fit(taller).unwrap(), Vec3::new(1., 1.05, 1.));
         let references = Reference::load().unwrap();
         let paths = Paths::load().unwrap();
         for name in ["pelvis", "head", "left_ankle", "right_ankle"] {
