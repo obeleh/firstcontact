@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Square the upper front teeth of both scanned faces' mouths.
+"""Square the upper front teeth of both scanned faces' mouths and recess
+the side teeth.
 
 The teeth that scripts/add-mouth-interior.py takes from ICT-FaceKit narrow
 towards their biting edge: the incisors' corners are bevelled and the
@@ -7,11 +8,17 @@ laterals and canines taper. With dark gaps between them, at 1.1 m in the
 game the upper teeth read as a row of points.
 
 Each upper front tooth (incisors, laterals, canines) is widened towards its
-edge to its own widest 3.5-7 mm up, along the arch, so the crowns end square
-and the gaps between them close to thin lines. The teeth are found as the
-connected pieces that `jawOpen` does not move.
+edge to its own widest 3.5-7 mm up, along the arch, so the crowns end square,
+the canines' cusps blunt, and the gaps between them close to thin lines. The
+teeth are found as the connected pieces that `jawOpen` does not move; the
+arch is a parabola through their centres.
 
-    uv run -q --no-project --with numpy --with scipy python scripts/square-upper-teeth.py
+The canines, premolars and molars of both rows stood in the opening's outer
+ends as pale fragments 5-8 mm from the incisors. They go back, in and
+towards the gum, behind the mouth corners, and the veteran's upper incisors
+come down 1.5 mm below his low upper lip.
+
+    uv run -q --no-project --with numpy --with scipy python scripts/shape-teeth.py
 
 Rewrites assets/kit/torso.glb. Run it after scripts/add-mouth-interior.py. A
 model already done is left as it is.
@@ -33,13 +40,23 @@ spec.loader.exec_module(arkit)
 
 MODEL = ROOT / "assets" / "kit" / "torso.glb"
 MOUTHS = ("face1 mouth", "Veteran head mouth")
-MARK = "squaredTeeth"
+MARK = "shapedTeeth"
 # The front six are centred within this of the centre line, metres.
 FRONT = 0.016
 # Widen up to this height above the edge, to the widest found in the next
 # as much again.
 REFERENCE = 0.0035
-MOST = 1.6
+# Enough to take a canine's 3.5 mm cusp to its 7 mm crown.
+MOST = 2.2
+# The side teeth go this far back, in towards the centre line and towards
+# the gum, metres, in full from SIDE out and ramped in over the 1 mm before.
+RECESS = np.array([0.0015, 0.001, 0.0035])
+# From the canines out, both rows: at the corners of an open mouth the
+# canines were the pale wedges and slabs.
+SIDE = {"upper": 0.0125, "lower": 0.0115}
+# The veteran's upper lip hangs low at the centre and hid his incisors:
+# his four upper incisors come down this far, to show a 2-4 mm arc.
+DROP = {"face1 mouth": 0.0, "Veteran head mouth": 0.0015}
 
 
 def sparse(glb, index):
@@ -62,11 +79,13 @@ def sparse(glb, index):
     return out
 
 
-def square(p):
-    """Widen one tooth's lower crown to its width REFERENCE above its edge."""
+def square(p, arch):
+    """Widen one tooth's lower crown to its width REFERENCE above its edge,
+    along the arch `z = arch[0] x^2 + arch[1]`."""
     centre = p.mean(0)
     xz = p[:, [0, 2]] - centre[[0, 2]]
-    across = np.linalg.svd(xz, full_matrices=False)[2][0]
+    across = np.array([1.0, 2 * arch[0] * centre[0]])
+    across /= np.linalg.norm(across)
     u = xz @ across
     up = p[:, 1] - p[:, 1].min()
     band = (up > REFERENCE) & (up < 2 * REFERENCE)
@@ -109,20 +128,34 @@ def main():
         edges = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]]])
         graph = coo_matrix((np.ones(len(edges)), edges.T), shape=(len(rest), len(rest)))
         roots = connected_components(graph, directed=False)[1]
-        front = rest[:, 2] < rest[:, 2].min() + 0.015
+        pieces = [
+            tooth
+            for tooth in (roots == root for root in np.unique(roots))
+            if tooth.sum() >= 40
+        ]
+        upper = [tooth for tooth in pieces if not moves[tooth].any()]
+        centres = np.array([rest[tooth].mean(0) for tooth in upper])
+        arch = np.polyfit(centres[:, 0] ** 2, centres[:, 2], 1)
         out = rest.copy()
         teeth = 0
-        for root in np.unique(roots):
-            tooth = roots == root
-            if (
-                tooth.sum() < 40
-                or moves[tooth].any()
-                or not front[tooth].any()
-                or abs(rest[tooth, 0].mean()) > FRONT
-            ):
+        for tooth in upper:
+            if abs(rest[tooth, 0].mean()) > FRONT:
                 continue
-            out[tooth] = square(rest[tooth])
+            out[tooth] = square(rest[tooth], arch)
+            if abs(rest[tooth, 0].mean()) < SIDE["upper"] - 0.001:
+                out[tooth, 1] -= DROP[name]
             teeth += 1
+        side = 0
+        for tooth in pieces:
+            x = rest[tooth, 0].mean()
+            lower = moves[tooth].any()
+            start = SIDE["lower" if lower else "upper"]
+            share = np.clip((abs(x) - start + 0.001) / 0.001, 0.0, 1.0)
+            if share == 0:
+                continue
+            gum = -1.0 if lower else 1.0
+            out[tooth] += share * RECESS * [-np.sign(x), gum, 1.0]
+            side += 1
         positions[:] = out.astype(np.float32)
         glb.view(prim["attributes"]["NORMAL"])[:] = arkit.vertex_normals(
             out, tris
@@ -131,9 +164,11 @@ def main():
         accessor["min"] = out.min(0).tolist()
         accessor["max"] = out.max(0).tolist()
         mesh.setdefault("extras", {})[MARK] = True
-        done.append(f"{name}: {teeth} upper front teeth squared")
+        done.append(
+            f"{name}: {teeth} upper front teeth squared, {side} side teeth recessed"
+        )
     if not done:
-        print(f"{MODEL.name}: teeth already squared")
+        print(f"{MODEL.name}: teeth already shaped")
         return
     glb.save(MODEL)
     print(f"{MODEL.name}: " + "; ".join(done))

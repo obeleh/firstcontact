@@ -11,12 +11,14 @@ Rocketbox military heads (midline, cm from the eye centre, forward +):
     chin            -10.0..-10.5, +3.3..3.5  -9.5, +1.4
 
 The chin is not forward (scripts/recess-veteran-jaw.py set it back): the
-nose is short and high and the lips flat. So the nose tip is drawn 7 mm
-down and 5 mm forward (nasion to tip 2.2 cm to about 2.8 cm, as Rocketbox),
+nose is short and high and the lips flat. So the nose tip is drawn 8 mm
+down and 6 mm forward (nasion to tip 2.2 cm to about 2.9 cm, as Rocketbox),
 fading out before the nasion, the subnasale and the cheeks; and the lips are
 pushed forward at the centre, the lower 2.6 mm and the upper 1 mm (it stays
 2 mm behind the brow's vertical), less towards the corners, which deepens
-the fold between lower lip and chin. The chin is left where it is.
+the fold between lower lip and chin; that fold is then set back another
+1.5 mm at its deepest, so it reads as a hollow, not 4-5 cm of flat face.
+The chin is left where it is.
 
 Only rest positions move, and the normals by how the move turns the surface.
 Morph targets are deltas and stay as they are, as do the texture and the
@@ -43,7 +45,7 @@ MODEL = ROOT / "assets" / "kit" / "torso.glb"
 HEAD = "Veteran head"
 MARK = "reshapedProfile"
 # Head frame, metres: +y up, faces -z.
-NOSE_MOVE = np.array([0.0, -0.007, -0.005])
+NOSE_MOVE = np.array([0.0, -0.008, -0.006])
 # How far from the tip the move fades out: across, up and down, in depth.
 NOSE_REACH = np.array([0.016, 0.019, 0.02])
 # Forward, the lower lip more than the upper: the upper lip stays 2 mm
@@ -54,6 +56,11 @@ LIPS_HEIGHTS = (0.586, 0.594)
 # Where the lips meet, and how far their fullness reaches.
 LIPS_MEET = 0.5905
 LIPS_REACH = np.array([0.026, 0.016, 0.016])
+# The fold under the lower lip: its height, how far back it goes and over
+# what reach, clear of the lower lip and the chin's front.
+FOLD_AT = 0.5715
+FOLD_DEPTH = 0.0015
+FOLD_REACH = np.array([0.016, 0.006, 0.012])
 
 
 def smooth(t):
@@ -94,9 +101,15 @@ def main():
     # inside or the mouth's lining behind the lips.
     nose = bump(rest, tip, NOSE_REACH) * (rest[:, 2] < tip[2] + 0.022)
     lip = bump(rest, lips, LIPS_REACH, 0.45) * (rest[:, 2] < lips[2] + 0.008)
+    fold_front = front_point(rest, (FOLD_AT - 0.002, FOLD_AT + 0.002))
+    fold_front[1] = FOLD_AT
+    fold = bump(rest, fold_front, FOLD_REACH, 0.3) * (
+        rest[:, 2] < fold_front[2] + 0.008
+    )
     forward = np.interp(rest[:, 1], LIPS_HEIGHTS, LIPS_MOVE)
     moved = rest + nose[:, None] * NOSE_MOVE
     moved[:, 2] -= lip * forward
+    moved[:, 2] += fold * FOLD_DEPTH
 
     turned = arkit.vertex_normals(moved, tris) - arkit.vertex_normals(rest, tris)
     n = normals.astype(np.float64) + turned
