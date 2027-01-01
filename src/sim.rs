@@ -781,6 +781,15 @@ impl RifleVariant {
     pub const fn suppressed(self) -> bool {
         matches!(self, Self::Suppressed)
     }
+    /// How loud its report is at any distance, on top of how soon `loudness`
+    /// makes it fade.
+    pub const fn report_volume(self) -> f32 {
+        if self.suppressed() { 0.85 } else { 1. }
+    }
+    /// Share of the usual distance at which bots hear its report.
+    pub const fn heard_share(self) -> f32 {
+        self.specs().loudness * self.report_volume()
+    }
 
     /// A rifle by its label, as in `M82A1` or `m24`, without spaces.
     pub fn parse(token: &str) -> Option<Self> {
@@ -922,9 +931,10 @@ impl RifleVariant {
                 capacity: 30,
                 cooldown: 5. / 64.,
                 reload_seconds: 1.35,
-                // The suppressor's weight and gas hold the muzzle down.
-                recoil_scale: 0.96,
-                ads_speed: 1.12,
+                // The price of a quiet rifle: more kick than the M4A1, and a
+                // heavier muzzle that is 10% slower to aim.
+                recoil_scale: 1.25,
+                ads_speed: 1.125,
                 ads_zoom: 0.51,
                 auto_capable: true,
                 barrel_scale: 1.0,
@@ -932,7 +942,7 @@ impl RifleVariant {
                 optic_sway: 0.,
                 bolt_action: false,
                 damage_scale: 1.0,
-                hip_spread: 0.016,
+                hip_spread: 0.020,
                 far_damage: 0.85,
                 loudness: 0.3,
                 lethal_head: f32::INFINITY,
@@ -953,7 +963,8 @@ impl RifleVariant {
                 scoped: false,
                 optic_sway: 0.,
                 bolt_action: false,
-                damage_scale: 0.682,
+                // Any two hits to the torso kill within `full_damage`.
+                damage_scale: 0.92,
                 hip_spread: 0.02,
                 far_damage: 0.5,
                 loudness: 0.75,

@@ -1996,7 +1996,19 @@ mod tests {
             "farther off it only wounds"
         );
         let chest = hit_with(Pistol, 20., 1.3);
-        assert_eq!(chest, (Region::Chest, 32), "the chest still takes two");
+        assert_eq!(chest, (Region::Chest, 8), "the chest still takes two");
+    }
+    #[test]
+    fn any_two_pistol_hits_to_the_torso_kill_within_thirty_metres() {
+        let pistol = crate::sim::RifleVariant::Pistol.specs();
+        let torso = [Region::Chest, Region::Abdomen, Region::Pelvis];
+        for (first, second) in torso.iter().flat_map(|a| torso.map(|b| (*a, b))) {
+            let mut health = Health::default();
+            health.wound_with(first, false, pistol.power_at(30.));
+            assert!(health.hp > 0, "one hit to the {first:?} is survivable");
+            health.wound_with(second, false, pistol.power_at(30.));
+            assert_eq!(health.hp, 0, "{first:?} then {second:?}");
+        }
     }
     #[test]
     fn heavy_sniper_hits_harder_than_the_m24_but_limb_hits_are_survivable() {

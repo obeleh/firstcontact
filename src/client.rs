@@ -740,12 +740,13 @@ fn shot_sounds(
 }
 
 impl Sound {
-    /// The report of a round fired `distance` away. A suppressed rifle's
-    /// fades over a much shorter way.
+    /// The report of a round fired `distance` away. A suppressed rifle's is
+    /// softer and fades over a much shorter way.
     fn report(rifle: RifleVariant, level: Level, now: f32, distance: f32, volume: f32) -> Self {
         let loudness = rifle.specs().loudness;
         let fade = (1. + distance / 22.) / (1. + distance / (22. * loudness));
-        Self::distant(rifle_report(rifle, level), now, distance, volume * fade)
+        let volume = volume * rifle.report_volume() * fade;
+        Self::distant(rifle_report(rifle, level), now, distance, volume)
     }
 
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
@@ -4227,9 +4228,9 @@ mod tests {
             assert!(![service, m24, m82].contains(&rifle_report(Suppressed, level)));
             assert!(![service, m24, m82].contains(&rifle_report(Pistol, level)));
         }
-        // The suppressor takes more away the farther off it is heard.
+        // The suppressor softens the shot, more so the farther off it is.
         let heard = |rifle, away| Sound::report(rifle, Level::Range, 0., away, 1.).volume;
-        assert_eq!(heard(Suppressed, 0.), heard(Carbine, 0.));
+        assert_eq!(heard(Suppressed, 0.), heard(Carbine, 0.) * 0.85);
         assert!(heard(Suppressed, 20.) < heard(Carbine, 20.) * 0.6);
         assert!(heard(Suppressed, 150.) < heard(Carbine, 150.) * 0.4);
         let mut app = App::new();

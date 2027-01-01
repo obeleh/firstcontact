@@ -5786,7 +5786,7 @@ fn serve_hosted(
                 .iter()
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
             {
-                let carries = e.rifle.specs().loudness;
+                let carries = e.rifle.heard_share();
                 b.brain
                     .hear_shot(&map, &b.player, e.shooter, e.shot.muzzle, carries);
             }
