@@ -14,7 +14,6 @@ pub(super) struct Ghillie;
 
 #[derive(Resource)]
 pub(super) struct Wardrobe {
-    hair: Handle<Mesh>,
     hood: Handle<Mesh>,
     hood_shell: Handle<Mesh>,
     cape: Handle<Mesh>,
@@ -80,7 +79,6 @@ fn skin_shading(mat: &mut StandardMaterial) {
 impl FromWorld for Wardrobe {
     fn from_world(world: &mut World) -> Self {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let hair = meshes.add(hair_cards());
         let hood = meshes.add(strip_mesh(&hood_strips()));
         let hood_shell = meshes.add(hood_shell());
         let cape = meshes.add(strip_mesh(&cape_strips()));
@@ -164,7 +162,6 @@ impl FromWorld for Wardrobe {
             world.resource_mut::<Assets<StandardMaterial>>().add(neck)
         });
         Self {
-            hair,
             hood,
             hood_shell,
             cape,
@@ -205,12 +202,10 @@ impl Wardrobe {
     }
 
     pub(super) fn prewarm(&self, camera: &mut ChildSpawnerCommands) {
-        for (mesh, material) in [(&self.hair, &self.brown), (&self.strap, &self.cloth)] {
-            camera.spawn((
-                scene::warmup(mesh.clone(), material.clone()),
-                uniform_range(),
-            ));
-        }
+        camera.spawn((
+            scene::warmup(self.strap.clone(), self.cloth.clone()),
+            uniform_range(),
+        ));
     }
 }
 
@@ -911,47 +906,6 @@ fn lathe(rings: &[(Vec3, f32)], sides: usize) -> Mesh {
         .with_computed_smooth_normals()
 }
 
-// Layer overlapping, tapered locks along the nape under the helmet rim.
-fn hair_cards() -> Mesh {
-    let mut positions = vec![];
-    let mut colors = vec![];
-    for i in 0..80 {
-        let a = (i % 40) as f32 * 0.067 - 1.31;
-        let layer = (i / 40) as f32;
-        let root = vec3(
-            0.097 * a.sin(),
-            0.694 + layer * 0.015,
-            0.091 * a.cos() - 0.009,
-        );
-        let half = vec3(a.cos(), 0., -a.sin()) * 0.009;
-        let end = vec3(
-            root.x * 0.84,
-            0.55 + 0.041 * a.abs() + 0.035 * layer + 0.002 * ((i * 13) % 11) as f32,
-            root.z * 0.86,
-        );
-        let mid = root.lerp(end, 0.49) + vec3(a.sin(), 0., a.cos()) * (0.006 + layer * 0.004);
-        let shade = 0.018 + 0.004 * ((17 * i) % 7) as f32;
-        for v in [
-            root - half,
-            mid - half,
-            root + half,
-            root + half,
-            mid - half,
-            mid + half,
-            mid - half,
-            end + half * 0.4,
-            mid + half,
-        ] {
-            positions.push(v.to_array());
-            colors.push([shade, shade * 0.72, shade * 0.49, 1.]);
-        }
-    }
-    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_computed_flat_normals()
-}
-
 /// Something hung from a soldier that swings from its own origin: a strap,
 /// the antenna whip, the ghillie hood. It lags behind the body's
 /// acceleration, springs back and stirs in the wind.
@@ -1079,12 +1033,6 @@ fn detail(
                     let sway = Dangle::new(0.004, 0.02, 60., 8., 0.02, -1.);
                     kit.drape(&mut commands, parent, &kit.hood, 0.7, sway);
                 }
-                commands.spawn((
-                    ChildOf(parent),
-                    Mesh3d(kit.hair.clone()),
-                    MeshMaterial3d(kit.brown.clone()),
-                    range,
-                ));
             }
             kit::Joint::Chest => {
                 if ghillie {
@@ -1442,6 +1390,48 @@ mod face_tests {
         let x = ((u.rem_euclid(1.) * w as f32) as u32).min(w - 1);
         let y = ((v.rem_euclid(1.) * h as f32) as u32).min(h - 1);
         Vec3::from_array(color.get_pixel(x, y).0)
+    }
+
+    #[test]
+    fn the_helmeted_soldiers_nape_is_clipped_short_with_a_hairline() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref().unwrap();
+        let node = kit.nodes().find(|n| n.name() == Some("face1")).unwrap();
+        let part = node.mesh().unwrap().primitives().next().unwrap();
+        let texture = part
+            .material()
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .unwrap();
+        let gltf::image::Source::View { view, .. } = texture.texture().source().source() else {
+            panic!("embedded texture");
+        };
+        let bytes = &blob[view.offset()..view.offset() + view.length()];
+        let picture = image::load_from_memory(bytes).unwrap().into_rgb8();
+        let reader = part.reader(|_| Some(blob));
+        let at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        let uv: Vec<[f32; 2]> = reader.read_tex_coords(0).unwrap().into_f32().collect();
+        // Mean brightness of the skin round the back of the neck in a band.
+        let band = |low: f32, high: f32| {
+            let (sum, count) = at
+                .iter()
+                .zip(&uv)
+                .filter(|(p, _)| p.z > 0.03 && (low..high).contains(&p.y))
+                .map(|(_, [u, v])| {
+                    let (w, h) = picture.dimensions();
+                    let px = picture.get_pixel(
+                        ((u * w as f32) as u32).min(w - 1),
+                        ((v * h as f32) as u32).min(h - 1),
+                    );
+                    px.0.iter().map(|c| f32::from(*c)).sum::<f32>() / 3.
+                })
+                .fold((0., 0), |(s, n), b| (s + b, n + 1));
+            sum / count as f32
+        };
+        // Dark, short hair up under the rim (about 0.66 m); bare skin from
+        // about 3 cm below it.
+        let (hair, neck) = (band(0.645, 0.68), band(0.58, 0.615));
+        assert!(hair < 0.5 * neck, "hair {hair}, neck {neck}");
     }
 
     #[test]
