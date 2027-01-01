@@ -309,10 +309,13 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
             shoulder + upper * (head(arm.upper[1]) - head(arm.upper[0])),
         )
         .with_rotation(upper);
-        out[arm.lower[0]] = Transform::from_translation(elbow_at).with_rotation(fore);
-        // Let the distal forearm take most of the pronation so the
-        // narrow cuff is not twisted against a rigid sleeve.
+        // The support palm turns up by over 120 degrees. Sharing that
+        // twist across both sleeve bones keeps their weighted blend from
+        // collapsing the cuff. Joint centres and grip remain fixed.
         let turn = twist(fore.inverse() * d.hands[i], rest_fore.normalize());
+        let share = if i == 0 { 0.21 } else { 0. };
+        out[arm.lower[0]] = Transform::from_translation(elbow_at)
+            .with_rotation(fore * Quat::IDENTITY.slerp(turn, share));
         out[arm.lower[1]] = Transform::from_translation(
             elbow_at + fore * (head(arm.lower[1]) - head(arm.lower[0])),
         )
@@ -355,8 +358,8 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
                     && f == 1
                     && let Some(rifle) = d.rifle
                 {
-                    let along =
-                        rifle * vec3([0.24, 0.05, 0.][j], [0.24, 0.08, -0.07][j], -1.).normalize();
+                    let along = rifle
+                        * vec3([0.30, 0.05, -0.055][j], [0.38, 0.12, -0.095][j], -1.).normalize();
                     let rest = d.hands[i] * (next - head(bone)).normalize();
                     rot = Quat::from_rotation_arc(rest, along) * d.hands[i];
                 }

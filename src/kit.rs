@@ -1382,6 +1382,11 @@ mod tests {
             let tip =
                 local(last.transform_point(BONES[FINGER2_3_R].tail - BONES[FINGER2_3_R].head));
             let middle = local(bones[FINGER3_2_R].translation);
+            let joint = local(bones[FINGER2_2_R].translation);
+            assert!(
+                joint.y > base.y + 0.009 && joint.x > 0.041,
+                "index knuckle {joint} against {base}"
+            );
             assert!(
                 base.z - tip.z > 0.075 && tip.y > middle.y + 0.018,
                 "{base} {tip} {middle}"

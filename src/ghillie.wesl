@@ -28,9 +28,13 @@ fn sway(local: vec3<f32>, strip: vec2<f32>, time: f32) -> vec3<f32> {
     let along = strip.y * strip.y / (strip.y + 0.04);
     let phase = strip.x * 6.2831853;
     // Some strips are lighter and trail further than others.
-    let give = 0.65 + 0.7 * fract(strip.x * 7.31);
-    let flutter = vec3(sin(time * 7.3 + phase * 3.0), 0.0, sin(time * 5.1 + phase * 2.0)) * 0.6
-        + vec3(sin(time * 13.7 + phase * 5.0), 0.0, cos(time * 11.3 + phase * 7.0)) * 0.25;
+    let lightness = fract(strip.x * 7.31);
+    let give = 0.80 + 0.40 * lightness;
+    // The gust reaches neighbouring fibres at different times. Let a
+    // ripple travel down each strand, keeping the knot fixed.
+    let gust = time - 0.19 * lightness - 0.65 * strip.y;
+    let flutter = vec3(sin(gust * 7.3 + phase * 3.0), 0.0, sin(gust * 5.1 + phase * 2.0)) * 0.6
+        + vec3(sin(gust * 13.7 + phase * 5.0), 0.0, cos(gust * 11.3 + phase * 7.0)) * 0.25;
     var off = (lean.xyz * give + flutter * lean.w) * along;
     let out = local.xz - axis.xz;
     let radial = out / max(length(out), 1e-4);

@@ -417,11 +417,16 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         let arc = (PI * s.powf(1. - (0.25 + 0.2 * run) * forward))
             .sin()
             .powi(2);
-        // The toes keep pointing down through the early swing (about 50
-        // degrees in the captured walk) and come up for the next strike.
+        // A walking ankle peaks early and recovers over the following
+        // fifth of a second. A runner holds the heel up for a later kick.
         let early = (PI * (s / 0.49).min(1.)).sin().powi(2);
-        let pitch = push.lerp(strike, smoothstep(s / 0.79))
+        let kick = push.lerp(strike, smoothstep(s / 0.79))
             + early * (0.65 - 0.08 * pace).max(0.) * (1. - crouch) * forward;
+        let walk = (1. - smoothstep(run)) * forward * (1. - crouch);
+        let peak = push + 0.30 * smoothstep(s / 0.13);
+        let recover =
+            peak.lerp(0., smoothstep((s - 0.13) / 0.40)) + strike * smoothstep((s - 0.53) / 0.35);
+        let pitch = kick.lerp(recover, walk);
         // The heel stays up while the leg reaches through, then comes down
         // onto the ground instead of skimming in over it.
         let land = (0.035 + 0.02 * run)
@@ -429,6 +434,10 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
             * (1. - 0.5 * crouch)
             * (PI * ((s - 0.5) / 0.5).max(0.)).sin();
         let up = off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high + land;
+        // As the toes come through, lower the ankle with them instead
+        // of vaulting the whole boot over the ground.
+        let through = smoothstep((s - 0.26) / 0.16) * smoothstep((0.76 - s) / 0.2);
+        let up = up.lerp(up.min(foot_roll(pitch.max(0.)).1 + 0.066), walk * through);
         // Toes down, the ankle rides at least high enough to clear the ball.
         // The swinging boot bows out round the planted one as it passes.
         let clear = 0.015 * (PI * s).sin().powi(2) * forward;
@@ -789,12 +798,19 @@ pub struct OpticsHold {
 /// Thumb first. The longer middle fingers arch over the armour, leaving
 /// the wheel between the index fingers. The free hand hangs half open.
 pub fn glasses_fingers(raised: bool) -> [[f32; 5]; 2] {
-    let left = if raised {
-        [0.27, 0.27, 0.48, 0.48, 0.45]
+    if raised {
+        [
+            [0.27, 0.194, 0.403, 0.423, 0.333],
+            [0.78, 0.30, 0.43, 0.41, 0.32],
+        ]
     } else {
-        [0.18, 0.14, 0.2, 0.24, 0.28]
-    };
-    [left, [0.78, 0.30, 0.43, 0.41, 0.32]]
+        // Curl the last two fingers around the hanging barrel. The
+        // opposing thumb takes the load on its underside.
+        [
+            [0.18, 0.14, 0.2, 0.24, 0.28],
+            [0.80, 0.378, 0.51, 0.53, 0.458],
+        ]
+    }
 }
 
 /// Grasp, palm normal and line from wrist to knuckles in the binocular
@@ -811,38 +827,36 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
         Transform::from_xyz(0.025, 0.395, -0.28).with_rotation(Quat::from_rotation_x(-0.88))
     };
     figure.shoulders = [-1., 1.].map(shoulder);
-    let grips = [
+    // Fit the left knuckles forward and below the rim, keeping
+    // fingertip contact on the rubber rather than the objective hood.
+    let support = (
+        vec3(-0.057, -0.0253, -0.1136),
+        vec3(0.927, -0.285, 0.245),
+        vec3(0.166, 0.896, 0.412),
+        0.182,
+    );
+    let right = if raised {
+        let roll = Quat::from_rotation_z(-0.22);
+        let axis = vec3(0.034, 0., 0.);
         (
-            vec3(-0.057, -0.012, -0.104),
-            vec3(1., 0.046, 0.007),
-            vec3(-0.042, 0.846, 0.532),
-        ),
+            axis + roll * (vec3(0.064, -0.024, -0.082) - axis),
+            roll * vec3(-1., -0.038, 0.073),
+            roll * vec3(-0.015, 0.955, 0.296),
+            0.139,
+        )
+    } else {
         (
-            vec3(0.064, -0.024, -0.082),
-            vec3(-1., -0.038, 0.073),
-            vec3(-0.015, 0.955, 0.296),
-        ),
-    ];
+            vec3(0.0542, -0.0028, -0.0804),
+            vec3(-0.91, -0.374, 0.178),
+            vec3(-0.297, 0.888, 0.351),
+            0.041,
+        )
+    };
     let mut turns = [Quat::IDENTITY; 2];
     for (i, side) in [-1., 1.].into_iter().enumerate() {
-        let (grasp, palm, knuckles) = grips[i];
-        let roll = Quat::from_rotation_z(if !raised {
-            0.33
-        } else if i == 0 {
-            -0.07
-        } else {
-            -0.22
-        });
-        let axis = vec3(side * 0.034, 0., 0.);
-        figure.hands[i] = pair.transform_point(axis + roll * (grasp - axis));
-        turns[i] = pair.rotation * roll * crate::skeleton::hand_turn(side, palm, knuckles);
-        let spread = if !raised {
-            0.045
-        } else if i == 0 {
-            0.19
-        } else {
-            0.139
-        };
+        let (grasp, palm, knuckles, spread) = [support, right][i];
+        figure.hands[i] = pair.transform_point(grasp);
+        turns[i] = pair.rotation * crate::skeleton::hand_turn(side, palm, knuckles);
         figure.elbows[i] = shoulder(side) + vec3(side * spread, -0.4, 0.05);
     }
     if !raised {
@@ -2471,6 +2485,28 @@ mod tests {
     }
 
     #[test]
+    fn walking_ankle_recovers_gradually_after_push_off() {
+        use std::f32::consts::{PI, TAU};
+        let speed = Vec3::NEG_Z * 1.4;
+        let (_, cycle, duty) = stance(speed);
+        let step =
+            |s: f32| walking_step(PI * (1. + duty) + TAU * (1. - duty) * s, 1., speed, 0., 0.);
+        let interval = (2. / 30.) * 1.4 / (cycle * (1. - duty));
+        for i in 0..50 {
+            let s = i as f32 * 0.01;
+            let drop = step(s).1 - step(s + interval).1;
+            assert!(
+                drop.to_degrees() < 25.,
+                "ankle snaps {} degrees at {s}",
+                drop.to_degrees()
+            );
+        }
+        let (at, pitch) = step(0.42);
+        let toe = at.y + ANKLE * (1. - pitch.cos()) - 0.237 * pitch.sin();
+        assert!((0.03..0.06).contains(&toe), "toe clearance {toe}");
+    }
+
+    #[test]
     fn heel_and_toe_clearances_through_crouch_walk_and_run() {
         use std::f32::consts::{PI, TAU};
         let crouch = Figure::new(&Rig::new(1.25, 0., 0.), 0., Vec3::ZERO, 0.);
@@ -3198,7 +3234,15 @@ mod tests {
         assert!(r.hold.is_none() && g.hold.is_some());
         for i in 0..2 {
             // Hands at the eyes, elbows dropped below them.
-            assert!(g.hands[i].distance(g.hold.unwrap().pair.translation) < 0.12);
+            // The forward grasp is near the objective, so measure from
+            // the barrel axis and its ends, not the bridge at the eyecups.
+            let grip = g.hands[i] - g.hold.unwrap().pair.translation;
+            let axis = vec2([-0.034, 0.034][i], 0.);
+            assert!((0.028..0.04).contains(&grip.xy().distance(axis)), "{grip}");
+            assert!((-0.122..-0.024).contains(&grip.z), "{grip}");
+            if i == 0 {
+                assert!(grip.z < -0.11 && grip.y < -0.02, "{grip}");
+            }
             assert!(g.elbows[i].y < g.hands[i].y - 0.15);
             // Not the aimed rifle's forearms.
             let mid = |f: &Figure| f.elbows[i].midpoint(f.hands[i]);

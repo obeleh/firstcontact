@@ -596,6 +596,15 @@ mod tests {
                 let bend = (wrist - elbow)
                     .angle_between(pair.inverse().transform_vector3(d.hands[i] * forearm(side)));
                 assert!(bend.to_degrees() < 45., "{raised} wrist bends {bend} rad");
+                if raised && i == 0 {
+                    let index = local(posed[FINGER2_1_L].translation);
+                    let ring = local(posed[FINGER4_1_L].translation);
+                    assert!(
+                        index.z < -0.065 && ring.y < 0.027,
+                        "eyecup clearance {index} {ring}"
+                    );
+                    assert!(bend.to_degrees() < 33., "support wrist {bend} rad");
+                }
                 let barrel = vec2(side * 0.034, 0.);
                 for (finger, &bone) in tips[i].iter().enumerate() {
                     let t = posed[bone];
@@ -612,6 +621,14 @@ mod tests {
                         tip.z > -0.125,
                         "{raised} {side} {finger}: over the lens {tip}"
                     );
+                    if !raised && finger >= 3 {
+                        // Both distal joints hook over the far side.
+                        let first = posed[bone - 2];
+                        let a = first.rotation * (BONES[bone - 1].head - BONES[bone - 2].head);
+                        let b = t.rotation * (BONES[bone].tail - BONES[bone].head);
+                        let curl = a.angle_between(b).to_degrees();
+                        assert!(curl > 68., "carry finger {finger} bends {curl} degrees");
+                    }
                     if finger == 0 {
                         assert!(tip.y < -0.005, "{raised} {side}: thumb beneath {tip}");
                     } else {

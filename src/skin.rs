@@ -45,13 +45,9 @@ pub(super) fn bare(
                 continue;
             };
             match side {
-                (sign, "625f40" | "232528") => super::garment::hang_pocket(
-                    &mut commands,
-                    part,
-                    e,
-                    vec3(sign * 0.114, -0.1, 0.),
-                    vec3(-sign * 0.033, 0., -0.012),
-                ),
+                (sign, "625f40" | "232528") => {
+                    super::garment::hang_pocket(&mut commands, part, e, sign);
+                }
                 (_, "43442e") => {
                     commands
                         .entity(e)
@@ -565,7 +561,7 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
     // The lids do not follow the eye, so it turns only as far as the iris
     // stays in the opening. At rest the ball sits a little low, tucking
     // the iris under the upper lid with no white showing beneath it.
-    vec2(g.x.clamp(-0.35, 0.35), (g.y - 0.15).clamp(-0.26, -0.04))
+    vec2(g.x.clamp(-0.35, 0.35), (g.y - 0.215).clamp(-0.30, -0.105))
 }
 
 /// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.
@@ -649,6 +645,12 @@ mod eye_tests {
             gaze(&head, right, viewer, 0., 7),
         );
         assert!(l.x > 0.1 && r.x > 0.05 && l.x > r.x, "{l} {r}");
+        // Centre the iris low enough to meet the lower lid in the
+        // close parade view (12 mm eyeball radius).
+        for gaze in [l, r] {
+            let centre = look(gaze) * Vec3::NEG_Z * 0.012;
+            assert!((-0.0029..-0.0023).contains(&centre.y), "{centre}");
+        }
         // Behind him, or far off: ahead, give or take a glance.
         for viewer in [vec3(0., 1.6, 3.), vec3(2., 1.6, -30.)] {
             let g = gaze(&head, left, viewer, 0., 7);
@@ -715,6 +717,90 @@ mod tests {
                 }
             }
             assert!((0.055..0.074).contains(&point), "{aim} projects {point} m");
+        }
+    }
+
+    #[test]
+    fn support_cuff_keeps_its_width_when_the_palm_turns_up() {
+        use crate::injury::{Figure, Rig};
+        use crate::skeleton::*;
+        use bevy::prelude::*;
+        let model = gltf::Gltf::from_slice(include_bytes!("../assets/kit/soldier.glb")).unwrap();
+        let jacket = model.meshes().next().unwrap().primitives().next().unwrap();
+        let read = jacket.reader(|_| model.blob.as_deref());
+        for aim in [0., 1.] {
+            let d = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., aim).drivers();
+            let mut bones = solve(&d);
+            super::shape_sleeves(&mut bones);
+            let wrist = bones[WRIST_L].translation;
+            let axis = (wrist - d.elbows[0]).normalize();
+            // The ring two centimetres behind the glove, skinned with
+            // the shipped weights. Check the narrowest projected diameter.
+            let mut ring = vec![];
+            for ((p, joints), weights) in read
+                .read_positions()
+                .unwrap()
+                .zip(read.read_joints(0).unwrap().into_u16())
+                .zip(read.read_weights(0).unwrap().into_f32())
+            {
+                let mut v = Vec3::ZERO;
+                for (j, w) in joints.into_iter().zip(weights) {
+                    let i = usize::from(j);
+                    v += bones[i].transform_point(Vec3::from(p) - BONES[i].head) * w;
+                }
+                let off = v - wrist;
+                if off.length() < 0.09 && (off.dot(axis) + 0.02).abs() < 0.009 {
+                    ring.push(off);
+                }
+            }
+            for i in 0..24 {
+                let across = Quat::from_axis_angle(axis, i as f32 * std::f32::consts::PI / 24.)
+                    * axis.any_orthonormal_vector();
+                let extent = |dir: Vec3| {
+                    ring.iter()
+                        .map(|p| p.dot(dir))
+                        .fold(f32::NEG_INFINITY, f32::max)
+                };
+                let width = extent(across) + extent(-across);
+                assert!((0.05..0.075).contains(&width), "aim {aim}, cuff {width} m");
+            }
+        }
+    }
+
+    #[test]
+    fn boot_lugs_leave_an_inset_arch_and_flex_across_the_ball() {
+        let glb = gltf::Gltf::from_slice(include_bytes!("../assets/kit/shin.glb")).unwrap();
+        let sole = glb
+            .nodes()
+            .find(|n| n.name() == Some("shin_272821"))
+            .unwrap();
+        let part = sole.mesh().unwrap().primitives().next().unwrap();
+        let read = part.reader(|_| glb.blob.as_deref());
+        let points: Vec<_> = read.read_positions().unwrap().collect();
+        let bottom = |lo: f32, hi: f32| {
+            points
+                .iter()
+                .filter(|p| (lo..hi).contains(&p[2]))
+                .map(|p| p[1] + 0.456)
+                .fold(f32::INFINITY, f32::min)
+        };
+        assert!(bottom(-0.02, -0.01) > 0.01);
+        for (lo, hi) in [(-0.17, -0.05), (0.01, 0.06)] {
+            assert!(bottom(lo, hi).abs() < 0.0001);
+            assert!(
+                points
+                    .iter()
+                    .any(|p| (lo..hi).contains(&p[2]) && (0.004..0.006).contains(&(p[1] + 0.456)))
+            );
+        }
+        let indices: Vec<_> = read.read_indices().unwrap().into_u32().collect();
+        for tri in indices.chunks_exact(3) {
+            let z = tri.iter().map(|&i| points[i as usize][2]);
+            assert!(
+                z.clone().fold(f32::NEG_INFINITY, f32::max) - z.fold(f32::INFINITY, f32::min)
+                    < 0.04,
+                "longitudinal bridge {tri:?}"
+            );
         }
     }
 
