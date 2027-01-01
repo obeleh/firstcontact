@@ -84,6 +84,12 @@ const PALM_EDGE_LAG: f32 = 0.12;
 /// How long after the near palm lands the far one follows it down, in
 /// seconds.
 const FAR_HAND_LAG: f32 = 0.12;
+/// When, in seconds after the hit, and over how long the upper shoulder of
+/// a body lying on its side slumps, how far it drops, and how far, in
+/// radians, the upper arm turns off the chest about the line to the wrist.
+const SHOULDER_SLUMP: (f32, f32) = (0.75, 0.45);
+const SHOULDER_DROP: f32 = 0.07;
+const ARM_OUT: f32 = 0.26;
 /// A hand this low has its palm on the ground.
 const PALM_DOWN: f32 = 0.07;
 
@@ -900,6 +906,19 @@ impl Collapse {
         d.rifle = None;
         for (i, side) in [-1., 1.].into_iter().enumerate() {
             let near = side == self.rest_roll.signum();
+            // On its side the upper shoulder slumps forward and down onto
+            // the chest instead of standing square above it.
+            let slump = if self.broadside && !near {
+                ease((self.elapsed - SHOULDER_SLUMP.0) / SHOULDER_SLUMP.1)
+            } else {
+                0.
+            };
+            let floor_down =
+                root_adjust(self, Transform::IDENTITY).rotation.inverse() * Vec3::NEG_Y;
+            let front = (d.chest.rotation * Vec3::NEG_Z)
+                .reject_from(floor_down)
+                .normalize_or_zero();
+            d.shoulders[i] += (floor_down * SHOULDER_DROP + front * 0.02) * slump;
             let shoulder = d.shoulders[i];
             let contact = ease((0.32 - d.held[i].y) / 0.24) * free;
             let loose = [0.05, 0.105, 0.095, 0.12, 0.17];
@@ -953,6 +972,33 @@ impl Collapse {
                 let target = wrist(side, held, turn);
                 let bent = elbow(shoulder, target, pole);
                 hint = crate::injury::prop_elbow(shoulder, target, bent, Vec3::Y, floor);
+            }
+            // The slumped upper arm swings away from the carrier about the
+            // line to the wrist, so the elbow keeps its outline.
+            if slump > 0. {
+                let out = d.chest.rotation * Vec3::X * side;
+                let target = wrist(side, held, turn);
+                let axis = (target - shoulder).normalize_or(Vec3::Y);
+                let swing =
+                    |angle: f32| shoulder + Quat::from_axis_angle(axis, angle) * (hint - shoulder);
+                let upper = |pole: Vec3| elbow(shoulder, target, pole) - shoulder;
+                let away = if upper(swing(0.1)).dot(out) > upper(swing(-0.1)).dot(out) {
+                    1.
+                } else {
+                    -1.
+                };
+                // Swing until the upper arm itself has turned `ARM_OUT`.
+                let (base, goal) = (upper(hint), ARM_OUT * slump);
+                let (mut low, mut high) = (0., 1.5);
+                for _ in 0..12 {
+                    let mid = (low + high) / 2.;
+                    if upper(swing(away * mid)).angle_between(base) < goal {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                hint = swing(away * high);
             }
             d.hands[i] = released.slerp(turn, contact);
             d.elbows[i] = d.elbows[i].lerp(hint, contact);
@@ -3376,6 +3422,51 @@ mod tests {
             let stack = (knuckle([FINGER2_1_L, FINGER2_1_R]) - knuckle([FINGER5_1_L, FINGER5_1_R]))
                 .normalize();
             assert!(stack.y > 0.5, "seed {seed}: the palm lies flat, {stack}");
+        }
+    }
+    #[test]
+    fn the_upper_shoulder_of_a_body_on_its_side_slumps_and_the_arm_turns_off_the_chest() {
+        // Judge round 21: on its side the upper shoulder stood 12-15 cm over
+        // the chest while the elbow folded in against the carrier.
+        use crate::skeleton::*;
+        for seed in 0..3 {
+            let mut c =
+                Collapse::with_impact(Some(Region::Chest), Some(Vec3::X), Vec3::ZERO, 0., seed);
+            assert!(c.broadside);
+            let upper = usize::from(c.rest_roll < 0.);
+            let side = [-1., 1.][upper];
+            for k in 1..=130 {
+                c.step(1. / 60.);
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                if c.elapsed < 1.1 || k % 10 != 0 {
+                    continue;
+                }
+                let mut d = f.drivers();
+                c.release_hands(&mut d);
+                let b = solve(&d);
+                let root = root_adjust(&c, Transform::IDENTITY);
+                let at = |bone: usize| root.transform_point(b[bone].translation);
+                let shoulder = at([UPPERARM01_L, UPPERARM01_R][upper]);
+                let elbow = at([LOWERARM01_L, LOWERARM01_R][upper]);
+                let wrist = at([WRIST_L, WRIST_R][upper]);
+                let over = shoulder.y - at(SPINE01).y;
+                assert!(
+                    (0.06..0.12).contains(&over),
+                    "seed {seed} at {} s: the shoulder stands {over} m over the chest",
+                    c.elapsed
+                );
+                let bend = (elbow - shoulder).angle_between(wrist - elbow).to_degrees();
+                assert!((75. ..125.).contains(&bend), "seed {seed}: elbow {bend}");
+                if k == 130 {
+                    let out = root.rotation * d.chest.rotation * Vec3::X * side;
+                    let off = (elbow - shoulder).normalize().dot(out).asin().to_degrees();
+                    assert!(
+                        off > -60.,
+                        "seed {seed}: the upper arm lies {off} into the chest"
+                    );
+                }
+            }
         }
     }
 }
