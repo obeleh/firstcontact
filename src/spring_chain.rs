@@ -110,23 +110,90 @@ pub(super) fn radio(commands: &mut Commands, parent: Entity, kit: &Wardrobe) {
     ));
 }
 
-/// Rotate the link, keeping its length, until its free end clears both
-/// the body and the support plane. All inputs are in the same frame.
-fn constrained(at: Vec3, pose: Quat, link: Vec3, body: Capsule, floor: f32, radius: f32) -> Quat {
+// Use the very same segment ends as skin::drivers. The upper arm mesh is
+// centred 53% of the way from shoulder to elbow, with 34 cm unit length.
+type ArmParts<'w, 's> =
+    Query<'w, 's, (&'static kit::ArmJoint, &'static Transform), (Without<Hang>, Without<Tip>)>;
+
+fn sleeves(world: Transform, children: &Children, parts: &ArmParts) -> [Capsule; 4] {
+    use kit::ArmJoint;
+    let mut arms = [(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO); 2];
+    for child in children.iter() {
+        let Ok((joint, at)) = parts.get(child) else {
+            continue;
+        };
+        match *joint {
+            ArmJoint::Upper(s) => {
+                let arm = &mut arms[usize::from(s > 0.)];
+                arm.0 = at.transform_point(Vec3::NEG_Y * (0.53 * 0.34));
+                arm.1 = at.transform_point(Vec3::Y * (0.47 * 0.34));
+            }
+            ArmJoint::SupportHand => arms[0].2 = at.translation,
+            ArmJoint::GripHand => arms[1].2 = at.translation,
+            _ => {}
+        }
+    }
+    std::array::from_fn(|i| {
+        let (shoulder, elbow, hand) = arms[i / 2];
+        let (other, radius) = if i % 2 == 0 {
+            (shoulder, 0.074)
+        } else {
+            (hand, 0.061)
+        };
+        Capsule {
+            a: world.transform_point(elbow),
+            b: world.transform_point(other),
+            radius,
+        }
+    })
+}
+
+/// Keep each rigid link at length. A sleeve can catch the *middle* of
+/// either link even when both ends clear. Sample at most 21 mm apart,
+/// with a margin for the curved shaft and the gaps between samples.
+fn constrained<const SAMPLES: usize>(
+    at: Vec3,
+    pose: Quat,
+    link: Vec3,
+    bodies: &[Capsule],
+    floor: f32,
+    radius: f32,
+) -> Quat {
     let rest = pose * link;
     let length = link.length();
     let mut arm = rest;
+    let rise = (floor + radius - at.y).clamp(-length, length);
     for _ in 0..6 {
-        let end = at + arm;
-        let outside = body.outside(end, radius, Vec3::Z);
-        if outside == end && end.y >= floor + radius {
-            break;
+        let mut clear = true;
+        for &body in bodies {
+            for i in 1..=SAMPLES {
+                let t = i as f32 / SAMPLES as f32;
+                let point = at + arm * t;
+                let delta = body.normal(point);
+                let clearance = body.radius + radius;
+                if delta.length_squared() >= clearance * clearance {
+                    continue;
+                }
+                // A grounded sleeve leaves no route underneath. Rotate
+                // over it even when the nearest surface faces the dirt.
+                let centre = point - delta;
+                let exit = if SAMPLES > 1 && centre.y <= floor + clearance + radius {
+                    let rise = (clearance * clearance - delta.with_y(0.).length_squared()).sqrt();
+                    point.with_y(centre.y + rise)
+                } else {
+                    centre + delta.normalize_or(Vec3::Y) * clearance
+                };
+                arm = (exit - at).normalize_or(rest / length) * length;
+                clear = false;
+            }
         }
-        arm = (outside - at).normalize_or(rest / length) * length;
-        let rise = (floor + radius - at.y).clamp(-length, length);
         if arm.y < rise {
             let horizontal = arm.with_y(0.).normalize_or(Vec3::Z);
             arm = horizontal * (length * length - rise * rise).max(0.).sqrt() + Vec3::Y * rise;
+            clear = false;
+        }
+        if clear {
+            break;
         }
     }
     // from_rotation_arc treats very small deflections as identity. At
@@ -153,7 +220,15 @@ fn pocket_rotation(side: f32, spring: &Dangle, thigh_pose: Transform, floor: f32
     // Keep an already grounded pouch against the seam instead of levering
     // the whole pocket up when the thigh itself is resting on its side.
     let support = floor.min((pivot + joint * end).y - 0.002);
-    joint.inverse() * constrained(pivot, joint * spring.rotation(), end, thigh, support, 0.002)
+    joint.inverse()
+        * constrained::<1>(
+            pivot,
+            joint * spring.rotation(),
+            end,
+            &[thigh],
+            support,
+            0.002,
+        )
 }
 
 #[allow(clippy::type_complexity)]
@@ -162,7 +237,9 @@ pub(super) fn swing(
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut hung: Query<(&mut Dangle, &mut Hang, &mut Transform, &ChildOf), Without<Tip>>,
     mut tips: Query<&mut Transform, With<Tip>>,
-    joints: Query<(&Transform, &ChildOf), (With<kit::Joint>, Without<Hang>, Without<Tip>)>,
+    joints: Query<(&Transform, &ChildOf, &kit::Joint), (Without<Hang>, Without<Tip>)>,
+    children: Query<&Children>,
+    parts: ArmParts,
     bodies: Query<&Transform, (Without<Hang>, Without<Tip>)>,
 ) {
     let dt = time.delta_secs();
@@ -170,7 +247,7 @@ pub(super) fn swing(
         return;
     }
     for (mut spring, mut hang, mut local, parent) in &mut hung {
-        let Ok((joint, owner)) = joints.get(parent.parent()) else {
+        let Ok((joint, owner, _)) = joints.get(parent.parent()) else {
             continue;
         };
         let Ok(body) = bodies.get(owner.parent()) else {
@@ -211,18 +288,34 @@ pub(super) fn swing(
                     b: world.transform_point(Vec3::Y * 0.73),
                     radius: 0.15,
                 };
+                let mut obstacles = [head; 5];
+                if let Ok(nodes) = children.get(owner.parent()) {
+                    for id in nodes.iter() {
+                        if let Ok((arms, _, kit::Joint::Arms)) = joints.get(id)
+                            && let Ok(nodes) = children.get(id)
+                        {
+                            obstacles[1..].copy_from_slice(&sleeves(
+                                body.mul_transform(*arms),
+                                nodes,
+                                &parts,
+                            ));
+                            break;
+                        }
+                    }
+                }
                 let floor = body.translation.y;
-                let base = constrained(
+                let base = constrained::<12>(
                     at,
                     world.rotation * *lean * spring.rotation(),
                     ELBOW,
-                    head,
+                    &obstacles,
                     floor,
                     0.012,
                 );
                 let elbow = at + base * ELBOW;
                 flex.step(elbow, base, wind, dt);
-                let end = constrained(elbow, base * flex.rotation(), END, head, floor, 0.006);
+                let end =
+                    constrained::<12>(elbow, base * flex.rotation(), END, &obstacles, floor, 0.010);
                 if let Ok(mut t) = tips.get_mut(*tip) {
                     t.rotation = base.inverse() * end;
                 }
@@ -305,6 +398,34 @@ mod tests {
     }
 
     #[test]
+    fn a_grounded_sleeve_catches_the_middle_of_either_whip_link() {
+        for (link, margin) in [(ELBOW, 0.012), (END, 0.010)] {
+            let pose = Quat::from_rotation_arc(link.normalize(), Vec3::X);
+            for radius in [0.061, 0.074] {
+                for mm in 90..=145 {
+                    let centre = vec3(mm as f32 * 0.001, radius, 0.);
+                    let sleeve = Capsule {
+                        a: centre - Vec3::Z * 0.13,
+                        b: centre + Vec3::Z * 0.13,
+                        radius,
+                    };
+                    let at = Vec3::Y * 0.055;
+                    let turn = constrained::<12>(at, pose, link, &[sleeve], 0., margin);
+                    let rod = turn * link;
+                    let closest =
+                        at + rod * ((centre - at).dot(rod) / rod.length_squared()).clamp(0., 1.);
+                    assert!(
+                        sleeve.normal(closest).length() >= radius + 0.006,
+                        "link {link}, centre {centre}, nearest {closest}"
+                    );
+                    assert!(closest.y > radius && (at + rod).y >= margin);
+                    assert!((rod.length() - link.length()).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn whip_bends_clear_of_the_helmet_and_lies_above_the_floor() {
         let head = Capsule {
             a: Vec3::Y * 0.48,
@@ -314,12 +435,12 @@ mod tests {
         let root = SOCKET;
         for i in -30..=30 {
             let pose = Quat::from_rotation_x(i as f32 * 0.01);
-            let turn = constrained(root, pose, ELBOW, head, 0., 0.012);
+            let turn = constrained::<12>(root, pose, ELBOW, &[head], 0., 0.012);
             let mid = root + turn * ELBOW;
             assert!(head.normal(mid).length() >= 0.1619, "{mid}");
             let fallen = vec3(-0.2, 0.043, 0.1);
             let roll = Quat::from_rotation_x(1.7 + 0.01 * i as f32);
-            let tip = fallen + constrained(fallen, roll, END, head, 0., 0.006) * END;
+            let tip = fallen + constrained::<12>(fallen, roll, END, &[head], 0., 0.010) * END;
             assert!(tip.y >= 0.00599, "{tip}");
             assert!((tip.distance(fallen) - END.length()).abs() < 1e-5);
         }
