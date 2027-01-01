@@ -616,6 +616,14 @@ const CROUCH_HEEL: f32 = 0.40;
 /// chest's forward tilt, radians: it stands within 3 deg of upright.
 const READY_UPRIGHT: f32 = 0.065;
 
+/// The least the chest leans forward from upright with the rifle
+/// shouldered, standing or stepping any way, radians: the hip to neck line
+/// then leans 14-15 deg, nose over the toes and shoulders ahead of the
+/// hips, the aggressive stance of combat marksmanship (10-15 deg) rather
+/// than a target shooter's sway back. The radio pack stands furthest out
+/// behind the shoulder blades, so a smaller lean draws the back upright.
+const AIM_LEAN: f32 = 0.222;
+
 /// How far the head pitches down from level with the rifle shouldered or
 /// prone, radians. At rest the eyes look level (Frankfort
 /// plane within 5 deg of horizontal).
@@ -2243,10 +2251,17 @@ impl Figure {
             rig.chest.translation += sink;
             rig.arms.translation += sink + rig.chest.rotation * pivot - shoulder;
             // Put the sternum over the lead boot when shouldering the
-            // weapon. Carry the stock with the eye, keeping its pitch.
-            let brace = ready * smoothstep(aim) * smoothstep((reload_progress(reload) - 0.9) / 0.1);
+            // weapon, standing or stepping any way; running, the trunk
+            // keeps the run's own lean. Carry the stock with the eye,
+            // keeping its pitch.
+            let shouldered = smoothstep(aim) * smoothstep((reload_progress(reload) - 0.9) / 0.1);
             let eye = rig.chest.rotation * HEAD_PIVOT;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.105 * brace);
+            rig.chest.rotation *= Quat::from_rotation_x(-0.105 * ready * shouldered);
+            let up = rig.chest.rotation * Vec3::Y;
+            let short = (AIM_LEAN - (-up.z).atan2(up.y)).max(0.);
+            let brace =
+                standing * (1. - rig.crouch) * (1. - smoothstep((pace - 1.8) / 1.2)) * shouldered;
+            rig.chest.rotation = Quat::from_rotation_x(-short * brace) * rig.chest.rotation;
             rig.arms.translation += rig.chest.rotation * HEAD_PIVOT - eye;
         }
         let mut arms = rig.arms;
@@ -6927,6 +6942,47 @@ mod gait_bounds {
             let lean = (hips.z - c7.z).atan2(c7.y - hips.y).to_degrees();
             within("trunk lean deg", at, lean, -2.0..=6.0);
         });
+    }
+
+    /// Shouldering the rifle the trunk leans over the toes, standing or
+    /// stepping any way: the hip to neck line 14-18 deg forward (combat
+    /// marksmanship's aggressive stance, 10-15 deg, and further standing
+    /// still; a target shooter's sway back leans behind vertical), the
+    /// neck over or ahead of the balls of the
+    /// feet and the nose ahead of them. At the low ready walking it leans
+    /// 5-11 deg (Rocketbox walks lean 3-12).
+    #[test]
+    fn shouldering_the_rifle_leans_the_trunk_over_the_toes_whichever_way_he_steps() {
+        let rig = Rig::new(1.75, 0., 0.);
+        let lean = |f: &Figure| {
+            let hips = f.chest.translation;
+            let c7 = f.chest.transform_point(NECK_BASE);
+            (hips.z - c7.z).atan2(c7.y - hips.y).to_degrees()
+        };
+        let balls = |f: &Figure| (f.soles()[0][1].z + f.soles()[1][1].z) / 2.;
+        for (what, v) in [
+            ("standing", Vec3::ZERO),
+            ("creeping", vec3(0., 0., -0.4)),
+            ("walking", vec3(0., 0., -1.4)),
+            ("stepping aside", vec3(1.4, 0., 0.)),
+            ("backing", vec3(0., 0., 1.4)),
+            ("diagonal", vec3(-1., 0., -1.)),
+        ] {
+            for k in 0..16 {
+                let stride = k as f32 / 16. * std::f32::consts::TAU;
+                let at = format!("aiming {what} at stride {stride:.2}");
+                let f = Figure::with_aim(&rig, stride, v, 0., 1.);
+                within("trunk lean deg", &at, lean(&f), 14.0..=18.5);
+                let c7 = f.chest.transform_point(NECK_BASE).z - balls(&f);
+                within("neck behind the balls m", &at, c7, -0.2..=0.03);
+                let nose = f.head().transform_point(vec3(0., 0.62, -0.125)).z - balls(&f);
+                within("nose behind the balls m", &at, nose, -0.3..=-0.05);
+                if v.length() > 1. {
+                    let low = Figure::with_aim(&rig, stride, v, 0., 0.);
+                    within("low ready lean deg", &at, lean(&low), 5.0..=11.5);
+                }
+            }
+        }
     }
 
     /// Uneven ground a soldier stands or walks on, in their frame and
