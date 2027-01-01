@@ -6,6 +6,8 @@
 
 #[path = "../../../src/injury.rs"]
 pub mod injury;
+#[path = "../../../src/reference.rs"]
+pub mod reference;
 #[path = "../../../src/sim.rs"]
 pub mod sim;
 #[path = "../../../src/skeleton.rs"]
