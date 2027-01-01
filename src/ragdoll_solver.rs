@@ -197,12 +197,18 @@ impl Constraint {
     fn new(c: &Contact, tree: &Tree, m: &Mass, fit: bool) -> Option<Self> {
         let (u, w) = c.normal.any_orthonormal_pair();
         let at = c.plant.map_or(c.point, |p| p.0);
-        let row = [
-            tree.row(c.a, c.b, c.point, c.normal),
-            tree.row(c.a, c.b, at, u),
-            tree.row(c.a, c.b, at, w),
-        ];
-        let response = row.map(|r| m.solve(r));
+        // The fit has no friction. Skip two articulated mass solves
+        // per contact on each of the initial projection passes.
+        let mut row = [[0.; N]; 3];
+        let mut response = [[0.; N]; 3];
+        row[0] = tree.row(c.a, c.b, c.point, c.normal);
+        response[0] = m.solve(row[0]);
+        if !fit {
+            row[1] = tree.row(c.a, c.b, at, u);
+            row[2] = tree.row(c.a, c.b, at, w);
+            response[1] = m.solve(row[1]);
+            response[2] = m.solve(row[2]);
+        }
         let k = |i: usize, j: usize| dot(&row[i], &response[j]);
         if k(0, 0) < 1e-6 {
             return None;

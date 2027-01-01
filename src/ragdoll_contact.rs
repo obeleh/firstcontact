@@ -4,6 +4,7 @@ use super::{rig::*, *};
 use crate::skeleton as sk;
 use avian3d::{collision::collider::contact_query::contact, prelude::Collider};
 
+#[derive(Clone)]
 pub(super) struct Shape {
     pub link: usize,
     pub ends: [Vec3; 2],
@@ -21,21 +22,28 @@ pub(super) struct Contact {
     pub plant: Option<(Vec3, Vec3)>,
 }
 
-pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
-    let mut shapes = Vec::new();
-    let mut add = |link, a: Vec3, z: Vec3, radius| {
+impl Shape {
+    fn new(link: usize, a: Vec3, z: Vec3, radius: f32) -> Self {
         let capsule = if a == z {
             Collider::sphere(radius)
         } else {
             Collider::capsule_endpoints(radius, a, z)
         };
-        shapes.push(Shape {
+        Self {
             link,
             ends: [a, z],
             radius,
             capsule,
-        });
-    };
+        }
+    }
+}
+
+// Build the rigid kit once for the whole batch. Avian Collider clones
+// share the underlying Parry shape. Limb lengths still come from the
+// individual pose, including any stride stretch.
+static TRUNK: std::sync::LazyLock<Vec<Shape>> = std::sync::LazyLock::new(|| {
+    let mut shapes = Vec::new();
+    let mut add = |link, a, z, radius| shapes.push(Shape::new(link, a, z, radius));
     // Damage capsule centres and radii from Body::visit_local, with
     // extra support for the plate carrier, pack and the helmet shell.
     add(SEAT, vec3(-0.071, 0.02, 0.), vec3(0.071, 0.02, 0.), 0.118);
@@ -99,6 +107,13 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
         vec3(0., 0.719, -0.03) - neck(),
         0.133,
     );
+    shapes
+});
+
+pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
+    let mut shapes = Vec::with_capacity(TRUNK.len() + 26);
+    shapes.extend_from_slice(&TRUNK);
+    let mut add = |link, a, z, radius| shapes.push(Shape::new(link, a, z, radius));
     let bones = sk::solve(&drivers(b, 1.));
     for (i, s) in SIDES.into_iter().enumerate() {
         let j = THIGH[i];
