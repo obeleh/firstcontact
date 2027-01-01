@@ -82,16 +82,8 @@ impl FromWorld for Wardrobe {
         let hood = meshes.add(strip_mesh(&hood_strips()));
         let cape = meshes.add(strip_mesh(&cape_strips()));
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
-        let whip = meshes.add(ConicalFrustum {
-            radius_top: 0.0016,
-            radius_bottom: 0.0042,
-            height: 0.42,
-        });
-        let gooseneck = meshes.add(ConicalFrustum {
-            radius_top: 0.0055,
-            radius_bottom: 0.0085,
-            height: 0.06,
-        });
+        let whip = meshes.add(lathe(&whip_rings(), 8));
+        let gooseneck = meshes.add(lathe(&gooseneck_rings(), 10));
         let mount = meshes.add(Cylinder::new(0.014, 0.022));
         let black = world
             .resource_mut::<Assets<StandardMaterial>>()
@@ -572,6 +564,68 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         .with_computed_smooth_normals()
 }
 
+/// How tall the ribbed spring between the radio mount and the whip stands.
+const GOOSENECK: f32 = 0.06;
+
+/// The ribbed spring that holds the whip on its mount, from its foot up:
+/// each ring's centre and radius.
+fn gooseneck_rings() -> Vec<(Vec3, f32)> {
+    (0..=20)
+        .map(|i| {
+            let u = i as f32 / 20.;
+            let rib = if i % 2 == 0 { 0.0011 } else { 0. };
+            (Vec3::Y * GOOSENECK * u, 0.0082 - 0.0028 * u + rib)
+        })
+        .collect()
+}
+
+/// The whip from the top of the spring: a ferrule, then a taper that bends
+/// back under its own weight, most over the last third.
+fn whip_rings() -> Vec<(Vec3, f32)> {
+    const LENGTH: f32 = 0.42;
+    let mut rings = vec![(Vec3::ZERO, 0.0052), (Vec3::Y * 0.012, 0.0052)];
+    rings.extend((1..=28).map(|i| {
+        let u = i as f32 / 28.;
+        let centre = vec3(0., LENGTH * u, 0.055 * u.powf(2.6));
+        (centre, 0.0042 - 0.0026 * u)
+    }));
+    rings
+}
+
+/// A tube through `rings`, each ring square to the line between its
+/// neighbours, closed at the top.
+fn lathe(rings: &[(Vec3, f32)], sides: usize) -> Mesh {
+    let mut positions = vec![];
+    let mut indices = vec![];
+    for (i, &(centre, radius)) in rings.iter().enumerate() {
+        let before = rings[i.saturating_sub(1)].0;
+        let after = rings[(i + 1).min(rings.len() - 1)].0;
+        let along = (after - before).normalize_or(Vec3::Y);
+        let turn = Quat::from_rotation_arc(Vec3::Y, along);
+        for k in 0..sides {
+            let a = k as f32 * std::f32::consts::TAU / sides as f32;
+            positions.push((centre + turn * vec3(a.cos(), 0., -a.sin()) * radius).to_array());
+        }
+        if i > 0 {
+            let (last, next) = (((i - 1) * sides) as u32, (i * sides) as u32);
+            for k in 0..sides as u32 {
+                let j = (k + 1) % sides as u32;
+                indices.extend([last + k, last + j, next + k, next + k, last + j, next + j]);
+            }
+        }
+    }
+    let tip = positions.len() as u32;
+    positions.push(rings[rings.len() - 1].0.to_array());
+    let top = tip - sides as u32;
+    for k in 0..sides as u32 {
+        indices.extend([top + k, top + (k + 1) % sides as u32, tip]);
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+        .with_computed_smooth_normals()
+}
+
 // Layer overlapping, tapered locks along the nape under the helmet rim.
 fn hair_cards() -> Mesh {
     let mut positions = vec![];
@@ -761,13 +815,13 @@ fn detail(
                         whip.spawn((
                             Mesh3d(kit.gooseneck.clone()),
                             MeshMaterial3d(kit.black.clone()),
-                            Transform::from_xyz(0., 0.03, 0.),
+                            Transform::default(),
                             range.clone(),
                         ));
                         whip.spawn((
                             Mesh3d(kit.whip.clone()),
                             MeshMaterial3d(kit.black.clone()),
-                            Transform::from_xyz(0., 0.27, 0.),
+                            Transform::from_xyz(0., GOOSENECK, 0.),
                             range.clone(),
                         ));
                     });
@@ -874,6 +928,25 @@ mod dangle_tests {
                 d.state.angle
             })
             .collect()
+    }
+
+    #[test]
+    fn the_whip_stands_on_a_ribbed_spring_and_bends_back_towards_its_tip() {
+        let rings = whip_rings();
+        let tip = rings[rings.len() - 1];
+        // Some 5 cm back at the tip, and most of the bend in the last third.
+        assert!((0.04..0.07).contains(&tip.0.z), "tip {}", tip.0);
+        let bend = |from: usize, to: usize| {
+            let dir = |i: usize| (rings[i + 1].0 - rings[i].0).normalize();
+            dir(from).angle_between(dir(to))
+        };
+        let n = rings.len() - 2;
+        assert!(bend(n * 2 / 3, n) > 2. * bend(1, n / 3), "bend");
+        assert!(tip.1 < 0.5 * rings[2].1, "taper");
+        // The spring's ribs stand proud of its core.
+        let spring = gooseneck_rings();
+        assert!(spring[0].1 - spring[1].1 > 0.0008);
+        assert_eq!(spring[spring.len() - 1].0.y, GOOSENECK);
     }
 
     #[test]
