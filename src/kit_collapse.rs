@@ -879,7 +879,7 @@ impl Collapse {
         let unturn = Quat::from_rotation_y(-self.rest_yaw_twist * p);
         let landed = unturn
             * vec3(
-                (-side * (0.30 + 0.045 * skid) * (1. - self.run) + side * self.run * 0.53)
+                (-side * (0.52 + 0.045 * skid) * (1. - self.run) + side * self.run * 0.53)
                     .lerp(-side * 0.24, low),
                 0.055 + 0.10 * skid * (1. - skid),
                 (-0.58 - 0.06 * skid - self.run * 0.54).lerp(-0.46 - 0.045 * skid, low),
@@ -1304,6 +1304,49 @@ mod tests {
             run.step(1. / 60.);
         }
         assert!(run.progress() > 0.99 && knee.progress() < 0.96);
+    }
+
+    /// How far the dropped rifle lies from the helmet's surface once the
+    /// body has come to rest.
+    fn helmet_clearance(region: Region, height: f32) -> f32 {
+        let mut c = Collapse::new(Some(region), Vec3::ZERO, 0.).with_stance(height);
+        for _ in 0..180 {
+            c.step(1. / 60.);
+        }
+        let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+        c.limp(&mut f, 1. / 60.);
+        let helmet = c
+            .pose(&super::super::Joint::Head, &f)
+            .transform_point(vec3(0., 0.75, -0.03));
+        let pivot = RIFLE + f.raise;
+        let spin = c.weapon_rotation(&f);
+        let butt = f.arms.transform_point(pivot);
+        let muzzle = f.arms.transform_point(pivot + spin * vec3(0., 0., -0.9));
+        let along =
+            ((helmet - butt).dot(muzzle - butt) / butt.distance_squared(muzzle)).clamp(0., 1.);
+        helmet.distance(butt.lerp(muzzle, along)) - 0.14
+    }
+
+    #[test]
+    fn a_dropped_rifle_lies_clear_of_the_fallen_helmet() {
+        for region in [
+            Region::Head,
+            Region::Chest,
+            Region::Abdomen,
+            Region::Pelvis,
+            Region::UpperArm,
+            Region::Forearm,
+            Region::Thigh,
+            Region::Shin,
+        ] {
+            for height in [KNEEL_HEIGHT, STAND_HEIGHT] {
+                let clear = helmet_clearance(region, height);
+                assert!(
+                    clear > 0.04,
+                    "{region:?} {height}: the rifle is {clear} m from the helmet"
+                );
+            }
+        }
     }
 
     #[test]
