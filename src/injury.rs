@@ -305,7 +305,10 @@ fn stance(speed: Vec3) -> (f32, f32, f32) {
     let pace = ground.length().min(5.);
     let forward = (-direction.z).max(0.);
     let cycle = gait_cycle(speed, 0.);
-    let reach = 0.46 + (0.04 + 0.05 * pace) * forward;
+    // A walk keeps each boot down for more than half the cycle, landing
+    // ahead of the hips on a nearly straight leg and leaving well behind.
+    let walk = smoothstep(pace / 0.8) * (1. - ((pace - 1.5) / 1.5).clamp(0., 1.));
+    let reach = 0.46 + (0.04 + 0.05 * pace + 0.16 * walk) * forward;
     let planted = reach
         .min(0.2356 / direction.x.abs().max(0.01))
         .min(0.58 * cycle);
@@ -363,7 +366,7 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
     let u = phase / TAU;
     let t = (u - 0.5 + duty * 0.5).rem_euclid(1.);
     // The boot lands closer to the hips than it leaves them.
-    let trail = (0.10 * planted + hips).lerp(-0.09, crouch) * forward;
+    let trail = (0.05 * planted + hips).lerp(-0.09, crouch) * forward;
     let front = planted * 0.5 - trail;
     let back = front - planted;
     let push = (0.35 + 0.12 * pace) * (1. - 0.6 * crouch) * forward;
@@ -382,20 +385,31 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         let ease = smoothstep(s);
         let from = back + off.0 * forward;
         let to = front + on.0 * forward;
-        // Carry some of the ground speed through lift-off and landing.
-        let carry = -0.3 * forward * (cycle - planted);
+        // Leave and meet the ground at its speed, so the boot does not
+        // skim forward as it lands or swing straight through after it
+        // lifts: it trails behind first and settles back onto the print.
+        // A crouch keeps its low knees clear and trails less.
+        let carry = -forward * (cycle - planted) * (1. - 0.6 * crouch);
         let follow = carry * s * (1. - s) * (1. - 2. * s);
         // Heels rise early in the swing, and higher the faster the run.
         let high = 0.075
             + 0.055 * (pace / 3.).min(1.)
-            + 0.075 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
-        let arc = (PI * s.powf(1. - 0.25 * forward)).sin().powi(2);
+            + 0.035 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
+        // The heel kicks up early and the boot comes through low, more so
+        // the faster the run, so the knee does not climb as it passes.
+        let run = ((pace - 1.3) / 2.).clamp(0., 1.) * (1. - crouch);
+        let arc = (PI * s.powf(1. - (0.25 + 0.2 * run) * forward))
+            .sin()
+            .powi(2);
         // The toes keep pointing down through the early swing (about 50
         // degrees in the captured walk) and come up for the next strike.
         let early = (PI * (s / 0.6).min(1.)).sin().powi(2);
         let pitch = push.lerp(strike, smoothstep(s / 0.85))
             + early * (0.65 - 0.08 * pace).max(0.) * (1. - crouch) * forward;
-        let up = off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high;
+        // The heel stays up while the leg reaches through, then comes down
+        // onto the ground instead of skimming in over it.
+        let land = 0.035 * forward * (1. - 0.5 * crouch) * (PI * ((s - 0.5) / 0.5).max(0.)).sin();
+        let up = off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high + land;
         // Toes down, the ankle rides at least high enough to clear the ball.
         (
             from.lerp(to, ease) + follow,
@@ -404,7 +418,9 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         )
     };
     // Limit only the airborne sweep, after the boot has lifted.
-    let width = side * (lateral * 0.25).min(0.115);
+    // Walking forward the boots come in under the hips, about 15 cm
+    // apart, from the wider stance at rest.
+    let width = side * ((lateral * 0.25).min(0.115) - 0.065 * forward);
     let x = direction.x * along;
     let edge = (x.abs() - 0.12).max(0.);
     let roll = edge / (0.06 + edge);
@@ -993,7 +1009,7 @@ impl Figure {
             let shoulder = rig.chest.rotation * pivot;
             let pace = speed.xz().length();
             let run = smoothstep((pace - 1.5) / 1.2) * drive;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.185 * drive - 0.06 * run);
+            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive - 0.04 * run);
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
             // A walk vaults over the planted leg. A run sinks onto it and
             // rises between steps. Both stay in the same few centimetres, so
@@ -1004,8 +1020,8 @@ impl Figure {
                 -0.031 * stride.cos() * (1. - 0.4 * run),
                 // A walk carries the hips nearly as high as standing, so the
                 // planted knee is almost straight; a run sinks lower.
-                -vault.lerp(spring, run) - (0.012 + 0.004 * run) * drive,
-                0.085 * drive + 0.024 * run,
+                -vault.lerp(spring, run) - 0.016 * run,
+                0.035 * drive + 0.012 * run,
             ) * weight;
             rig.hips = shift.z;
             rig.pelvis = pelvis_swing(stride, speed, rig.crouch, rig.prone);
@@ -2038,6 +2054,54 @@ pub fn resolve<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn walking_boots_land_at_ground_speed_close_together_and_stand_half_the_cycle() {
+        use std::f32::consts::TAU;
+        let rig = Rig::new(1.75, 0., 0.);
+        for speed in [1.4f32, 3.5] {
+            let velocity = Vec3::NEG_Z * speed;
+            let rate = gait_rate(velocity, 1.75);
+            let (mut down, mut approach, mut last) = (0, 0f32, None::<f32>);
+            for i in 0..720 {
+                let phase = i as f32 * TAU / 720.;
+                let figure = Figure::new(&rig, phase, velocity, 0.);
+                let (ankle, pitch) = (figure.shins[1].end(), figure.boots[1]);
+                let gap = (figure.shins[1].end().x - figure.shins[0].end().x).abs();
+                assert!(
+                    (0.12..0.18).contains(&gap),
+                    "{speed} {phase}: boots {gap} apart"
+                );
+                let tip = Quat::from_rotation_x(-pitch);
+                let sole =
+                    [vec3(0., -ANKLE, -BALL), vec3(0., -ANKLE, HEEL)].map(|p| ankle + tip * p);
+                let low = if sole[0].y < sole[1].y {
+                    sole[0]
+                } else {
+                    sole[1]
+                };
+                let world = low.z - phase / rate;
+                if low.y < 0.0005 {
+                    down += 1;
+                } else if low.y < 0.02
+                    && pitch < 0.
+                    && let Some(at) = last
+                {
+                    // Coming down heel first, the boot barely moves over
+                    // the ground: it meets it at its speed.
+                    approach += (world - at).abs();
+                }
+                last = Some(world);
+            }
+            assert!(
+                approach < 0.03,
+                "{speed}: heel skims {approach} m before it lands"
+            );
+            // About half the cycle walking; it was under 40%, a run's share.
+            if speed < 2. {
+                assert!(down > 340, "{speed}: a walking boot stands {down}/720");
+            }
+        }
+    }
     use super::*;
     use crate::sim::MUZZLE;
 
@@ -3438,7 +3502,9 @@ mod tests {
         let planted = run(0.);
         let flight = run(FRAC_PI_2);
         assert!(flight.chest.translation.y - planted.chest.translation.y > 0.045);
-        assert!((planted.chest.rotation * Vec3::Y).z < -0.31);
+        // The trunk leans into a run, 9 to 15 degrees, without folding over.
+        let lean = (planted.chest.rotation * Vec3::Y).z;
+        assert!((-0.26..-0.15).contains(&lean), "{lean}");
         assert!(
             planted.thighs[0]
                 .at
