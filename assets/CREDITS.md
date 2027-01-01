@@ -38,7 +38,7 @@ The field gloves use reduced geometry and the three original weave textures from
 Both recordings use [CC0](https://creativecommons.org/publicdomain/zero/1.0/), allowing modification and redistribution without attribution.
 
 - [Assault Rifle Reload](https://freesound.org/people/qubodup/sounds/815879/) by qubodup, split into magazine removal, insertion and bolt cues with reduced gain.
-- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping.
+- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping. The two short crawl cues are excerpts from the same recording for nearby listeners.
 
 ## Woodland and stance update
 
@@ -360,9 +360,9 @@ The Hershey Fonts were originally created by Dr. A. V. Hershey while working at 
 
 The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.
 
-The landing in `grenade-land.ogg` mixes two OpenAI Sound effects. The rebound in `grenade-rebound.ogg` uses [Rock falling on hard ground](https://freesound.org/people/DelonOW/sounds/491092/) by DelonOW under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The recordings were trimmed, pitch-shifted, filtered, faded and converted to mono Ogg Vorbis.
+The grenade contacts, pin, spoon, launcher report, rocket sounds, smoke ignition and hiss are original OpenAI Sound effects edited for First Contact. The 40 mm launcher uses a pitched and filtered tube report. The rocket pass blends air and motor noise. The original hard landing combines two Sound effects. The steel and wood contacts layer it with metal and timber impacts, and the soil contact uses a short filtered pop.
 
-The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback.
+The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback. The room variant adds short reflections to this recording.
 
 ## Embassy plaster and hall floor
 

@@ -686,6 +686,7 @@ pub fn fly(
     assets: Res<AssetServer>,
     mut glow: Local<Option<Glow>>,
     mut c: ResMut<Controls>,
+    player: Res<Player>,
     mut flying: ResMut<Flying>,
     mut grenades: ResMut<frag::Grenades>,
     mut bodies: Query<(Entity, &Body, &mut Transform)>,
@@ -710,6 +711,7 @@ pub fn fly(
     c.jolt = (c.jolt - 1.4 * time.delta_secs()).max(0.);
     flying.owed = (flying.owed + time.delta_secs()).min(0.25);
     let wind = sky.wind();
+    let ear = c.listener.as_ref().unwrap_or(&player).eye();
     while flying.owed >= net::DT {
         flying.owed -= net::DT;
         flying.rockets.retain_mut(|(_, rocket)| {
@@ -719,7 +721,22 @@ pub fn fly(
                 grenades.trail.push(from.lerp(rocket.pos, 0.5));
             }
             // It stops at what it strikes; the server says what became of it.
-            !rocket.spent() && map.ray(from, dir, len).is_none()
+            if rocket.spent() || map.ray(from, dir, len).is_some() {
+                return false;
+            }
+            // One pass at closest approach, even if a frame spans several flight ticks.
+            let along = (ear - from).dot(dir);
+            if along > 0. && along <= len && rocket.flown > 6. {
+                let at = from + dir * along;
+                let distance = ear.distance(at);
+                if distance < 18. {
+                    let mut pass =
+                        Sound::distant("rocket-pass.ogg", c.elapsed, distance, 1. - distance / 18.);
+                    pass.source = Some(at);
+                    c.sounds.push(pass);
+                }
+            }
+            true
         });
     }
     let glow = glow.get_or_insert_with(|| motor_glow(&assets));
@@ -774,7 +791,7 @@ pub fn offline(c: &mut Controls, p: &mut Player, map: &mut Range, wind: Vec3) ->
             at,
             armed,
         };
-        grenade_audio::play(c, eye, cue);
+        grenade_audio::play(c, map, eye, cue);
         if armed {
             map.blast_panes(at);
             blasts.push(at);
@@ -827,7 +844,7 @@ pub fn fire_offline(c: &mut Controls, p: &mut Player, map: &mut Range) {
         owner: OFFLINE,
         launch,
     };
-    grenade_audio::play(c, p.eye(), cue);
+    grenade_audio::play(c, map, p.eye(), cue);
     for i in 0..map.5.stations.len() {
         let [x, z] = map.5.stations[i];
         let feet = vec3(x, 0., z);
@@ -844,22 +861,30 @@ pub fn fire_offline(c: &mut Controls, p: &mut Player, map: &mut Range) {
 /// Sounds of the player's own reload, as each stage begins.
 pub fn reload_sounds(c: &mut Controls, p: &Player) {
     let stage = p.rocket_stage().map(|(stage, _)| stage);
-    if stage == c.rocket_stage {
-        return;
-    }
-    let clip = match (c.rocket_stage, stage) {
-        (_, Some(Stage::Unlatch)) => Some(("reload-out.ogg", 0.78)),
-        (_, Some(Stage::Load)) => Some(("reload-in.ogg", 0.69)),
-        (_, Some(Stage::Lock)) => Some(("reload-bolt.ogg", 0.88)),
-        // Locked, not abandoned.
-        (Some(Stage::Lock), None) if p.rocket_loaded => Some(("reload-in.ogg", 1.1)),
-        _ => None,
-    };
+    let clip = reload_clip(c.rocket_stage, stage, p.rocket_loaded);
     c.rocket_stage = stage;
     if let Some((path, speed)) = clip {
         let mut sound = Sound::distant(path, c.elapsed, 0., 0.6);
         sound.speed = speed;
         c.sounds.push(sound);
+    }
+}
+
+pub(super) fn reload_clip(
+    previous: Option<Stage>,
+    stage: Option<Stage>,
+    loaded: bool,
+) -> Option<(&'static str, f32)> {
+    if previous == stage {
+        return None;
+    }
+    match (previous, stage) {
+        (_, Some(Stage::Unlatch)) => Some(("rocket-latch.ogg", 0.78)),
+        (_, Some(Stage::Load)) => Some(("rocket-load.ogg", 0.69)),
+        (_, Some(Stage::Lock)) => Some(("rocket-lock.ogg", 0.88)),
+        // Locked, not abandoned.
+        (Some(Stage::Lock), None) if loaded => Some(("rocket-latch.ogg", 1.1)),
+        _ => None,
     }
 }
 
@@ -883,19 +908,16 @@ pub fn shaken(jolt: f32, time: f32) -> Quat {
 /// What a launch or an impact sounds like.
 pub fn sounds(c: &mut Controls, eye: Vec3, cue: net::GrenadeCue) {
     let (source, clips): (Vec3, &[(&'static str, f32, f32)]) = match cue {
-        // The crack of the motor over the thump of the gas behind.
-        net::GrenadeCue::Rocket { launch, .. } => (
-            launch.eye,
-            &[("shot-m82.ogg", 1.3, 0.62), ("frag-blast.ogg", 0.7, 1.7)],
-        ),
+        net::GrenadeCue::Rocket { launch, .. } => (launch.eye, &[("rocket-launch.ogg", 1., 1.)]),
         net::GrenadeCue::RocketHit {
             at, armed: true, ..
         } => {
             c.jolt = c.jolt.max(jolt(at.distance(eye)));
-            (
-                at,
-                &[("frag-blast.ogg", 1.25, 0.72), ("frag-blast.ogg", 0.9, 0.5)],
-            )
+            if !super::first_blast_event(c, at, super::BlastEvent::Rocket) {
+                c.rocket_cues.push(cue);
+                return;
+            }
+            (at, &[("rocket-impact.ogg", 1., 1.)])
         }
         net::GrenadeCue::RocketHit { at, .. } => (
             at,

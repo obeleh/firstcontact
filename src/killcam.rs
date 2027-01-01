@@ -157,8 +157,7 @@ impl Replay {
                 .push(super::blast_sound(blast.impact, eye, c.elapsed));
         } else if (start..death).contains(&tick) {
             if tick == start {
-                let mut launch = Sound::distant("shot.ogg", c.elapsed, 0., 0.65);
-                launch.speed = 0.72;
+                let launch = Sound::distant("launcher-fire.ogg", c.elapsed, 0., 0.9);
                 c.sounds.push(launch);
             }
             let t = (tick - start) as f32 / (death - start) as f32;
