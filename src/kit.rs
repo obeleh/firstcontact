@@ -1005,6 +1005,7 @@ pub fn remotes(
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
             } else if !pose.glasses {
                 actor.lag.pose(&mut figure, actor.footing.turning());
+                relax_support(&mut figure, phase, actor.speed.length());
                 seat_stock(&mut figure);
             }
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
@@ -1307,6 +1308,24 @@ fn belt_weights(chest: Quat, pelvis: Quat) -> [f32; 9] {
         c * k.x * k.z,
         c * k.y * k.z,
     ]
+}
+
+/// Let each soldier carry a little more or less reach through the
+/// clavicle. Fade to the walking brace before the first full stride.
+fn relax_support(f: &mut Figure, phase: f32, speed: f32) {
+    if f.hold.is_some() || f.climbing {
+        return;
+    }
+    let idle = (1. - speed).clamp(0., 1.)
+        * (1. - f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.)
+        * (1. - f.prone)
+        * (1. - injury::reload_phases(f.reload).0);
+    if idle == 0. {
+        return;
+    }
+    let wrist = crate::skeleton::wrist(-1., f.hands[0], f.hand_rotations()[0]);
+    f.shoulders[0].z += 0.013 * (phase.fract() * 2. - 1.) * idle;
+    f.elbows[0] = crate::skeleton::elbow(f.shoulders[0], wrist, f.elbows[0]);
 }
 
 /// Align the rear aperture with the aiming eye.
