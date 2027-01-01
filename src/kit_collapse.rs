@@ -17,6 +17,8 @@ const KNEES_DOWN: f32 = 0.45;
 const LANDING: f32 = 0.6;
 /// How high a fallen soldier's pelvis rests.
 const HIPS_REST: f32 = 0.13;
+/// How high the shoulder joints of a body lying on the ground stay.
+const SHOULDER_FLOOR: f32 = 0.07;
 /// The spine's rise from the floor while a falling torso is on its hands.
 const HELD_SPINE: f32 = 0.75;
 /// How far a limp arm stays from the spine, and the height of the back
@@ -872,6 +874,48 @@ impl Collapse {
         f.arms.rotation =
             Quat::from_rotation_x(-0.55 * lurch) * f.arms.rotation.slerp(f.chest.rotation, release);
         f.arms.translation = shoulders - f.arms.rotation * pivot;
+        // A body rolled onto its side rests on its lower shoulder rather
+        // than sinking it into the ground. Its shoulders are wider than its
+        // hips, so the spine lifts from the pelvis towards them.
+        let lowest = |f: &Figure| {
+            [-1., 1.]
+                .map(|side| f.arms.transform_point(shoulder(side)).y)
+                .into_iter()
+                .fold(f32::INFINITY, f32::min)
+        };
+        // Turns the torso and arms about `axis` through the pelvis.
+        let turn = |f: &Figure, axis: Vec3, angle: f32| {
+            let pelvis = f.chest.translation;
+            let r = Quat::from_axis_angle(axis, angle);
+            let mut g = *f;
+            g.chest.rotation = r * g.chest.rotation;
+            g.arms.rotation = r * g.arms.rotation;
+            g.arms.translation = pelvis + r * (g.arms.translation - pelvis);
+            g
+        };
+        // First it rolls back a little towards lying flat, then the spine
+        // lifts for the rest. The roll fades out as the shoulders level, so
+        // its direction never flips from one frame to the next.
+        let sunk = SHOULDER_FLOOR - lowest(&f);
+        if sunk > 0. {
+            let spine = f.chest.rotation * Vec3::Y;
+            let [l, r] = [-1., 1.].map(|side| f.arms.transform_point(shoulder(side)).y);
+            let level = ((r - l).abs() / 0.08).min(1.);
+            let angle = (sunk / 0.17).min(0.4) * level * level * (3. - 2. * level);
+            let probe = turn(&f, spine, 0.01);
+            let [pl, pr] = [-1., 1.].map(|side| probe.arms.transform_point(shoulder(side)).y);
+            let levels = ((pr - pl).abs() < (r - l).abs()) as i32 as f32 * 2. - 1.;
+            f = turn(&f, spine, levels * angle);
+        }
+        let sunk = SHOULDER_FLOOR - lowest(&f);
+        if sunk > 0. {
+            let axis = (f.chest.rotation * Vec3::Y)
+                .cross(Vec3::Y)
+                .normalize_or(Vec3::X);
+            let angle = (sunk / 0.42).min(0.5);
+            let (a, b) = (turn(&f, axis, angle), turn(&f, axis, -angle));
+            f = if lowest(&a) > lowest(&b) { a } else { b };
+        }
         let local = |v| f.arms.rotation.inverse() * (v - f.arms.translation);
         // A released rifle keeps travelling even as the shoulders roll.
         // Work in the original facing frame to avoid orbiting the hips on landing.
@@ -1325,6 +1369,41 @@ mod tests {
         let along =
             ((helmet - butt).dot(muzzle - butt) / butt.distance_squared(muzzle)).clamp(0., 1.);
         helmet.distance(butt.lerp(muzzle, along)) - 0.14
+    }
+
+    #[test]
+    fn a_fallen_body_rests_on_its_shoulders_rather_than_sinking_them_into_the_ground() {
+        let regions = [
+            None,
+            Some(Region::Head),
+            Some(Region::Chest),
+            Some(Region::UpperArm),
+            Some(Region::Thigh),
+            Some(Region::Shin),
+        ];
+        for region in regions {
+            for height in [PRONE_HEIGHT, KNEEL_HEIGHT, STAND_HEIGHT] {
+                for seed in 1..5 {
+                    let mut c = Collapse::with_impact(region, None, Vec3::ZERO, 0., seed)
+                        .with_stance(height);
+                    let mut lowest = f32::INFINITY;
+                    for frame in 0..180 {
+                        c.step(1. / 60.);
+                        let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                        c.limp(&mut f, 1. / 60.);
+                        if frame >= 120 {
+                            for side in [-1., 1.] {
+                                lowest = lowest.min(f.arms.transform_point(shoulder(side)).y);
+                            }
+                        }
+                    }
+                    assert!(
+                        lowest > 0.065,
+                        "{region:?} {height} seed {seed}: a shoulder rests {lowest} m up"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
