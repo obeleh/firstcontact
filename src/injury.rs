@@ -468,7 +468,7 @@ fn prone_leg(side: f32) -> (Vec3, Vec3) {
 pub fn prone_boot(side: f32, knee: Vec3, ankle: Vec3) -> Quat {
     let up = (knee - ankle).normalize_or(Vec3::NEG_Z);
     // Out to the side and down, square to the shin, then pointed along it.
-    let out = vec3(side * 0.9, -0.33, 0.).reject_from_normalized(up);
+    let out = vec3(side * 0.9, -0.25, 0.).reject_from_normalized(up);
     let toe = Quat::from_axis_angle(up.cross(out).normalize_or(Vec3::X), PRONE_POINT)
         * out.normalize_or(Vec3::NEG_Y);
     let back = -toe;
@@ -477,7 +477,9 @@ pub fn prone_boot(side: f32, knee: Vec3, ankle: Vec3) -> Quat {
 }
 
 /// How far a prone soldier's feet point, in radians past square to the shin.
-const PRONE_POINT: f32 = 0.5;
+/// The boot is rigid: pointing it further tips its collar off the trouser
+/// leg and opens it.
+const PRONE_POINT: f32 = 0.1;
 
 /// How high a prone soldier's elbow joint rests: its upper arm's damage
 /// volume just touches the ground.
@@ -3439,16 +3441,13 @@ mod tests {
             if side > 0. {
                 assert!(bend > 0.5 && knee.x - hip.x > 0.2, "firing knee {knee}");
             }
-            // The toes turn out and down, and the boot rolls onto its inner
-            // edge, resting on the ground rather than standing on its toe.
+            // The toes turn out and dig in, and the collar stays on the
+            // trouser leg: the boot's shaft runs along the shin.
             let boot = prone_boot(side, knee, ankle);
             let toe = boot * Vec3::NEG_Z;
             assert!(toe.x * side > 0.5 && toe.y < -0.2, "toe {toe}");
-            assert!(
-                (boot * Vec3::NEG_Y).x * side < -0.2,
-                "sole {}",
-                boot * Vec3::NEG_Y
-            );
+            let shaft = (boot * Vec3::Y).angle_between(knee - ankle);
+            assert!(shaft < 0.15, "collar {shaft} rad off the shin");
             let sole = [-BALL, HEEL]
                 .into_iter()
                 .flat_map(|z| [-0.045, 0.045].map(|x| (ankle + boot * vec3(x, -ANKLE, z)).y));
