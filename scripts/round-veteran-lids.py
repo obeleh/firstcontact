@@ -23,9 +23,9 @@ margin takes the curve of the scan before the lids were sculpted (commit
 it meets the iris bottom.
 
 The lids turn about the eyeball as scripts/level-veteran-eyes.py turns
-them, so they stay the same height off the ball and wrap it, and the shut
-lids (`eyeBlinkLeft`, `eyeBlinkRight` and the hand-fitted `blink`) turn
-with them and close over any slit left in the shut eye.
+them, so they stay the same height off the ball and wrap it. The shut
+lids (`eyeBlinkLeft`, `eyeBlinkRight` and the hand-fitted `blink`) keep
+the scan's seam, tucked at the corners and closed over any slit left.
 
     uv run -q --no-project --with numpy --with scipy python scripts/round-veteran-lids.py
 
@@ -196,7 +196,7 @@ def main():
         gentle = eye == level.FIT
         turns = [
             level.fit_margins(
-                points, shut, tris, (centre, ball), across, want_top, want_bottom, gentle=gentle
+                points, tris, (centre, ball), across, want_top, want_bottom, gentle=gentle
             )
             for _ in range(PASSES)
         ]

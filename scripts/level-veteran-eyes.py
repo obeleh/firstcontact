@@ -22,9 +22,9 @@ covers about 1.7 mm of the iris top, the lower lid meets the iris bottom.
   corners over CORNER.
 - The measure and the turn repeat PASSES times.
 - The eye's shut lids (`eyeBlinkLeft`, and the hand-fitted `blink` it was
-  split from) turn about the ball with them, the shut upper lid by the
-  lower lid's turn, so it lands on the lower one where it moved to, and
-  then close over any slit that still shows the eye, as
+  split from) stay where the scan's were: those met in one smooth seam
+  over the ball. Turned with the open lids they folded into dark specks
+  and torn patches. Any slit they still leave is closed, as
   scripts/close-blink-lids.py does.
 
     uv run -q --no-project --with numpy --with scipy python scripts/level-veteran-eyes.py
@@ -156,13 +156,11 @@ def spread(value, graph):
     return v[groups]
 
 
-def level(points, shut, tris, ref, fit):
+def level(points, tris, ref, fit):
     """One pass: turn the fitted eye's lids onto the mirrored reference
-    margins, and the shut lids with them, the upper lid by the lower lid's
-    turn so it still lands on it. Returns the largest turn at a margin,
-    metres."""
+    margins. Returns the largest turn at a margin, metres."""
     across, ref_top, ref_bottom = margins(points, tris, *ref)
-    return fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom, close=False, gentle=True, gentle_shut=True)
+    return fit_margins(points, tris, fit, across, ref_top, ref_bottom, close=False, gentle=True)
 
 
 def turn_about_x(q, centre, turn):
@@ -175,15 +173,13 @@ def turn_about_x(q, centre, turn):
     q[:, 2] = centre[2] + r[:, 2] * c + r[:, 1] * s
 
 
-def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom, close=True, gentle=False, gentle_shut=False):
-    """One pass: turn an eye's lids onto the wanted margins (per column of
-    `across`, NaN past the wanted corners), and its shut lids with them,
-    the upper lid by the lower lid's turn so it still lands on it. Past
-    the wanted corners the lids close, or with `close` false keep the
-    corner's turn, so an eye open further out than the wanted one keeps its
-    own outer corner. With `gentle` the open lids' turn eases off at the
-    corners, as below, and with `gentle_shut` the shut lids' too. Returns
-    the largest turn at a margin, metres."""
+def fit_margins(points, tris, fit, across, ref_top, ref_bottom, close=True, gentle=False):
+    """One pass: turn an eye's open lids onto the wanted margins (per column
+    of `across`, NaN past the wanted corners). Past the wanted corners the
+    lids close, or with `close` false keep the corner's turn, so an eye
+    open further out than the wanted one keeps its own outer corner. With
+    `gentle` the turn eases off at the corners, as below. Returns the
+    largest turn at a margin, metres."""
     _, top, bottom = margins(points, tris, *fit)
     open_ = ~np.isnan(top)
     if close:
@@ -233,13 +229,8 @@ def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom, close=True
     )
     beyond = np.maximum(np.maximum(inner - u, u - outer), 0.0)
     hard = (1 - smooth(beyond / CORNER)) * (rel[:, 2] < 0) * (np.linalg.norm(rel, axis=1) < 0.02)
-    w_top = np.where(y >= m_top, 1 - smooth((y - m_top) / REACH), 1 - between)
-    # The shut upper lid follows the lower lid, not its own rest margin.
-    shut_lift = lift * hard + (lift_down - lift_up) * w_top * hard * (y > m_bottom)
     if not gentle:
-        lift = lift * hard
-        for q, turn in ((points, lift), (shut, shut_lift)):
-            turn_about_x(q, centre, turn)
+        turn_about_x(points, centre, lift * hard)
         return float(np.abs(np.concatenate([up, down])).max())
     # Gently, the open lids' turn fades out towards the back of the ball
     # over DEPTH either side of its centre, so the skin at the corners,
@@ -250,13 +241,6 @@ def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom, close=True
     # point instead.
     behind = smooth((DEPTH - rel[:, 2]) / (2 * DEPTH))
     region = (1 - smooth(beyond / CORNER)) * behind * (np.linalg.norm(rel, axis=1) < 0.02)
-    if gentle_shut:
-        soft = lift * region + (lift_down - lift_up) * w_top * region * (y > m_bottom)
-        climb(shut, centre, soft)
-    else:
-        # Otherwise the shut lids turn about +X, as they always have, so a
-        # seam they already meet in stays crisp.
-        turn_about_x(shut, centre, shut_lift)
     climb(points, centre, spread(lift * region, skin_graph(points, tris)))
     return float(np.abs(np.concatenate([up, down])).max())
 
@@ -298,7 +282,7 @@ def main():
         centre, _, _, ball = close.ball(glb, nodes[name])
         eyes[name] = (centre, ball)
     points = rest.copy()
-    turns = [level(points, shut, tris, eyes[REFERENCE], eyes[FIT]) for _ in range(PASSES)]
+    turns = [level(points, tris, eyes[REFERENCE], eyes[FIT]) for _ in range(PASSES)]
     # Close any slit the moved lids leave in the shut eye.
     centre, ball = eyes[FIT]
     met = 0
