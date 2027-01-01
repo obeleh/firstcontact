@@ -305,6 +305,7 @@ struct Controls {
     rounds: Vec<(sim::rocket::Launch, sim::rocket::Rocket)>,
     /// Launches and impacts of rockets still to draw.
     rocket_cues: Vec<net::GrenadeCue>,
+    unmatched_blasts: Vec<(Vec3, f32, BlastEvent)>,
     /// The stage of the rocket reload last heard.
     rocket_stage: Option<sim::rocket::Stage>,
     /// How hard a warhead is still shaking the view, 0 to 1.
@@ -591,6 +592,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-in.ogg",
         "reload-bolt.ogg",
         "shot.ogg",
+        "blast-far.ogg",
+        "blast-room.ogg",
         "frag-blast.ogg",
         "grenade-land.ogg",
         "grenade-rebound.ogg",
@@ -614,7 +617,20 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit.ogg",
         "hit-kill.ogg", // Round-start signal in freeze::sounds.
         "amb-tree-creak.ogg",
-        "amb-range-wind.ogg",
+        "grenade-pin.ogg",
+        "grenade-soil.ogg",
+        "grenade-spoon.ogg",
+        "grenade-steel.ogg",
+        "grenade-wood.ogg",
+        "launcher-fire.ogg",
+        "rocket-impact.ogg",
+        "rocket-latch.ogg",
+        "rocket-launch.ogg",
+        "rocket-load.ogg",
+        "rocket-lock.ogg",
+        "rocket-pass.ogg",
+        "smoke-hiss.ogg",
+        "smoke-pop.ogg",
         "glass.ogg",
         security_gate::BEEP,
     ];
@@ -2383,6 +2399,9 @@ fn input(
         && prefs.just_pressed(&keys, KeyX)
         && let Some(blast) = p.fire_grenade(&map)
     {
+        let now = c.elapsed;
+        c.sounds
+            .push(Sound::distant("launcher-fire.ogg", now, 0., 0.9));
         c.hits += launch_offline(&mut map, blast, &mut c.launched);
     }
     if prefs.just_pressed(&keys, KeyF) && p.slot != WeaponSlot::Pistol {
@@ -2449,6 +2468,58 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast, blasts: &mut Vec<Ve
     }
     hits.len() as u32
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlastEvent {
+    Snapshot,
+    Rocket,
+}
+
+/// The server sends the same impact point in the rocket cue and blast
+/// snapshot. They can arrive in either order across several render frames.
+/// Consume each match once, even for successive hits on the same spot.
+fn first_blast_event(c: &mut Controls, at: Vec3, event: BlastEvent) -> bool {
+    c.unmatched_blasts
+        .retain(|&(_, time, _)| (0.0..=0.35).contains(&(c.elapsed - time)));
+    if let Some(i) = c
+        .unmatched_blasts
+        .iter()
+        .position(|&(point, _, kind)| point == at && kind != event)
+    {
+        c.unmatched_blasts.swap_remove(i);
+        // Prefer the rocket report if the sound is still travelling.
+        if event == BlastEvent::Rocket
+            && let Some(pending) = c.sounds.iter_mut().find(|sound| {
+                sound.source == Some(at)
+                    && matches!(
+                        sound.path,
+                        "frag-blast.ogg" | "blast-room.ogg" | "blast-far.ogg"
+                    )
+            })
+        {
+            pending.path = "rocket-impact.ogg";
+            pending.volume /= 1.35;
+        }
+        return false;
+    }
+    c.unmatched_blasts.push((at, c.elapsed, event));
+    true
+}
+
+fn queue_blast(c: &mut Controls, map: &Range, blast: Vec3, eye: Vec3) {
+    if first_blast_event(c, blast, BlastEvent::Snapshot) {
+        let mut boom = blast_sound(blast, eye, c.elapsed);
+        if eye.distance_squared(blast) > 60. * 60. {
+            boom.path = "blast-far.ogg";
+        } else if map
+            .ray(blast, Vec3::Y, 8.)
+            .is_some_and(|h| h.normal.y < -0.5)
+        {
+            boom.path = "blast-room.ogg";
+        }
+        c.sounds.push(boom);
+    }
+}
+
 /// A grenade going off at `blast`, heard at `eye`.
 fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
     let mut boom = Sound::distant("frag-blast.ogg", now, eye.distance(blast), 1.35);
@@ -2681,6 +2752,7 @@ fn simulate(
         if link.error.is_some() {
             return;
         }
+        let launcher_ready = p.grenade_reload <= 0.;
         match link.update(input, &mut p, &mut map) {
             Ok(_) if link.map_switching().is_some() || link.loading() => {
                 // Freeze the old world while the network worker loads the new one,
@@ -2695,6 +2767,11 @@ fn simulate(
                 return;
             }
             Ok(events) => {
+                if launcher_ready && p.grenade_reload > 0. && was_alive {
+                    let now = c.elapsed;
+                    c.sounds
+                        .push(Sound::distant("launcher-fire.ogg", now, 0., 0.9));
+                }
                 remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
                 c.flights.clear();
@@ -2773,7 +2850,7 @@ fn simulate(
                     c.retract(key);
                 }
                 for &cue in link.grenade_cues() {
-                    grenade_audio::play(&mut c, p.eye(), cue);
+                    grenade_audio::play(&mut c, &map, p.eye(), cue);
                 }
                 if !c.killcam {
                     grenades.live.clone_from(&link.grenades);
@@ -2846,6 +2923,9 @@ fn simulate(
         if input.launches(&p)
             && let Some(blast) = p.fire_grenade(&map)
         {
+            let now = c.elapsed;
+            c.sounds
+                .push(Sound::distant("launcher-fire.ogg", now, 0., 0.9));
             c.hits += launch_offline(&mut map, blast, &mut c.launched);
         }
         grenades.blasts.append(&mut c.launched);
@@ -2862,7 +2942,7 @@ fn simulate(
             None
         };
         if let Some(frag) = thrown {
-            grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Throw(frag.pos));
+            grenade_audio::play(&mut c, &map, p.eye(), net::GrenadeCue::Throw(frag.pos));
             c.frags.push(frag);
         }
         if input.marks(&p)
@@ -2887,12 +2967,12 @@ fn simulate(
         let mut frags = std::mem::take(&mut c.frags);
         frags.retain_mut(|frag| {
             if !frag.step_with_bounce(&map, net::DT, |pos| {
-                grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Bounce(pos));
+                grenade_audio::play(&mut c, &map, p.eye(), net::GrenadeCue::Bounce(pos));
             }) {
                 return true;
             }
             if frag.smoke {
-                grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Ignite(frag.pos));
+                grenade_audio::play(&mut c, &map, p.eye(), net::GrenadeCue::Ignite(frag.pos));
                 c.smokes.push(sim::Smoke::new(frag.pos));
                 return false;
             }
@@ -2966,7 +3046,7 @@ fn simulate(
         c.held = false;
         c.aim.block();
         if was_alive {
-            c.sounds.clear();
+            c.sounds.retain(|sound| sound.path == "rocket-impact.ogg");
         }
         flashes.clear_local();
         p.flash = 0.;
@@ -2974,7 +3054,7 @@ fn simulate(
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
     for &blast in &grenades.blasts[first_blast..] {
-        c.sounds.push(blast_sound(blast, p.eye(), now));
+        queue_blast(&mut c, &map, blast, p.eye());
     }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
@@ -4968,4 +5048,31 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         remote_steps(&mut c, &[o], &map, eye);
     }
     assert!(c.sounds.is_empty());
+}
+
+#[test]
+fn separate_rocket_and_blast_frames_play_one_report_in_either_order() {
+    let map = Range::default();
+    let at = Vec3::X * 50.;
+    let rocket = net::GrenadeCue::RocketHit {
+        owner: 7,
+        at,
+        armed: true,
+    };
+    for rocket_first in [true, false] {
+        let mut c = Controls::default();
+        for is_rocket in [rocket_first, !rocket_first] {
+            if is_rocket {
+                grenade_audio::play(&mut c, &map, Vec3::ZERO, rocket);
+            } else {
+                queue_blast(&mut c, &map, at, Vec3::ZERO);
+            }
+            c.rocket_cues.clear();
+            c.elapsed += 0.04;
+        }
+        assert_eq!(c.sounds.len(), 1);
+        assert_eq!(c.sounds[0].path, "rocket-impact.ogg");
+        queue_blast(&mut c, &map, at, Vec3::ZERO);
+        assert_eq!(c.sounds.len(), 2);
+    }
 }

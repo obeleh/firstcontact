@@ -1269,6 +1269,7 @@ pub fn effects(
         c.walkers.clear();
         c.movement_audio.clear();
         c.rocket_cues.clear();
+        c.unmatched_blasts.clear();
         c.jolt = 0.;
         flashes.clear_all_remotes();
         flashes.clear_local();
@@ -1368,12 +1369,11 @@ fn recorded_sounds(
         super::remote_steps(c, &watch.poses, map, eye);
     }
     for cue in std::mem::take(&mut watch.cues) {
-        super::grenade_audio::play(c, eye, cue);
+        super::grenade_audio::play(c, map, eye, cue);
     }
     let blasts = std::mem::take(&mut watch.blasts);
     for &blast in &blasts {
-        let boom = super::blast_sound(blast, eye, c.elapsed);
-        c.sounds.push(boom);
+        super::queue_blast(c, map, blast, eye);
     }
     blasts
 }
@@ -2307,7 +2307,7 @@ mod tests {
         let steps = heard.iter().filter(|p| banks.contains(p)).count();
         assert!(steps >= 1, "a second's walk is heard: {heard:?}");
         assert_eq!(
-            heard.iter().filter(|p| **p == "stand.ogg").count(),
+            heard.iter().filter(|p| **p == "grenade-spoon.ogg").count(),
             1,
             "one throw"
         );
