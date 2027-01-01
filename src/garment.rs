@@ -31,7 +31,7 @@ pub(super) struct Wardrobe {
     gooseneck: Handle<Mesh>,
     mount: Handle<Mesh>,
     black: Handle<StandardMaterial>,
-    brown: Handle<StandardMaterial>,
+    brown: StandardMaterial,
     /// Jute strips that sway one by one, shared only to warm the pipeline.
     strips: Handle<Strips>,
     pub(super) uniforms: Vec<Handle<StandardMaterial>>,
@@ -108,17 +108,15 @@ impl FromWorld for Wardrobe {
             include_bytes!("../assets/kit/twill-orm.png"),
         );
         let net = world.resource_mut::<Assets<Image>>().add(jute_net());
-        let brown = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                base_color_texture: Some(net),
-                normal_map_texture: Some(normal.clone()),
-                occlusion_texture: Some(orm.clone()),
-                cull_mode: None,
-                double_sided: true,
-                perceptual_roughness: 0.9,
-                ..default()
-            });
+        let brown = StandardMaterial {
+            base_color_texture: Some(net),
+            normal_map_texture: Some(normal.clone()),
+            occlusion_texture: Some(orm.clone()),
+            cull_mode: None,
+            double_sided: true,
+            perceptual_roughness: 0.9,
+            ..default()
+        };
         let assets = world.resource::<AssetServer>();
         let profiles = world.resource::<Profiles>();
         let [r, g, b] = profiles.all[0].kit.ripstop_srgb;
@@ -254,6 +252,9 @@ pub(super) struct StripSway {
     current: [Vec4; CONTROLS],
     #[uniform(101)]
     previous: [Vec4; CONTROLS],
+    // Posed knots for the two frames share a third 16 KiB binding.
+    #[uniform(102)]
+    knots: [Vec4; CONTROLS],
 }
 
 impl bevy::pbr::MaterialExtension for StripSway {
@@ -278,6 +279,7 @@ fn strip_material() -> Strips {
         extension: StripSway {
             current: [Vec4::ZERO; CONTROLS],
             previous: [Vec4::ZERO; CONTROLS],
+            knots: [Vec4::ZERO; CONTROLS],
         },
     }
 }
@@ -305,6 +307,7 @@ impl Wardrobe {
 
 impl Wardrobe {
     fn drape(
+        &self,
         commands: &mut Commands,
         strips: &mut Assets<Strips>,
         parent: Entity,
@@ -312,9 +315,38 @@ impl Wardrobe {
         mesh: &Handle<Mesh>,
         skin: Option<bevy::mesh::skinning::SkinnedMesh>,
     ) {
+        // A shell has its own woven material, but takes the same contact
+        // field as its ribbons, including the previous frame for TAA.
+        let shell = if *mesh == self.cape {
+            Some(&self.cape_shell)
+        } else if *mesh == self.hood {
+            Some(&self.hood_shell)
+        } else {
+            None
+        };
+        let backing = shell.map(|shell| {
+            let material = strips.add(Strips {
+                base: self.brown.clone(),
+                extension: strip_material().extension,
+            });
+            let mut woven = commands.spawn((
+                ChildOf(parent),
+                Mesh3d(shell.clone()),
+                MeshMaterial3d(material.clone()),
+                ghillie_range(),
+            ));
+            if let Some(skin) = &skin {
+                woven.insert((
+                    skin.clone(),
+                    bevy::camera::visibility::NoAutoAabb,
+                    skinned_bounds(),
+                ));
+            }
+            material
+        });
         let mut hung = commands.spawn((
             ChildOf(parent),
-            strand::Drape::new(body),
+            strand::Drape::new(body, backing),
             Mesh3d(mesh.clone()),
             MeshMaterial3d(strips.add(strip_material())),
             ghillie_range(),
@@ -2056,13 +2088,7 @@ fn detail(
             kit::Joint::Head => {
                 if gear.ghillie.hood {
                     // The woven hood fits the head; the strips over it stir.
-                    commands.spawn((
-                        ChildOf(parent),
-                        Mesh3d(kit.hood_shell.clone()),
-                        MeshMaterial3d(kit.brown.clone()),
-                        ghillie_range(),
-                    ));
-                    Wardrobe::drape(
+                    kit.drape(
                         &mut commands,
                         &mut strips,
                         parent,
@@ -2092,16 +2118,7 @@ fn detail(
                         inverse_bindposes: kit.cape_bind.clone(),
                         joints: vec![parent, seat, left, right],
                     };
-                    commands.spawn((
-                        ChildOf(parent),
-                        Mesh3d(kit.cape_shell.clone()),
-                        MeshMaterial3d(kit.brown.clone()),
-                        skin.clone(),
-                        bevy::camera::visibility::NoAutoAabb,
-                        skinned_bounds(),
-                        ghillie_range(),
-                    ));
-                    Wardrobe::drape(
+                    kit.drape(
                         &mut commands,
                         &mut strips,
                         parent,

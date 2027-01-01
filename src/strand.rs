@@ -3,6 +3,10 @@
 use super::*;
 use bevy::mesh::skinning::SkinnedMesh;
 
+#[path = "strand_contact.rs"]
+mod contact;
+use contact::Ground;
+
 pub(super) const NEAR_SQ: f32 = 20. * 20.;
 pub(super) const STEP: f32 = 1. / 120.;
 
@@ -46,6 +50,7 @@ pub(super) struct Guide {
     shelter: f32,
     root: Anchor,
     spans: [Anchor; 2],
+    virtuals: [Anchor; 2],
     out: Vec3,
     length: f32,
     omega: f32,
@@ -53,7 +58,7 @@ pub(super) struct Guide {
 }
 
 pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
-    assert!(2 * strips.len() <= CONTROLS);
+    assert!(2 * strips.len() <= contact::FIELD);
     strips
         .iter()
         .enumerate()
@@ -86,6 +91,7 @@ pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
                 },
                 root: anchor(root),
                 spans: [anchor(mid), anchor(end)],
+                virtuals: [anchor(s.at(0.34)), anchor(s.at(0.84))],
                 out: s.out,
                 length,
                 omega: 17. + 8. * light + 11. * (1. - length / 0.22).max(0.),
@@ -93,6 +99,12 @@ pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
             }
         })
         .collect()
+}
+
+impl Guide {
+    fn tether(&self) -> f32 {
+        (0.30 * self.length).min(0.060)
+    }
 }
 
 /// Swept sphere along a joint or the receiver, in world space.
@@ -141,7 +153,7 @@ const LEE_GAIN: f32 = 0.54;
 struct Frame<'a> {
     bones: [GlobalTransform; CAPE_BONES],
     obstacles: &'a [Capsule],
-    floor: f32,
+    ground: &'a Ground,
     wind: Vec3,
     lee: Vec3,
     dt: f32,
@@ -195,34 +207,51 @@ impl Strand {
         }
         let mut parent = root;
         let mut rest = root;
-        std::array::from_fn(|i| {
+        let mut offsets = [Vec3::ZERO; 2];
+        for i in 0..2 {
             let at = guide.spans[i].posed(&frame.bones);
             let mut p = at + self.spans[i].offset;
-            // Allow the crimp to open a little, but do not stretch the jute.
             let span = at.distance(rest);
             p = parent + (p - parent).clamp_length_max(span * 1.06);
-            for &capsule in frame.obstacles {
-                p = capsule.outside(p, guide.margin, out);
-            }
-            p.y = p.y.max(frame.floor + guide.margin);
-            parent = p;
+            // Probe the curved ribbon between controls. A tread or a
+            // recovering knee can meet the fold while both ends are clear.
+            let halfway =
+                guide.virtuals[i].posed(&frame.bones) + ((parent - rest) + (p - at)) * 0.5;
+            let separate = |mut point: Vec3| {
+                for &capsule in frame.obstacles {
+                    point = capsule.outside(point, guide.margin, out);
+                }
+                point.y = point.y.max(frame.ground.height(point) + guide.margin);
+                point
+            };
+            p += separate(halfway) - halfway;
+
+            // Tether to the posed cloth, not the previous contact. A hard
+            // impact must not leave the spring extended on release.
+            let bend = (p - at).clamp_length_max(guide.tether() * [0.68, 1.][i]);
+            // Rigid contacts move the support itself. Keep that correction
+            // out of the free spring and tether again after skinning.
+            offsets[i] = separate(at + bend) - at;
+            parent = at + offsets[i];
             rest = at;
-            p - at
-        })
+        }
+        offsets
     }
 }
 
 #[derive(Component)]
 pub(super) struct Drape {
     body: Entity,
+    backing: Option<Handle<Strips>>,
     clock: Clock,
     fibers: Vec<Strand>,
 }
 
 impl Drape {
-    pub(super) fn new(body: Entity) -> Self {
+    pub(super) fn new(body: Entity, backing: Option<Handle<Strips>>) -> Self {
         Self {
             body,
+            backing,
             clock: default(),
             fibers: Vec::new(),
         }
@@ -233,6 +262,7 @@ pub(super) fn simulate(
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     wardrobe: Res<Wardrobe>,
+    map: Res<crate::sim::Range>,
     mut drapes: Query<(
         &mut Drape,
         &Mesh3d,
@@ -259,7 +289,10 @@ pub(super) fn simulate(
             if !drape.fibers.is_empty() {
                 drape.fibers.clear();
                 drape.clock = default();
-                if let Some(mut m) = materials.get_mut(material.id()) {
+                for handle in std::iter::once(&material.0).chain(&drape.backing) {
+                    let Some(mut m) = materials.get_mut(handle.id()) else {
+                        continue;
+                    };
                     m.extension.current.fill(Vec4::ZERO);
                     m.extension.previous.fill(Vec4::ZERO);
                 }
@@ -283,6 +316,8 @@ pub(super) fn simulate(
             &wardrobe.hood_guides
         };
         let mut obstacles = Vec::with_capacity(6);
+        let mut guards = Vec::with_capacity(4);
+        let mut shins = 0u32;
         if legs {
             obstacles.extend(
                 bones
@@ -308,8 +343,16 @@ pub(super) fn simulate(
             match joint {
                 kit::Joint::Head if skin.is_none() => add(Vec3::Y * 0.59, Vec3::Y * 0.70, 0.092),
                 kit::Joint::Chest => add(Vec3::Y * 0.02, Vec3::Y * 0.40, 0.108),
-                kit::Joint::Thigh(_) if skin.is_some() && !legs => {
-                    add(Vec3::ZERO, Vec3::NEG_Y * 0.36, 0.067)
+                kit::Joint::Thigh(_) | kit::Joint::Shin(_) if skin.is_some() && !legs => {
+                    let thigh = matches!(joint, kit::Joint::Thigh(_));
+                    if !thigh {
+                        shins |= 1 << guards.len();
+                    }
+                    guards.push(Capsule {
+                        a: at.translation(),
+                        b: at.transform_point(Vec3::NEG_Y * 0.36),
+                        radius: if thigh { 0.075 } else { 0.060 },
+                    });
                 }
                 kit::Joint::Arms if skin.is_none() || legs => {
                     let Ok(parts) = children.get(part) else {
@@ -321,7 +364,7 @@ pub(super) fn simulate(
                         {
                             let at =
                                 |z| gun.transform_point(crate::injury::RIFLE + vec3(0., -0.058, z));
-                            obstacles.push(Capsule {
+                            guards.push(Capsule {
                                 a: at(-0.02),
                                 b: at(-0.54),
                                 radius: 0.052,
@@ -332,31 +375,66 @@ pub(super) fn simulate(
                 _ => {}
             }
         }
+        obstacles.extend_from_slice(&guards);
+        let (centre, pitch) = if legs {
+            (
+                bones
+                    .iter()
+                    .map(|b| b.transform_point(Vec3::NEG_Y * 0.2))
+                    .sum::<Vec3>()
+                    / 4.,
+                0.090,
+            )
+        } else if skin.is_some() {
+            (bones[0].transform_point(vec3(0., 0.1, 0.1)), 0.070)
+        } else {
+            (world.transform_point(Vec3::Y * 0.56), 0.050)
+        };
+        let ground = Ground::sample(&map, centre, body.translation().y, pitch);
         let frame = Frame {
             bones,
             obstacles: &obstacles,
-            floor: body.translation().y,
+            ground: &ground,
             wind: breeze(time.elapsed_secs(), world.translation()),
             lee: breeze(time.elapsed_secs() - LEE_DELAY, world.translation()) * LEE_GAIN,
             dt,
             ticks: drape.clock.ticks(dt),
         };
+        if let Some(backing) = &drape.backing
+            && let Some(mut shell) = materials.get_mut(backing.id())
+        {
+            let field = &mut shell.extension;
+            field.previous[contact::FIELD..].copy_from_slice(&field.current[contact::FIELD..]);
+            ground.write(&mut field.current, &guards, shins);
+        }
         let Some(mut m) = materials.get_mut(material.id()) else {
             continue;
         };
         let sway = &mut m.extension;
         sway.previous = sway.current;
+        ground.write(&mut sway.current, &guards, shins);
         let fade = ((20. - distance.sqrt()) * 0.5).clamp(0., 1.);
         drape.fibers.resize(guides.len(), Strand::default());
-        for ((fiber, guide), pair) in drape
+        sway.knots.copy_within(..guides.len(), CONTROLS / 2);
+        for (i, ((fiber, guide), pair)) in drape
             .fibers
             .iter_mut()
             .zip(guides)
             .zip(sway.current.chunks_exact_mut(2))
+            .enumerate()
         {
             let [mid, end] = fiber.step(guide, &frame);
-            pair[0] = (mid * fade).extend(frame.floor + 0.002);
-            pair[1] = (end * fade).extend(fade);
+            pair[0] = (mid * fade).extend(guide.tether());
+            pair[1] = (end * fade).extend(0.);
+            let root = guide.root.posed(&bones);
+            // Compress the free length where a buried shin would otherwise
+            // leave loose islands of jute on the tread above its knots.
+            let squeeze = if legs {
+                ((ground.height(root) - root.y) / 0.055).clamp(0., 1.)
+            } else {
+                0.
+            };
+            sway.knots[i] = root.extend(1. - squeeze * squeeze * (3. - 2. * squeeze));
         }
     }
 }
@@ -365,12 +443,14 @@ pub(super) fn simulate(
 mod ghillie_motion {
     use super::*;
 
+    static FREE: Ground = Ground::level(-2.);
+
     fn frame(hz: usize, clock: &mut Clock, at: Vec3) -> Frame<'static> {
         let dt = 1. / hz as f32;
         Frame {
             bones: [GlobalTransform::from_translation(at); 4],
             obstacles: &[],
-            floor: -2.,
+            ground: &FREE,
             wind: Vec3::ZERO,
             lee: Vec3::ZERO,
             dt,
@@ -505,6 +585,34 @@ mod ghillie_motion {
     }
 
     #[test]
+    fn a_knee_between_controls_lifts_the_fold_only_within_its_tether() {
+        let guides = guides(&cape_strips(), true);
+        let g = guides
+            .iter()
+            .find(|g| {
+                g.length > 0.19
+                    && g.virtuals[0].point.distance(g.spans[0].point) > 0.058
+                    && g.margin < 0.018
+            })
+            .unwrap();
+        let knee = g.virtuals[0].point - Vec3::Z * 0.005;
+        let obstacles = [Capsule {
+            a: knee,
+            b: knee,
+            radius: 0.037,
+        }];
+        let mut clock = Clock::default();
+        let mut f = frame(60, &mut clock, Vec3::ZERO);
+        f.obstacles = &obstacles;
+        let mut strip = Strand::default();
+        let [mid, _] = strip.step(g, &f);
+        assert!(mid.z > 0.025 && mid.length() <= 0.68 * g.tether() + 1e-5);
+        // No stored spring energy from a contact-only correction.
+        f.obstacles = &[];
+        assert!(strip.step(g, &f)[0].length() < 1e-5);
+    }
+
+    #[test]
     fn moving_receiver_and_floor_keep_both_spans_clear() {
         let guides = guides(&hood_strips(), false);
         let g = guides
@@ -524,12 +632,14 @@ mod ghillie_motion {
             let mut f = frame(60, &mut clock, Vec3::ZERO);
             let obstacles = [gun];
             f.obstacles = &obstacles;
-            f.floor = tip.y - 0.04;
+            let floor = tip.y - 0.04;
+            let ground = Ground::level(floor);
+            f.ground = &ground;
             let offsets = strand.step(g, &f);
             for (p, off) in g.spans.iter().zip(offsets) {
                 let point = p.point + off;
                 assert!(gun.normal(point).length() >= gun.radius + g.margin - 1e-5);
-                assert!(point.y >= f.floor + g.margin - 1e-5);
+                assert!(point.y >= floor + g.margin - 1e-5);
             }
         }
     }
@@ -554,7 +664,8 @@ mod ghillie_motion {
                 let leg = strand_legs::panel(g.joint, &f.bones[g.joint]);
                 let obstacles = [leg];
                 f.obstacles = &obstacles;
-                f.floor = 0.;
+                let ground = Ground::level(0.);
+                f.ground = &ground;
                 let root = pose.transform_point(g.root.point);
                 assert!(root.distance(g.root.posed(&f.bones)) < 1e-5);
                 let offsets = strand.step(g, &f);

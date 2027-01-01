@@ -252,7 +252,7 @@ pub(super) fn dress(
             inverse_bindposes: kit.leg_bind.clone(),
             joints: JOINTS.map(|i| skin.joints[i]).to_vec(),
         };
-        Wardrobe::drape(
+        kit.drape(
             &mut commands,
             &mut materials,
             body,
