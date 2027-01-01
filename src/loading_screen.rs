@@ -2,8 +2,9 @@
 //! at startup and after a join, until the world is finished, and it holds the
 //! spawn until then.
 //!
-//! The window opens hidden and appears once the screen has been drawn into
-//! it, so the first thing the player sees is the art, not a grey window.
+//! From the first frame the window clears to the screen's dark background,
+//! and the art fades in once the renderer can draw it, so the player never
+//! sees a grey or white window.
 //! Building a large map then occupies the main thread, and with it the
 //! network and the renderer, for many seconds. The screen stays up after the
 //! build while shaders compile, the light bakes and textures stream in, and
@@ -22,7 +23,6 @@ use bevy::render::render_resource::{
     CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat,
 };
 use bevy::render::{Render, RenderApp, RenderSystems};
-use bevy::window::PrimaryWindow;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,8 +49,20 @@ const SHOWN_BEFORE_BUILD: u32 = 3;
 const DRAW_AT_LEAST: Duration = Duration::from_millis(250);
 /// ...or after this long in any case.
 const DRAW_AT_MOST: Duration = Duration::from_secs(3);
+/// The art fades in over this long once it can be drawn.
+const FADE: Duration = Duration::from_millis(300);
+/// When the world is finished the art fades to the background over this
+/// long, and the world then fades in over [`FADE`].
+const FADE_OUT: Duration = Duration::from_millis(250);
+/// No map build before this long after the screen appeared: the window's
+/// fullscreen animation at startup would freeze halfway.
+const BUILD_AFTER: Duration = Duration::from_millis(900);
 /// The longest side of the chart drawn as art.
 const CHART_RES: u32 = 768;
+/// Behind the art, and the window's clear colour while the screen is up: a
+/// resize or the fullscreen switch shows the clear colour for a frame
+/// before the screen is laid out again.
+const BACKGROUND: Color = Color::srgb_u8(0x11, 0x16, 0x15);
 /// Backdrop for maps without their own painting.
 const STARTUP_ART: &str = "startup.png";
 
@@ -66,6 +78,10 @@ pub(super) struct Title;
 pub(super) struct Status;
 #[derive(Component)]
 pub(super) struct Bar;
+/// Above the screen: covers it until it can be drawn, and fades through the
+/// background from the finished screen to the world.
+#[derive(Component)]
+pub(super) struct Veil;
 
 /// Whether the machine has settled enough to spawn.
 #[derive(Default)]
@@ -130,25 +146,40 @@ pub(super) struct Loading {
     frames: u32,
     /// When the screen last appeared.
     since: Option<Instant>,
-    /// The frame by which the screen had been drawn.
-    shown: Option<u32>,
-    /// The window waits hidden for the screen's first drawing.
-    reveal: bool,
+    /// The frame and time by which the screen could be drawn.
+    shown: Option<(u32, Instant)>,
+    /// The world's clear colour, put back when the screen hides.
+    clear: Option<Color>,
+    /// Since when the finished screen fades out.
+    leaving: Option<Instant>,
+    /// Since when the world fades in after the screen.
+    unveiling: Option<Instant>,
 }
 
-/// Adds the screen. With `reveal` the window was opened hidden and the
-/// screen shows it once it has drawn itself.
-pub(super) fn install(app: &mut App, reveal: bool) {
+/// The mode a window opened hidden and windowed takes once it is painted.
+#[derive(Resource)]
+struct Reveal(bevy::window::WindowMode);
+
+/// Adds the screen. With `reveal` the window opens hidden and windowed: a
+/// macOS window paints itself white until its background is set, and going
+/// fullscreen shows it at once.
+pub(super) fn install(app: &mut App, reveal: Option<bevy::window::WindowMode>) {
+    if let Some(mode) = reveal {
+        app.insert_resource(Reveal(mode));
+    }
     let compiling = Arc::new(Compiling::default());
     let count = compiling.clone();
     app.insert_resource(Progress(compiling))
         .add_systems(
             Startup,
             move |commands: Commands, images: ResMut<Assets<Image>>, assets: Res<AssetServer>| {
-                setup(commands, images, assets, reveal)
+                setup(commands, images, assets)
             },
         )
         .add_systems(Update, update.after(scene::scenery));
+    #[cfg(target_os = "macos")]
+    app.add_systems(PreStartup, dark_window)
+        .add_systems(First, dark_window);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
             Render,
@@ -168,6 +199,59 @@ pub(super) fn install(app: &mut App, reveal: bool) {
     }
 }
 
+/// Paints the new window's own background, which macOS shows until the first
+/// frame arrives, then shows a window that was opened hidden.
+#[cfg(target_os = "macos")]
+fn dark_window(
+    mut commands: Commands,
+    mut windows: Query<
+        (&bevy::window::RawHandleWrapper, &mut Window),
+        (
+            With<bevy::window::PrimaryWindow>,
+            Added<bevy::window::RawHandleWrapper>,
+        ),
+    >,
+    reveal: Option<Res<Reveal>>,
+    // AppKit is only safe to call from the main thread.
+    _main: bevy::ecs::system::NonSendMarker,
+) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    for (handle, mut shown) in &mut windows {
+        if let Some(reveal) = &reveal {
+            shown.visible = true;
+            shown.focused = true;
+            shown.mode = reveal.0;
+            // It opened without a title bar, so it grows into fullscreen as
+            // one dark surface. Going windowed later puts the bar back.
+            shown.decorations = reveal.0 == bevy::window::WindowMode::Windowed;
+            commands.remove_resource::<Reveal>();
+        }
+        let raw_window_handle::RawWindowHandle::AppKit(view) = handle.get_window_handle() else {
+            continue;
+        };
+        let [r, g, b, _] = BACKGROUND.to_srgba().to_f32_array();
+        // SAFETY: on the main thread, `ns_view` is the window's live NSView,
+        // and these are documented AppKit messages with matching types.
+        unsafe {
+            let view = view.ns_view.as_ptr().cast::<AnyObject>();
+            let window: *mut AnyObject = msg_send![view, window];
+            if window.is_null() {
+                continue;
+            }
+            let colour: *mut AnyObject = msg_send![
+                class!(NSColor),
+                colorWithSRGBRed: r as f64,
+                green: g as f64,
+                blue: b as f64,
+                alpha: 1.0f64
+            ];
+            let _: () = msg_send![window, setBackgroundColor: colour];
+            debug!("painted the window background");
+        }
+    }
+}
+
 /// A file under `assets/loading`, if the game ships one.
 fn loading_file(assets: &AssetServer, file: &str) -> Option<Handle<Image>> {
     Path::new("assets/loading")
@@ -176,12 +260,7 @@ fn loading_file(assets: &AssetServer, file: &str) -> Option<Handle<Image>> {
         .then(|| assets.load(format!("loading/{file}")))
 }
 
-fn setup(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    assets: Res<AssetServer>,
-    reveal: bool,
-) {
+fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<AssetServer>) {
     let chart = images.add(Image::default());
     commands.insert_resource(Loading {
         system: None,
@@ -193,7 +272,9 @@ fn setup(
         frames: 0,
         since: None,
         shown: None,
-        reveal,
+        clear: None,
+        leaving: None,
+        unveiling: None,
     });
     let backdrop = loading_file(&assets, STARTUP_ART);
     // Shown from the first frame: the first map is built right after it.
@@ -207,7 +288,7 @@ fn setup(
                 height: percent(100),
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.015, 0.025, 0.02)),
+            BackgroundColor(BACKGROUND),
         ))
         .with_children(|root| {
             root.spawn((
@@ -301,6 +382,19 @@ fn setup(
                 ));
             });
         });
+    commands.spawn((
+        Veil,
+        GlobalZIndex(51),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        BackgroundColor(BACKGROUND),
+        // The world's menu stays clickable while it fades in.
+        bevy::picking::Pickable::IGNORE,
+    ));
 }
 
 /// Whether the screen must stay up: a joined map is loading, a reconnection
@@ -324,9 +418,10 @@ pub(super) fn may_build(
         return true;
     };
     !needed(link.as_deref(), state.ready == Some((map.3, map.4)))
-        || state
-            .shown
-            .is_some_and(|at| state.frames >= at + SHOWN_BEFORE_BUILD + 2)
+        || state.since.is_some_and(|at| at.elapsed() >= BUILD_AFTER)
+            && state.shown.is_some_and(|(frame, at)| {
+                at.elapsed() >= FADE && state.frames >= frame + SHOWN_BEFORE_BUILD
+            })
 }
 
 /// The map's name as a file stem.
@@ -384,28 +479,50 @@ fn update(
     scenery: Query<&scene::Scenery>,
     mut state: ResMut<Loading>,
     compiling: Res<Progress>,
-    (relighting, textures): (
+    (relighting, textures, mut clear): (
         Option<Res<indirect::Relighting>>,
         Option<Res<texture_stream::Stream>>,
+        ResMut<ClearColor>,
     ),
     assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
-    mut window: Single<&mut Window, With<PrimaryWindow>>,
-    mut root: Single<&mut Node, (With<Root>, Without<Bar>, Without<Chart>)>,
-    mut bar: Single<&mut Node, (With<Bar>, Without<Root>, Without<Chart>)>,
-    mut chart: Single<&mut Node, (With<Chart>, Without<Root>, Without<Bar>)>,
+    mut veil: Single<(&mut BackgroundColor, &mut Node), With<Veil>>,
+    mut root: Single<&mut Node, (With<Root>, Without<Bar>, Without<Chart>, Without<Veil>)>,
+    mut bar: Single<&mut Node, (With<Bar>, Without<Root>, Without<Chart>, Without<Veil>)>,
+    mut chart: Single<&mut Node, (With<Chart>, Without<Root>, Without<Bar>, Without<Veil>)>,
     mut backdrop: Single<
         (&mut ImageNode, &mut Node),
-        (With<Backdrop>, Without<Root>, Without<Bar>, Without<Chart>),
+        (
+            With<Backdrop>,
+            Without<Root>,
+            Without<Bar>,
+            Without<Chart>,
+            Without<Veil>,
+        ),
     >,
     mut title: Single<&mut Text, (With<Title>, Without<Status>)>,
     mut status: Single<&mut Text, (With<Status>, Without<Title>)>,
 ) {
     let key = (map.3, map.4);
     let built = scenery.iter().any(|s| (s.0, s.1) == key);
+    let now = Instant::now();
+    let (veil_colour, veil_node) = &mut *veil;
+    if let Some(at) = state.leaving {
+        let out = now.duration_since(at).as_secs_f32() / FADE_OUT.as_secs_f32();
+        if out < 1. {
+            veil_colour.0 = BACKGROUND.with_alpha(out);
+            return;
+        }
+        state.leaving = None;
+        state.ready = Some(key);
+        state.unveiling = Some(now);
+    }
     if !needed(link.as_deref(), state.ready == Some(key)) {
         // The map in use needs no screen if the link drops back to it.
         state.ready = Some(key);
+        if let Some(world) = state.clear.take() {
+            clear.0 = world;
+        }
         if root.display != Display::None {
             root.display = Display::None;
             state.frames = 0;
@@ -413,13 +530,25 @@ fn update(
             state.shown = None;
             state.settle = default();
         }
+        let shown = state.unveiling.map_or(1., |at| {
+            now.duration_since(at).as_secs_f32() / FADE.as_secs_f32()
+        });
+        veil_colour.0 = BACKGROUND.with_alpha(1. - shown.min(1.));
+        if shown >= 1. {
+            state.unveiling = None;
+            veil_node.display = Display::None;
+        }
         return;
     }
+    state.unveiling = None;
     if root.display == Display::None {
         root.display = Display::Flex;
     }
+    veil_node.display = Display::Flex;
+    if state.clear.is_none() {
+        state.clear = Some(std::mem::replace(&mut clear.0, BACKGROUND));
+    }
     state.frames = state.frames.saturating_add(1);
-    let now = Instant::now();
     let since = *state.since.get_or_insert(now);
     let pipelines = compiling.0.waiting();
     if state.drawn != Some(key) {
@@ -446,19 +575,14 @@ fn update(
         if state.frames >= SHOWN_BEFORE_BUILD
             && (art && compiling.0.drawing() && waited >= DRAW_AT_LEAST || waited >= DRAW_AT_MOST)
         {
-            state.shown = Some(state.frames);
+            info!("loading screen drawn after {} ms", waited.as_millis());
+            state.shown = Some((state.frames, now));
         }
     }
-    // Reveal a frame later, once the drawing has reached the window.
-    if state.reveal && state.shown.is_some_and(|at| state.frames > at + 1) {
-        state.reveal = false;
-        info!(
-            "loading screen drawn after {} ms",
-            since.elapsed().as_millis()
-        );
-        window.visible = true;
-        window.focused = true;
-    }
+    let faded = state.shown.map_or(0., |(_, at)| {
+        now.duration_since(at).as_secs_f32() / FADE.as_secs_f32()
+    });
+    veil_colour.0 = BACKGROUND.with_alpha(1. - faded.min(1.));
     // While a reconnection or switch downloads, the old map is still loaded.
     if let Some(link) = link.as_deref()
         && link.error.is_none()
@@ -528,7 +652,7 @@ fn update(
             map.title(),
             waited.as_secs_f32()
         );
-        state.ready = Some(key);
+        state.leaving = Some(now);
         if let Some(link) = link.as_deref_mut()
             && let Err(e) = link.spawn()
         {

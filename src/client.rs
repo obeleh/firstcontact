@@ -1283,6 +1283,7 @@ fn launch(
         cull: prefs.occlusion_culling(),
     };
     let window_mode = fullscreen::mode(!reference_size && prefs.fullscreen());
+    let hidden_start = loader && !offscreen && cfg!(target_os = "macos");
     // Request physical pixels at creation, independent of the monitor's DPI.
     let resolution = if reference_size {
         bevy::window::WindowResolution::new(2560, 1440).with_scale_factor_override(2.)
@@ -1369,15 +1370,19 @@ fn launch(
                     primary_window: Some(Window {
                         // Offscreen shots still use the window for sizing. Keep it
                         // hidden from creation so winit never requests focus.
-                        // The loading screen shows the window once it has
-                        // drawn itself into it.
-                        visible: !offscreen && !loader,
-                        focused: !offscreen && !loader,
+                        // A macOS window opens hidden and windowed: the
+                        // loading screen paints and shows it.
+                        visible: !offscreen && !hidden_start,
+                        focused: !offscreen && !hidden_start,
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
-                        mode: window_mode,
+                        mode: if hidden_start {
+                            bevy::window::WindowMode::Windowed
+                        } else {
+                            window_mode
+                        },
                         resolution,
-                        decorations: !reference_size,
+                        decorations: !reference_size && !hidden_start,
                         position: if reference_size {
                             bevy::window::WindowPosition::Centered(
                                 bevy::window::MonitorSelection::Primary,
@@ -1630,7 +1635,7 @@ fn launch(
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
     if loader {
-        loading_screen::install(&mut app, true);
+        loading_screen::install(&mut app, hidden_start.then_some(window_mode));
     }
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
