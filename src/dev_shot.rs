@@ -56,6 +56,8 @@
 //! first recorded frame instead: legs of `seconds:pace:spin`, as in
 //! `0.5:0:0;0.9:0:100;1.6:1.4:0;1.5:0:0` (stand, turn left 90 degrees on the
 //! spot, walk off at 1.4 m/s, stop), spin in degrees a second.
+//! `FC_PARADE_GROUND=1` stands them on the ground under each, as the game
+//! rests a player on a slope or stair, instead of level with the camera.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -483,6 +485,21 @@ impl Shots {
                 })
                 .collect(),
         )
+    }
+
+    /// The parade on `map`: with `FC_PARADE_GROUND`, each soldier's feet
+    /// rest on the ground under them as the game rests a player's.
+    pub fn parade_on(&self, map: &crate::sim::Range) -> Option<Vec<crate::net::Pose>> {
+        let mut parade = self.parade()?;
+        if std::env::var("FC_PARADE_GROUND").is_ok_and(|v| v == "1") {
+            for pose in &mut parade {
+                let top = pose.feet + Vec3::Y * 20.;
+                if let Some(hit) = map.ray(top, Vec3::NEG_Y, 40.) {
+                    pose.feet.y = hit.point.y + crate::sim::slope_lift(hit.normal.y);
+                }
+            }
+        }
+        Some(parade)
     }
 }
 

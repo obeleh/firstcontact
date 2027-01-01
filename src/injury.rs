@@ -319,12 +319,25 @@ pub fn gait_rate(speed: Vec3, height: f32) -> f32 {
     std::f32::consts::TAU / gait_cycle(speed, prone_share(height))
 }
 
+/// The most a boot steps up or down onto uneven ground under it, metres:
+/// the highest step a soldier climbs without jumping.
+const MAX_FOOTING: f32 = 0.36;
+/// How high off the ground an ankle still counts as a flat boot's.
+const PLANTED: f32 = 0.04;
+/// The most the drawn hips drop for a boot to reach ground below the feet:
+/// the hit volumes stay standing on the feet, so this is as far as the
+/// drawn trunk leaves them. Walking slopes to 20 deg needs no more; a
+/// boot that can reach no further (stairs, steeper slopes) stays short.
+const MAX_HIP_DROP: f32 = 0.08;
+
 /// Ankle to the ball of the foot and to the back of the heel, along the sole.
 const BALL: f32 = 0.13;
 const HEEL: f32 = 0.06;
 const ANKLE: f32 = 0.066;
 /// Contact point at the ball of the foot, relative to the ankle.
 pub const BOOT_BALL: Vec3 = vec3(0., -ANKLE, -BALL);
+/// The heel and ball of a boot's sole, from its ankle.
+const SOLE: [Vec3; 2] = [vec3(0., -ANKLE, HEEL), BOOT_BALL];
 /// Ankle to the tip of the toe cap and to the back of the heel counter,
 /// along the sole, as the boot is modelled.
 const TOE_TIP: f32 = 0.202;
@@ -1503,6 +1516,127 @@ impl Figure {
         }
     }
 
+    /// The heel and ball of each boot, in the soldier frame: where
+    /// [`Figure::stand_on`] needs the ground.
+    pub fn soles(&self) -> [[Vec3; 2]; 2] {
+        [0, 1].map(|i| {
+            let (ankle, boot) = (self.shins[i].end(), self.boot([-1., 1.][i]));
+            SOLE.map(|p| ankle + boot * p)
+        })
+    }
+
+    /// Stands the boots on uneven ground, drawn only: `ground` is the point
+    /// on the ground under the heel and ball of each boot ([`Figure::soles`])
+    /// and its normal, in the soldier frame (see `Range::footing`). Each boot
+    /// rests on the highest ground under it and a flat one tips with the
+    /// slope, the knee bending to meet it. A trailing boot short of its
+    /// ground rises onto the ball, and the hips drop only as far as the
+    /// lower leg still needs to reach.
+    pub fn stand_on(&mut self, ground: [[(Vec3, Vec3); 2]; 2]) {
+        let weight = (1. - self.prone) * f32::from(!self.climbing);
+        let flat = |(at, n): (Vec3, Vec3)| at.y == 0. && n == Vec3::Y;
+        if weight <= 0. || ground.iter().flatten().all(|&g| flat(g)) {
+            return;
+        }
+        let mut ankles = [Vec3::ZERO; 2];
+        // How far each boot is already off its heel on level ground.
+        let heel_off = self.boots.map(|pitch| smoothstep(pitch / 0.2));
+        for i in 0..2 {
+            // Walls and overhangs give no footing.
+            let under = ground[i].map(|(at, n)| {
+                let n = n.normalize_or(Vec3::Y);
+                (
+                    at.with_y(at.y.clamp(-MAX_FOOTING, MAX_FOOTING)),
+                    if n.y < 0.5 { Vec3::Y } else { n },
+                )
+            });
+            // The ground at `p` is the highest of the planes under the heel
+            // and ball, so a boot over a stair's edge rests on its nosing.
+            let height = |p: Vec3| {
+                under
+                    .map(|(at, n)| at.y - (n.x * (p.x - at.x) + n.z * (p.z - at.z)) / n.y)
+                    .into_iter()
+                    .fold(f32::MIN, f32::max)
+            };
+            let n = if under[0].0.y >= under[1].0.y {
+                under[0].1
+            } else {
+                under[1].1
+            };
+            let ankle = self.shins[i].end();
+            // A boot flat on the ground tips with the slope; one landing or
+            // swinging keeps its own pitch, heel first.
+            let planted = 1. - smoothstep((ankle.y - ANKLE) / PLANTED);
+            let side = [-1., 1.][i];
+            let sole = |f: &Self| SOLE.map(|p| ankle + f.boot(side) * p);
+            let clear = sole(self).map(|p| p.y).into_iter().fold(f32::MAX, f32::min);
+            let toes = Quat::from_rotation_y(self.foot_yaw[i] - side * 0.08) * Vec3::NEG_Z;
+            // How far the ground climbs per metre along the boot.
+            let climb = -(n.x * toes.x + n.z * toes.z) / n.y;
+            self.boots[i] -= climb.atan() * planted * weight;
+            // The sole keeps the clearance it had over level ground.
+            let over = sole(self)
+                .map(|p| p.y - height(p))
+                .into_iter()
+                .fold(f32::MAX, f32::min);
+            ankles[i] = ankle + Vec3::Y * ((clear - over) * weight);
+        }
+        // The lower leg reaches no further than nearly straight.
+        let legs = [0, 1].map(|i| 0.995 * (self.thighs[i].length + self.shins[i].length));
+        let reach = |i: usize| legs[i];
+        // A trailing boot already off its heel and short of its ground rises
+        // further onto the ball, as it does early walking uphill, by up to
+        // 30 deg more; only what that cannot take drops the hips. A boot
+        // standing flat stays flat.
+        for i in 0..2 {
+            let hip = self.thighs[i].at.translation;
+            if heel_off[i] <= 0. || (ankles[i] - hip).length() <= reach(i) {
+                continue;
+            }
+            let side = [-1., 1.][i];
+            let (pitch, ball) = (self.boots[i], ankles[i] + self.boot(side) * BOOT_BALL);
+            let (mut short, mut long) = (0f32, 0.52 * heel_off[i]);
+            for _ in 0..12 {
+                let mid = 0.5 * (short + long);
+                self.boots[i] = pitch + mid;
+                let ankle = ball - self.boot(side) * BOOT_BALL;
+                if (ankle - hip).length() > reach(i) {
+                    short = mid
+                } else {
+                    long = mid
+                }
+            }
+            self.boots[i] = pitch + long * weight;
+            ankles[i] = ball - self.boot(side) * BOOT_BALL;
+        }
+        let drop = (0..2)
+            .map(|i| {
+                let hip = self.thighs[i].at.translation;
+                let (level, up) = ((ankles[i] - hip).with_y(0.), hip.y - ankles[i].y);
+                let stand = (reach(i).powi(2) - level.length_squared()).max(0.).sqrt();
+                up - stand
+            })
+            .fold(0f32, f32::max);
+        let hips = Vec3::NEG_Y * drop.min(MAX_HIP_DROP);
+        self.chest.translation += hips;
+        self.arms.translation += hips;
+        for i in 0..2 {
+            let (hip, old) = (self.thighs[i].at.translation + hips, self.shins[i].end());
+            let level = (ankles[i] - hip).with_y(0.).length_squared();
+            let low = hip.y - (reach(i).powi(2) - level).max(0.).sqrt();
+            ankles[i].y = ankles[i].y.max(low);
+            let open = self.shins[i].at.translation - self.thighs[i].at.translation.lerp(old, 0.5);
+            let knee = knee(
+                hip,
+                ankles[i],
+                self.thighs[i].length,
+                open + Vec3::NEG_Z * 1e-3,
+            );
+            self.thighs[i] = Limb::between(hip, knee);
+            self.shins[i] = Limb::between(knee, ankles[i]);
+        }
+    }
+
     /// How far a soldier standing at ease rests on one boot, for
     /// [`Figure::plant`]: each has their own side and depth from their
     /// [`IdleProfile`], so a rank does not stand in step.
@@ -1699,9 +1833,7 @@ impl Figure {
     /// Lying down, the shoulders keep their propped pose. `share` fades the
     /// follow out.
     fn follow_clavicles(&mut self, share: f32) {
-        use crate::skeleton::{
-            BONES, CLAVICLE_L, CLAVICLE_R, PELVIS, UPPERARM01_L, UPPERARM02_L,
-        };
+        use crate::skeleton::{BONES, CLAVICLE_L, CLAVICLE_R, PELVIS, UPPERARM01_L, UPPERARM02_L};
         let weight = (1. - self.prone) * share;
         if weight <= 0. {
             return;
@@ -1715,7 +1847,10 @@ impl Figure {
         // From the chest frame to the arms frame.
         let chest = self.arms.rotation.inverse() * self.chest.rotation;
         let to_arms = self.arms.to_matrix().inverse();
-        for (i, (side, bone)) in [(-1., CLAVICLE_L), (1., CLAVICLE_R)].into_iter().enumerate() {
+        for (i, (side, bone)) in [(-1., CLAVICLE_L), (1., CLAVICLE_R)]
+            .into_iter()
+            .enumerate()
+        {
             let upper = chest.inverse() * (self.elbows[i] - self.shoulders[i]);
             let elevation = upper
                 .normalize_or(Vec3::NEG_Y)
@@ -3126,7 +3261,13 @@ mod tests {
                 )
             })
         };
-        let rest = angles(&Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 0.));
+        let rest = angles(&Figure::with_aim(
+            &Rig::new(1.75, 0., 0.),
+            0.,
+            Vec3::ZERO,
+            0.,
+            0.,
+        ));
         let pose = |height: f32, look: f32, aim: f32| {
             angles(&Figure::with_aim(
                 &Rig::new(height, 0., 0.).looking(look),
@@ -3151,19 +3292,28 @@ mod tests {
                 (a + dx * dy, b + dx * dx)
             });
             let slope = sxy / sxx;
-            assert!((0.16..0.26).contains(&slope), "side {side}: {slope} deg/deg");
+            assert!(
+                (0.16..0.26).contains(&slope),
+                "side {side}: {slope} deg/deg"
+            );
         }
         // The firing clavicle with the sights up sits 6-8 deg above the
         // rest skin's (sternum to shoulder 13.5 deg below level), whose
         // upper arm hangs at the A pose.
         let sighted = pose(1.75, 0., 1.)[1];
         let rest_clavicle = -13.5;
-        assert!((6.0..8.0).contains(&(sighted.1 - rest_clavicle)), "{sighted:?}");
+        assert!(
+            (6.0..8.0).contains(&(sighted.1 - rest_clavicle)),
+            "{sighted:?}"
+        );
         // Inside a human clavicle's range: at most 25 deg of shrug and 15
         // deg of slump from the rest skin.
         for s in &samples {
             for (_, clavicle) in s {
-                assert!((rest_clavicle - 15.0..rest_clavicle + 25.0).contains(clavicle), "{s:?}");
+                assert!(
+                    (rest_clavicle - 15.0..rest_clavicle + 25.0).contains(clavicle),
+                    "{s:?}"
+                );
             }
         }
     }
@@ -3203,8 +3353,16 @@ mod tests {
         use std::f32::consts::{PI, TAU};
         let speed = Vec3::NEG_Z * 1.4;
         let (_, cycle, duty) = stance(speed);
-        let step =
-            |s: f32| walking_step(PI * (1. + duty) + TAU * (1. - duty) * s, 1., speed, 0., 0., 0.);
+        let step = |s: f32| {
+            walking_step(
+                PI * (1. + duty) + TAU * (1. - duty) * s,
+                1.,
+                speed,
+                0.,
+                0.,
+                0.,
+            )
+        };
         let interval = (2. / 30.) * 1.4 / (cycle * (1. - duty));
         for i in 0..50 {
             let s = i as f32 * 0.01;
@@ -5554,7 +5712,10 @@ mod tests {
                 // The skeleton's arm bones keep their lengths through the stride.
                 let lengths = |f: &Figure| {
                     let wrist = crate::skeleton::wrist(side, f.hands[j], f.hand_rotations()[j]);
-                    vec2(f.shoulders[j].distance(f.elbows[j]), f.elbows[j].distance(wrist))
+                    vec2(
+                        f.shoulders[j].distance(f.elbows[j]),
+                        f.elbows[j].distance(wrist),
+                    )
                 };
                 let bones = vec2(crate::skeleton::UPPER_ARM, crate::skeleton::FOREARM);
                 assert!(lengths(&run).abs_diff_eq(bones, 1e-4));
@@ -6100,6 +6261,146 @@ mod gait_bounds {
         });
     }
 
+    /// Uneven ground a soldier stands or walks on, in their frame and
+    /// rooted as the game roots them: their feet are where the bottom of
+    /// the player capsule's sphere, `PLAYER_RADIUS` round, rests on it.
+    enum Ground {
+        /// Rising `deg` towards `toward` (level).
+        Slope { deg: f32, toward: Vec3 },
+        /// Stairs rising `rise` every `tread` along `toward` (level), the
+        /// soldier `along` a tread past a nosing.
+        Stairs {
+            rise: f32,
+            tread: f32,
+            toward: Vec3,
+            along: f32,
+        },
+    }
+    impl Ground {
+        /// The ground's height and normal under `p`, before rooting.
+        fn surface(&self, p: Vec3) -> (f32, Vec3) {
+            match *self {
+                Ground::Slope { deg, toward } => {
+                    let tan = deg.to_radians().tan();
+                    (tan * p.dot(toward), (Vec3::Y - toward * tan).normalize())
+                }
+                Ground::Stairs {
+                    rise,
+                    tread,
+                    toward,
+                    along,
+                } => (rise * ((p.dot(toward) + along) / tread).floor(), Vec3::Y),
+            }
+        }
+        /// How high above the ground under them the soldier's feet rest.
+        fn feet(&self) -> f32 {
+            let r = crate::sim::PLAYER_RADIUS;
+            (-100..=100)
+                .flat_map(|x| (-100..=100).map(move |z| vec3(x as f32, 0., z as f32) * (r / 100.)))
+                .filter(|q| q.length() <= r)
+                .map(|q| self.surface(q).0 - r + (r * r - q.length_squared()).sqrt())
+                .fold(f32::MIN, f32::max)
+        }
+        fn at(&self, p: Vec3, feet: f32) -> (f32, Vec3) {
+            let (height, normal) = self.surface(p);
+            (height - feet, normal)
+        }
+        fn stand(&self, f: &mut Figure, feet: f32) {
+            let ground = f.soles().map(|sole| {
+                sole.map(|p| {
+                    let (height, normal) = self.at(p, feet);
+                    (p.with_y(height), normal)
+                })
+            });
+            f.stand_on(ground);
+        }
+    }
+
+    /// 2.8: on slopes up to 30 deg and 18 cm stairs no boot is buried in
+    /// the ground and the drawn hips drop no more than `MAX_HIP_DROP`. No
+    /// knee bends past 100 deg on a slope; on stairs a swinging boot lifted
+    /// over the next tread bends it to at most 120 deg, inside the knee's
+    /// active range but past a level walk's. Up to 20 deg every planted boot stands on
+    /// its slope too, the whole sole standing still and at least the ball
+    /// walking. Steeper and on stairs a boot the capped hips cannot bring
+    /// down stays short: the test prints how far, for a stair gait.
+    #[test]
+    fn on_slopes_and_stairs_the_boots_meet_the_ground() {
+        let slopes = [5f32, 10., 15., 20., 30.].into_iter().flat_map(|deg| {
+            [Vec3::NEG_Z, Vec3::Z, Vec3::X].map(|toward| {
+                (
+                    format!("{deg} deg to {toward}"),
+                    Ground::Slope { deg, toward },
+                )
+            })
+        });
+        let stairs = [Vec3::NEG_Z, Vec3::Z].into_iter().flat_map(|toward| {
+            [0.02f32, 0.09, 0.16, 0.23].map(|along| {
+                let ground = Ground::Stairs {
+                    rise: 0.18,
+                    tread: 0.28,
+                    toward,
+                    along,
+                };
+                (
+                    format!("stairs to {toward} {along} m past a nosing"),
+                    ground,
+                )
+            })
+        });
+        let rig = Rig::new(1.75, 0., 0.);
+        let mut worst = std::collections::BTreeMap::<String, [f32; 2]>::new();
+        for (name, ground) in slopes.chain(stairs) {
+            let feet = ground.feet();
+            let slope = matches!(ground, Ground::Slope { .. });
+            let reached = matches!(ground, Ground::Slope { deg, .. } if deg <= 20.);
+            for (pace, frames) in [(0f32, 1), (1.4, 48)] {
+                let speed = Vec3::NEG_Z * pace;
+                for k in 0..frames {
+                    let stride = k as f32 / frames as f32 * std::f32::consts::TAU;
+                    let flat = Figure::new(&rig, stride, speed, 0.);
+                    let mut f = flat;
+                    ground.stand(&mut f, feet);
+                    let at = format!("{name} at {pace} m/s, stride {stride:.2}");
+                    let top = worst.entry(format!("{name} at {pace} m/s")).or_default();
+                    for i in 0..2 {
+                        let gap = f.soles()[i].map(|p| p.y - ground.at(p, feet).0);
+                        let planted =
+                            flat.shins[i].end().y < ANKLE + 0.002 && flat.boots[i].abs() < 0.02;
+                        let low = gap[0].min(gap[1]);
+                        if planted {
+                            top[1] = top[1].max(low);
+                        }
+                        if planted && reached && pace == 0. {
+                            for g in gap {
+                                within("planted sole to ground m", &at, g, -0.01..=0.01);
+                            }
+                        } else if planted && reached {
+                            within("planted sole to ground m", &at, low, -0.01..=0.01);
+                        }
+                        within("sole above ground m", &at, gap[0].min(gap[1]), -0.01..=1.);
+                        let bend = 180.
+                            - (f.thighs[i].at.translation - f.shins[i].at.translation)
+                                .angle_between(f.shins[i].end() - f.shins[i].at.translation)
+                                .to_degrees();
+                        let most = if slope { 100. } else { 120. };
+                        within("knee bend deg", &at, bend, 0.0..=most);
+                    }
+                    let drop = flat.chest.translation.y - f.chest.translation.y;
+                    top[0] = top[0].max(drop);
+                    within("hip drop m", &at, drop, 0.0..=MAX_HIP_DROP + 1e-5);
+                }
+            }
+        }
+        for (at, [drop, short]) in worst {
+            eprintln!(
+                "{at}: hips {:.1} cm down, planted boot {:.1} cm short",
+                drop * 100.,
+                short * 100.
+            );
+        }
+    }
+
     fn within(what: &str, at: &str, value: f32, range: std::ops::RangeInclusive<f32>) {
         assert!(
             range.contains(&value),
@@ -6340,4 +6641,3 @@ mod gait_bounds {
         }
     }
 }
-

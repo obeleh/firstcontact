@@ -1087,6 +1087,24 @@ impl Range {
             .filter_map(|z| z.reach(feet))
             .fold(MAX_STEP_UP, f32::max)
     }
+    /// The ground under the heel and ball of each boot of a soldier
+    /// standing at `root` ([`crate::injury::Figure::soles`]), for
+    /// [`crate::injury::Figure::stand_on`]: the point below each, its height
+    /// above their feet, and its normal, in their frame. Where there is no
+    /// ground within a step up or down it is level with their feet.
+    pub fn footing(&self, root: &Transform, soles: [[Vec3; 2]; 2]) -> [[(Vec3, Vec3); 2]; 2] {
+        soles.map(|sole| {
+            sole.map(|p| {
+                let under = p.with_y(0.);
+                let top = root.transform_point(under) + Vec3::Y * MAX_STEP_UP;
+                self.ray(top, Vec3::NEG_Y, 2. * MAX_STEP_UP)
+                    .map_or((under, Vec3::Y), |hit| {
+                        let rise = hit.point.y - root.translation.y;
+                        (under.with_y(rise), root.rotation.inverse() * hit.normal)
+                    })
+            })
+        })
+    }
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
