@@ -425,6 +425,8 @@ pub struct Pose {
     /// The rocket launcher in hand. `ammo` then says whether it is loaded
     /// and `reload` how much of changing the round is left.
     pub rocket: bool,
+    /// The leg a wound makes the soldier favour, so everyone sees the limp.
+    pub limp: injury::Limp,
 }
 impl Pose {
     /// Seconds left on the rifle's own reload; `reload` times the rocket
@@ -457,6 +459,7 @@ impl Pose {
             glasses: p.slot == WeaponSlot::Binoculars,
             torch: p.torch && p.can_light(),
             rocket: p.slot == WeaponSlot::Rocket,
+            limp: p.health.limp,
         }
     }
 }
@@ -478,6 +481,9 @@ struct WirePose {
     feet: Vec3,
     #[serde(with = "packed::centimetres")]
     height: f32,
+    /// The [`injury::Limp`] in its two lowest bits: the heading moves by at
+    /// most three units in the last place, as the smoke flag moves a
+    /// grenade (#777).
     yaw: f32,
     #[serde(with = "packed::pitch")]
     pitch: f32,
@@ -503,7 +509,7 @@ impl From<Pose> for WirePose {
             id: p.id,
             feet: p.feet,
             height: p.height,
-            yaw: p.yaw,
+            yaw: f32::from_bits(p.yaw.to_bits() & !3 | p.limp.bits()),
             pitch: p.pitch,
             lean: p.lean,
             flags: u8::from(p.jumped)
@@ -526,6 +532,7 @@ impl From<WirePose> for Pose {
             feet: w.feet,
             height: w.height,
             yaw: w.yaw,
+            limp: injury::Limp::from_bits(w.yaw.to_bits()),
             pitch: w.pitch,
             lean: w.lean,
             jumped: w.flags & 1 != 0,
@@ -10951,6 +10958,39 @@ mod tests {
     }
 
     #[test]
+    fn a_limp_survives_the_wire_in_the_yaw_without_turning_the_soldier() {
+        use injury::Limp;
+        for yaw in [0., 2.1, -3.14159, 1e-3, 812.5] {
+            for limp in [Limp::None, Limp::Left, Limp::Right] {
+                let pose = Pose {
+                    yaw,
+                    limp,
+                    ..Pose::of(9, &Player::default())
+                };
+                let bytes = transport::encode(&pose).unwrap();
+                let back: Pose = transport::decode(&bytes).unwrap();
+                assert_eq!(back.limp, limp, "yaw {yaw}");
+                // Only the two lowest bits of the heading change.
+                assert!(back.yaw.to_bits() ^ yaw.to_bits() <= 3, "{yaw} became {}", back.yaw);
+                // Every limp takes the same bytes, so deltas line up.
+                let plain = Pose {
+                    limp: Limp::None,
+                    ..pose
+                };
+                assert_eq!(bytes.len(), transport::encode(&plain).unwrap().len());
+            }
+        }
+        // The server sends the leg the last thigh or shin wound struck.
+        let mut p = Player::default();
+        p.health.wound(injury::Region::Shin, true);
+        assert_eq!(Pose::of(1, &p).limp, Limp::Right);
+        p.health.wound(injury::Region::Thigh, false);
+        assert_eq!(Pose::of(1, &p).limp, Limp::Left);
+        p.health.wound(injury::Region::Pelvis, false);
+        assert_eq!(Pose::of(1, &p).limp, Limp::Left, "a pelvis wound has no side");
+    }
+
+    #[test]
     fn grenades_carry_their_kind_without_a_visible_shift() {
         for (pos, smoke) in [
             (vec3(-120.5, 3.2, 88.1), true),
@@ -10985,6 +11025,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: injury::Limp::Right,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -12197,8 +12238,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC82"),
-            "expected FC82 tag, got {:?}",
+            encoded.starts_with(b"FC83"),
+            "expected FC83 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

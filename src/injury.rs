@@ -58,6 +58,38 @@ impl Region {
     }
 }
 
+/// The leg a soldier favours after a wound to it, so everyone sees them
+/// limp on the right side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Limp {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+impl Limp {
+    /// The two bits a snapshot carries it in.
+    pub fn bits(self) -> u32 {
+        self as u32
+    }
+    pub fn from_bits(bits: u32) -> Self {
+        match bits & 3 {
+            1 => Self::Left,
+            2 => Self::Right,
+            _ => Self::None,
+        }
+    }
+    /// Left then right: 1 for the hurt leg, -1 for the sound leg that
+    /// takes its weight, 0 for both when not limping.
+    pub fn legs(self) -> [f32; 2] {
+        match self {
+            Self::None => [0., 0.],
+            Self::Left => [1., -1.],
+            Self::Right => [-1., 1.],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Health {
     pub hp: u8,
@@ -66,6 +98,8 @@ pub struct Health {
     pub last: Option<Region>,
     pub arms: u8,
     pub legs: u8,
+    /// The leg the latest thigh or shin wound struck, until it is treated.
+    pub limp: Limp,
     /// Ticks of spawn protection left (#195). While above zero nothing hurts.
     pub shield: u16,
 }
@@ -78,6 +112,7 @@ impl Default for Health {
             last: None,
             arms: 0,
             legs: 0,
+            limp: Limp::None,
             shield: 0,
         }
     }
@@ -135,6 +170,10 @@ impl Health {
             Region::Thigh | Region::Shin | Region::Pelvis => self.legs += 1,
             _ => {}
         }
+        // A pelvis wound slows the soldier but favours neither leg.
+        if matches!(region, Region::Thigh | Region::Shin) {
+            self.limp = if right { Limp::Right } else { Limp::Left };
+        }
     }
     pub fn pace(self) -> f32 {
         match self.legs {
@@ -175,6 +214,9 @@ impl Health {
         self.hp = self.hp.saturating_add(40).min(100);
         if self.legs > 0 {
             self.legs -= 1;
+            if self.legs == 0 {
+                self.limp = Limp::None;
+            }
         } else if self.arms > 0 {
             self.arms -= 1;
         }
@@ -369,7 +411,21 @@ fn gait_clock(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> (f32, f32, f
 /// and reaches for the next footprint. `hips` is how far back the hips sit.
 /// A crouched soldier steps out in front, which keeps the low knees off the
 /// floor.
-fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> (Vec3, f32) {
+/// How much of its stance a hurt leg gives up, and the sound leg takes on:
+/// the hurt boot is down 10-13% less long than the sound one from a slow
+/// walk to a run, inside the 10-20% of an antalgic gait. More would stretch
+/// the sound leg past its reach at toe-off.
+const LIMP_SHARE: f32 = 0.08;
+
+/// `limp` is 1 for a hurt leg, -1 for the sound one and 0 when not limping.
+fn walking_step(
+    stride: f32,
+    side: f32,
+    speed: Vec3,
+    hips: f32,
+    crouch: f32,
+    limp: f32,
+) -> (Vec3, f32) {
     use std::f32::consts::{PI, TAU};
     let ground = vec3(speed.x, 0., speed.z);
     let direction = ground.normalize_or_zero();
@@ -377,18 +433,27 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
     let lateral = direction.x.abs();
     // Only a forward step rolls from heel to toe.
     let forward = (-direction.z).max(0.);
-    let (planted, cycle, duty) = stance(speed);
+    let (reach, cycle, even) = stance(speed);
+    // Limping, the hurt boot lands on time but leaves early, and the sound
+    // boot lands that much sooner and stays down that much longer. Both
+    // double supports keep their length, the sound step shortens, and each
+    // planted boot still moves with the ground.
+    let favour = limp * LIMP_SHARE * even;
+    let early = (-favour).max(0.);
+    let planted = reach - favour * cycle;
+    let duty = even - favour;
     let phase = (stride + if side < 0. { PI } else { 0. }).rem_euclid(TAU);
     let u = phase / TAU;
-    let t = (u - 0.5 + duty * 0.5).rem_euclid(1.);
+    let t = (u - 0.5 + even * 0.5 + early).rem_euclid(1.);
     let run = ((pace - 1.3) / 2.).clamp(0., 1.) * (1. - crouch);
     // The boot lands closer to the hips than it leaves them; a runner's
     // much closer, on a bent knee, and pushes off further behind.
     let sprint = (pace - 3.3).clamp(0., 1.5);
-    let trail = (0.05 * planted + hips + 0.096 * run + 0.05 * sprint).lerp(-0.09, crouch) * forward;
-    let front = planted * 0.5 - trail;
+    let trail = (0.05 * reach + hips + 0.096 * run + 0.05 * sprint).lerp(-0.09, crouch) * forward;
+    let front = reach * 0.5 - trail;
     let back = front - planted;
-    let push = (0.35 + 0.12 * pace) * (1. - 0.6 * crouch) * forward;
+    // A hurt leg pushes off less.
+    let push = (0.35 + 0.12 * pace) * (1. - 0.6 * crouch) * forward * (1. - 0.25 * limp.max(0.));
     // Heel strike and toe-off as in the CMU walks and runs (subject 16): a
     // walk lands on the heel with the toes up 20 degrees, a run flatter.
     let strike = -(0.4 - 0.05 * pace).max(0.2).lerp(0.14, run) * forward;
@@ -575,6 +640,9 @@ pub struct Rig {
     pub look: f32,
     /// The pelvis turn and tilt of the stride, in the soldier frame.
     pub pelvis: Quat,
+    /// Left then right: 1 for a hurt leg, -1 for the sound leg (see
+    /// [`Limp::legs`]).
+    limp: [f32; 2],
 }
 impl Rig {
     pub fn new(height: f32, lean: f32, drop: f32) -> Self {
@@ -601,7 +669,14 @@ impl Rig {
             // Rotate the prone pelvis 8 deg toward the drawn-up right leg (yaw
             // + deeper roll) so the belt tilts into the hip and softens the notch.
             pelvis: Quat::from_rotation_y(0.14 * prone) * Quat::from_rotation_z(0.22 * prone),
+            limp: [0.; 2],
         }
+    }
+
+    /// Walks favouring the leg a [`Limp`] names.
+    pub fn limping(mut self, limp: Limp) -> Self {
+        self.limp = limp.legs();
+        self
     }
 
     /// Turns the upper body to aim `pitch` radians up (negative down). The
@@ -653,7 +728,8 @@ impl Rig {
             let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
             rest + step * stride.sin() * side + Vec3::Y * lift * 0.11
         } else {
-            let (step, tip) = walking_step(stride, side, speed, self.hips, self.crouch);
+            let limp = self.limp[usize::from(side > 0.)];
+            let (step, tip) = walking_step(stride, side, speed, self.hips, self.crouch, limp);
             pitch += tip;
             rest + step
         };
@@ -2044,7 +2120,7 @@ pub const BODY_REACH: f32 = 2.;
 
 impl Body {
     pub fn player(p: &Player) -> Self {
-        Self::from_pose(
+        Self::from_pose_limping(
             p.feet,
             p.yaw,
             p.height,
@@ -2055,6 +2131,7 @@ impl Body {
             p.ads,
             p.pitch,
             p.slot == crate::sim::WeaponSlot::Binoculars,
+            p.health.limp,
         )
     }
 
@@ -2073,8 +2150,38 @@ impl Body {
         pitch: f32,
         glasses: bool,
     ) -> Self {
+        Self::from_pose_limping(
+            feet,
+            yaw,
+            height,
+            lean,
+            stride,
+            speed,
+            reload,
+            aim,
+            pitch,
+            glasses,
+            Limp::None,
+        )
+    }
+
+    /// [`Self::from_pose`] walking on a wounded leg.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_pose_limping(
+        feet: Vec3,
+        yaw: f32,
+        height: f32,
+        lean: f32,
+        stride: f32,
+        speed: Vec3,
+        reload: f32,
+        aim: f32,
+        pitch: f32,
+        glasses: bool,
+        limp: Limp,
+    ) -> Self {
         let yaw = Quat::from_rotation_y(yaw);
-        let rig = Rig::new(height, lean, 0.).looking(pitch);
+        let rig = Rig::new(height, lean, 0.).looking(pitch).limping(limp);
         // The binocular prop switches between two discrete holds. Use the
         // same threshold as Pose::of, including during local ADS transitions.
         let raised = aim >= 0.5;
@@ -3073,7 +3180,7 @@ mod tests {
         let speed = Vec3::NEG_Z * 1.4;
         let (_, cycle, duty) = stance(speed);
         let step =
-            |s: f32| walking_step(PI * (1. + duty) + TAU * (1. - duty) * s, 1., speed, 0., 0.);
+            |s: f32| walking_step(PI * (1. + duty) + TAU * (1. - duty) * s, 1., speed, 0., 0., 0.);
         let interval = (2. / 30.) * 1.4 / (cycle * (1. - duty));
         for i in 0..50 {
             let s = i as f32 * 0.01;
@@ -3098,7 +3205,7 @@ mod tests {
         let walk = Vec3::NEG_Z * 1.4;
         let duty = stance(walk).2;
         let passing = PI * (1. + duty) + TAU * (1. - duty) * 0.42;
-        let (step, pitch) = walking_step(passing, 1., walk, 0., 0.);
+        let (step, pitch) = walking_step(passing, 1., walk, 0., 0., 0.);
         let toe = step.y + ANKLE - ANKLE * pitch.cos() - TOE_TIP * pitch.sin();
         assert!(pitch < 0.28 && toe > 0.035, "toe {toe} pitch {pitch}");
         let run = Vec3::NEG_Z * 3.5;
@@ -4915,7 +5022,7 @@ mod tests {
         for (speed, strike, toe_off) in [(1.06, -0.3, 0.75), (3.0, -0.12, 0.75)] {
             let v = vec3(0., 0., -speed);
             let pitches: Vec<f32> = (0..64)
-                .map(|i| walking_step(i as f32 / 64. * std::f32::consts::TAU, 1., v, 0., 0.).1)
+                .map(|i| walking_step(i as f32 / 64. * std::f32::consts::TAU, 1., v, 0., 0., 0.).1)
                 .collect();
             let (low, high) = pitches
                 .iter()
@@ -5852,7 +5959,10 @@ mod gait_bounds {
     }
 
     fn measure(height: f32, speed: f32) -> Gait {
-        let rig = Rig::new(height, 0., 0.);
+        measure_rig(Rig::new(height, 0., 0.), speed)
+    }
+
+    fn measure_rig(rig: Rig, speed: f32) -> Gait {
         let n = 64;
         let frames: Vec<Figure> = (0..n)
             .map(|k| {
@@ -6021,5 +6131,121 @@ mod gait_bounds {
             );
         }
     }
-}
 
+    /// One gait cycle of a boot's contact, sampled finely: seconds each boot
+    /// is on the ground, seconds both are, how far ahead of the planted boot
+    /// each lands, and the fastest a heel or ball on the ground slides.
+    struct Contact {
+        stance_s: [f32; 2],
+        double_s: f32,
+        step_m: [f32; 2],
+        slide_m_s: f32,
+    }
+
+    fn contact(limp: Limp, pace: f32) -> Contact {
+        use std::f32::consts::TAU;
+        let speed = Vec3::NEG_Z * pace;
+        let rate = gait_rate(speed, 1.75);
+        let rig = Rig::new(1.75, 0., 0.).limping(limp);
+        let n = 1440;
+        let dt = TAU / n as f32 / rate / pace;
+        // Heel then ball of each boot on the ground, travel taken out.
+        let soles = |k: f32| {
+            let phase = k / n as f32 * TAU;
+            let f = Figure::new(&rig, phase, speed, 0.);
+            let travel = Vec3::NEG_Z * (phase / rate);
+            [0, 1].map(|i| {
+                let (ankle, boot) = (f.shins[i].end(), f.boot([-1., 1.][i]));
+                [vec3(0., -ANKLE, HEEL), BOOT_BALL].map(|p| ankle + boot * p - travel)
+            })
+        };
+        let down = |sole: [Vec3; 2]| sole[0].y.min(sole[1].y) < 0.01;
+        let (mut stance, mut double, mut step, mut slide) = ([0.; 2], 0., [0.; 2], 0f32);
+        let mut last = soles(-1.);
+        for k in 0..n {
+            let now = soles(k as f32);
+            for i in 0..2 {
+                if down(now[i]) {
+                    stance[i] += dt;
+                    if !down(last[i]) {
+                        // Landing: how far ahead of the other boot.
+                        step[i] = now[1 - i][0].z - now[i][0].z;
+                    }
+                }
+                for p in 0..2 {
+                    if now[i][p].y < 0.002 && last[i][p].y < 0.002 {
+                        slide = slide.max(now[i][p].distance(last[i][p]) / dt);
+                    }
+                }
+            }
+            if down(now[0]) && down(now[1]) {
+                double += dt;
+            }
+            last = now;
+        }
+        Contact {
+            stance_s: stance,
+            double_s: double,
+            step_m: step,
+            slide_m_s: slide,
+        }
+    }
+
+    #[test]
+    fn a_limp_shortens_the_hurt_stance_like_an_antalgic_gait() {
+        // Antalgic gait: the hurt leg's stance 10-20% shorter than the
+        // sound leg's, the sound step shorter, at the paces a leg wound
+        // leaves (pace 0.75 and 0.55 of the 3.23 m/s jog) and walking.
+        for pace in [1.0f32, 1.4, 1.78, 2.42] {
+            let even = contact(Limp::None, pace);
+            let ratio = even.stance_s[0] / even.stance_s[1];
+            assert!((ratio - 1.).abs() < 0.01, "{pace} m/s unhurt: {ratio}");
+            for (limp, hurt) in [(Limp::Left, 0), (Limp::Right, 1)] {
+                let c = contact(limp, pace);
+                let at = format!("{pace} m/s {limp:?}");
+                let shorter = 1. - c.stance_s[hurt] / c.stance_s[1 - hurt];
+                within("hurt stance shorter by", &at, shorter, 0.10..=0.20);
+                // The sound boot lands closer ahead of the hurt one.
+                assert!(
+                    c.step_m[1 - hurt] < c.step_m[hurt] - 0.02,
+                    "{at}: steps {:?}",
+                    c.step_m
+                );
+                // A walk keeps both boots down between steps; a jog has
+                // no double support to keep.
+                assert!(
+                    (c.double_s - even.double_s).abs() <= 0.02 + 0.15 * even.double_s,
+                    "{at}: double support {} s, unhurt {} s",
+                    c.double_s,
+                    even.double_s
+                );
+                // Planted boots move with the ground as before.
+                assert!(
+                    c.slide_m_s <= even.slide_m_s * 1.1 + 0.02,
+                    "{at}: slides {} m/s, unhurt {} m/s",
+                    c.slide_m_s,
+                    even.slide_m_s
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_limp_stays_in_the_human_ranges() {
+        for limp in [Limp::Left, Limp::Right] {
+            for speed in [1.4f32, 1.78, 2.42] {
+                let at = format!("{limp:?} limp {speed} m/s");
+                let g = measure_rig(Rig::new(1.75, 0., 0.).limping(limp), speed);
+                everywhere(&at, &g);
+                let even = measure(1.75, speed);
+                within("pelvis bob m", &at, g.pelvis_bob_m, 0.01..=0.10);
+                within(
+                    "trunk lean deg",
+                    &at,
+                    g.trunk_lean_deg,
+                    even.trunk_lean_deg - 1.0..=even.trunk_lean_deg + 1.0,
+                );
+            }
+        }
+    }
+}

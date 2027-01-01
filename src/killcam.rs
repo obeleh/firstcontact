@@ -728,6 +728,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: crate::injury::Limp::None,
         }
     }
 

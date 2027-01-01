@@ -1277,6 +1277,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: crate::injury::Limp::None,
         };
         let red = scene::color(hud_style::ALERT_RED);
         for (mine, opponent) in [

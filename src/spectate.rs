@@ -269,6 +269,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: crate::injury::Limp::None,
         };
         assert_eq!(caption(&score, Some(&pose)), "Ace   62 HP   M16A4");
         pose.hp = 0;

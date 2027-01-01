@@ -44,6 +44,7 @@
 //! (seconds left) and `FC_PARADE_PITCH` (degrees up) pose them, and
 //! `FC_SHOT_HITBOXES` draws the server's hit volumes over them, and
 //! `FC_PARADE_FLINCH` holds them at the peak of a hit reaction (see `flinch`).
+//! `FC_PARADE_LIMP` (`left` or `right`) wounds that leg, so they limp on it.
 //! `FC_PARADE_DEATH` kills them that many frames before each capture.
 //! `FC_PARADE_SPIN` turns them on the spot at that many degrees a second.
 //! `FC_PARADE_REFERENCE`, as in `m_turn_left_90` or `m_turn_left_90,0.9`,
@@ -457,6 +458,11 @@ impl Shots {
                         0
                     } else {
                         100
+                    };
+                    soldier.health.limp = match env("FC_PARADE_LIMP").as_deref() {
+                        Some("left") => crate::injury::Limp::Left,
+                        Some("right") => crate::injury::Limp::Right,
+                        _ => crate::injury::Limp::None,
                     };
                     soldier.ads = env("FC_PARADE_ADS")
                         .and_then(|v| v.parse().ok())

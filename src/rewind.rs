@@ -345,7 +345,7 @@ pub fn body(p: &Pose) -> Body {
 /// Playback eases the rifle onto the sights. Binoculars always follow the
 /// snapshot flag, just like the held prop and the server's rewind.
 pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
-    Body::from_pose(
+    Body::from_pose_limping(
         p.feet,
         p.yaw,
         p.height,
@@ -360,6 +360,7 @@ pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
         },
         p.pitch,
         p.glasses,
+        p.limp,
     )
 }
 
@@ -399,6 +400,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: injury::Limp::None,
         }
     }
 
