@@ -514,9 +514,10 @@ pub fn local_shadow(
         let blend = collapse.blend(dt);
         let mut figure = collapse.figure(&rig);
         collapse.limp(&mut figure, dt);
+        let dressed = collapse::dressed(collapse, &figure);
         for child in children.iter() {
             if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                let goal = collapse.pose(joint, &figure);
+                let goal = dressed(joint);
                 pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                 pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
                 if matches!(joint, Joint::Arms)
@@ -1001,9 +1002,10 @@ pub fn remotes(
             let blend = collapse.blend(dt);
             let mut figure = collapse.figure(&rig);
             collapse.limp(&mut figure, dt);
+            let dressed = collapse::dressed(collapse, &figure);
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                    let goal = collapse.pose(joint, &figure);
+                    let goal = dressed(joint);
                     pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                     pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
                     if matches!(joint, Joint::Arms)
@@ -1392,6 +1394,10 @@ pub fn react(
                 figure
             },
         );
+        let dressed = dummy
+            .collapse
+            .as_ref()
+            .map(|c| collapse::dressed(c, &figure));
         for child in children.iter() {
             if let Ok((joint, mut pose, children)) = joints.get_mut(child) {
                 if matches!(joint, Joint::Arms)
@@ -1399,10 +1405,9 @@ pub fn react(
                 {
                     update_arm_joints(children, &mut arm_joints, &figure, dummy.collapse.as_ref());
                 }
-                let goal = dummy
-                    .collapse
+                let goal = dressed
                     .as_ref()
-                    .map_or_else(|| joint.pose(&figure), |c| c.pose(joint, &figure));
+                    .map_or_else(|| joint.pose(&figure), |pose| pose(joint));
                 pose.translation = pose.translation.lerp(goal.translation, blend);
                 pose.rotation = pose.rotation.slerp(goal.rotation, blend);
             }

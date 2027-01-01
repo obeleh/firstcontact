@@ -934,7 +934,72 @@ impl Collapse {
     /// faster than a limp body falls.
     pub(in crate::client) fn release_hands(&self, d: &mut crate::skeleton::Drivers) {
         self.let_go(d);
+        if self.broadside {
+            // Swing the upper arm around the loaded thigh first, then
+            // forward around the pouch row as the body rolls onto its side.
+            let side = -self.rest_roll.signum();
+            let i = usize::from(side > 0.);
+            let spread = ease((self.clock - 0.07) / 0.17) * (1. - ease((self.clock - 0.95) / 0.45));
+            let land = ease((self.clock - 0.32) / 0.64);
+            let arm = d.chest.rotation;
+            let upper =
+                vec3(side * 0.19, -0.26, -0.07).slerp(vec3(-side * 0.095, -0.04, -0.31), land);
+            let lower =
+                vec3(side * 0.04, -0.21, -0.15).slerp(vec3(-side * 0.03, -0.25, 0.04), land);
+            let elbow = d.shoulders[i] + arm * upper.normalize() * crate::skeleton::UPPER_ARM;
+            let wrist = elbow + arm * lower.normalize() * crate::skeleton::FOREARM;
+            let turn =
+                arm * crate::skeleton::hand_turn(side, vec3(-side, 0., 0.), lower.normalize());
+            let held = wrist - crate::skeleton::wrist(side, Vec3::ZERO, turn);
+            d.hands[i] = turn_hand(side, d.hands[i], turn, spread);
+            d.elbows[i] = d.elbows[i].lerp(elbow, spread);
+            d.held[i] = d.held[i].lerp(held, spread);
+        }
         self.drawn.limit(self.clock, self.planted(), d);
+        self.brace_shoulders(d);
+    }
+
+    /// The shoulder girdle yields under load. Translate the whole arm
+    /// together to preserve the limited elbow, forearm and wrist angles.
+    fn brace_shoulders(&self, d: &mut crate::skeleton::Drivers) {
+        use crate::skeleton::*;
+        if self.broadside || self.supine || !self.planted().contains(&true) {
+            return;
+        }
+        let bones = solve(d);
+        let local = root_adjust(self, Transform::IDENTITY)
+            .compute_affine()
+            .inverse();
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let Some((point, _)) = self.limp.palms[i] else {
+                continue;
+            };
+            let wrist = bones[[WRIST_L, WRIST_R][i]].translation;
+            let mut give = Vec3::ZERO;
+            if side == self.rest_roll.signum() {
+                let [knuckle, index, middle] = [
+                    [FINGER2_1_L, FINGER2_3_L, FINGER3_3_L],
+                    [FINGER2_1_R, FINGER2_3_R, FINGER3_3_R],
+                ][i];
+                let tip =
+                    |bone: usize| bones[bone].transform_point(BONES[bone].tail - BONES[bone].head);
+                let centre = (tip(index).y + tip(middle).y) * 0.5;
+                // The index knuckle sits inboard and ahead of the palm pin.
+                let ground = local.transform_point3(point) + vec3(-side * 0.023, 0., -0.020);
+                give = (ground - bones[knuckle].translation)
+                    .with_y(0.)
+                    .clamp_length_max(0.085);
+                give.y = 0.011 - centre;
+            }
+            give.y = give
+                .y
+                .max(0.0575 - d.elbows[i].y)
+                .max(0.0405 - wrist.y)
+                .clamp(-0.077, 0.075);
+            d.shoulders[i] += give;
+            d.elbows[i] += give;
+            d.held[i] += give;
+        }
     }
 
     /// Which palms brace on the ground, gripped where they landed.
@@ -1012,6 +1077,11 @@ impl Collapse {
             // The released palm slides out from under the body over
             // 0.15 s before it rolls onto its edge.
             let held = d.held[i] + away * PALM_SLIDE * lift;
+            let held = if near && !self.broadside && !self.supine {
+                held + Vec3::Z * (0.038 * contact * (1. - ease((self.progress() - 0.61) / 0.25)))
+            } else {
+                held
+            };
             let held = held.lerp(held.with_y(height), ground);
             let mut hint = d.elbows[i].lerp(pole, contact);
             let mut turn = released;
@@ -1028,6 +1098,10 @@ impl Collapse {
                 let target = wrist(side, held, turn);
                 let bent = elbow(shoulder, target, pole);
                 hint = crate::injury::prop_elbow(shoulder, target, bent, Vec3::Y, floor);
+                if !near && !self.supine && !self.broadside {
+                    let rest = ease((self.progress() - 0.90) / 0.10);
+                    hint = bent.lerp(hint, rest);
+                }
             }
             // The slumped upper arm swings away from the carrier about the
             // line to the wrist, so the elbow keeps its outline.
@@ -1056,11 +1130,7 @@ impl Collapse {
                 }
                 hint = swing(away * high);
             }
-            let most = if self.limp.palms[i].is_some() {
-                limits::PLANTED_TWIST
-            } else {
-                limits::FOREARM_TWIST
-            };
+            let most = limits::FOREARM_TWIST;
             let (held, turn) = limits::roll_within_twist(side, shoulder, held, hint, turn, most);
             d.hands[i] = turn_hand(side, released, turn, contact);
             d.elbows[i] = d.elbows[i].lerp(hint, contact);
@@ -1371,8 +1441,8 @@ impl Collapse {
             (0., contact)
         } else {
             (
-                ease((p - 0.5) / 0.35) * (1. - self.run),
-                ease((p - 0.8) / 0.2).lerp(contact, self.run),
+                ease((p - 0.495) / 0.35) * (1. - self.run),
+                ease((p - 0.77) / 0.23).lerp(contact, self.run),
             )
         };
         let jolt =
@@ -1555,9 +1625,9 @@ impl Collapse {
         for (i, sign) in [-1., 1.].into_iter().enumerate() {
             let near = sign == side;
             let fold = if buckle && near {
-                1.92
+                0.72
             } else if buckle {
-                0.89
+                0.46
             } else if near {
                 0.42
             } else {
@@ -1566,7 +1636,9 @@ impl Collapse {
             let bend = fold * (1. - 0.19 * relax)
                 + (jolt + sink * (1. - relax) * 0.6) * if near { 0.13 } else { 0.05 };
             let leg = contact.max(sink).max(0.68 * tip * self.run);
-            let start = pelvis + hips[i].lerp(vec3(sign * 0.103, 0., 0.), leg);
+
+            let start = pelvis + hips[i].lerp(vec3(sign * 0.103, 0., 0.), leg)
+                - Vec3::Y * (0.035 * sign * sideways * (1. - contact));
             let knee = start
                 + vec3(
                     sign * 0.39 * bend.sin(),
@@ -1616,6 +1688,38 @@ impl Collapse {
                 leg_end(knee, ankle),
                 f.chest.rotation,
             );
+            // Roll over the knees while there is still room underneath the
+            // pelvis. Interpolating the crouch and prone positions directly
+            // makes the direction of the folded leg flip as it crosses zero.
+            let (knee, ankle) = if low < 1. && p < 0.84 {
+                let into = if buckle {
+                    ease((p - 0.42) / 0.22)
+                } else {
+                    ease((p / KNEES_DOWN).sqrt())
+                };
+                let since = self.knees_down.map_or(0., |down| self.elapsed - down);
+                let out = sign * (0.17 + 0.10 * into);
+                let angle = if buckle {
+                    0.25 + 1.13 * ease((p - 0.44) / 0.37)
+                } else {
+                    -0.72 + 0.39 * into + (since * 5.9).min(1.74)
+                };
+                let along = (1. - out * out).sqrt();
+                let thigh = vec3(out, -along * angle.cos(), along * angle.sin());
+                let blend = into * (1. - ease((p - 0.72) / 0.12)) * (1. - low) * (1. - self.run);
+                let direction = (knee - start).normalize().slerp(thigh, blend);
+                let target = start + direction * 0.4;
+                let k = leg_end(start, target);
+                let heel = k + vec3(-sign * 0.045, 0.085 - k.y, 0.4);
+                let mut goal = ankle.lerp(heel, blend);
+                if self.broadside && !buckle && self.run == 0. {
+                    goal.z = goal.z.max(k.z + 0.12);
+                    goal.x = goal.x.clamp(k.x - 0.035, k.x + 0.035);
+                }
+                (k, leg_end(k, goal))
+            } else {
+                (knee, ankle)
+            };
             f.thighs[i] = Limb::between(start, knee);
             f.shins[i] = Limb::between(knee, ankle);
             let socket = f.arms.transform_point(shoulder(sign));
@@ -2011,9 +2115,119 @@ pub(in crate::client) fn stagger(
     }
 }
 
+/// Sample the same limited pose for the hard attachments and the skinned
+/// soldier. Skin can skip frames at distance, so advance the limiter here.
+/// A second read at the same clock uses the turns already chosen.
+fn drawn(c: &Collapse, f: &Figure) -> crate::skeleton::Drivers {
+    use super::Joint;
+    let mut d = f.drivers();
+    d.head = c.pose(&Joint::Head, f);
+    d.chest = c.pose(&Joint::Chest, f);
+    d.pelvis = c.pose(&Joint::Pelvis, f).rotation;
+    for (i, side) in [-1f32, 1.].into_iter().enumerate() {
+        d.hips[i] = c.pose(&Joint::Thigh(side), f).translation;
+        d.knees[i] = c.pose(&Joint::Shin(side), f).translation;
+        let boot = c.pose(&Joint::Boot(side), f);
+        d.ankles[i] = boot.translation;
+        d.feet[i] = boot.rotation * Quat::from_rotation_y(side * 0.08);
+    }
+    c.release_hands(&mut d);
+    d
+}
+
+/// Keep the pads, boots and belt on the solved joints as the spine arches
+/// and the legs trail the falling torso.
+pub(super) fn dressed(c: &Collapse, f: &Figure) -> impl Fn(&super::Joint) -> Transform {
+    use super::Joint;
+    let d = drawn(c, f);
+    move |joint| match *joint {
+        Joint::Pelvis => Transform::from_rotation(d.pelvis),
+        Joint::Thigh(side) => {
+            let i = usize::from(side > 0.);
+            Limb::between(d.hips[i], d.knees[i]).at
+        }
+        Joint::Shin(side) => {
+            let i = usize::from(side > 0.);
+            Limb::between(d.knees[i], d.ankles[i]).at
+        }
+        Joint::Boot(side) => {
+            let i = usize::from(side > 0.);
+            Transform::from_translation(d.ankles[i])
+                .with_rotation(d.feet[i] * Quat::from_rotation_y(-side * 0.08))
+        }
+        _ => c.pose(joint, f),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallen_kit_tracks_the_legs_and_the_boot_slides_without_a_kick() {
+        use super::super::Joint;
+        for dir in [Vec3::Z, Vec3::NEG_Z, Vec3::X, Vec3::NEG_X] {
+            for seed in 0..5 {
+                let mut c =
+                    Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+                let mut path = Vec::new();
+                for frame in 0..90 {
+                    c.step(1. / 30.);
+                    let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                    c.limp(&mut f, 1. / 30.);
+                    let pose = dressed(&c, &f);
+                    let d = drawn(&c, &f);
+                    let root = root_adjust(&c, Transform::IDENTITY);
+                    let ankles = d.ankles.map(|a| root.transform_point(a));
+                    path.push(ankles);
+                    assert!(
+                        pose(&Joint::Pelvis)
+                            .rotation
+                            .normalize()
+                            .angle_between(d.pelvis.normalize())
+                            < 0.002
+                    );
+                    for (i, side) in [-1., 1.].into_iter().enumerate() {
+                        let pad = pose(&Joint::Shin(side));
+                        let boot = pose(&Joint::Boot(side));
+                        assert!(pad.translation.distance(d.knees[i]) < 0.001);
+                        assert!(boot.translation.distance(d.ankles[i]) < 0.001);
+                        assert!(
+                            (boot.rotation * Quat::from_rotation_y(side * 0.08))
+                                .normalize()
+                                .angle_between(d.feet[i].normalize())
+                                < 0.002
+                        );
+                        if !c.supine && frame >= 3 {
+                            let travel = path[frame - 3][i].distance(ankles[i]);
+                            assert!(
+                                travel < 0.40,
+                                "{dir} {seed} {frame} {side}: {travel} m in 100 ms"
+                            );
+                        }
+                        if c.broadside && side * dir.x < 0. && (7..=21).contains(&frame) {
+                            let (e, w) = limits::elbow_of(&d, i);
+                            let chest = d.chest.compute_affine().inverse();
+                            let at = chest.transform_point3(e);
+                            assert!(
+                                side * at.x > 0.23 || at.z < -0.275,
+                                "elbow {at} through carrier at {frame} seed {seed}"
+                            );
+                            for step in 0..=8 {
+                                let fore = e.lerp(w, step as f32 / 8.);
+                                let thigh = d.knees[i] - d.hips[i];
+                                let t = (fore - d.hips[i]).dot(thigh) / thigh.length_squared();
+                                let gap = fore.distance(d.hips[i] + thigh * t.clamp(0., 1.));
+                                assert!(
+                                    gap > 0.14,
+                                    "forearm {gap} m from thigh at {frame} seed {seed}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// The drawn knees, ankles, elbows and hands of a falling body, in the
     /// world, frame by frame at `hz`, and the frame the chains took over.
@@ -2871,11 +3085,11 @@ mod tests {
                     c.step(dt);
                     let mut f = c.figure(&collapsed_rig(Health::default(), &c));
                     c.limp(&mut f, dt);
+                    let mut d = f.drivers();
+                    c.release_hands(&mut d);
                     if c.elapsed < 0.4 {
                         continue;
                     }
-                    let mut d = f.drivers();
-                    c.release_hands(&mut d);
                     let b = solve(&d);
                     let wrist = b[[WRIST_L, WRIST_R][i]];
                     let elbow = b[[LOWERARM01_L, LOWERARM01_R][i]].translation;
@@ -2933,11 +3147,11 @@ mod tests {
                 c.step(1. / 60.);
                 let mut f = c.figure(&collapsed_rig(Health::default(), &c));
                 c.limp(&mut f, 1. / 60.);
+                let mut d = f.drivers();
+                c.release_hands(&mut d);
                 if frame < 60 {
                     continue;
                 }
-                let mut d = f.drivers();
-                c.release_hands(&mut d);
                 let b = solve(&d);
                 let elbows = [LOWERARM01_L, LOWERARM01_R].map(|i| b[i].translation);
                 if frame == 68 {
@@ -2985,7 +3199,7 @@ mod tests {
                         )
                         .unwrap_or(0.);
                         let edge = i != near
-                            && twist.abs() < limits::PLANTED_TWIST
+                            && twist.abs() < limits::FOREARM_TWIST
                             && tips.iter().copied().fold(1., f32::min) < 0.03;
                         assert!(
                             flat || edge,
@@ -3392,10 +3606,9 @@ mod tests {
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., seed);
             let far = usize::from(c.rest_roll < 0.);
             let mut bends = Vec::new();
-            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
             for _ in 0..150 {
                 c.step(1. / 60.);
-                f = c.figure(&collapsed_rig(Health::default(), &c));
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
                 c.limp(&mut f, 1. / 60.);
                 bends.push(knee_bends(&f));
             }
@@ -3566,31 +3779,9 @@ mod tests {
         }
     }
 
-    /// The drivers the skinned body draws for `c` and its figure `f`, as
-    /// `skin::drivers` reads them from the kit joints.
-    fn drawn(c: &Collapse, f: &Figure) -> crate::skeleton::Drivers {
-        use super::super::Joint;
-        let mut d = f.drivers();
-        d.head = c.pose(&Joint::Head, f);
-        d.chest = c.pose(&Joint::Chest, f);
-        d.pelvis = c.pose(&Joint::Pelvis, f).rotation;
-        for (i, side) in [-1f32, 1.].into_iter().enumerate() {
-            d.hips[i] = c.pose(&Joint::Thigh(side), f).translation;
-            d.knees[i] = c.pose(&Joint::Shin(side), f).translation;
-            let boot = c.pose(&Joint::Boot(side), f);
-            d.ankles[i] = boot.translation;
-            d.feet[i] = boot.rotation * Quat::from_rotation_y(side * 0.08);
-        }
-        c.release_hands(&mut d);
-        d
-    }
-
     /// Every anatomical angle of a drawn frame that the limits bound, in
     /// degrees, measured from the solved skeleton.
-    fn anatomy(
-        d: &crate::skeleton::Drivers,
-        planted: [bool; 2],
-    ) -> Vec<(&'static str, usize, f32, f32, f32)> {
+    fn anatomy(d: &crate::skeleton::Drivers) -> Vec<(&'static str, usize, f32, f32, f32)> {
         use crate::skeleton::*;
         let b = solve(d);
         let at = |i: usize| b[i].translation;
@@ -3654,9 +3845,8 @@ mod tests {
             let bend = fore
                 .angle_between(b[wrist].rotation * forearm(side))
                 .to_degrees();
-            out.push(("wrist", i, bend, 0., 88.6 + slack));
-            // A palm braced flat on the ground pronates further.
-            let most = if planted[i] { 100. } else { 80. };
+            out.push(("wrist", i, bend, 0., 71. + slack));
+            let most = 80.;
             if arm.angle_between(fore) > 30f32.to_radians()
                 && let Some(twist) = limits::forearm_twist(side, arm, fore, b[wrist].rotation)
             {
@@ -3680,7 +3870,7 @@ mod tests {
             0,
             pitch.to_degrees(),
             -45. - slack,
-            75. + slack,
+            45. + slack,
         ));
         out
     }
@@ -3719,35 +3909,26 @@ mod tests {
                         let t = limits::turns(&d, last.map_or([0.; 2], |t| t.arms.map(|a| a.roll)));
                         let when = c.clock;
                         let at = format!("{region:?} from {dir:.2} seed {seed} at {when:.2} s");
-                        // The first frame is the live pose; through the
-                        // impact the joints turn back into range.
-                        if when > limits::IMPACT {
-                            for (joint, i, value, lo, hi) in anatomy(&d, c.planted()) {
-                                if !(lo..=hi).contains(&value) {
-                                    broken.push(format!(
-                                        "{at}: {joint} {i} is {value:.1} degrees, outside {lo}..{hi}"
-                                    ));
-                                }
+                        for (joint, i, value, lo, hi) in anatomy(&d) {
+                            if !(lo..=hi).contains(&value) {
+                                broken.push(format!(
+                                    "{at}: {joint} {i} is {value:.1} degrees, outside {lo}..{hi}"
+                                ));
                             }
                         }
-                        if let Some(before) = last
-                            && when > limits::IMPACT + 1. / hz
-                        {
+                        if let Some(before) = last {
                             // Each joint's turn since the last frame and
                             // how fast it may turn: the hip and the knee
                             // of a leg as their anatomical angles.
                             let turned = [
-                                (before.pelvis.angle_between(t.pelvis), 1.),
-                                (before.head.angle_between(t.head), 1.),
+                                before.pelvis.angle_between(t.pelvis),
+                                before.head.angle_between(t.head),
                             ]
                             .into_iter()
                             .chain((0..2).flat_map(|i| {
                                 let side = [-1., 1.][i];
                                 let (a, b) = (before.legs[i], t.legs[i]);
                                 let (p, q) = (before.arms[i], t.arms[i]);
-                                // A planted palm stays where the ground holds
-                                // it while the body turns over it.
-                                let free = if c.planted()[i] { 0. } else { 1. };
                                 let roll = (q.roll - p.roll + std::f32::consts::PI)
                                     .rem_euclid(std::f32::consts::TAU)
                                     - std::f32::consts::PI;
@@ -3759,21 +3940,21 @@ mod tests {
                                 let knee =
                                     (from[2] - to[2]).abs().max((from[3] - to[3]).abs() * bent);
                                 [
-                                    (hip, limits::LEG_RATE),
-                                    (knee, limits::LEG_RATE),
-                                    (a.2.angle_between(b.2), 1.),
-                                    (p.upper.angle_between(q.upper) * free, 1.),
-                                    (roll.abs() * free, 1.),
-                                    ((q.flex - p.flex).abs() * free, 1.),
-                                    (p.hand.angle_between(q.hand) * free, 1.),
+                                    hip,
+                                    knee,
+                                    a.2.angle_between(b.2),
+                                    p.upper.angle_between(q.upper),
+                                    roll.abs(),
+                                    (q.flex - p.flex).abs(),
+                                    p.hand.angle_between(q.hand),
                                 ]
                             }));
-                            for (which, (turned, times)) in turned.enumerate() {
+                            for (which, turned) in turned.enumerate() {
                                 let turned = turned * hz;
-                                worst_rate = worst_rate.max(turned / times);
+                                worst_rate = worst_rate.max(turned);
                                 // Rebuilding the arm from the clamped turns
                                 // rounds by up to a third of a degree.
-                                if turned > times * limits::RATE + 0.006 * hz {
+                                if turned > limits::RATE + 0.006 * hz {
                                     broken.push(format!(
                                         "{at}: joint {which} (pelvis, head, then per side hip, \
                                          knee, boot, upper arm, its roll, elbow, wrist) turns {:.0} \
@@ -3788,10 +3969,7 @@ mod tests {
                 }
             }
         }
-        println!(
-            "fastest joint {} deg/s for its limit (legs scaled by LEG_RATE)",
-            worst_rate.to_degrees()
-        );
+        println!("fastest joint {} deg/s", worst_rate.to_degrees());
         assert!(
             broken.is_empty(),
             "{} frames broken:\n{}",

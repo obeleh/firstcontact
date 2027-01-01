@@ -11,13 +11,9 @@ use crate::skeleton::{self, Drivers, FOREARM, UPPER_ARM};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
-/// Fastest turn of a joint once the impact has passed: a limp limb falling
+/// Fastest turn of a joint during a collapse: a limp limb falling
 /// under gravity turns well within it.
 pub(super) const RATE: f32 = 400. * PI / 180.;
-/// Through the impact itself a joint may turn this fast.
-const IMPACT_RATE: f32 = 1500. * PI / 180.;
-/// How long after the hit the impact rate holds.
-pub(super) const IMPACT: f32 = 0.12;
 
 const fn deg(d: f32) -> f32 {
     d * PI / 180.
@@ -34,12 +30,8 @@ pub(super) const ANKLE_TURN: f32 = deg(45.);
 pub(super) const ELBOW_FLEX: f32 = deg(145.);
 /// Pronation and supination from a thumb-up hand across the bent elbow.
 pub(super) const FOREARM_TWIST: f32 = deg(80.);
-/// A palm braced flat on the ground with the elbow out pronates a little
-/// further, with the wrist's own turn.
-pub(super) const PLANTED_TWIST: f32 = deg(100.);
-/// Palm-ward flexion, then extension: a palm braced on the ground bends
-/// the wrist back further than the hand can bend it on its own.
-pub(super) const WRIST_FLEX: (f32, f32) = (deg(-70.), deg(85.));
+/// Wrist flexion and extension, including a bracing palm.
+pub(super) const WRIST_FLEX: (f32, f32) = (deg(-70.), deg(70.));
 pub(super) const WRIST_DEVIATE: f32 = deg(25.);
 /// Sine of the furthest an upper arm swings behind the chest.
 pub(super) const SHOULDER_BACK: f32 = 0.766;
@@ -49,7 +41,7 @@ pub(super) const SPINE_TWIST: f32 = deg(45.);
 pub(super) const SPINE_BEND: f32 = deg(50.);
 pub(super) const NECK_YAW: f32 = deg(70.);
 /// Chin down, then chin up.
-pub(super) const NECK_PITCH: (f32, f32) = (deg(-45.), deg(75.));
+pub(super) const NECK_PITCH: (f32, f32) = (deg(-45.), deg(45.));
 pub(super) const NECK_ROLL: f32 = deg(45.);
 /// The neck's pivot in the head joint's frame.
 const NECK: Vec3 = vec3(0., 0.55, -0.02);
@@ -373,18 +365,12 @@ pub(super) fn leg_angles(side: f32, (thigh, shin, _): (Vec3, Vec3, Quat)) -> [f3
     Reach::of(side, (thigh, shin)).0
 }
 
-/// How much faster than `RATE` a leg may turn at the hip and the knee. The
-/// collapse drops a body from standing to its knees in 0.45 s and onto the
-/// floor 0.12 s later; a leg held to `RATE` through that hovers off the
-/// floor or sinks into it while the body lands on it.
-pub(super) const LEG_RATE: f32 = 3.;
-
 /// What turning a leg away from where it was costs, per radian squared,
 /// against the square metres it misses the pose by.
 const LEG_STIFFNESS: f32 = 0.02;
 
 /// Each leg of `t` turned within its range, no further from `from` than
-/// `max` times `LEG_RATE` at any joint, to put its knee and ankle nearest
+/// `max` at any joint, to put its knee and ankle nearest
 /// where the pose had them. A leg the hip cannot turn that far lies down
 /// rather than hovering, as a limp one does: rising above the pose or
 /// sinking under the floor costs more than lying wide of it. The leg
@@ -393,11 +379,11 @@ const LEG_STIFFNESS: f32 = 0.02;
 fn reach(t: &Turns, f: &Frame, from: &Turns, max: f32) -> Turns {
     let mut t = *t;
     let pelvis = f.chest * t.pelvis;
-    let step = max * LEG_RATE;
+
     let miss = |at: Vec3, to: Vec3| {
         let rise = (at.y - to.y.max(FLOOR) - 0.02).max(0.);
         let sink = (FLOOR.min(to.y) - at.y).max(0.);
-        at.distance_squared(to) + 20. * (rise * rise + sink * sink)
+        at.distance_squared(to) + 20. * rise * rise + 250. * sink * sink
     };
     for (i, side) in [-1f32, 1.].into_iter().enumerate() {
         let (upper, lower) = f.hip_lengths[i];
@@ -405,20 +391,29 @@ fn reach(t: &Turns, f: &Frame, from: &Turns, max: f32) -> Turns {
         let cost = |r: Reach| {
             let (thigh, shin) = r.leg(side);
             let knee = f.hips[i] + pelvis * thigh * upper;
-            let ankle = knee + pelvis * (leg_swing(thigh) * shin) * lower;
+            let swing = leg_swing(thigh);
+            let dir = swing * shin;
+            let ankle = knee + pelvis * dir * lower;
+            let boot = pelvis * Quat::from_rotation_arc(thigh, dir) * swing * t.legs[i].2;
+            let foot = [skeleton::FOOT_L, skeleton::FOOT_R][i];
+            let toe = ankle + boot * (skeleton::BONES[foot].tail - skeleton::BONES[foot].head);
+            let high = (toe.y.max(ankle.y) - f.hips[i].y).max(0.);
             let turned: f32 = (0..4).map(|k| (r.0[k] - start.0[k]).powi(2)).sum();
-            miss(knee, f.knees[i]) + miss(ankle, f.ankles[i]) + LEG_STIFFNESS * turned
+            miss(knee, f.knees[i])
+                + miss(ankle, f.ankles[i])
+                + LEG_STIFFNESS * turned
+                + 70. * high * high
         };
         // A pattern search from where the leg was, each joint on its own.
         let (mut r, mut best) = (start, cost(start));
-        let mut h = step.min(0.3);
+        let mut h = max.min(0.3);
         while h > 1e-3 {
             let mut moved = false;
             for k in 0..4 {
                 for dir in [-1., 1.] {
                     let mut next = r;
                     next.0[k] = (r.0[k] + dir * h)
-                        .clamp(start.0[k] - step, start.0[k] + step)
+                        .clamp(start.0[k] - max, start.0[k] + max)
                         .clamp(Reach::LO[k], Reach::HI[k]);
                     let c = cost(next);
                     if c < best {
@@ -593,15 +588,10 @@ pub(super) fn clamp(t: &Turns, planted: [bool; 2]) -> Turns {
 }
 
 /// The hand, in the forearm's frame, turned back inside the forearm's
-/// twist and the wrist's flexion and deviation. A planted palm may twist
-/// further, and first turns about its own normal, flat on the ground, as
-/// far as that brings it in range.
+/// twist and the wrist's flexion and deviation. A planted palm first turns about its own normal, flat
+/// on the ground, as far as that brings it in range.
 fn clamp_hand(side: f32, hand: Quat, planted: bool) -> Quat {
-    let most = if planted {
-        PLANTED_TWIST
-    } else {
-        FOREARM_TWIST
-    };
+    let most = FOREARM_TWIST;
     let fore = Vec3::X * side;
     let (palm, along) = hand_axes(side);
     let lateral = along.cross(palm);
@@ -672,22 +662,19 @@ fn toward(from: Quat, to: Quat, max: f32) -> Quat {
 }
 
 /// `to` turned no further from `from` than `max` radians at any joint.
-/// An arm whose palm is planted on the ground follows the body turning
-/// over it: the ground holds the hand, so only its range is limited.
-pub(super) fn rate_limit(from: &Turns, to: &Turns, max: f32, planted: [bool; 2]) -> Turns {
+/// This includes both arms through palm contact.
+pub(super) fn rate_limit(from: &Turns, to: &Turns, max: f32) -> Turns {
     let mut t = *to;
     t.pelvis = toward(from.pelvis, to.pelvis, max);
     t.head = toward(from.head, to.head, max);
-    for (i, planted) in planted.into_iter().enumerate() {
+    for i in 0..2 {
         let (a, b) = (from.legs[i], to.legs[i]);
         t.legs[i] = (
             toward_dir(a.0, b.0, max),
             toward_dir(a.1, b.1, max),
             toward(a.2, b.2, max),
         );
-        if planted {
-            continue;
-        }
+
         let (a, b) = (from.arms[i], to.arms[i]);
         t.arms[i] = Arm {
             upper: toward_dir(a.upper, b.upper, max),
@@ -705,8 +692,8 @@ pub(super) struct Drawn(std::sync::Mutex<Option<(f32, Turns)>>);
 
 impl Drawn {
     /// Clamps `d` at `elapsed` seconds after the hit and limits how far
-    /// its joints turned since the last drawn frame. The first frame is
-    /// drawn as the live pose left it, so a limit never pops.
+    /// its joints turned since the last drawn frame. The first sample has
+    /// no predecessor but must already be in anatomical range.
     pub(super) fn limit(&self, elapsed: f32, planted: [bool; 2], d: &mut Drivers) {
         let Ok(mut last) = self.0.lock() else {
             return;
@@ -718,17 +705,18 @@ impl Drawn {
         let raw = turns(d, rolls);
         let out = match *last {
             Some((at, ref before)) if elapsed > at && elapsed - at < 0.3 => {
-                let rate = if elapsed < IMPACT { IMPACT_RATE } else { RATE };
-                let max = rate * (elapsed - at);
+                // Leave half a percent for round-off reconstructing the
+                // angles of nearly straight limbs from their end points.
+                let max = RATE * (elapsed - at) * 0.995;
                 // Clamping the turned pose again keeps it in range; turning
                 // toward that once more keeps the clamp from outrunning it.
-                let turned = rate_limit(before, &clamp(&raw, planted), max, planted);
-                let turned = rate_limit(before, &clamp(&turned, planted), max, planted);
+                let turned = rate_limit(before, &clamp(&raw, planted), max);
+                let turned = rate_limit(before, &clamp(&turned, planted), max);
                 reach(&turned, &f, before, max)
             }
             Some((at, before)) if elapsed <= at => before,
             Some(_) => clamp(&raw, planted),
-            None => raw,
+            None => clamp(&raw, planted),
         };
         *last = Some((elapsed, out));
         apply(d, &f, &out);
