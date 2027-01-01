@@ -47,12 +47,19 @@ class Accounts(unittest.TestCase):
         address = secrets.token_hex(8) + "@example.com"
         password = secrets.token_urlsafe(24)
         with patch.dict(os.environ, SIGNUP_SMTP_URL="unused", SIGNUP_EMAIL_FROM="unused"), \
-                patch.object(accounts, "send", lambda email, token: delivery.put(token)):
+                patch.object(accounts, "mail", lambda messages: delivery.put(messages[0])):
             self.assertEqual(call("signup", {"email": address}, origin="https://invalid.example")[0], 403)
             for site in (None, "cross-site", "same-site"):
                 self.assertEqual(call("signup", {"email": address}, origin="null", site=site)[0], 403)
             self.assertEqual(call("signup", {"email": address}, origin="null", site="same-origin")[0], 202)
-            token = delivery.get(timeout=3)
+            def emailed_token(page):
+                message = delivery.get(timeout=3)
+                self.assertEqual(message["To"], address)
+                before, marker, after = message.get_content().partition(f"{accounts.ORIGIN}/{page}#")
+                self.assertTrue(marker)
+                return after.split()[0]
+
+            token = emailed_token("verify-email")
             self.assertEqual(call("login", {"email": address, "password": password})[0], 401)
             verify = {"token": token, "password": password}
             status, body, cookie = call("verify", verify)
@@ -221,8 +228,30 @@ class Accounts(unittest.TestCase):
             self.assertEqual(heartbeat(""), 204)
             self.assertEqual(call("logout", {}, session)[0], 204)
             self.assertIsNone(call("me", cookie=session)[1]["email"])
-            self.assertEqual(call("login", {"email": address, "password": password})[0], 200)
+            credentials = {"email": address, "password": password}
+            status, _, cookie = call("login", credentials)
+            self.assertEqual(status, 200)
+            active = cookie.split(";")[0]
             self.assertEqual(call("signup", {"email": address})[0], 202)
+            self.assertTrue(delivery.empty())
+
+            unknown = {"email": secrets.token_hex(8) + "@example.com"}
+            self.assertEqual(call("forgot", unknown), (202, {}, ""))
+            self.assertEqual(call("forgot", {"email": address.upper()}), (202, {}, ""))
+            reset = {"token": emailed_token("reset-password"), "password": secrets.token_urlsafe(24)}
+            self.assertEqual(call("verify", reset)[0], 400)
+            self.assertEqual(call("reset", dict(reset, password="short"))[0], 400)
+            self.assertEqual(call("me", cookie=active)[1]["email"], address)
+            with accounts.db() as conn:
+                conn.execute("UPDATE password_resets SET created=now()-interval '31 minutes' WHERE email=%s", (address,))
+            self.assertEqual(call("reset", reset)[0], 400)
+            self.assertEqual(call("forgot", {"email": address})[0], 202)
+            reset["token"] = emailed_token("reset-password")
+            self.assertEqual(call("reset", reset)[0], 204)
+            self.assertEqual(call("reset", reset)[0], 400)
+            self.assertIsNone(call("me", cookie=active)[1]["email"])
+            self.assertEqual(call("login", credentials)[0], 401)
+            self.assertEqual(call("login", dict(credentials, password=reset["password"]))[0], 200)
             self.assertTrue(delivery.empty())
 
     def test_feedback_code_authorizes_an_hour_of_reports(self):

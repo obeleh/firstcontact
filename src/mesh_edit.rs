@@ -5,7 +5,7 @@ use crate::sim::maps::design_data::{MeshEdit, MeshTarget};
 use bevy::{
     camera::primitives::{Aabb, MeshAabb},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    mesh::{PrimitiveTopology, VertexAttributeValues},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -76,7 +76,8 @@ fn apply_imported(
         }
         let mut entity = commands.entity(entity);
         entity.remove::<Pending>();
-        mesh.0 = geometry(&mut meshes, &mesh.0, edit, false);
+        let finish_source = materials.get(&material.0).unwrap();
+        mesh.0 = imported_geometry(&mut meshes, &mesh.0, edit, finish_source);
         material.0 = finish(
             &mut materials,
             &mut images,
@@ -122,18 +123,45 @@ pub(super) fn plant_bounds(
     bounds
 }
 
+fn imported_geometry(
+    meshes: &mut Assets<Mesh>,
+    source: &Handle<Mesh>,
+    edit: &MeshEdit,
+    material: &StandardMaterial,
+) -> Handle<Mesh> {
+    // Needle sprays use upward-facing normals independent of the card planes.
+    // Rebuilding them from triangles darkens even untouched trees in the batch.
+    let cards = material.cull_mode.is_none() && matches!(material.alpha_mode, AlphaMode::Mask(_));
+    edit_geometry(meshes, source, edit, false, cards)
+}
+
 pub(super) fn geometry(
     meshes: &mut Assets<Mesh>,
     source: &Handle<Mesh>,
     edit: &MeshEdit,
     vertex_tint: bool,
 ) -> Handle<Mesh> {
+    edit_geometry(meshes, source, edit, vertex_tint, false)
+}
+
+fn edit_geometry(
+    meshes: &mut Assets<Mesh>,
+    source: &Handle<Mesh>,
+    edit: &MeshEdit,
+    vertex_tint: bool,
+    preserve_normals: bool,
+) -> Handle<Mesh> {
     let tint = edit.color.filter(|_| vertex_tint);
     let add_uvs = (edit.texture.is_some() || edit.jpeg.is_some() || !edit.uvs.is_empty())
         && meshes
             .get(source)
             .is_some_and(|mesh| !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
-    if edit.positions.is_empty() && edit.uvs.is_empty() && tint.is_none() && !add_uvs {
+    if edit.hidden_triangles.is_empty()
+        && edit.positions.is_empty()
+        && edit.uvs.is_empty()
+        && tint.is_none()
+        && !add_uvs
+    {
         return source.clone();
     }
     let Some(mut mesh) = meshes.get(source).cloned() else {
@@ -174,13 +202,31 @@ pub(super) fn geometry(
             }
         }
     }
-    if !edit.positions.is_empty() {
+    if !edit.positions.is_empty()
+        && (!preserve_normals || !mesh.contains_attribute(Mesh::ATTRIBUTE_NORMAL))
+    {
         mesh.compute_normals();
     }
     if mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
         && (!edit.positions.is_empty() || !edit.uvs.is_empty())
     {
         let _ = mesh.generate_tangents();
+    }
+    // Degenerate the selected faces after normal generation so source
+    // triangle IDs and all neighbouring attributes stay stable.
+    if !edit.hidden_triangles.is_empty() {
+        let mut indices: Vec<u32> = match mesh.indices() {
+            Some(data) => data.iter().map(|i| i as u32).collect(),
+            None => (0..mesh.count_vertices() as u32).collect(),
+        };
+        for &[start, end] in &edit.hidden_triangles {
+            if let Some(range) = indices.get_mut(start * 3..end * 3) {
+                for face in range.as_chunks_mut::<3>().0 {
+                    *face = [face[0]; 3];
+                }
+            }
+        }
+        mesh.insert_indices(Indices::U32(indices));
     }
     meshes.add(mesh)
 }
@@ -248,6 +294,69 @@ pub(super) fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_faces_keep_source_and_other_triangle_ids() {
+        let mut meshes = Assets::<Mesh>::default();
+        let edit: MeshEdit = serde_json::from_value(serde_json::json!({
+            "target":{"kind":"scene","index":0,"primitive":1},
+            "hidden_triangles":[[0,1]]
+        }))
+        .unwrap();
+        assert!(!edit.empty());
+        for indexed in [true, false] {
+            let mut mesh = Mesh::from(Rectangle::new(1., 1.));
+            if !indexed {
+                mesh.duplicate_vertices();
+            }
+            let source = meshes.add(mesh);
+            let result =
+                imported_geometry(&mut meshes, &source, &edit, &StandardMaterial::default());
+            let indices = |handle: &Handle<Mesh>| {
+                let mesh = meshes.get(handle).unwrap();
+                mesh.indices()
+                    .map(|data| data.iter().collect::<Vec<_>>())
+                    .unwrap_or_else(|| (0..mesh.count_vertices()).collect())
+            };
+            let before = indices(&source);
+            let after = indices(&result);
+            assert_ne!(before[0], before[1]);
+            assert_eq!(after[..3], [before[0]; 3]);
+            assert_eq!(after[3..], before[3..]);
+        }
+    }
+
+    #[test]
+    fn moving_a_masked_spray_preserves_authored_normals_only_on_cards() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut spray = Mesh::from(Rectangle::new(1., 1.));
+        spray.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 0.8, 0.6]; 4]);
+        let source = meshes.add(spray);
+        let edit: MeshEdit = serde_json::from_value(serde_json::json!({
+            "target":{"kind":"scene","index":0,"primitive":57},
+            "positions":{"0":[1., 2., 3.]}
+        }))
+        .unwrap();
+        for (alpha_mode, preserve) in [(AlphaMode::Mask(0.4), true), (AlphaMode::Opaque, false)] {
+            let material = StandardMaterial {
+                alpha_mode,
+                cull_mode: None,
+                ..default()
+            };
+            let edited = imported_geometry(&mut meshes, &source, &edit, &material);
+            let original = meshes.get(&source).unwrap();
+            let result = meshes.get(&edited).unwrap();
+            let bytes = |mesh: &Mesh, attr| mesh.attribute(attr).unwrap().get_bytes().to_vec();
+            assert_ne!(
+                bytes(original, Mesh::ATTRIBUTE_POSITION),
+                bytes(result, Mesh::ATTRIBUTE_POSITION)
+            );
+            assert_eq!(
+                bytes(original, Mesh::ATTRIBUTE_NORMAL) == bytes(result, Mesh::ATTRIBUTE_NORMAL),
+                preserve
+            );
+        }
+    }
 
     #[test]
     fn sparse_override_preserves_shared_source_and_expands_shader_bounds() {

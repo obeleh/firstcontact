@@ -22,3 +22,28 @@ cover.json records the original boulder placements as x, z, radius and height
 in metres. The generator welds positions along UV seams for stone collision.
 The visible boulders and their collision use the same triangles. Small loose gravel
 is decorative. The grass surface follows the walkable heightfield.
+
+## Round logs
+
+The exporter groups round logs by bark material, length and the diameters
+at both ends. Within a group the longest log is at most 20% longer than
+the shortest, and each end has a diameter range of at most 5 cm. Each
+placement scales along local Z to reach its original endpoints. The group
+uses the midpoint of each diameter range, so no radius changes by more
+than 12.5 mm. Bark and cut faces meet on the same 32-sided circle.
+The irregular split firewood in removable piles keeps its own geometry.
+
+The bundled scene uses the landscape from 6ab2300. The current generator
+also includes later creek changes. To reproduce the bundled scene from
+the log change alone, run the following from the repository root with
+the log change checked out. Use the resulting GLB with the bundled JSON,
+which includes the minimap and bell override.
+
+```sh
+work=$(mktemp -d)
+file=server-maps/scripts/country_art.py
+git archive 6ab2300 server-maps/scripts | tar -x -C "$work"
+git show "8316c23:$file" > "$work/base.py"
+git merge-file --theirs "$work/$file" "$work/base.py" "$file"
+python3 "$work/server-maps/scripts/country.py"
+```

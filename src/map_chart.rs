@@ -686,6 +686,7 @@ mod tests {
             size: [400., 0.5, 400.],
             color: 0,
             collision_only: true,
+            material: None,
         }
     }
 
@@ -725,6 +726,7 @@ mod tests {
             size: [4., 3., 4.],
             color: 0,
             collision_only: false,
+            material: None,
         };
         let map = file(vec![safety_floor()], Some(yard_mesh()));
         assert_eq!(

@@ -80,7 +80,7 @@ pub struct MistRegion {
 
 pub const MAX_MIST_REGIONS: usize = 32;
 
-#[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct MapFile {
     #[serde(default, skip_serializing_if = "design_data::Design::empty")]
     pub design: design_data::Design,
@@ -176,6 +176,10 @@ pub struct MapFile {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub surface_tiles: std::collections::BTreeMap<usize, String>,
+    /// Named design alternatives. The fields above show the active one.
+    /// Absent on maps without alternatives, so their bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Box<design_layers::Layers>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -528,6 +532,11 @@ pub struct DoorData {
     /// Whether the door stays as it starts, whoever tries it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// What a round striking the leaf meets, such as `steel`: see
+    /// [`super::material::Material::parse`]. Wood, painted when `painted`
+    /// is set, when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::material::Material>,
 }
 
 /// How a door leaf is made up (#814).
@@ -540,6 +549,8 @@ pub enum DoorStyle {
     /// Boards under a row of lights, ledged and braced: a coach-house or
     /// workshop door.
     Boarded,
+    /// Solid vertical boards with ledges and diagonal braces.
+    Planked,
     /// The fire station's modelled leaf, 1.8 m by 2.78 m, a little worn.
     Firehouse,
 }
@@ -646,6 +657,11 @@ pub struct SolidData {
     /// a smooth `terrain` mesh or separate visual `decorations`/`models`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub collision_only: bool,
+    /// What a round striking it meets when its name says otherwise, such as
+    /// `masonry` for brick siding or `painted wood`: see
+    /// [`super::material::Material::parse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::material::Material>,
 }
 
 impl SolidData {
@@ -1813,6 +1829,9 @@ pub fn surface_tile(encoded: &str) -> io::Result<image::RgbaImage> {
 impl MapFile {
     pub fn validate(&self, level: Level) -> io::Result<()> {
         self.design.validate(self)?;
+        if let Some(layers) = &self.layers {
+            layers.validate()?;
+        }
         if self.surface_tiles.len() > 12 {
             return Err(io::Error::other("At most twelve custom surfaces per map"));
         }
@@ -2584,6 +2603,9 @@ impl MapFile {
             let size = Vec3::from_array(s.size);
             range.0.push(Solid {
                 name,
+                material: s
+                    .material
+                    .unwrap_or_else(|| super::material::Material::named(name)),
                 pose,
                 size,
                 color: s.color,
@@ -2617,6 +2639,7 @@ impl MapFile {
                         t.translation + t.rotation * (Vec3::from_array(local_pos) * t.scale);
                     range.0.push(Solid {
                         name: "metal",
+                        material: super::material::Material::named("metal"),
                         pose: Transform {
                             translation: world_pos,
                             rotation: t.rotation,
@@ -2656,6 +2679,7 @@ impl MapFile {
                     };
                     range.0.push(Solid {
                         name: "trunk",
+                        material: super::material::Material::named("trunk"),
                         pose,
                         size,
                         color: 0x574231,
@@ -4155,6 +4179,7 @@ mod tests {
                     size: [30., 0.5, 30.],
                     color: 0x5c6b4d,
                     collision_only: true,
+                    material: None,
                 },
                 SolidData {
                     name: "stone".into(),
@@ -4163,6 +4188,7 @@ mod tests {
                     size: [4., 2.0, 0.5],
                     color: 0x8a7e6d,
                     collision_only: true,
+                    material: None,
                 },
             ],
             scenery: vec![],
@@ -4656,6 +4682,7 @@ mod tests {
             size: [40., 1., 40.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4720,6 +4747,7 @@ mod tests {
             size: [60., 1., 60.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4764,6 +4792,7 @@ mod tests {
             size: [80., 1., 80.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4876,6 +4905,7 @@ mod tests {
             size: [2.0, 2.0, 0.5],
             color: 0xaaaaaa,
             collision_only: false,
+            material: None,
         })
         .collect();
         map.collision_mesh = None;
@@ -4898,6 +4928,7 @@ mod tests {
                 size: [1.0, 1.0, 1.0],
                 color: 0,
                 collision_only: false,
+                material: None,
             })
             .collect();
         assert!(rust.validate(Level::Range).is_err());
@@ -6633,6 +6664,7 @@ mod package_tests {
             size: [0.4, 3., 2.],
             color: 0x808080,
             collision_only: false,
+            material: None,
         });
         let current = package("blocked", "docks", &{
             let mut m = map;
@@ -6692,3 +6724,5 @@ mod package_tests {
 
 #[path = "design_data.rs"]
 pub mod design_data;
+#[path = "design_layers.rs"]
+pub mod design_layers;

@@ -604,7 +604,8 @@ struct SavedConfig {
     bindings: std::collections::BTreeMap<String, StoredBinding>,
     #[serde(default)]
     aim: AimBinding,
-    #[serde(default, deserialize_with = "read_graphics")]
+    /// Saved as `preset`; see [`migrate_preset`] for the older `graphics`.
+    #[serde(default, rename = "preset", deserialize_with = "read_graphics")]
     graphics: Detail,
     /// The folder for downloaded maps and their assets (#197).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -632,9 +633,6 @@ struct SavedConfig {
     /// GPU occlusion culling on the world camera (#169); set only in settings.cfg.
     #[serde(skip)]
     occlusion_culling: bool,
-    /// HDR colour, bloom and per-pixel indirect light; set only in settings.cfg.
-    #[serde(skip)]
-    enhanced_lighting: bool,
     /// Screen-space ambient occlusion on the world camera (#172).
     #[serde(default, deserialize_with = "read_occlusion")]
     ambient_occlusion: Occlusion,
@@ -682,7 +680,7 @@ fn default_raw_mouse() -> bool {
 }
 
 /// The ambient occlusion choice (#172). `Auto` follows the graphics preset:
-/// on in High and Native, off in Performance.
+/// on in Balanced and High, off in Performance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Occlusion {
@@ -738,8 +736,8 @@ fn read_occlusion<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The light shaft choice: how finely the haze around the camera is
-/// raymarched. `Auto` adapts to the light in High, uses full quality in
-/// Native and turns off in Performance. The haze never hides a player, so
+/// raymarched. `Auto` uses full quality in High and turns off in Balanced
+/// and Performance. The haze never hides a player, so
 /// a player without it sees no further.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -781,6 +779,18 @@ impl Shafts {
 fn read_shafts<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shafts, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_str().and_then(Shafts::parse).unwrap_or_default())
+}
+
+/// Maps a `graphics` value saved before Balanced existed onto `preset`.
+fn migrate_preset(mut json: serde_json::Value) -> serde_json::Value {
+    if let Some(object) = json.as_object_mut()
+        && !object.contains_key("preset")
+        && let Some(old) = object.remove("graphics")
+        && let Some(detail) = old.as_str().and_then(Detail::parse_legacy)
+    {
+        object.insert("preset".into(), detail.label().into());
+    }
+    json
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -883,13 +893,16 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("sensitivity = {:.2}\n", cfg.sensitivity);
     out += &format!("invert_mouse = {}\n", cfg.invert);
     out += &format!("volume = {:.2}\n", cfg.volume);
-    out += &format!("graphics = {}\n", cfg.graphics.label());
     out += &format!(
-        "# ambient occlusion: auto (on in High and Native), on or off\nssao = {}\n",
+        "# graphics preset: Performance, Balanced or High\npreset = {}\n",
+        cfg.graphics.label()
+    );
+    out += &format!(
+        "# ambient occlusion: auto (on in Balanced and High), on or off\nssao = {}\n",
         cfg.ambient_occlusion.token()
     );
     out += &format!(
-        "# light shafts: auto (adaptive in High, high in Native, off in Performance), high, low or off\nlight_shafts = {}\n",
+        "# light shafts: auto (high in High, off in Balanced and Performance), high, low or off\nlight_shafts = {}\n",
         cfg.light_shafts.token()
     );
     out += &format!(
@@ -923,14 +936,6 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!(
         "# true skips scenery hidden behind walls and terrain (experimental)\nocclusion_culling = {}\n",
         cfg.occlusion_culling
-    );
-    out += &format!(
-        "# classic (default) or enhanced: HDR, bloom and per-pixel indirect light (experimental)\nlighting = {}\n",
-        if cfg.enhanced_lighting {
-            "enhanced"
-        } else {
-            "classic"
-        }
     );
     out += &format!(
         "design_agent = {}\ndesign_preload = {}\ndesign_auto_apply = {}\n",
@@ -988,7 +993,6 @@ fn from_text(text: &str) -> SavedConfig {
         dynamic: Dynamic::default(),
         pcss: false,
         occlusion_culling: false,
-        enhanced_lighting: false,
         ambient_occlusion: Occlusion::Auto,
         light_shafts: Shafts::Auto,
         max_fps: None,
@@ -997,7 +1001,7 @@ fn from_text(text: &str) -> SavedConfig {
         agent: AgentSettings::default(),
     };
     let mut keys = false;
-    let (mut ssao, mut legacy_on) = (None, false);
+    let (mut ssao, mut legacy_on, mut preset) = (None, false, false);
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             keys = line.eq_ignore_ascii_case("[keys]");
@@ -1012,7 +1016,14 @@ fn from_text(text: &str) -> SavedConfig {
                 "sensitivity" => cfg.sensitivity = value.parse().unwrap_or(cfg.sensitivity),
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
-                "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
+                "preset" => {
+                    cfg.graphics = Detail::parse(value).unwrap_or_default();
+                    preset = true;
+                }
+                // Written before Balanced existed; `preset` wins.
+                "graphics" if !preset => {
+                    cfg.graphics = Detail::parse_legacy(value).unwrap_or_default()
+                }
                 "max_fps" => {
                     if let Some(cap) = frame_cap::parse(value) {
                         cfg.max_fps = cap;
@@ -1050,7 +1061,6 @@ fn from_text(text: &str) -> SavedConfig {
                 }
                 "pcss" => cfg.pcss = value.parse().unwrap_or(false),
                 "occlusion_culling" => cfg.occlusion_culling = value.parse().unwrap_or(false),
-                "lighting" => cfg.enhanced_lighting = value.eq_ignore_ascii_case("enhanced"),
                 "raw_mouse" => cfg.raw_mouse = value.parse().unwrap_or(cfg.raw_mouse),
                 "design_agent"
                     if value.eq_ignore_ascii_case("Claude")
@@ -1144,7 +1154,6 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             pcss: false,
             occlusion_culling: false,
-            enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
             light_shafts: Shafts::Auto,
             max_fps: None,
@@ -1154,7 +1163,9 @@ fn load_saved() -> SavedConfig {
         };
     };
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<SavedConfig>(&bytes)
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map(migrate_preset)
+            .and_then(serde_json::from_value::<SavedConfig>)
             .map(migrate_fire_mode)
             .unwrap_or_else(|_| SavedConfig {
                 sensitivity: 1.0,
@@ -1172,7 +1183,6 @@ fn load_saved() -> SavedConfig {
                 dynamic: Dynamic::default(),
                 pcss: false,
                 occlusion_culling: false,
-                enhanced_lighting: false,
                 ambient_occlusion: Occlusion::Auto,
                 light_shafts: Shafts::Auto,
                 max_fps: None,
@@ -1196,7 +1206,6 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             pcss: false,
             occlusion_culling: false,
-            enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
             light_shafts: Shafts::Auto,
             max_fps: None,
@@ -1322,7 +1331,6 @@ fn saved_from(
         dynamic: Dynamic::default(),
         pcss: false,
         occlusion_culling: false,
-        enhanced_lighting: false,
         ambient_occlusion: Occlusion::Auto,
         light_shafts: Shafts::Auto,
         max_fps: None,
@@ -1382,8 +1390,6 @@ pub(super) struct Settings {
     pub(super) pcss: bool,
     /// Set only in settings.cfg; see [`Settings::occlusion_culling`].
     occlusion_culling: bool,
-    /// Set only in settings.cfg; see [`Settings::enhanced_lighting`].
-    enhanced_lighting: bool,
     // UI state.
     tab: Tab,
     category: Category,
@@ -1436,7 +1442,6 @@ impl Default for Settings {
             anti_aliasing: saved.anti_aliasing,
             pcss: saved.pcss,
             occlusion_culling: saved.occlusion_culling,
-            enhanced_lighting: saved.enhanced_lighting,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1599,10 +1604,11 @@ impl Settings {
     }
 
     /// Whether to light the world with HDR colour, bloom and baked bounce
-    /// light, read at start.
+    /// light: the High preset, read at start. A preset switch in the menu
+    /// takes effect after a restart, because the render path changes.
     pub(super) fn enhanced_lighting(&self) -> bool {
-        // Lets a scripted capture compare both without a second settings.cfg.
-        std::env::var("FC_LIGHTING").map_or(self.enhanced_lighting, |v| {
+        // Lets a scripted capture compare both on one preset.
+        std::env::var("FC_LIGHTING").map_or(self.graphics == Detail::High, |v| {
             v.eq_ignore_ascii_case("enhanced")
         })
     }
@@ -1704,7 +1710,6 @@ impl Settings {
         saved.dynamic = self.dynamic;
         saved.pcss = self.pcss;
         saved.occlusion_culling = self.occlusion_culling;
-        saved.enhanced_lighting = self.enhanced_lighting;
         saved.ambient_occlusion = self.ambient_occlusion;
         saved.light_shafts = self.light_shafts;
         saved.max_fps = self.max_fps;
@@ -1756,7 +1761,7 @@ impl Settings {
     fn restore_defaults(&mut self) {
         self.draft_bindings = default_bindings();
         self.draft_aim = AimBinding::default();
-        self.draft_graphics = Detail::High;
+        self.draft_graphics = Detail::default();
         self.draft_dynamic = Dynamic::default();
         self.draft_ambient_occlusion = Occlusion::Auto;
         self.draft_light_shafts = Shafts::Auto;
@@ -2265,19 +2270,16 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             for (detail, description) in [
                 (
                     Detail::High,
-                    if Detail::High.apple_high() {
-                        "Up to 4.6 megapixels with 2048 px shadows at full range."
-                    } else {
-                        "Up to 4.6 megapixels with 4096 px shadows."
-                    },
+                    "Full window resolution, 4096 px shadows, light shafts, HDR and bloom. \
+                     HDR applies after a restart.",
                 ),
                 (
-                    Detail::Native,
-                    "Full physical window resolution; full 4096 px shadows.",
+                    Detail::Balanced,
+                    "Up to 4.6 megapixels, 2048 px shadows and light ambient occlusion.",
                 ),
                 (
                     Detail::Performance,
-                    "3D resolution capped at 2.3 megapixels; reduced 2048 px shadows.",
+                    "Up to 2.3 megapixels, 2048 px shadows and no ambient occlusion.",
                 ),
             ] {
                 body.spawn((
@@ -2331,7 +2333,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             body.spawn(text_small("Ambient occlusion", pal::AMBER, 17.));
             body.spawn(text_small(
                 "Darkens shade where surfaces meet: under boots, round props and in wall \
-                 corners. Auto turns it on in High and Native. Replaces 4x MSAA with SMAA \
+                 corners. Auto turns it on in Balanced and High. Replaces 4x MSAA with SMAA \
                  and costs GPU time.",
                 pal::TEXT_MUTED,
                 13.,
@@ -2352,8 +2354,8 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             body.spawn(text_small("Light shafts", pal::AMBER, 17.));
             body.spawn(text_small(
                 "Sunlight shines through trees, windows and archways, strongest at dawn \
-                 and sunset. The haze never hides a player. Auto adapts to the light in High, \
-                 uses full quality in Native and turns shafts off in Performance.",
+                 and sunset. The haze never hides a player. Auto uses full quality in High \
+                 and turns shafts off in Balanced and Performance.",
                 pal::TEXT_MUTED,
                 13.,
             ));
@@ -3376,9 +3378,8 @@ fn shafts_controls(
     }
     let label = match s.draft_light_shafts {
         Shafts::Auto => match s.draft_graphics {
-            Detail::High => "Light shafts: Auto (adaptive)",
-            Detail::Native => "Light shafts: Auto (high)",
-            Detail::Performance => "Light shafts: Auto (off)",
+            Detail::High => "Light shafts: Auto (high)",
+            Detail::Balanced | Detail::Performance => "Light shafts: Auto (off)",
         },
         Shafts::High => "Light shafts: High",
         Shafts::Low => "Light shafts: Low",
@@ -3955,7 +3956,6 @@ impl Settings {
             dynamic: Dynamic::default(),
             pcss: false,
             occlusion_culling: false,
-            enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
             light_shafts: Shafts::Auto,
             max_fps: None,
@@ -4001,7 +4001,6 @@ impl Settings {
             anti_aliasing: AntiAliasing::Msaa,
             pcss: false,
             occlusion_culling: false,
-            enhanced_lighting: false,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -4050,17 +4049,6 @@ mod tests {
         let text = to_text(&on);
         assert!(text.contains("\nocclusion_culling = true\n"), "{text}");
         assert!(from_text(&text).occlusion_culling);
-    }
-
-    #[test]
-    fn enhanced_lighting_defaults_off_and_round_trips() {
-        assert!(!from_text("").enhanced_lighting);
-        assert!(!from_text("lighting = maybe\n").enhanced_lighting);
-        let on = from_text("lighting = Enhanced\n");
-        assert!(on.enhanced_lighting);
-        let text = to_text(&on);
-        assert!(text.contains("\nlighting = enhanced\n"), "{text}");
-        assert!(from_text(&text).enhanced_lighting);
     }
 
     #[test]
@@ -4144,31 +4132,50 @@ mod tests {
     fn graphics_settings_default_and_preserve_existing_controls_and_audio() {
         let text = "sensitivity = 1.25\nvolume = 0.4\ninvert_mouse = true\n[keys]\nmove_forward = I\naim_down_sights = J\n";
         let old = from_text(text);
-        assert_eq!(old.graphics, Detail::High);
-        for (value, expected) in [
-            ("high", Detail::High),
-            ("Native", Detail::Native),
-            ("PERFORMANCE", Detail::Performance),
-            ("bad", Detail::High),
+        assert_eq!(old.graphics, Detail::Balanced);
+        for (line, expected) in [
+            ("preset = high", Detail::High),
+            ("preset = Balanced", Detail::Balanced),
+            ("preset = PERFORMANCE", Detail::Performance),
+            ("preset = bad", Detail::Balanced),
+            // Before Balanced: High was the middle preset, Native the top.
+            ("graphics = high", Detail::Balanced),
+            ("graphics = Native", Detail::High),
+            ("graphics = performance", Detail::Performance),
+            ("preset = high\ngraphics = performance", Detail::High),
         ] {
-            let saved = from_text(&format!("graphics = {value}\n{text}"));
-            assert_eq!(saved.graphics, expected);
+            let saved = from_text(&format!("{line}\n{text}"));
+            assert_eq!(saved.graphics, expected, "{line}");
             assert_eq!(saved.sensitivity, old.sensitivity);
             assert_eq!(saved.volume, old.volume);
             assert_eq!(saved.invert, old.invert);
             assert_eq!(bindings_from_saved(&saved), bindings_from_saved(&old));
             assert_eq!(saved.aim, old.aim);
-            assert_eq!(from_text(&to_text(&saved)).graphics, expected);
+            let written = to_text(&saved);
+            assert!(!written.contains("\ngraphics ="), "{written}");
+            assert_eq!(from_text(&written).graphics, expected);
+            let json = serde_json::to_value(&saved).unwrap();
             assert_eq!(
-                serde_json::from_str::<SavedConfig>(&serde_json::to_string(&saved).unwrap())
+                serde_json::from_value::<SavedConfig>(migrate_preset(json))
                     .unwrap()
                     .graphics,
                 expected
             );
         }
-        let invalid: SavedConfig =
-            serde_json::from_str(r#"{"graphics":"bogus","volume":0.4,"sensitivity":2.0}"#).unwrap();
-        assert_eq!(invalid.graphics, Detail::High);
+        let json = |text: &str| {
+            serde_json::from_value::<SavedConfig>(migrate_preset(
+                serde_json::from_str(text).unwrap(),
+            ))
+            .unwrap()
+        };
+        assert_eq!(json(r#"{"graphics":"High"}"#).graphics, Detail::Balanced);
+        assert_eq!(json(r#"{"graphics":"Native"}"#).graphics, Detail::High);
+        assert_eq!(
+            json(r#"{"graphics":"Native","preset":"Performance"}"#).graphics,
+            Detail::Performance
+        );
+        let invalid = json(r#"{"graphics":"bogus","volume":0.4,"sensitivity":2.0}"#);
+        assert_eq!(invalid.graphics, Detail::Balanced);
         assert_eq!(invalid.volume, 0.4);
         assert_eq!(invalid.sensitivity, 2.0);
     }
@@ -4331,21 +4338,21 @@ mod tests {
         );
         assert_eq!(
             *app.world().resource::<Detail>(),
-            Detail::High,
+            Detail::Balanced,
             "draft is not applied"
         );
         let mut s = app.world_mut().resource_mut::<Settings>();
         assert!(s.draft_changed());
         s.cancel();
-        assert_eq!(s.draft_graphics, Detail::High);
+        assert_eq!(s.draft_graphics, Detail::Balanced);
         s.draft_graphics = Detail::Performance;
         s.restore_defaults();
-        assert_eq!(s.draft_graphics, Detail::High);
+        assert_eq!(s.draft_graphics, Detail::Balanced);
         let mut detail = Detail::Performance;
         detail.cycle();
-        assert_eq!(detail, Detail::High);
+        assert_eq!(detail, Detail::Balanced);
         detail.cycle();
-        assert_eq!(detail, Detail::Native);
+        assert_eq!(detail, Detail::High);
         detail.cycle();
         assert_eq!(detail, Detail::Performance);
     }

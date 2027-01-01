@@ -8,6 +8,8 @@ decorations do not stop the ray. The pin records the static decoration
 the ray passes through first as `aimed_detail`. Detail edits measure from
 that decoration, so a prop you added can be pinned and changed.
 
+New to the bridge? Follow the [First Contact MCP quick start](../.agents/skills/first-contact-mcp/SKILL.md) for setup and a read-only connection check.
+
 ## Target IDs
 
 Copy IDs from the current inspection. Use `solid-42` or `detail-103` for
@@ -38,6 +40,11 @@ available until you explicitly choose a visual.
    each. Positions precede shader deformation.
 3. Stage a complete replacement with `preview_mesh_edit`. For example,
    `{"selection":124,"target":"model-12:0","positions":{"5":[0,0.2,0]},"uvs":{"5":[0,1]},"texture":"wood"}`.
+   To hide faces on a placement, supply up to 256 sorted, disjoint
+   triangle ranges. For example, `"hidden_triangles":[[4,7],[20,21]]`
+   hides zero-based faces 4, 5, 6 and 20. The end is exclusive.
+   The renderer collapses their indices, keeping face numbers stable.
+   Include existing hidden ranges in later edits to preserve them.
    Coordinates are absolute and local. Use a bundled texture or a filename
    from `~/FirstContactTextures`. Custom images become opaque JPEG tiles.
    Set `roughness` from 0 (glossy) to 1 (matte). Include the existing tint
@@ -84,6 +91,7 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | --- | --- |
 | Pin what you aim at | F7 |
 | Draw a suggestion | Shift+F8 or **Draw on view** in F7. Online, enable `/edit on` first. |
+| Copy a drawing | Click **Copy** to put the full-resolution marked image on your system clipboard without the toolbar. The drawing stays open. |
 | Type or paste a short request | Ctrl+V or Cmd+V, then Enter |
 | Dictate on Mac | In F7, tap Right Command or press Right Option to open a native field. If Flow consumes the shortcut, press Ctrl+D or Cmd+D first and dictate there. Review brings the transcript back to F7. Enter submits it. |
 | Walk and inspect | F7 hides the panel while the agent continues on the pinned target. F7 again returns to the request. |
@@ -100,7 +108,16 @@ Drawing freezes your view while the round continues. Drag with **Pen** to
 sketch, or drag from the center with **Circle**. Right-click or use **Undo**
 to remove one stroke. The bin clears all marks. The camera saves the marked
 image at full resolution in `screenshots/` beside the game. Share the BMP
-with other editors yourself. Drawing stays local and leaves the map untouched.
+with other editors yourself. Drawing leaves the map untouched.
+
+To show the connected design agent an unsaved drawing, leave the drawing
+open and ask it to call `capture_drawing`. This explicit request returns
+the frozen canvas and its marks without the toolbar, including any circle
+being dragged. It keeps the drawing open and preserves undo. No F7 pin
+or manual save is needed. The graphical client requires `/edit on` online.
+The tool never falls back to regular F8 feedback, a saved screenshot or a
+new camera view. Use `max_size` to change the default 1280-pixel long edge.
+
 **Close** or Esc discards the drawing and returns to the game. F8 alone still
 opens feedback.
 
@@ -113,6 +130,40 @@ tall”, “a bit lower”, “waist high”, “more leaves”, “lower branch
 branches”, “different grass” or “ferns”. Pin the trunk to reshape a crown.
 Foliage and decorative props stay passable. Wall edits change both visuals
 and collision. Heights are absolute, anchored at the base, from 0.25 to 12 m.
+
+## Compare design alternatives
+
+In F7, type a command and press Enter. Everyone on the server sees the same
+active layer. Start by making shared changes on `base`.
+
+| Command | Result |
+| --- | --- |
+| `/layer new Dense woods` | Start an alternative from the shared base and select it. |
+| `/layer new Clearing` | Try a second idea from the same base. |
+| `/layer use base` | Edit the shared layout again. |
+| `/layer list` | Show available names. |
+| `/layer use Dense woods` | Return to the first alternative. |
+| `/layer copy Autumn` | Copy the active design into an independent alternative. |
+| `/layer promote` | Make the active design the shared base. |
+
+Press Ctrl+L (Cmd+L on Mac) to cycle from the same viewpoint. Finish or discard
+a preview before switching. Pin again before targeting geometry. Save the map
+to persist the active view and its alternatives together. Dedicated servers need
+`FC_EDIT_SAVES` configured. Use F7 for layered maps. The offline F6 tools can
+still save, reload and playtest them.
+
+A map can hold up to eight named alternatives within the usual map size limit.
+Base additions appear in every alternative. An alternative that edits an existing
+solid or detail keeps its own version of that item. Undo and redo follow each
+layer during the session. If a shared edit changes an alternative, its old undo
+steps are cleared because object indices may have moved. Its edits remain.
+Promotion removes the selected alternative from the list and makes its contents
+global. Check other designs for overlapping additions after promoting a copy.
+
+In MCP, call `design_layer()` for `layers.active`, `layers.names` and a selection.
+Use `design_layer(action="create", selection=…, name="Dense woods")` or
+`switch`, `duplicate` and `promote` with a fresh selection. Omit the name for
+promotion. Promote only when the designer wants the change to apply globally.
 
 ## Edit the vicinity
 
@@ -236,6 +287,38 @@ the normal F7 save controls.
 This edit requires a map package with named scene objects. Rebuild and upload
 the current Country package to enable it on a server that still uses an older
 package. See [Rebuilding from source](../server-maps/README.md#rebuilding-from-source).
+
+## Repeat decorative parts
+
+Use `preview_detail_grid` with the current selection. This example lays
+three sloping courses of four tiles with two cells left open in the middle.
+Replace the example selection with the ticket from `inspect_selection`.
+
+```json
+{
+  "selection": 123,
+  "parts": [
+    {"shape":"box","offset":[0,0,0],"size":[0.16,0.025,0.25],"pitch_deg":43,"color":12223333}
+  ],
+  "rows": 3,
+  "columns": 4,
+  "row_step": [0,-0.175,0.188],
+  "column_step": [0.168,0,0],
+  "openings": [{"row":1,"column":1,"rows":1,"columns":2}]
+}
+```
+
+All parts in the first cell repeat together. Each offset starts at the
+pin and gains row × row_step plus column × column_step in world metres.
+Rotations stay fixed. For blind slats use one column and a vertical row
+step. Openings use zero-based indices and omit whole cells. Existing
+geometry stays in place.
+
+Check remaining decorations before staging. Each expanded centre must
+stay within 8 m of the pin. The companion expands the grid before sending
+a normal detail preview, so request and live transfer limits still apply.
+Split large surfaces into sections. Inspect each preview before committing
+or discarding it. Each committed section takes one undo step.
 
 ## Modify existing visible parts
 
@@ -487,7 +570,12 @@ the current map running.
 - `checkpoint` saves a new named local layout under
   `map-saves/checkpoints/<map>/<name>.json`. Keep the original map assets.
 - `restore` stages the differences from that copy for review. It restores
-  editable layers of the same map. Changes to package data or protected
+  editable layers of the same map. On an existing door, edit `color`
+  (RGB integer) and `painted` (true for plain paint, false for stained wood)
+  in the checkpoint. These settings follow the active layer and its undo
+  history. Modelled doors with their own materials retain those materials.
+  Keep door geometry, style, start state and locks unchanged.
+  Changes to package data or protected
   slots require a map reload. The same multiplayer transfer limit applies
   to both the forward and undo changes. Large restores may be refused.
 - `save` persists the live revision through the server's ordinary admin save

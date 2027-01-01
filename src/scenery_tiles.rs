@@ -17,6 +17,11 @@ const MIN_TRIANGLES: usize = 1_700;
 #[derive(Component)]
 pub(super) struct Ground;
 
+/// Tile indices are local and the renderer discards their CPU data.
+/// Design tools address vertices in the original imported primitive.
+#[derive(Component)]
+pub(super) struct TileSource(pub Handle<Mesh>);
+
 // Some converted scenes lay a painted copy of the heightfield over the
 // generated one. Require identical horizontal coordinates, diagonals and
 // winding, with every vertex slightly higher. Extra faces after the grid
@@ -110,7 +115,7 @@ pub(super) fn partition(
         if let Some((first, rest)) = pieces.split_first() {
             commands
                 .entity(entity)
-                .insert(first.clone())
+                .insert((first.clone(), TileSource(source.0.clone())))
                 .with_children(|parts| {
                     for (mesh, bounds) in rest {
                         parts.spawn((mesh.clone(), *bounds, material.clone()));

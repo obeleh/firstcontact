@@ -447,7 +447,7 @@ fn surface(map: &Range, pos: Vec3) -> (Surface, Vec3) {
 fn counts(detail: Detail) -> (usize, usize) {
     match detail {
         Detail::Performance => (12, 4),
-        Detail::High | Detail::Native => (30, 8),
+        Detail::Balanced | Detail::High => (30, 8),
     }
 }
 

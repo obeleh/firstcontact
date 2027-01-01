@@ -1060,6 +1060,9 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
 
 struct Impact {
     hit: Hit,
+    /// For the mark where a round came out of the cover it pierced: the
+    /// round's direction.
+    exit: Option<Vec3>,
     confirmed: f32,
     /// The predicted shot this mark shows until the server confirms it (#207).
     provisional: Option<impact_prediction::Key>,
@@ -1072,9 +1075,29 @@ impl Impact {
         }
         Self {
             hit,
+            exit: None,
             confirmed,
             provisional: None,
         }
+    }
+    /// The exit mark of a round that pierced the cover it entered at
+    /// `entry` and flew on to `next`, on the far face of that cover.
+    fn exit(map: &Range, entry: Hit, next: Vec3, confirmed: f32) -> Option<Self> {
+        if entry.name == "moving plate" {
+            return None;
+        }
+        let path = (next - entry.point).try_normalize()?;
+        let (point, normal) = injury::exit_wound(map, &entry, path)?;
+        Some(Self {
+            hit: Hit {
+                point,
+                normal,
+                ..entry
+            },
+            exit: Some(path),
+            confirmed,
+            provisional: None,
+        })
     }
     fn position(&self, map: &Range) -> Vec3 {
         let mut point = self.hit.point;
@@ -1082,6 +1105,28 @@ impl Impact {
             point.x += map.0[self.hit.surface].pose.translation.x;
         }
         point
+    }
+}
+/// Marks where a landed shot entered the cover it pierced, where it came
+/// out of that cover and where it stopped.
+fn mark_shot(
+    c: &mut Controls,
+    map: &Range,
+    shot: &Shot,
+    plate_x: f32,
+    provisional: Option<impact_prediction::Key>,
+) {
+    let next = shot.hit.map_or(shot.end, |h| h.point);
+    let exit = (shot.entry).and_then(|h| Impact::exit(map, h, next, c.elapsed));
+    let marks = (shot.entry.into_iter().chain(shot.hit))
+        .map(|h| Impact::new(h, plate_x, c.elapsed))
+        .collect::<Vec<_>>();
+    for mut mark in marks.into_iter().chain(exit) {
+        if c.marks.len() >= 100 {
+            c.marks.pop_front();
+        }
+        mark.provisional = provisional;
+        c.marks.push_back(mark);
     }
 }
 #[path = "browser.rs"]
@@ -1368,6 +1413,7 @@ fn launch(
                 }),
         )
         .add_audio_source::<directional::Voice>()
+        .init_resource::<directional::Routes>()
         .add_plugins(kit::shadow_only_plugin)
         .add_plugins((
             view_finish::plugin,
@@ -1449,6 +1495,7 @@ fn launch(
                 (dev_shot::open_f5, dev_shot::open_menu),
                 dev_shot::goggles.before(dev_shot::update),
                 dev_shot::rustle.before(dev_shot::update),
+                dev_shot::fire.before(dev_shot::update),
                 dev_shot::launch.before(dev_shot::update),
                 fullscreen::toggle,
             ),
@@ -2435,10 +2482,11 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
-    (mut glasses, torch, sky): (
+    (mut glasses, torch, sky, mut routes): (
         ResMut<binoculars::Binoculars>,
         Res<flashlight::Flashlight>,
         Res<atmosphere::Sky>,
+        ResMut<directional::Routes>,
     ),
 ) {
     c.previous_ads = p.ads;
@@ -2932,14 +2980,7 @@ fn simulate(
                 c.sounds.push(sound);
             }
         }
-        for h in shot.entry.into_iter().chain(shot.hit) {
-            if c.marks.len() >= 100 {
-                c.marks.pop_front();
-            }
-            let mut mark = Impact::new(h, plate_x, c.elapsed);
-            mark.provisional = provisional;
-            c.marks.push_back(mark);
-        }
+        mark_shot(&mut c, &map, &shot, plate_x, provisional);
     }
     play_sounds(
         &mut c,
@@ -2949,6 +2990,7 @@ fn simulate(
         &audio,
         &clips,
         &mut voices,
+        &mut routes,
         &mut commands,
     );
     c.fire = false;
@@ -2966,6 +3008,7 @@ fn play_sounds(
     audio: &RangeAudio,
     clips: &Assets<AudioSource>,
     voices: &mut Assets<directional::Voice>,
+    routes: &mut directional::Routes,
     commands: &mut Commands,
 ) {
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
@@ -2981,10 +3024,11 @@ fn play_sounds(
             let Some(data) = clips.get(clip) else {
                 return now - sound.at < 0.25;
             };
-            // Walls between you and the sound muffle it (#176).
-            let occlusion = directional::occlusion(map, listener.eye(), source);
+            // Walls between you and the sound muffle it (#176), and the
+            // sharper part arrives through the nearest opening.
+            let route = routes.get(map, listener.eye(), source);
             let (mut voice, emitter) =
-                directional::Voice::new(data.clone(), source, &listener, occlusion);
+                directional::Voice::routed(data.clone(), source, &listener, route);
             voice.damp_metal = sound.damp_metal;
             if sound.path == MASONRY_IMPACT {
                 voice.masonry_distance = listener.eye().distance(source);
@@ -4007,6 +4051,7 @@ mod tests {
                 size: [40., 1., 40.],
                 color: 0x556644,
                 collision_only: true,
+                material: None,
             }],
             collision_mesh: Some(crate::sim::maps::CollisionMesh {
                 vertices: vec![
@@ -4062,8 +4107,18 @@ mod tests {
             ("ground", 0., "grit.ogg"),
             ("ground", -12., "dirt.ogg"),
         ] {
+            // The brick-faced siding east of the track is masonry on the map.
+            let material = match map
+                .0
+                .iter()
+                .find(|s| s.name == name && s.pose.translation.x * x > 0.)
+            {
+                Some(s) if name == "siding" => s.material,
+                _ => sim::material::Material::named(name),
+            };
             shot.hit = Some(Hit {
                 name,
+                material,
                 point: vec3(x, 0., -10.),
                 ..hit
             });
@@ -4140,7 +4195,8 @@ mod tests {
             let hit = Hit {
                 surface: 0,
                 name,
-                // West of the Range's gravel and its stone-faced siding.
+                material: sim::material::Material::named(name),
+                // West of the Range's gravel.
                 point: vec3(-12., 0., -10.),
                 normal: Vec3::Y,
             };

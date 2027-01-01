@@ -65,6 +65,7 @@ struct Wire {
     input: Vec<u8>,
     output: Vec<u8>,
     last_read: Instant,
+    last_edit: Option<Instant>,
 }
 impl Wire {
     fn new(socket: TcpStream) -> io::Result<Self> {
@@ -75,8 +76,19 @@ impl Wire {
             input: vec![],
             output: vec![],
             last_read: Instant::now(),
+            last_edit: None,
         })
     }
+    // A client rebuilding a large imported scene can miss several input
+    // ticks. Bound the grace period even if other admins continue editing.
+    fn send_live_edit(&mut self, update: &transport::Reply) -> io::Result<()> {
+        self.send(update)?;
+        if self.last_edit.is_none_or(|sent| self.last_read > sent) {
+            self.last_edit = Some(Instant::now());
+        }
+        Ok(())
+    }
+
     fn receive<T: DeserializeOwned>(&mut self, max: usize) -> io::Result<Option<T>> {
         let mut buf = [0; 8192];
         loop {
@@ -105,7 +117,11 @@ impl Wire {
                 // waits in the socket while this side is busy (a client
                 // loading a map) is read above, not taken for a stall.
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.last_read.elapsed() > Duration::from_secs(8) {
+                    if self.last_read.elapsed() > Duration::from_secs(8)
+                        && self
+                            .last_edit
+                            .is_none_or(|sent| sent.elapsed() > Duration::from_secs(30))
+                    {
                         return Err(io::Error::other("invalid or stalled connection"));
                     }
                     return Ok(None);
@@ -4625,7 +4641,7 @@ fn serve_hosted(
                 Ok((change, step)) => {
                     nav = crate::nav::Nav::default();
                     let update = transport::Reply::Edited(revision, change, id, step);
-                    peers.retain_mut(|peer| peer.wire.send(&update).is_ok());
+                    peers.retain_mut(|peer| peer.wire.send_live_edit(&update).is_ok());
                 }
                 Err(reason) => {
                     if let Some(peer) = peers.iter_mut().find(|p| p.id == id) {
@@ -7563,6 +7579,7 @@ mod prediction {
                     .flatten()
                 {
                     h.name = map.surface_name(h.surface).unwrap_or("?");
+                    h.material = map.surface_material(h.surface).unwrap_or_default();
                 }
             }
             if let Some(t) = &mut self.trace {
@@ -7591,6 +7608,7 @@ mod prediction {
                         h.name = map
                             .surface_name(h.surface)
                             .ok_or_else(|| io::Error::other("range version mismatch"))?;
+                        h.material = map.surface_material(h.surface).unwrap_or_default();
                     }
                     if event.shooter == self.id {
                         self.confirmation = self
@@ -7834,6 +7852,22 @@ mod prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redraw_grace_is_limited_to_live_edits_and_cannot_extend_a_silent_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut wire = Wire::new(listener.accept().unwrap().0).unwrap();
+        wire.last_read = Instant::now() - Duration::from_secs(32);
+        assert!(wire.receive::<transport::Request>(2048).is_err());
+        let change = transport::Reply::Edited([0; 32], vec![], 1, 0);
+        wire.send_live_edit(&change).unwrap();
+        wire.last_edit = Some(Instant::now() - Duration::from_secs(10));
+        assert!(wire.receive::<transport::Request>(2048).unwrap().is_none());
+        wire.last_edit = Some(Instant::now() - Duration::from_secs(31));
+        wire.send_live_edit(&change).unwrap();
+        assert!(wire.receive::<transport::Request>(2048).is_err());
+    }
+
     #[test]
     fn movement_noise_follows_stride_and_jump_landing_once() {
         let mut p = Player {
@@ -8342,6 +8376,7 @@ mod tests {
         let wall = Hit {
             surface: 0,
             name: "wall",
+            material: crate::sim::material::Material::named("wall"),
             point: Vec3::ZERO,
             normal: Vec3::Z,
         };
@@ -10446,6 +10481,62 @@ mod tests {
         b.propose(before_undo, eb, fb, gb, Some(grass())).unwrap();
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
         assert!(b.edit_error().unwrap().contains("Stale pin"));
+        // A layer switch changes the meaning of pins even if counts match.
+        // Verify the live peer and a new connection both reconstruct the view.
+        let layer = |action| editing::Patch {
+            independent: true,
+            layer: Some(action),
+            ..default()
+        };
+        let shared = ma.4.unwrap();
+        for (patch, name, count) in [
+            (
+                layer(editing::LayerAction::Create("Lawn".into())),
+                "Lawn",
+                before,
+            ),
+            (grass(), "Lawn", grown),
+            (
+                layer(editing::LayerAction::Switch("base".into())),
+                "base",
+                before,
+            ),
+            (
+                layer(editing::LayerAction::Switch("Lawn".into())),
+                "Lawn",
+                grown,
+            ),
+        ] {
+            b.propose(mb.4.unwrap(), eb, fb, gb, Some(patch)).unwrap();
+            pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+            assert_eq!(b.edit_error(), None);
+            assert_eq!(ma.4, mb.4);
+            assert_eq!(
+                editing::active_layer(&a.editor_session().unwrap().file),
+                name
+            );
+            assert_eq!(plants(&a), count);
+        }
+        let late = Client::with_latency(&addr, 0).unwrap();
+        assert_eq!(late.world().0.4, ma.4);
+        drop(late);
+        a.propose(
+            shared,
+            ea,
+            fa,
+            wa,
+            Some(editing::Patch {
+                material: Some("brick".into()),
+                ..default()
+            }),
+        )
+        .unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert!(
+            a.edit_error().is_some(),
+            "reject pins from a different layer"
+        );
+        assert_eq!(mb.0[wa].name, "wood");
         // Leaving keeps the other editor in. Any admin can end it for all.
         a.say("/edit off".into());
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);
@@ -10844,6 +10935,7 @@ mod tests {
             size: [20., 10., 20.],
             color: 0x808080,
             collision_only: false,
+            material: None,
         };
         let map = four_zone_map(vec![block]);
         let watcher = [(vec3(-240., 5., 0.), Some(Team::Blue))];

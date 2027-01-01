@@ -387,7 +387,13 @@ pub(super) fn spawn(
                 base_color: color(decal.color).with_alpha(decal.opacity),
                 base_color_texture: Some(texture.clone()),
                 alpha_mode: AlphaMode::Blend,
-                depth_bias: 2.,
+                // Transparent draws sort by camera depth of the mesh centre plus bias.
+                // Keep small weathering marks above a solid finish as the camera moves.
+                // The fractional offset leaves the integer raster bias unchanged.
+                depth_bias: match (decal.target, decal.pattern) {
+                    (DecalTarget::Mesh { .. }, DecalPattern::Grime | DecalPattern::Runoff) => 2.5,
+                    _ => 2.,
+                },
                 perceptual_roughness: roughness,
                 metallic,
                 ..default()

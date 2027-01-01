@@ -284,6 +284,13 @@ pub(super) fn update(
             state.feedback = "No map file loaded.".into();
             continue;
         };
+        // F6 appends directly and cannot maintain F7's layer overrides.
+        if !matches!(action, EditorAction::Save | EditorAction::Reload)
+            && net::editing::layer_names(&sess.file).len() > 1
+        {
+            state.feedback = "Use F7 to edit a layered map.".into();
+            continue;
+        }
         let yaw = player.yaw;
         let res: io::Result<Option<Range>> = match action {
             EditorAction::PlaceWall => sess
@@ -401,6 +408,7 @@ mod tests {
                 size: [60., 1., 60.],
                 color: 0x5c6b4d,
                 collision_only: false,
+                material: None,
             }],
             ..MapFile::default()
         };

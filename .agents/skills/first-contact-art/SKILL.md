@@ -13,6 +13,8 @@ First Contact should look like a place people used before the firefight. In dayl
 
 At arm’s length, distinguish brushed steel, matte polymer, coated glass, woven cloth and skin by how they catch light. Use subdued charcoal, coyote, olive and weathered bronze. Save bright color for legible landmarks, team cues and small accents. A player should read posture and equipment before seeing stitching. Spend geometry on silhouettes, joints, edges and contact points. Use textures for fine grain.
 
+Wood grain must run lengthwise along each board, beam, post or brace. Align the grain with the longest edge of each piece, including diagonal braces. Follow the curve of bent timbers and show end grain on exposed cut ends.
+
 ## Reference boards
 
 Open the relevant files relative to this skill. These are previous targets and historical comparisons. Capture a new baseline from the requested revision. In the comparison boards the design is on the left. The other panels show earlier implementations and their shortcomings.

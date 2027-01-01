@@ -227,7 +227,7 @@ class Bridge(socketserver.StreamRequestHandler):
                 "nearby",
                 "survey",
                 "restart", "save", "checkpoint", "restore", "cancel", "catalog",
-                "capture",
+                "capture", "capture_drawing",
             ):
                 return
             result = local_rpc(op, **request)
@@ -305,7 +305,7 @@ def local_rpc(op, *, startup=False, **fields):
             return {"error": "Split this request into smaller edits"}
         tmp.write_bytes(data)
         tmp.replace(request)
-        limits = {"pin": 30, "capture": 15, "save": 15, "restore": 15}
+        limits = {"pin": 30, "capture": 15, "capture_drawing": 15, "save": 15, "restore": 15}
         if headless:
             limits.update(capture=30, editing=20)
         wait = 180 if startup else limits.get(op, 15 if headless else 4)
@@ -346,6 +346,19 @@ def capture_view(
         "show_weapon": show_weapon,
     }
     result = rpc("capture", view={k: v for k, v in view.items() if v is not None})
+    return _capture_image(result, max_size)
+
+
+@app.tool()
+def capture_drawing(max_size: int = Field(default=1280, ge=256, le=2048)):
+    """Read the current unsaved Shift+F8 or Draw on view canvas when the designer asks to share it. No pin needed. Includes marks without the drawing toolbar. Leaves the drawing open and untouched. Requires a graphical client and /edit on online. Never reads F8 feedback or saved screenshots."""
+    result = rpc("capture_drawing")
+    if "error" not in result and result.get("source") != "drawing":
+        return {"error": "No drawing returned by the client"}
+    return _capture_image(result, max_size)
+
+
+def _capture_image(result, max_size):
     if "error" in result:
         return result
     from PIL import Image
@@ -472,6 +485,31 @@ def commit_preview(selection: int) -> dict:
 
 
 @app.tool()
+def design_layer(
+    action: Literal["list", "create", "switch", "duplicate", "promote"] = "list",
+    selection: int | None = None,
+    name: str | None = None,
+) -> dict:
+    """List shared layers or change the live layer for everyone using a fresh selection.
+    Create starts from base. Duplicate starts from the active view. Switch to base
+    for global edits. Promote makes the active design global. Re-pin after changes.
+    """
+    if action == "list":
+        return rpc("inspect")
+    if selection is None:
+        raise ValueError("Inspect the current selection first")
+    if action == "promote":
+        if name is not None:
+            raise ValueError("Promote applies to the active layer")
+        layer = action
+    else:
+        if not name or not name.strip():
+            raise ValueError("Supply a layer name")
+        layer = {action: name.strip()}
+    return rpc("edit", selection=selection, patch={"layer": layer})
+
+
+@app.tool()
 def step_history(selection: int, direction: Literal["undo", "redo"]) -> dict:
     """Step across pins in this editing session. Read timeline.cursor and timeline.steps on the returned selection."""
     return rpc(
@@ -584,9 +622,19 @@ def preview_mesh_edit(
     filename: str | None = None,
     reset: bool = False,
     roughness: float | None = None,
+    hidden_triangles: list[list[int]] | None = None,
 ) -> dict:
-    """Use target_id to replace one placement's entire primitive override. Inspect first. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply roughness (0 glossy to 1 matte), RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
+    """Use target_id to replace one placement's entire primitive override. Inspect first. To hide faces use sorted disjoint hidden_triangles ranges [start, end) with zero-based triangle IDs. Use decimal vertex keys and absolute local XYZ or UV pairs. Supply roughness (0 glossy to 1 matte), RGB integer tint, bundled texture or PNG/JPEG filename from ~/FirstContactTextures. Omitted values revert to source. Use reset alone to clear. Collision and shared assets stay unchanged."""
     edit = {"target": target.model_dump()}
+    if hidden_triangles:
+        previous = 0
+        if len(hidden_triangles) > 256:
+            return {"error": "Use at most 256 hidden triangle ranges"}
+        for pair in hidden_triangles:
+            if len(pair) != 2 or not previous <= pair[0] < pair[1] <= 1_000_000:
+                return {"error": "Use disjoint sorted triangle ranges [start, end)"}
+            previous = pair[1]
+        edit["hidden_triangles"] = hidden_triangles
     for key, values, width in (("positions", positions, 3), ("uvs", uvs, 2)):
         if values:
             if any(not k.isascii() or not k.isdecimal() or len(k) > 6
@@ -1112,6 +1160,66 @@ def preview_edit(
     if not patch:
         return {"error": "Specify a change"}
     return rpc("stage", selection=selection, patch=patch)
+
+
+class GridOpening(Edit):
+    row: int = Field(ge=0)
+    column: int = Field(ge=0)
+    rows: int = Field(ge=1)
+    columns: int = Field(ge=1)
+
+
+@app.tool()
+def preview_detail_grid(
+    selection: int,
+    parts: Annotated[list[Part], Field(min_length=1, max_length=14336)],
+    rows: Annotated[int, Field(ge=1, le=14336)],
+    columns: Annotated[int, Field(ge=1, le=14336)],
+    row_step: Annotated[list[float], Field(min_length=3, max_length=3)],
+    column_step: Annotated[list[float], Field(min_length=3, max_length=3)],
+    openings: Annotated[list[GridOpening], Field(max_length=64)] | None = None,
+) -> dict:
+    """Preview a repeating group of decorative parts, e.g. roof tiles or slats.
+    Supply first-cell offsets from the pin and world XYZ steps in metres.
+    Steps translate only. Set part rotations to match the slope. Use rows=1
+    for a strip. Openings skip rectangles starting at zero-based row,column.
+    Inspect nearby capacity first. Split large grids into smaller previews.
+    Use commit_preview or discard_preview with the returned selection.
+    """
+    if rows * columns > 14336:
+        return {"error": "Split the grid into sections of at most 14336 cells"}
+    for step, count in ((row_step, rows), (column_step, columns)):
+        if not all(map(math.isfinite, step)) or (count > 1 and not any(step)):
+            return {"error": "Use finite steps and nonzero spacing on repeated axes"}
+    if rows > 1 and columns > 1:
+        a = [v / math.hypot(*row_step) for v in row_step]
+        b = [v / math.hypot(*column_step) for v in column_step]
+        if all(abs(a[i] * b[j] - a[j] * b[i]) < 1e-9
+               for i, j in itertools.combinations(range(3), 2)):
+            return {"error": "Choose independent row and column directions"}
+
+    skipped = set()
+    for gap in openings or []:
+        bottom = gap.row + gap.rows
+        right = gap.column + gap.columns
+        if bottom > rows or right > columns:
+            return {"error": "Keep each opening inside the grid"}
+        skipped.update(itertools.product(range(gap.row, bottom), range(gap.column, right)))
+    total = (rows * columns - len(skipped)) * len(parts)
+    if not 1 <= total <= 14336:
+        return {"error": f"Grid produces {total} parts. Choose 1 to 14336 parts"}
+
+    expanded = []
+    for row, column in itertools.product(range(rows), range(columns)):
+        if (row, column) in skipped:
+            continue
+        delta = [row * a + column * b for a, b in zip(row_step, column_step)]
+        for part in parts:
+            offset = [x + d for x, d in zip(part.offset, delta)]
+            if not math.hypot(*offset) <= 8:
+                return {"error": f"Cell ({row}, {column}) exceeds 8 m from the pin"}
+            expanded.append(part.model_copy(update={"offset": offset}))
+    return preview_edit(selection, Details(kind="details", parts=expanded))
 
 
 class Proposal(BaseModel):
