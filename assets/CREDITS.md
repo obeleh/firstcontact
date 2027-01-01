@@ -38,7 +38,7 @@ The field gloves use reduced geometry and the three original weave textures from
 Both recordings use [CC0](https://creativecommons.org/publicdomain/zero/1.0/), allowing modification and redistribution without attribution.
 
 - [Assault Rifle Reload](https://freesound.org/people/qubodup/sounds/815879/) by qubodup, split into magazine removal, insertion and bolt cues with reduced gain.
-- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping.
+- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping. The two short crawl cues are excerpts from the same recording for nearby listeners.
 
 ## Woodland and stance update
 

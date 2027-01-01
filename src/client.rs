@@ -345,6 +345,7 @@ struct Controls {
     /// Watching a teammate, whose eyes a click cycles (#267).
     spectating: bool,
     step_index: u32,
+    movement_audio: std::collections::HashMap<u64, MovementAudio>,
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
     /// Offline bullets still in the air.
@@ -582,6 +583,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
 
     let paths = [
         "stand.ogg",
+        "crawl-0.ogg",
+        "crawl-1.ogg",
         "crouch.ogg",
         "prone.ogg",
         "rise.ogg",
@@ -2524,9 +2527,88 @@ fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
     boom
 }
 
+struct MovementAudio {
+    last: net::Pose,
+    crawl: f32,
+    alternate: bool,
+}
+
+/// Only transitions between consecutive poses are audible. A new soldier,
+/// a seek or a teleport establishes a baseline without playing old actions.
+fn nearby_actions(c: &mut Controls, others: &[net::Pose], eye: Vec3) {
+    c.movement_audio
+        .retain(|id, _| others.iter().any(|o| o.id == *id && o.alive()));
+    for o in others.iter().filter(|o| o.alive()) {
+        let state = c.movement_audio.entry(o.id).or_insert(MovementAudio {
+            last: *o,
+            crawl: 0.,
+            alternate: false,
+        });
+        let previous = std::mem::replace(&mut state.last, *o);
+        let travel = previous.feet.xz().distance(o.feet.xz());
+        let source = o.feet + Vec3::Y * (0.62 * o.height);
+        let distance = eye.distance(source);
+        if travel > 2. || distance >= 18. {
+            state.crawl = 0.;
+            continue;
+        }
+        let mut play_at_speed = |path, volume, speed| {
+            let gain = volume * (1. - distance / 18.).powi(2);
+            let mut cue = Sound::distant(path, c.elapsed, distance, gain);
+            cue.source = Some(source);
+            cue.speed = speed;
+            c.sounds.push(cue);
+        };
+        if o.rocket && previous.rocket {
+            let stage = |left: f32| (left > 0.).then(|| sim::rocket::Stage::at(left).0);
+            if let Some((path, speed)) =
+                rocket_launcher::reload_clip(stage(previous.reload), stage(o.reload), o.ammo > 0)
+            {
+                play_at_speed(path, 0.6, speed);
+            }
+        }
+        let mut play = |path, volume| play_at_speed(path, volume, 1.);
+        if !o.rocket && !previous.rocket && o.reload > 0. {
+            if (previous.reload <= 0. || previous.reload > 1.22) && o.reload <= 1.22 {
+                play("reload-out.ogg", 0.48);
+            } else if previous.reload > 0.56 && o.reload <= 0.56 {
+                play("reload-in.ogg", 0.48);
+            } else if previous.reload > 0.37 && o.reload <= 0.37 && o.ammo == 0 {
+                play("reload-bolt.ogg", 0.42);
+            }
+        }
+        for (height, lower, raise, gain) in [
+            (1.50, "crouch.ogg", "stand.ogg", 0.39),
+            (0.97, "prone.ogg", "rise.ogg", 0.56),
+        ] {
+            if (previous.height < height) != (o.height < height) {
+                play(if o.height < height { lower } else { raise }, gain);
+            }
+        }
+        if o.height < 1. && !o.jumped && o.speed.length() > 0.1 {
+            state.crawl += travel;
+            if state.crawl >= 0.55 {
+                state.crawl %= 0.55;
+                play(
+                    if state.alternate {
+                        "crawl-1.ogg"
+                    } else {
+                        "crawl-0.ogg"
+                    },
+                    0.58,
+                );
+                state.alternate = !state.alternate;
+            }
+        } else {
+            state.crawl = 0.;
+        }
+    }
+}
+
 /// Metres at which another soldier's footsteps fade out.
 const STEP_REACH: f32 = 32.;
 fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
+    nearby_actions(c, others, eye);
     c.walkers.retain(|id, _| {
         others
             .iter()
@@ -4865,9 +4947,46 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     }
     assert_eq!(c.sounds.len(), 1);
     assert_eq!(c.sounds[0].source, Some(Vec3::X * 4.7));
+    c.sounds.clear();
+    o.feet = Vec3::X * 4.;
+    remote_steps(&mut c, &[o], &map, eye);
+    o.reload = 1.5;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert!(c.sounds.is_empty());
+    o.reload = 1.21;
+    for _ in 0..3 {
+        remote_steps(&mut c, &[o], &map, eye);
+    }
+    o.height = 0.7;
+    remote_steps(&mut c, &[o], &map, eye);
+    o.feet.x += 0.6;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert_eq!(
+        c.sounds.iter().map(|s| s.path).collect::<Vec<_>>(),
+        ["reload-out.ogg", "crouch.ogg", "prone.ogg", "crawl-0.ogg"]
+    );
+    assert!(c.sounds.iter().all(|s| s.source.is_some()));
     o.hp = 0;
     remote_steps(&mut c, &[o], &map, eye);
-    assert!(c.walkers.is_empty());
+    assert!(c.walkers.is_empty() && c.movement_audio.is_empty());
+    c.sounds.clear();
+    o.hp = 100;
+    o.rocket = true;
+    o.speed = Vec3::ZERO;
+    for left in [0., 4., 3.9, 2.8, 1., 0.5, 0.] {
+        o.reload = left;
+        o.ammo = u8::from(left == 0.);
+        nearby_actions(&mut c, &[o], eye);
+    }
+    assert_eq!(
+        c.sounds.iter().map(|s| s.path).collect::<Vec<_>>(),
+        [
+            "rocket-latch.ogg",
+            "rocket-load.ogg",
+            "rocket-lock.ogg",
+            "rocket-latch.ogg"
+        ]
+    );
 }
 
 #[test]

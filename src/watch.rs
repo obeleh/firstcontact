@@ -1248,6 +1248,7 @@ pub fn effects(
         c.marks.clear();
         c.tracers.clear();
         c.walkers.clear();
+        c.movement_audio.clear();
         grenades.live.clear();
         grenades.sensors.clear();
         grenades.smokes.clear();
@@ -1266,6 +1267,7 @@ pub fn effects(
         c.marks.clear();
         c.tracers.clear();
         c.walkers.clear();
+        c.movement_audio.clear();
         c.rocket_cues.clear();
         c.unmatched_blasts.clear();
         c.jolt = 0.;
