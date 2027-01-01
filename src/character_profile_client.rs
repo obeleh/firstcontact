@@ -6,6 +6,8 @@ use fc_sim::character_profile::{Profile, ShapeSet, standard};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
 const STOCK: [&str; 3] = ["rifleman", "ghillie", "veteran"];
+/// The veteran's profile index: stock looks keep their order.
+pub(super) const VETERAN: usize = 2;
 
 #[derive(Resource)]
 pub(super) struct Profiles {

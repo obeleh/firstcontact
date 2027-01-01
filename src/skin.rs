@@ -586,7 +586,12 @@ pub(super) fn pose(
         }
         let mut solved = kit::contact::solve_grip(&d);
         shape_sleeves(&mut solved);
-        trace::bones(parent.parent(), body.veteran, &d, &solved);
+        trace::bones(
+            parent.parent(),
+            body.profile == super::character_profile::VETERAN,
+            &d,
+            &solved,
+        );
         let shape = corrective_weights(&solved);
         for &(node, from) in &body.shapes {
             if let Ok(mut weights) = morphs.get_mut(node) {
