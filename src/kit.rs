@@ -496,6 +496,7 @@ pub fn local_shadow(
             super::rocket_launcher::hold(&mut figure, carry);
         } else if rifle_in_hand(p.slot) {
             AimSpring::default().pose(&mut figure, 0.);
+            seat_stock(&mut figure);
         } else if p.slot == WeaponSlot::Sensor {
             actions::toss(&mut figure, 0., 0.);
         } else if matches!(p.slot, WeaponSlot::Frag | WeaponSlot::Smoke) {
@@ -998,12 +999,13 @@ pub fn remotes(
             figure.look_around(
                 time.elapsed_secs(),
                 phase,
-                (1. - actor.ads) * (1. - actor.speed.length() / 3.),
+                (1. - actor.ads) * (1. - actor.speed.length() / 3.) * (1. - figure.prone),
             );
             if pose.rocket {
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
             } else if !pose.glasses {
                 actor.lag.pose(&mut figure, actor.footing.turning());
+                seat_stock(&mut figure);
             }
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
@@ -1305,6 +1307,30 @@ fn belt_weights(chest: Quat, pelvis: Quat) -> [f32; 9] {
         c * k.x * k.z,
         c * k.y * k.z,
     ]
+}
+
+/// Align the rear aperture with the aiming eye.
+/// Move the carried assembly together. Keep the prone elbows on the
+/// ground and leave the initial head lead at the start of a turn intact.
+fn seat_stock(f: &mut Figure) {
+    if f.hold.is_some() || f.climbing {
+        return;
+    }
+    let weld = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.).max(f.prone)
+        * (1. - injury::reload_phases(f.reload).0);
+    if weld <= 0. {
+        return;
+    }
+    let eye = f.head().transform_point(vec3(0.032, 0.65, -0.125));
+    let aperture = f
+        .arms
+        .transform_point(injury::RIFLE + f.raise + vec3(0., 0.01, -0.274));
+    let gap = f.arms.rotation.inverse() * (eye - aperture);
+    // Keep 7-10 cm behind the rear aperture. The planted elbows
+    // constrain the vertical adjustment when prone.
+    let relief = 0.078.lerp(0.098, f.prone);
+    let offset = vec3(gap.x, gap.y * (1. - f.prone), gap.z - relief);
+    f.arms.translation += f.arms.rotation * offset.clamp_length_max(0.045) * weld;
 }
 
 /// Critically damped response to the aim rate. The steady yaw gain and
