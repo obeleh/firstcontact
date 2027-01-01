@@ -980,6 +980,36 @@ impl IdleProfile {
 /// ground 0.53-0.67 s, and the second lands 1.33-1.6 s into the turn.
 pub const TURN_STEP_SECONDS: f32 = 0.66;
 
+/// A change of pace the upper body leans into, drawn only: the soldier-frame
+/// velocity through a quick and a slow follower, their difference a swell
+/// that peaks about 0.2 s after the pace steps and is gone within a second.
+/// Rocketbox's walk start leans 2 deg past its walking lean at the height of
+/// the push-off and its stop 2.4 deg behind standing at the braking plant,
+/// settling within 0.8 s (`m_walk_start`, `m_walk_stop`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Surge {
+    quick: Vec3,
+    slow: Vec3,
+    primed: bool,
+}
+
+impl Surge {
+    /// Follows `velocity`, metres a second in the soldier frame, over `dt`
+    /// seconds; returns the swell for [`Figure::lean_into`].
+    pub fn follow(&mut self, velocity: Vec3, dt: f32) -> Vec3 {
+        if !self.primed {
+            *self = Self {
+                quick: velocity,
+                slow: velocity,
+                primed: true,
+            };
+        }
+        self.quick = self.quick.lerp(velocity, 1. - (-dt / 0.15).exp());
+        self.slow = self.slow.lerp(velocity, 1. - (-dt / 0.25).exp());
+        self.quick - self.slow
+    }
+}
+
 /// A standing soldier's feet through turns on the spot: they stay planted
 /// while the body turns, and once it has turned past a step's worth the
 /// leading foot lifts and steps round, then the other follows.
@@ -1301,6 +1331,19 @@ impl Figure {
     pub fn brace(&mut self, accel: Vec3) {
         let tip = (0.006 * accel.z).clamp(-0.045, 0.045);
         let side = (-0.005 * accel.x).clamp(-0.035, 0.035);
+        let q = Quat::from_rotation_x(tip) * Quat::from_rotation_z(side);
+        let pelvis = self.chest.translation;
+        self.chest.rotation = q * self.chest.rotation;
+        self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
+        self.arms.rotation = q * self.arms.rotation;
+    }
+
+    /// Lean the upper body into a [`Surge`]: forward as the soldier sets
+    /// off, back as they stop and into a sidestep, about 2 deg for a walk's
+    /// 1.4 m/s and never past 4. Drawn only.
+    pub fn lean_into(&mut self, surge: Vec3) {
+        let tip = (0.15 * surge.z).clamp(-0.07, 0.07);
+        let side = (-0.15 * surge.x).clamp(-0.05, 0.05);
         let q = Quat::from_rotation_x(tip) * Quat::from_rotation_z(side);
         let pelvis = self.chest.translation;
         self.chest.rotation = q * self.chest.rotation;
@@ -5294,6 +5337,75 @@ mod tests {
                 assert!((2.0..4.0).contains(&over), "{seconds} s: {over} deg");
             }
         }
+    }
+
+    #[test]
+    fn a_start_and_a_stop_lean_and_settle_like_the_captured_ones() {
+        use crate::reference::Reference;
+        let reference = Reference::load().unwrap();
+        let start = reference.clip("m_walk_start").unwrap();
+        let stop = reference.clip("m_walk_stop").unwrap();
+        let scalar = |c: &crate::reference::Clip, k: &str| c.scalar(k).unwrap();
+        // Rocketbox leans 2 deg past its walking lean setting off and 2.7
+        // deg behind where it settles stopping; it settles in 0.83 s.
+        let walking = *start.curve("trunk_lean_deg").unwrap().last().unwrap();
+        let surge_start = scalar(start, "lean_peak_deg") - walking;
+        let surge_stop = scalar(stop, "lean_low_deg") - scalar(stop, "lean_settled_deg");
+        let settle = scalar(stop, "lean_settled_s") - scalar(stop, "lean_low_s");
+        let rig = Rig::new(1.75, 0., 0.);
+        let tilt = |f: &Figure| {
+            let up = f.chest.rotation * Vec3::Y;
+            (-up.z).atan2(up.y).to_degrees()
+        };
+        // The sim's 24 m/s2 from a stand to a walk and back, 60 times a
+        // second: the lean the surge adds over each pace's own.
+        let lean = |from: f32, to: f32| -> Vec<f32> {
+            let mut surge = Surge::default();
+            surge.follow(Vec3::NEG_Z * from, 1. / 60.);
+            let mut pace = from;
+            (0..120)
+                .map(|_| {
+                    pace += (to - pace).clamp(-0.4, 0.4);
+                    let velocity = Vec3::NEG_Z * pace;
+                    let f = Figure::with_aim(&rig, 0., velocity, 0., 0.);
+                    let mut leaned = f;
+                    leaned.lean_into(surge.follow(velocity, 1. / 60.));
+                    tilt(&leaned) - tilt(&f)
+                })
+                .collect()
+        };
+        let peak = |curve: &[f32]| {
+            let (i, v) = curve
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap();
+            (i as f32 / 60., *v)
+        };
+        let setting_off = lean(0., 1.4);
+        let (at, most) = peak(&setting_off);
+        assert!(
+            (0.75 * surge_start..1.25 * surge_start).contains(&most) && (0.1..0.6).contains(&at),
+            "start leans {most} deg at {at} s, Rocketbox {surge_start}"
+        );
+        let stopping = lean(1.4, 0.);
+        let (at, most) = peak(&stopping);
+        assert!(
+            (1.25 * surge_stop..0.75 * surge_stop).contains(&most) && (0.1..0.6).contains(&at),
+            "stop leans {most} deg at {at} s, Rocketbox {surge_stop}"
+        );
+        // Both settle within Rocketbox's time, to a tenth of the swell.
+        for curve in [&setting_off, &stopping] {
+            let (at, most) = peak(curve);
+            let by = ((at + settle) * 60.) as usize;
+            assert!(
+                curve[by..].iter().all(|v| v.abs() < 0.1 * most.abs()),
+                "{curve:?}"
+            );
+        }
+        // A sprint from a stand leans no further than 4 deg.
+        let sprint = peak(&lean(0., 4.5)).1;
+        assert!((3.5..4.1).contains(&sprint), "{sprint}");
     }
 
     #[test]
