@@ -397,6 +397,19 @@ pub(super) fn flow_water(
     }
 }
 
+/// The systems that place the world camera each frame: the player's view,
+/// then the menu flythrough, killcam, spectator or replay view that may
+/// replace it. Detail chosen from the camera must wait for all of them, or
+/// on some frames it follows the player's eye while the picture comes from
+/// the other view, and trees and hedges swap models back and forth.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PlaceCamera;
+
+/// Picks tree tiers and hedge meshes from the view the frame is drawn from.
+pub(super) fn add_view_detail(app: &mut App) {
+    app.add_systems(Update, (tree_lods, mesh_details).after(PlaceCamera));
+}
+
 /// Camera distances where a fir or pine switches to the distant model, and
 /// where a shadowless impostor replaces that model (#139).
 pub const NEAR_TREE: f32 = 32.;
@@ -6685,6 +6698,73 @@ fn trees_switch_impostor_views_without_changing_distance_tier() {
         Some(&Visibility::Hidden)
     );
     assert_eq!(app.world().get::<TreeLod>(tree).unwrap().shown, 0);
+}
+
+#[test]
+fn trees_behind_the_menu_keep_the_tier_of_the_flythrough_view() {
+    use super::main_menu::{MainMenu, backdrop};
+    // The player's view is placed first and the menu flythrough replaces it.
+    fn player_view(p: Res<Player>, mut camera: Single<&mut Transform, With<Camera3d>>) {
+        **camera = Transform::from_translation(p.eye());
+    }
+    // Registered before and after the camera, so that the schedule's order
+    // rather than the order of registration decides which view it sees.
+    for detail_first in [true, false] {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Detail>()
+            .init_resource::<AntiAliasing>()
+            .insert_resource(HiddenScenery { cull: false })
+            .init_resource::<settings::Settings>()
+            .init_resource::<Time>()
+            .insert_resource(MainMenu { open: true })
+            .insert_resource(Player::default())
+            .insert_resource(Range::default());
+        if detail_first {
+            add_view_detail(&mut app);
+        }
+        app.add_systems(Update, (player_view, backdrop).chain().in_set(PlaceCamera));
+        if !detail_first {
+            add_view_detail(&mut app);
+        }
+        let world = app.world_mut();
+        world.spawn((
+            Camera3d::default(),
+            bevy::render::view::ColorGrading::default(),
+            Transform::default(),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 1.05,
+                ..default()
+            }),
+        ));
+        // 45 m from the player, a standard fir shows its distant model;
+        // from the flythrough, 24 m behind and above him, it is an impostor.
+        let mut tree = Entity::PLACEHOLDER;
+        world.commands().spawn_empty().with_children(|children| {
+            tree = spawn_tree_lods(
+                children,
+                Transform::from_xyz(0., 0., -45.),
+                Some(&default()),
+                &default(),
+            )
+            .id();
+        });
+        world.flush();
+        for frame in 0..8 {
+            app.update();
+            let lod = app.world().get::<TreeLod>(tree).unwrap();
+            assert_eq!(
+                lod.shown, 2,
+                "frame {frame} (detail first: {detail_first}) follows the player's eye"
+            );
+            assert_eq!(
+                app.world().get::<Visibility>(lod.levels[2].unwrap()),
+                Some(&Visibility::Inherited)
+            );
+        }
+    }
 }
 
 #[test]

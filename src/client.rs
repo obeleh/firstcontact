@@ -1165,7 +1165,8 @@ fn launch(
                 .after(killcam::camera)
                 .after(spectate::update)
                 .after(watch::update)
-                .before(dev_shot::update),
+                .before(dev_shot::update)
+                .in_set(scene::PlaceCamera),
         );
     }
     let menu = menu && shots.is_none() && link.is_none() && !lobby;
@@ -1204,6 +1205,7 @@ fn launch(
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);
+    scene::add_view_detail(&mut app);
     settings::install(&mut app);
     volume::install(&mut app);
     ambience::install(&mut app);
@@ -1473,7 +1475,7 @@ fn launch(
         .add_systems(
             Update,
             (
-                display,
+                display.in_set(scene::PlaceCamera),
                 kit::animate.after(watch::update),
                 kit::local_shadow,
                 kit::shadow_casters,
@@ -1518,9 +1520,14 @@ fn launch(
                     (record_matches, show_recording_indicator).chain(),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
-                    killcam::camera.after(display),
-                    main_menu::backdrop.after(display),
-                    spectate::update.after(display).after(kit::remotes),
+                    killcam::camera.after(display).in_set(scene::PlaceCamera),
+                    main_menu::backdrop
+                        .after(display)
+                        .in_set(scene::PlaceCamera),
+                    spectate::update
+                        .after(display)
+                        .after(kit::remotes)
+                        .in_set(scene::PlaceCamera),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 (scene::fps, callout::update, scene::diagnostics),
@@ -1555,7 +1562,10 @@ fn launch(
                     kit_menu::update,
                     theater::update,
                     (
-                        watch::update.after(display).before(kit::remotes),
+                        watch::update
+                            .after(display)
+                            .before(kit::remotes)
+                            .in_set(scene::PlaceCamera),
                         watch::effects,
                         watch::hud,
                         watch::overlay,
@@ -1591,8 +1601,6 @@ fn launch(
                 (rustle::rustle, rustle::drift, flag::wave).after(display),
                 (fountain::animate, plume::animate).after(display),
                 security_gate::watch.after(kit::remotes).after(display),
-                scene::tree_lods.after(display),
-                scene::mesh_details.after(display),
                 (
                     (
                         far_shadow::fit,
@@ -1604,7 +1612,9 @@ fn launch(
                         .after(display)
                         .run_if(auto_lod::enabled),
                 ),
-                meadow::stream.after(scene::scenery).after(display),
+                meadow::stream
+                    .after(scene::scenery)
+                    .after(scene::PlaceCamera),
                 scene::mark_scenery_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
