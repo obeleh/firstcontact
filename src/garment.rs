@@ -25,6 +25,7 @@ pub(super) struct Wardrobe {
     cape_bind: Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
     strap: Handle<Mesh>,
     whip: Handle<Mesh>,
+    whip_bind: Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
     /// The whip's spring and the mount that holds it on the radio.
     gooseneck: Handle<Mesh>,
     mount: Handle<Mesh>,
@@ -70,9 +71,12 @@ impl FromWorld for Wardrobe {
         let cape = meshes.add(skin_cape(strip_mesh(&cape_strips)));
         let cape_shell = meshes.add(skin_cape(cape_shell()));
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
-        let whip = meshes.add(lathe(&whip_rings(), 8));
+        let whip = meshes.add(spring_chain::whip_mesh());
         let gooseneck = meshes.add(lathe(&gooseneck_rings(), 10));
         let mount = meshes.add(Cylinder::new(0.019, 0.042));
+        let whip_bind = world
+            .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .add(spring_chain::whip_bind());
         let cape_bind = world
             .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
             .add(bevy::mesh::skinning::SkinnedMeshInverseBindposes::from(
@@ -158,6 +162,7 @@ impl FromWorld for Wardrobe {
             cape_bind,
             strap,
             whip,
+            whip_bind,
             gooseneck,
             mount,
             black,
@@ -188,7 +193,7 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         (
             detail,
-            swing,
+            spring_chain::swing.after(super::skin::pose),
             skin,
             collar_neck,
             pose_cape.after(super::skin::pose),
@@ -1608,11 +1613,15 @@ fn lathe(rings: &[(Vec3, f32)], sides: usize) -> Mesh {
         .with_computed_smooth_normals()
 }
 
-/// Something hung from a soldier that swings from its own origin: a strap,
-/// the antenna whip, the ghillie hood. It lags behind the body's
-/// acceleration, springs back and stirs in the wind.
+#[path = "spring_chain.rs"]
+mod spring_chain;
+use spring_chain::Hang;
+
+/// A damped hinge. The attached mass may be offset from vertical, so a
+/// landing also exerts torque on a stationary upright soldier.
 #[derive(Component, Clone, Copy)]
 struct Dangle {
+    impact: Vec2,
     /// How far one m/s² tilts it, radians.
     gain: f32,
     /// How far it can tilt either way, radians.
@@ -1631,6 +1640,8 @@ struct Dangle {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Swing {
     last: Option<(Vec3, Vec3)>,
+    clock: strand::Clock,
+    impulse: Vec2,
     /// Tilt about the local X then Z axis, and its rate.
     angle: Vec2,
     speed: Vec2,
@@ -1646,6 +1657,7 @@ impl Dangle {
         up: f32,
     ) -> Self {
         Self {
+            impact: Vec2::ZERO,
             gain,
             reach,
             stiffness,
@@ -1655,6 +1667,8 @@ impl Dangle {
             drag: 0.,
             state: Swing {
                 last: None,
+                clock: strand::Clock(0.),
+                impulse: Vec2::ZERO,
                 angle: Vec2::ZERO,
                 speed: Vec2::ZERO,
             },
@@ -1667,29 +1681,43 @@ impl Dangle {
         self
     }
 
-    /// One step: `at` is the pivot in the world, `turn` the parent's world
-    /// rotation and `wind` the world wind, 0 to about 1.
-    fn step(&mut self, at: Vec3, turn: Quat, wind: Vec3, dt: f32) -> Vec3 {
+    const fn with_impact(mut self, pitch: f32, roll: f32) -> Self {
+        self.impact = vec2(pitch, roll);
+        self
+    }
+
+    fn step(&mut self, at: Vec3, turn: Quat, wind: Vec3, dt: f32) {
+        use strand::STEP;
         let s = &mut self.state;
-        let (velocity, accel) = match s.last {
-            Some((old, old_velocity)) if old.distance_squared(at) < 0.25 => {
+        let velocity = match s.last {
+            Some((old, previous)) if old.distance_squared(at) < 0.25 => {
                 let v = (at - old) / dt;
-                (v, (v - old_velocity) / dt)
+                let kick = turn.inverse() * (previous - v);
+                s.impulse += (vec2(kick.z, -kick.x) * self.up + self.impact * kick.y)
+                    * (self.gain * self.stiffness);
+                v
             }
-            _ => (Vec3::ZERO, Vec3::ZERO),
+            _ => {
+                *s = Swing::default();
+                Vec3::ZERO
+            }
         };
         s.last = Some((at, velocity));
-        // It tilts against the acceleration and with the wind, in its
-        // parent's frame. A turn about X carries an upright tip back (+Z),
-        // a turn about Z carries it to -X; a hanging tip goes the other way.
-        let push = turn.inverse()
-            * (wind * self.breeze
-                - accel.clamp_length_max(40.) * self.gain
-                - velocity.with_y(0.) * self.drag);
+        let ticks = s.clock.ticks(dt);
+        if ticks == 0 {
+            return;
+        }
+        let push = turn.inverse() * (wind * self.breeze - velocity.with_y(0.) * self.drag);
         let target = (vec2(push.z, -push.x) * self.up).clamp_length_max(self.reach);
-        s.speed += ((target - s.angle) * self.stiffness - s.speed * self.damping) * dt;
-        s.angle = (s.angle + s.speed * dt).clamp_length_max(self.reach * 1.5);
-        accel
+        // Share the measured velocity change over the fixed steps. Keep the
+        // impulse across render frames shorter than a single physics tick.
+        let kick = std::mem::take(&mut s.impulse)
+            .clamp_length_max(self.reach * self.stiffness.sqrt())
+            / ticks as f32;
+        for _ in 0..ticks {
+            s.speed += kick + ((target - s.angle) * self.stiffness - s.speed * self.damping) * STEP;
+            s.angle = (s.angle + s.speed * STEP).clamp_length_max(self.reach);
+        }
     }
 
     fn rotation(&self) -> Quat {
@@ -1711,8 +1739,8 @@ pub(super) fn hang_pocket(commands: &mut Commands, thigh: Entity, pocket: Entity
     let hinge = commands
         .spawn((
             ChildOf(thigh),
-            Dangle::new(0.008, 0.14, 150., 9., 0., -1.),
-            Hang(Quat::IDENTITY),
+            spring_chain::pouch(side),
+            Hang::Pocket(side),
             at,
             Visibility::default(),
         ))
@@ -1750,7 +1778,9 @@ impl CapeBone {
 
 /// The cape's cloth is heavier than its strips: drag and gusts tilt its
 /// hem a few degrees.
-const CAPE_HEM: Dangle = Dangle::new(0.006, 0.3, 70., 11., 0.06, -1.).with_drag(0.035);
+const CAPE_HEM: Dangle = Dangle::new(0.005, 0.14, 142., 15., 0.035, -1.)
+    .with_drag(0.023)
+    .with_impact(0.65, 0.);
 
 /// How far the hem swings about the hip axis, radians about X (negative
 /// is back), for a thigh along `thigh` in the seat frame. Left alone it
@@ -1793,7 +1823,7 @@ fn pose_cape(
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut bones: Query<(&mut CapeBone, &ChildOf, &mut Transform), Without<kit::Joint>>,
-    bodies: Query<(&Children, &GlobalTransform)>,
+    bodies: Query<(&Children, &Transform), Without<CapeBone>>,
     joints: Query<(&kit::Joint, &Transform)>,
 ) {
     let dt = time.delta_secs().min(0.05);
@@ -1831,25 +1861,27 @@ fn pose_cape(
                     _ => hang,
                 };
                 let world = body.mul_transform(seat);
-                let pivot = world.translation();
+                let pivot = world.transform_point(Vec3::X * (*side * 0.11));
                 if pivot.distance_squared(camera.translation()) > strand::NEAR_SQ {
                     dangle.state = Swing::default();
                     *swing = reach;
                 } else if dt > 0. {
                     *swing = follow(*swing, reach, dt);
-                    dangle.step(pivot, world.rotation(), breeze(t, pivot), dt);
+                    dangle.step(pivot, world.rotation, breeze(t, pivot), dt);
                 }
+                // Each smock panel rests on its own thigh. A recovering leg
+                // can lift it immediately, but the cloth trails on release.
+                let angle = dangle.state.angle;
+                let pitch = (*swing + angle.x).min(reach + 0.025);
                 *at = seat.with_rotation(
-                    seat.rotation * Quat::from_rotation_x(*swing) * dangle.rotation(),
+                    seat.rotation
+                        * Quat::from_rotation_x(pitch)
+                        * Quat::from_rotation_z(angle.y.clamp(-0.045, 0.045)),
                 );
             }
         }
     }
 }
-
-/// Where a pose sets the dangle's resting transform.
-#[derive(Component, Clone, Copy)]
-struct Hang(Quat);
 
 type NewUniformJoint = (Added<kit::Joint>, Without<Bareheaded>);
 
@@ -1919,43 +1951,12 @@ fn detail(
                         Some(skin),
                     );
                 }
-                // The radio's whip antenna, up from the back of the carrier.
-                let lean = Quat::from_rotation_x(0.22) * Quat::from_rotation_z(0.08);
+                spring_chain::radio(&mut commands, parent, &kit);
                 commands
                     .spawn((
                         ChildOf(parent),
-                        Dangle::new(0.02, 0.45, 90., 5., 0.12, 1.),
-                        Hang(lean),
-                        Transform::from_translation(SOCKET + lean * Vec3::Y * 0.012)
-                            .with_rotation(lean),
-                        Visibility::default(),
-                    ))
-                    .with_children(|whip| {
-                        whip.spawn((
-                            Mesh3d(kit.gooseneck.clone()),
-                            MeshMaterial3d(kit.black.clone()),
-                            Transform::default(),
-                            range.clone(),
-                        ));
-                        whip.spawn((
-                            Mesh3d(kit.whip.clone()),
-                            MeshMaterial3d(kit.black.clone()),
-                            Transform::from_xyz(0., GOOSENECK, 0.),
-                            range.clone(),
-                        ));
-                    });
-                commands.spawn((
-                    ChildOf(parent),
-                    Mesh3d(kit.mount.clone()),
-                    MeshMaterial3d(kit.black.clone()),
-                    Transform::from_translation(SOCKET).with_rotation(lean),
-                    range.clone(),
-                ));
-                commands
-                    .spawn((
-                        ChildOf(parent),
-                        Dangle::new(0.012, 0.4, 120., 14., 0.08, -1.),
-                        Hang(Quat::IDENTITY),
+                        spring_chain::STRAP,
+                        Hang::Strap,
                         Transform::from_xyz(0.146, 0.225, -0.177),
                         Visibility::default(),
                     ))
@@ -1968,33 +1969,6 @@ fn detail(
             }
             _ => {}
         }
-    }
-}
-
-fn swing(
-    time: Res<Time>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
-    mut hung: Query<(&mut Dangle, &Hang, &mut Transform, &GlobalTransform)>,
-) {
-    let dt = time.delta_secs().min(0.05);
-    if dt <= 0. {
-        return;
-    }
-    let t = time.elapsed_secs();
-    for (mut dangle, hang, mut local, world) in &mut hung {
-        let at = world.translation();
-        // Hung parts fade out at ten metres. Drop accumulated motion
-        // outside that range so a return cannot kick them.
-        if at.distance_squared(camera.translation()) > 10. * 10. {
-            if dangle.state != Swing::default() {
-                dangle.state = Swing::default();
-                local.rotation = hang.0;
-            }
-            continue;
-        }
-        let parent = world.rotation() * local.rotation.inverse();
-        dangle.step(at, parent, breeze(t, at), dt);
-        local.rotation = hang.0 * dangle.rotation();
     }
 }
 
@@ -2094,7 +2068,7 @@ mod dangle_tests {
 
     #[test]
     fn a_whip_swings_back_when_the_soldier_starts_then_settles() {
-        let mut whip = Dangle::new(0.02, 0.45, 90., 5., 0.12, 1.);
+        let mut whip = spring_chain::BASE;
         // Standing, then speeding up forward (-Z) to 5 m/s over 0.6 s.
         let run = |t: f32| {
             let t = (t - 0.5).max(0.);
@@ -2122,7 +2096,7 @@ mod dangle_tests {
 
     #[test]
     fn a_teleport_does_not_kick_it() {
-        let mut whip = Dangle::new(0.02, 0.45, 90., 5., 0.12, 1.);
+        let mut whip = spring_chain::BASE;
         let jump = |t: f32| {
             if t < 1. {
                 Vec3::ZERO

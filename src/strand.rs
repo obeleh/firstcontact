@@ -4,10 +4,10 @@ use super::*;
 use bevy::mesh::skinning::SkinnedMesh;
 
 pub(super) const NEAR_SQ: f32 = 20. * 20.;
-const STEP: f32 = 1. / 120.;
+pub(super) const STEP: f32 = 1. / 120.;
 
-#[derive(Default)]
-pub(super) struct Clock(f32);
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub(super) struct Clock(pub(super) f32);
 
 impl Clock {
     pub(super) fn ticks(&mut self, dt: f32) -> usize {
