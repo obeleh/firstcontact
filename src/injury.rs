@@ -989,6 +989,12 @@ pub fn glasses_fingers(raised: bool) -> [[f32; 5]; 2] {
 /// frame. The forward hand clears the eyecup, the rear hand rolls out.
 pub fn hold_glasses(figure: &mut Figure, raised: bool) {
     figure.raise = Vec3::ZERO;
+    // The head leans into raised eyecups before the pair is placed at it.
+    figure.hold = Some(OpticsHold {
+        pair: Transform::IDENTITY,
+        turns: [Quat::IDENTITY; 2],
+        raised,
+    });
     let pair = if raised {
         // Eye centres in torso.glb. Leave room for the glasses and rubber cups.
         let eyes = figure.head().transform_point(vec3(0., 0.65, -0.114));
@@ -1378,6 +1384,10 @@ pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
 const NECK_BASE: Vec3 = vec3(0., 0.565, -0.019);
 /// How far a prone soldier's neck swings the head up from its base, radians.
 const NECK_EXTEND: f32 = 1.0;
+/// How far back over the neck an upright soldier carries the head off the
+/// stock and the eyecups, metres: the ear over the shoulder, the neck near
+/// upright.
+const NECK_TUCK: f32 = 0.01;
 
 /// A soldier's posed joints, relative to their feet. The model is drawn from
 /// it and the damage volumes are built from it, so a bullet meets the limbs
@@ -1559,8 +1569,13 @@ impl Figure {
         let pelvis = self.chest.translation;
         self.chest.rotation = q * self.chest.rotation;
         self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
-        self.arms.rotation =
-            q * self.arms.rotation * Quat::from_rotation_x(-profile.muzzle_rad * idle);
+        self.arms.rotation = q * self.arms.rotation;
+        // The muzzle rides higher or lower about the shoulders, which stay
+        // square over the hips instead of rolling forward with it.
+        let pivot = vec3(0., 0.446, -0.015);
+        let shoulders = self.arms.transform_point(pivot);
+        self.arms.rotation *= Quat::from_rotation_x(-profile.muzzle_rad * idle);
+        self.arms.translation = shoulders - self.arms.rotation * pivot;
         // Some stand taller, some sink into their knees.
         self.move_hips(Vec3::NEG_Y * (profile.sink * idle));
     }
@@ -2091,8 +2106,12 @@ impl Figure {
         // comb behind the receiver with the eye behind the rear sight.
         let extend = Quat::from_rotation_x(NECK_EXTEND * self.prone);
         let pivot = NECK_BASE + extend * (HEAD_PIVOT - NECK_BASE);
+        // Off the stock and the eyecups.
+        let glassing = self.hold.is_some_and(|h| h.raised);
+        let tuck = NECK_TUCK * (1. - weld) * (1. - self.prone) * f32::from(!glassing);
         Transform::from_translation(
             self.chest.transform_point(pivot) - rotation * HEAD_PIVOT
+                + self.chest.rotation * Vec3::Z * tuck
                 + Vec3::Z * (0.052 * self.prone),
         )
         .with_rotation(rotation)
@@ -5029,7 +5048,9 @@ mod tests {
             .iter()
             .map(|m| m.distance(muzzles[0]))
             .fold(0f32, f32::max);
-        assert!(spread > 0.07, "rest muzzles all within {spread} m");
+        // The shoulders stay square over the hips; the carry turns about
+        // them (the rank test checks the muzzle heights).
+        assert!(spread > 0.05, "rest muzzles all within {spread} m");
         assert!(spread < 0.16, "rest muzzles spread {spread} m");
         let mut aiming = base;
         aiming.habit(3.1, 0.);
@@ -6743,6 +6764,60 @@ mod gait_bounds {
         within("pelvis roll deg", at, g.pelvis_roll_deg, 0.0..=4.0);
         within("shoulder roll deg", at, g.shoulder_roll_deg, 0.0..=4.0);
         within("arm swing m", at, g.arm_swing_m, 0.03..=0.10);
+    }
+
+    /// A soldier at rest stands tall, as a military man at ease: from the
+    /// side the ear is over the shoulder and the shoulder over the hip
+    /// (the plumb line, each within 3 cm), the shoulders are not rolled
+    /// forward of their rest skin by more than a centimetre, and the neck
+    /// is near upright, a craniovertebral angle of 50-58 deg (forward head
+    /// posture is under 48-50). The ear is where the head meshes' ears are;
+    /// C7 is the back of the neck mesh at the neck's base, 5 cm behind it.
+    /// Every soldier of a rank of sixteen, breathing, over half a minute.
+    #[test]
+    fn soldiers_at_rest_stand_tall_with_the_ear_over_the_shoulder() {
+        use crate::skeleton::{BONES, UPPERARM01_L, UPPERARM01_R, UPPERLEG01_L, UPPERLEG01_R};
+        let ear = vec3(0., 0.64, -0.03);
+        let c7 = NECK_BASE + vec3(0., 0., 0.05);
+        let rest_shoulder = BONES[UPPERARM01_L].head.z;
+        let rig = Rig::new(1.75, 0., 0.);
+        for id in 0..16u32 {
+            let phase = (id % 97) as f32 * 0.618;
+            for second in 0..30 {
+                let mut f = Figure::with_aim(&rig, 0., Vec3::ZERO, 0., 0.);
+                f.plant([0.; 2], [0.; 2], Figure::rest_load(phase, 1.));
+                f.breathe(second as f32, phase, 0.);
+                f.habit(phase, 1.);
+                let at = format!("soldier {id} at {second} s");
+                let bones = crate::skeleton::solve(&f.drivers());
+                let shoulders = [UPPERARM01_L, UPPERARM01_R].map(|b| bones[b].translation);
+                let hips = [UPPERLEG01_L, UPPERLEG01_R].map(|b| bones[b].translation);
+                let ear = f.head().transform_point(ear);
+                let c7 = f.chest.transform_point(c7);
+                // Forward is -z: how far each stands ahead of the next down.
+                let shoulder = (shoulders[0] + shoulders[1]) / 2.;
+                let hip = (hips[0] + hips[1]) / 2.;
+                within(
+                    "ear ahead of shoulder m",
+                    &at,
+                    shoulder.z - ear.z,
+                    -0.03..=0.03,
+                );
+                within(
+                    "shoulder ahead of hip m",
+                    &at,
+                    hip.z - shoulder.z,
+                    -0.03..=0.03,
+                );
+                let cva = (ear.y - c7.y).atan2(c7.z - ear.z).to_degrees();
+                within("craniovertebral deg", &at, cva, 50.0..=58.0);
+                for s in shoulders {
+                    let local = f.chest.to_matrix().inverse().transform_point3(s);
+                    let forward = rest_shoulder - local.z;
+                    within("shoulder protraction m", &at, forward, -0.02..=0.01);
+                }
+            }
+        }
     }
 
     /// Upright, a foot off the ground turns no further than the ankle's
