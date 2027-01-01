@@ -136,9 +136,13 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
         let turn = inverse * d.hands[i];
         for (finger, base) in FIRST[i].into_iter().enumerate() {
             let surface = match (glassing, i, finger) {
-                // The little finger sits on the wider objective bell.
-                (true, _, 4) => Capsule(pair.0, pair.1, pair.2 + 0.002),
-                (true, ..) => pair,
+                // The middle pad takes the load between the raised
+                // grip ribs. The little finger rests on the wider bell.
+                (true, ..) => {
+                    let seat = if i == 0 { -0.0018 } else { -0.0004 };
+                    let ridge = [0., 0.001, seat, 0.0016, 0.002][finger];
+                    Capsule(pair.0, pair.1, pair.2 + ridge)
+                }
                 (_, 0, 0) | (_, 1, 1) => continue,
                 (_, 0, _) => GUARD,
                 (_, 1, 0) => THROAT,

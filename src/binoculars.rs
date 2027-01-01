@@ -296,6 +296,16 @@ pub(super) fn remote(p: &crate::net::Pose, raise: f32) -> crate::injury::Figure 
 fn pose(rig: crate::injury::Rig, stride: f32, speed: Vec3, raise: f32) -> crate::injury::Figure {
     let mut f = crate::injury::Figure::with_aim(&rig, stride, speed, 0., raise);
     lift(&mut f, raise);
+    // Roll the carrying glove around the near barrel as the cups rise.
+    // Aim the back of the hand down the sleeve without moving the glass
+    // or drawing the elbow in across the pouches.
+    let pair = f.hold.unwrap().pair.rotation;
+    let low = vec3(-0.018, -0.068, 0.050);
+    let high = vec3(0., 0.020, 0.040);
+    let tilt = Quat::from_scaled_axis(low.lerp(high, raise));
+    f.rolls[1] = pair * tilt * pair.inverse() * f.rolls[1];
+    let wrist = crate::skeleton::wrist(1., f.hands[1], f.hand_rotations()[1]);
+    f.elbows[1] = crate::skeleton::elbow(f.shoulders[1], wrist, f.elbows[1]);
     f
 }
 
