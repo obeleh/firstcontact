@@ -16,6 +16,10 @@ use std::sync::{Arc, RwLock};
 
 /// Solids that move during play. They stay out of the grid and every query tests them.
 const MOVING: &[&str] = &["moving plate", super::doors::NAME, super::glass::NAME];
+/// Whether a solid moves during play.
+fn moves(s: &Solid) -> bool {
+    MOVING.contains(&s.name)
+}
 /// Slack added to every bounding box, so rounding never leaves a hit point
 /// just outside the columns that list its solid.
 const PAD: f32 = 0.01;
@@ -269,6 +273,11 @@ impl SolidIndex {
         if let Ok(slot) = self.0.get_mut() {
             *slot = None;
         }
+    }
+
+    /// Whether solid `i`, `s`, moves during play.
+    pub fn moves(&self, i: u32, s: &Solid) -> bool {
+        moves(s) || self.1.contains(&i)
     }
 
     /// Keeps solid `i` out of the grid, so that every query tests it where

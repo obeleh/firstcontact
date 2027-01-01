@@ -5133,6 +5133,7 @@ mod tests {
             ..Default::default()
         };
         let mut cloud = crate::sim::Smoke::new(vec3(-2., 0., -12.));
+        cloud.settle(&map);
         let mut bot = fresh(5);
         cloud.age = 5.;
         let sees = |bot: &mut Bot, cloud: &crate::sim::Smoke| {

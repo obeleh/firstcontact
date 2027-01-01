@@ -1648,7 +1648,7 @@ fn launch(
                         (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
-                        (frag::smoke, frag::tear_smoke).chain().after(display),
+                        frag::smoke.after(display),
                         frag::zone_haze.after(display),
                         frag::sensors,
                     ),
@@ -2763,6 +2763,7 @@ fn simulate(
             .retain(|&(_, set)| elapsed - set < sim::SENSOR_SECONDS);
         c.smokes.retain_mut(|cloud| {
             cloud.tune(&p.tuning);
+            cloud.settle(&map);
             !cloud.step(net::DT)
         });
         let mut frags = std::mem::take(&mut c.frags);

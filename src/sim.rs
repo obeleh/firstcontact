@@ -21,6 +21,8 @@ pub mod rocket;
 pub mod sidearm;
 #[path = "sight_line.rs"]
 mod sight_line;
+#[path = "smoke_fill.rs"]
+pub mod smoke_fill;
 #[path = "solid_index.rs"]
 pub mod solid_index;
 #[path = "spinners.rs"]
@@ -164,8 +166,6 @@ const SMOKE_FUSE_SECONDS: f32 = 2.5;
 pub const SMOKE_SECONDS: f32 = 24.0;
 /// Horizontal radius of a fully spread smoke cloud.
 pub const SMOKE_RADIUS: f32 = 5.0;
-/// The cloud is this much flatter than it is wide.
-pub const SMOKE_FLAT: f32 = 0.6;
 const SMOKE_POUR_SECONDS: f32 = 3.0;
 
 /// Motion sensors carried each life (#209).
@@ -305,6 +305,10 @@ pub fn frag_knockback(blast: Vec3, radius: f32, target_feet: Vec3, target_height
 pub struct Smoke {
     pub pos: Vec3,
     pub age: f32,
+    /// The doors and windows near it that have let it through, see
+    /// [`smoke_fill::gaps`]. Smoke that got through one stays, also once the
+    /// door shuts.
+    gaps: u64,
     /// Its nominal radius and lifetime. They stay off the wire: each side
     /// fills them in from the server's [`Tuning`], see [`Smoke::tune`].
     #[serde(skip, default = "smoke_radius")]
@@ -315,6 +319,14 @@ pub struct Smoke {
     /// the shots and blasts and tears the same ones.
     #[serde(skip)]
     holes: Vec<SmokeHole>,
+    /// The space it fills, see [`Smoke::settle`]. Every side works it out
+    /// from the map.
+    #[serde(skip)]
+    filling: Option<std::sync::Arc<smoke_fill::Filling>>,
+    /// The space it filled before the last gap opened, and the cloud's age
+    /// then.
+    #[serde(skip)]
+    before: Option<(std::sync::Arc<smoke_fill::Filling>, f32)>,
 }
 
 /// What tears a hole into smoke.
@@ -392,18 +404,21 @@ impl Opening {
     }
 }
 
-/// Radius of the tunnel a bullet leaves in smoke: Smokescreen's 0.38 m, 30%
-/// wider.
-const BULLET_HOLE: f32 = 0.494;
-/// Radius an explosion clears of smoke, 10% more than a cloud's own: one in
+/// Radius of the tunnel a bullet leaves in smoke: Smokescreen's 0.38 m, more
+/// than half as wide again.
+const BULLET_HOLE: f32 = 0.6175;
+/// Radius an explosion clears of smoke, a fifth more than a cloud's own: one in
 /// the middle of a cloud opens it from side to side.
-const BLAST_HOLE: f32 = SMOKE_RADIUS * 1.1;
+const BLAST_HOLE: f32 = SMOKE_RADIUS * 1.21;
 /// No hole lasts longer than this.
 pub const HOLE_SECONDS: f32 = 5.;
 /// Holes in one cloud at most; the oldest closes for the newest.
 const MAX_HOLES: usize = 48;
-/// Metres of thick smoke one can still see through.
+/// Metres of thick smoke one can still see through, in a cloud of the normal
+/// size.
 const SEE_THROUGH: f32 = 1.;
+/// How far the front runs: past the last of the smoke, with its soft edge.
+const SPREAD: f32 = 1.25;
 
 /// Tears a hole into every cloud in reach, `ago` seconds in the past.
 pub fn puncture(clouds: &mut [Smoke], by: Puncture, ago: f32) {
@@ -426,7 +441,61 @@ impl Smoke {
             size: SMOKE_RADIUS,
             life: SMOKE_SECONDS,
             holes: Vec::new(),
+            filling: None,
+            before: None,
+            gaps: 0,
         }
+    }
+    /// Starts to fill the space around the canister, and lets the smoke on
+    /// through doors that open and windows that break. For the side that
+    /// owns them: the others [`Smoke::follow`].
+    pub fn settle(&mut self, map: &Range) {
+        self.gaps |= smoke_fill::gaps(map, self.pos, self.size);
+        self.follow(map);
+    }
+    /// Starts to fill the space the server says is open. Until then the
+    /// cloud is nowhere. Costs nothing once it has started.
+    pub fn follow(&mut self, map: &Range) {
+        let (pos, size, gaps) = (self.pos, self.size, self.gaps);
+        let same = (self.filling.as_ref()).is_some_and(|f| f.pos == pos && f.size == size);
+        if same && self.filling.as_ref().is_some_and(|f| f.gaps == gaps) {
+            return;
+        }
+        let new = smoke_fill::Filling::start(map, pos, size, gaps);
+        // Gaps only open. Going back in a recording starts over.
+        let old = (self.filling.replace(new))
+            .filter(|old| same && self.age > 0.1 && old.gaps & !gaps == 0);
+        self.before = old.map(|old| (old, self.age));
+    }
+    /// The smoke as it hangs now, as soon as its space is known.
+    pub fn cloud(&self) -> Option<smoke_fill::Cloud<'_>> {
+        let front = self.front();
+        if let Some(fill) = self.filling.as_ref()?.ready() {
+            return Some(self.flowing(fill, front));
+        }
+        let fill = self.before.as_ref()?.0.ready()?;
+        Some(smoke_fill::Cloud {
+            fill,
+            front,
+            before: None,
+        })
+    }
+    /// The smoke in its space `fill`, flowing there from the one before.
+    fn flowing<'a>(&'a self, fill: &'a smoke_fill::Fill, front: f32) -> smoke_fill::Cloud<'a> {
+        let old = self.before.as_ref().and_then(|(old, since)| {
+            let share = (self.age - since).max(0.) / self.pour_seconds();
+            (share < 1.).then_some((old.ready()?, share))
+        });
+        smoke_fill::Cloud {
+            fill,
+            front: old.map_or(front, |(_, share)| front.min(SPREAD * share.sqrt())),
+            before: old.map(|(old, share)| (old, front, 1. - share)),
+        }
+    }
+    /// The space it fills, waiting for it if need be.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fill_now(&self) -> &smoke_fill::Fill {
+        self.filling.as_ref().expect("a settled cloud").wait()
     }
     /// Takes the size and burn time in force, also for a cloud in the air.
     pub fn tune(&mut self, tuning: &Tuning) {
@@ -444,10 +513,13 @@ impl Smoke {
             Puncture::Bullet(..) => BULLET_HOLE,
             Puncture::Blast(_) => BLAST_HOLE,
         };
-        let (c, along) = (self.center(), b - a);
-        let t = (c - a).dot(along) / along.length_squared().max(1e-6);
-        if c.distance(a + along * t.clamp(0., 1.)) > 1.25 * self.radius() + reach {
-            return;
+        if let Some((low, high)) = self.cloud().map(|c| c.bounds()) {
+            let (c, along) = ((low + high) * 0.5, b - a);
+            let t = (c - a).dot(along) / along.length_squared().max(1e-6);
+            let around = low.distance(c);
+            if c.distance(a + along * t.clamp(0., 1.)) > around + reach {
+                return;
+            }
         }
         let age = self.age;
         self.holes
@@ -457,8 +529,16 @@ impl Smoke {
         }
         self.holes.push(SmokeHole { by, born });
     }
-    /// Keeps the holes this cloud had in an older snapshot.
+    /// Keeps the space this cloud was found to fill earlier.
+    pub fn keep_fill(&mut self, before: &[Smoke]) {
+        if let Some(old) = before.iter().find(|old| old.pos == self.pos) {
+            self.filling.clone_from(&old.filling);
+            self.before.clone_from(&old.before);
+        }
+    }
+    /// Keeps the holes and the space this cloud had in an older snapshot.
     pub fn inherit(&mut self, before: &mut [Smoke]) {
+        self.keep_fill(before);
         if let Some(old) = before.iter_mut().find(|old| old.pos == self.pos) {
             self.holes = std::mem::take(&mut old.holes);
         }
@@ -490,66 +570,64 @@ impl Smoke {
         self.age += dt;
         self.age >= self.life
     }
-    /// How thick the cloud is, from 0 to 1: it thickens as it pours out and
-    /// thins over its last seconds.
-    pub fn density(&self) -> f32 {
-        let pour = (self.age / self.pour_seconds()).clamp(0., 1.);
-        let thin_seconds = SMOKE_THIN_SECONDS.min(self.life / 4.);
-        let thin = ((self.life - self.age) / thin_seconds).clamp(0., 1.);
-        pour.min(thin)
+    /// The share of the smoke left: it thins over its last seconds.
+    pub fn strength(&self) -> f32 {
+        let seconds = SMOKE_THIN_SECONDS.min(self.life / 4.);
+        ((self.life - self.age) / seconds).clamp(0., 1.)
+    }
+    /// How far the smoke has spread through its space: from 0 to `SPREAD`,
+    /// where it stays.
+    pub fn front(&self) -> f32 {
+        SPREAD * (self.age / self.pour_seconds()).clamp(0., 1.).sqrt()
     }
     /// How dense to draw the cloud per metre. A wider one is thinner, so a
     /// look through its middle meets as much smoke at any size.
     pub fn haze(&self) -> f32 {
-        self.density() * SMOKE_RADIUS / self.size
+        self.strength() * SMOKE_RADIUS / self.size
     }
-    /// Horizontal radius: the cloud spreads as it pours and keeps drifting
-    /// wider while it thins.
-    pub fn radius(&self) -> f32 {
-        let pour = (self.age / self.pour_seconds()).clamp(0., 1.);
-        self.size * (0.4 + 0.6 * pour.sqrt() + 0.01 * self.age)
-    }
-    /// The cloud's middle. It sits low around the canister.
-    pub fn center(&self) -> Vec3 {
-        self.pos + Vec3::Y * (0.25 * self.radius())
-    }
-    /// Whether the cloud hides `to` from `from`: the sight line crosses its
-    /// thick core while the smoke is dense, and no hole opens it.
+    /// Whether the cloud hides `to` from `from`: the way there holds more
+    /// than [`SEE_THROUGH`] metres of thick smoke that no hole opens.
     pub fn blocks(&self, from: Vec3, to: Vec3) -> bool {
-        if self.density() < 0.5 {
+        const STEP: f32 = 0.25;
+        // The first wisps hide nothing, so nobody waits for the space.
+        if self.strength() < 0.5 || self.age < 0.1 {
             return false;
         }
-        // Squash height so the flattened cloud becomes a sphere.
-        let squash = vec3(1., 1. / SMOKE_FLAT, 1.);
-        let (a, b, c) = (from * squash, to * squash, self.center() * squash);
-        let delta = b - a;
-        let t = ((c - a).dot(delta) / delta.length_squared().max(1e-6)).clamp(0., 1.);
-        let core = 0.8 * self.radius();
-        let off = (a + delta * t).distance_squared(c);
-        off < core * core && !self.opened(from, to, core)
-    }
-    /// Whether holes let one see `to` from `from` through the thick core,
-    /// `core` metres in radius.
-    fn opened(&self, from: Vec3, to: Vec3, core: f32) -> bool {
-        const STEP: f32 = 0.2;
+        let Some(filling) = &self.filling else {
+            return false;
+        };
+        let cloud = self.flowing(filling.wait(), self.front());
+        let (low, high) = cloud.bounds();
+        let Some((enter, leave)) = smoke_fill::crossing(from, to, low, high) else {
+            return false;
+        };
+        let path = to - from;
+        let length = path.length() * (leave - enter);
+        let steps = (length / STEP).ceil();
+        let piece = length / steps;
+        let enough = SEE_THROUGH * self.size / SMOKE_RADIUS;
         let holes: Vec<_> = self.openings().collect();
-        if holes.is_empty() {
-            return false;
-        }
-        let squash = vec3(1., 1. / SMOKE_FLAT, 1.);
-        let (c, path) = (self.center(), to - from);
-        let steps = (path.length() / STEP).ceil().max(1.);
-        let piece = path.length() / steps;
-        let (mut whole, mut left) = (0., 0.);
+        let mut met = 0.;
         for i in 0..steps as usize {
-            let at = from + path * ((i as f32 + 0.5) / steps);
-            if ((at - c) * squash).length_squared() < core * core {
-                whole += piece;
-                left += piece * holes.iter().map(|h| h.keeps(at)).product::<f32>();
+            let share = enter + (leave - enter) * (i as f32 + 0.5) / steps;
+            let at = from + path * share;
+            let smoke = worn(cloud.density(at), 0.5);
+            if smoke > 0. {
+                met += piece * smoke * holes.iter().map(|h| h.keeps(at)).product::<f32>();
+                if met > enough {
+                    return true;
+                }
             }
         }
-        left < SEE_THROUGH.min(0.5 * whole)
+        false
     }
+}
+
+/// What billows leave of smoke `density` thick, where `lump` of one, from 0
+/// to 1, drifts by. They fray its thin edge, which then hides nothing.
+pub fn worn(density: f32, lump: f32) -> f32 {
+    let away = 0.6 * (1. - lump);
+    ((density - away) / (1. - away)).max(0.)
 }
 
 /// Whether any of `clouds` hides `to` from `from`.
@@ -4302,10 +4380,11 @@ mod tests {
         );
 
         let mut cloud = Smoke::new(canister.pos);
+        cloud.settle(&map);
         let at = cloud.pos;
         // Two soldiers on either side of the canister, one beside it.
         let (near, far) = (at + vec3(0., 1.6, 12.), at + vec3(0., 1.6, -12.));
-        let aside = at + vec3(SMOKE_RADIUS * 2., 1.6, -12.);
+        let aside = at + vec3(SMOKE_RADIUS * 2.6, 1.6, -12.);
         assert!(!cloud.blocks(near, far), "the first wisps hide nothing");
         while cloud.age < 3. {
             assert!(!cloud.step(1. / 64.));
@@ -4336,13 +4415,17 @@ mod tests {
             (SMOKE_SECONDS - 6. ..SMOKE_SECONDS).contains(&thinned),
             "the cloud thins out near the end, not at {thinned}"
         );
-        assert_eq!(cloud.density(), 0.);
+        assert_eq!(cloud.strength(), 0.);
     }
 
     #[test]
     fn bullets_and_blasts_open_smoke_for_a_moment() {
+        let mut field = Range::default();
+        field.block("ground", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
         let grown = |age| {
             let mut cloud = Smoke::new(Vec3::ZERO);
+            cloud.settle(&field);
+            cloud.fill_now();
             cloud.age = age;
             cloud
         };

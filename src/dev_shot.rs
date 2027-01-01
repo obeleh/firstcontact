@@ -23,7 +23,9 @@
 //! degrees left of where they face, so a change to the walk can be compared.
 //! A fourth value, as in `0,1.75,0,50`, stands them that many metres away
 //! instead of 7, so haze and fog can be judged at a fighting distance.
-//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point
+//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point,
+//! or one as many seconds old as `FC_SHOT_SMOKE_AGE` says, and burning on and
+//! over again when that ends in `+`,
 //! offline, so a change to fog or light can be checked against smoke.
 //! `FC_SHOT_PUNCTURE` tears holes into it: `x,y,z` for a blast there or
 //! `x,y,z,x,y,z` for a bullet's path, separated by `;`, each torn
@@ -312,10 +314,23 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
 }
 
 /// Holds a smoke cloud where `FC_SHOT_SMOKE` puts it, after each step.
-pub(super) fn smoke(shots: Option<Res<Shots>>, mut grenades: ResMut<super::frag::Grenades>) {
+pub(super) fn smoke(
+    shots: Option<Res<Shots>>,
+    map: Res<crate::sim::Range>,
+    time: Res<Time<Real>>,
+    mut grenades: ResMut<super::frag::Grenades>,
+) {
     if let Some(pos) = shots.and_then(|s| s.smoke) {
         let mut cloud = crate::sim::Smoke::new(pos);
-        cloud.age = 8.;
+        let age = std::env::var("FC_SHOT_SMOKE_AGE").unwrap_or("8".into());
+        let (age, live) = match age.strip_suffix('+') {
+            Some(age) => (age, time.elapsed_secs()),
+            None => (&age[..], 0.),
+        };
+        let age: f32 = age.parse().expect("FC_SHOT_SMOKE_AGE: seconds");
+        cloud.age = (age + live) % crate::sim::SMOKE_SECONDS;
+        cloud.keep_fill(&grenades.smokes);
+        cloud.settle(&map);
         grenades.smokes = vec![cloud];
         let ago = std::env::var("FC_SHOT_PUNCTURE_AGO")
             .ok()
