@@ -108,6 +108,8 @@ MakeHuman's bundled assets are [CC0](https://creativecommons.org/publicdomain/ze
 (`LICENSE.ASSETS.md` in that repository), which permits modification and
 redistribution without attribution. The cloth shaping, folds and fit to First
 Contact's proportions are original.
+`scripts/trim-jacket-skirt.py` cut the rigid jacket shell in `kit/torso.glb`'s
+chest scenes off below the belt, so the skinned trousers show there.
 
 The heel strike and toe-off of the walking and running soldiers are tuned
 against measurements of the CMU Graphics Lab Motion Capture Database

@@ -259,6 +259,7 @@ def main():
     rise = ((cloth - skin) * normals).sum(1)
     cloth += normals * np.maximum(0.6 * offset - rise, 0)[:, None]
     cloth += normals * folds(cloth, vregion, rest)[:, None]
+    cloth += back_profile(cloth, arm, vregion)
     cloth = smooth(cloth, faces, (vregion == "jacket") | (vregion == "trousers"), 1, 0.3)
 
     # Straight seams: each face takes the region of its centre, and the
@@ -269,6 +270,7 @@ def main():
     fregion = classify(cloth[tri_v].mean(1), tri_arm, vregion[tri_v][:, 0], rest)
     cloth = snap_seams(cloth, tri_v, fregion, tri_arm, rest)
 
+    W = hold_seat(W, fitted, vregion)
     write_glb(cloth, uvs, tris, fregion, W, rest)
     write_rust(rest, tail, parents)
     lo, hi = cloth[vregion != "cut"].min(0), cloth[vregion != "cut"].max(0)
@@ -276,6 +278,38 @@ def main():
     for s in SIDES:
         j = out_joints[s]
         print(s, {k: v.round(3).tolist() for k, v in j.items()})
+
+
+def back_profile(p, arm, vregion):
+    """Even out the back from the ribs to the seat: MakeHuman's waist is
+    deeply hollow above a round seat, and a soldier leaning into the rifle
+    showed the seat as a separate ball 6-8 cm behind the belt. The cloth fills
+    the lumbar hollow and the seat comes in, so the curve runs on from the
+    ribs through the sacrum."""
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    back = np.clip((z - 0.02) / 0.04, 0, 1) * ~arm * ((vregion == "jacket") | (vregion == "trousers"))
+    seat = -0.012 * np.exp(-(((y - 0.87) / 0.05) ** 2))
+    lumbar = 0.014 * np.exp(-(((y - 1.02) / 0.05) ** 2)) * np.exp(-((x / 0.1) ** 2))
+    out = np.zeros_like(p)
+    out[:, 2] = back * (seat + lumbar)
+    return out
+
+
+def hold_seat(W, p, vregion):
+    """Let the seat ride with the pelvis: MakeHuman gives the upper buttock
+    about a third to the thigh, so flexing the hip at the ready swung it out
+    behind the belt as a separate ball. Above the gluteal fold the thigh's
+    share moves to the root; the fold itself still blends into the thigh."""
+    W = W.copy()
+    y, z = p[:, 1], p[:, 2]
+    hold = np.clip((y - 0.78) / 0.08, 0, 1) * np.clip(z / 0.04, 0, 1) * (vregion == "trousers")
+    root = KEEP.index("root")
+    for s in SIDES:
+        k = KEEP.index(f"upperleg01.{s}")
+        moved = W[:, k] * hold * 0.8
+        W[:, k] -= moved
+        W[:, root] += moved
+    return W
 
 
 # Seams on the body as planes y = a + b*z, bottom to top, fitted to where the

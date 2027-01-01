@@ -1771,6 +1771,28 @@ mod tests {
     }
 
     #[test]
+    fn the_rigid_jacket_shell_ends_at_the_belt_so_no_seat_swings_out_behind() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref();
+        for name in ["torso_camo0", "Veteran 0"] {
+            let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+            for part in node.mesh().unwrap().primitives() {
+                let reader = part.reader(|_| blob);
+                let at: Vec<[f32; 3]> = reader.read_positions().unwrap().collect();
+                let lowest = reader
+                    .read_indices()
+                    .unwrap()
+                    .into_u32()
+                    .map(|i| at[i as usize][1])
+                    .fold(f32::INFINITY, f32::min);
+                // The chest joint rides the trunk; anything it carries below
+                // the belt swings out behind the skinned hips on a lean.
+                assert!(lowest > 0.05, "{name} draws down to {lowest} m");
+            }
+        }
+    }
+
+    #[test]
     fn the_trigger_hand_works_the_m24_bolt_between_shots_and_returns_to_the_grip() {
         use super::super::rifle_models::bolt_knob;
         let mut app = App::new();
