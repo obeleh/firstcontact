@@ -1399,23 +1399,32 @@ mod tests {
             // daylight above the curled middle finger even while reloading.
             let distal = local(last.translation);
             assert!((joint - tip).length() > 0.052 && (joint.y - tip.y).abs() < 0.003);
-            assert!((joint.x - distal.x).abs() < 0.002 && joint.y - middle.y > 0.034);
+            assert!((joint.x - distal.x).abs() < 0.002 && joint.y - middle.y > 0.038);
             if reload == 0. {
                 // Fingers and thumb bracket the charcoal fore-end.
                 let thumb = local(bones[FINGER1_3_L].translation);
                 let fingers = local(bones[FINGER3_3_L].translation);
                 assert!(thumb.x < -0.025 && fingers.x > 0.025, "{thumb} {fingers}");
-                // The index knuckle should be under the ribs of the
-                // handguard and the thumb should climb the near wall.
+                // The index knuckle cups the lower quadrant of the handguard
+                // (rotated ~18 deg off horizontal) and the thumb climbs its near wall.
                 let pad = local(bones[FINGER2_1_L].translation);
-                assert!(pad.y < -0.109 && thumb.x < -0.037, "{pad} {thumb}");
+                assert!(pad.y < -0.098 && thumb.x < -0.037, "{pad} {thumb}");
+                let w = local(bones[WRIST_L].translation);
+                let idx = local(bones[FINGER2_1_L].translation);
+                let pky = local(bones[FINGER5_1_L].translation);
+                let palm_n = (pky - w).cross(idx - w).normalize();
+                let palm_tilt = palm_n.y.abs().clamp(0., 1.).acos().to_degrees();
+                assert!(
+                    palm_tilt > 15.,
+                    "support palm is too flat ({palm_tilt} deg off horizontal)"
+                );
                 let start = local(bones[FINGER1_1_L].translation);
                 let end = local(
                     bones[FINGER1_3_L]
                         .transform_point(BONES[FINGER1_3_L].tail - BONES[FINGER1_3_L].head),
                 );
                 assert!(
-                    start.z - end.z > 0.075 && end.y - start.y > 0.04,
+                    start.z - end.z > 0.065 && end.y - start.y > 0.050,
                     "thumb {start} to {end}"
                 );
             }

@@ -164,7 +164,13 @@ pub fn grip_rotation(side: f32) -> Quat {
             vec3(-0.754, 0.403, -0.519),
         )
     } else {
-        hand_turn(side, vec3(-0.038, 0.972, 0.232), vec3(0.855, 0.152, -0.496))
+        // Rotate the support palm ~18 deg around the lower-left quadrant of
+        // the handguard so it cups the barrel instead of forming a flat shelf.
+        hand_turn(
+            side,
+            vec3(0.28, 0.93, 0.23).normalize(),
+            vec3(0.81, 0.34, -0.48).normalize(),
+        )
     }
 }
 
@@ -222,10 +228,8 @@ pub struct Drivers {
 }
 
 /// A rifle hold: the firing index lies along the receiver above the guard.
-pub const RIFLE_FINGERS: [[f32; 5]; 2] = [
-    [1.0, 0.205, 0.41, 0.455, 0.41],
-    [0.51, 0., 0.32, 0.38, 0.35],
-];
+pub const RIFLE_FINGERS: [[f32; 5]; 2] =
+    [[1.0, 0.20, 0.36, 0.42, 0.40], [0.51, 0., 0.35, 0.41, 0.38]];
 
 /// Each bone's pose in the soldier frame.
 pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
@@ -353,18 +357,20 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
             let mut at = wrist_pose + d.hands[i] * (head(joints[0]) - head(arm.wrist));
             if let Some(rifle) = d.rifle {
                 if i == 0 {
-                    // Roll the heel of the thumb up the near wall, the
-                    // first two metacarpals under the lower quadrant.
+                    // Roll the heel of the thumb high up the near wall, the
+                    // first two metacarpals cupped under the lower quadrant.
                     let cup = [
-                        vec3(-0.005, 0.009, 0.),
-                        vec3(0.004, -0.018, 0.),
-                        vec3(-0.002, -0.013, 0.),
-                        vec3(-0.003, -0.006, 0.),
-                        vec3(-0.006, -0.004, 0.),
+                        vec3(-0.008, 0.017, -0.004),
+                        vec3(0.005, -0.021, 0.),
+                        vec3(-0.002, -0.015, 0.),
+                        vec3(-0.004, -0.008, 0.),
+                        vec3(-0.007, -0.005, 0.),
                     ];
                     at += rifle * cup[f] * guard;
                 } else if f == 1 {
-                    at += rifle * vec3(0.006, 0.005, 0.);
+                    // Separate the firing index knuckle 9 mm above the curled
+                    // middle finger on the receiver-facing plane.
+                    at += rifle * vec3(0.008, 0.009, -0.002);
                 }
             }
             for (j, &bone) in joints.iter().enumerate() {
@@ -381,18 +387,18 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
                     && let Some(rifle) = d.rifle
                 {
                     let along = rifle
-                        * vec3([0.23, -0.02, -0.08][j], [0.49, 0.035, -0.06][j], -1.).normalize();
+                        * vec3([0.21, -0.02, -0.06][j], [0.46, 0.01, -0.05][j], -1.).normalize();
                     let rest = d.hands[i] * (next - head(bone)).normalize();
                     rot = Quat::from_rotation_arc(rest, along) * d.hands[i];
                 }
-                // Lay the thumb diagonally along the handguard. Keep the
-                // base on the glove and taper back to the rubber at the tip.
+                // Lay the thumb diagonally up the near flank of the handguard.
+                // Keep the base on the glove and wrap toward the upper rail.
                 if i == 0
                     && f == 0
                     && let Some(rifle) = d.rifle
                 {
                     let along = rifle
-                        * vec3([-0.10, 0.05, 0.16][j], [1.12, 0.73, 0.28][j], -1.).normalize();
+                        * vec3([-0.04, 0.08, 0.19][j], [1.48, 0.96, 0.44][j], -1.).normalize();
                     let rest = d.hands[i] * (next - head(bone)).normalize();
                     let laid = Quat::from_rotation_arc(rest, along) * d.hands[i];
                     rot = rot.slerp(laid, guard);
