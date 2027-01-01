@@ -410,7 +410,8 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         // Heels rise early in the swing, and higher the faster the run.
         let high = 0.075
             + 0.055 * (pace / 3.).min(1.)
-            + 0.065 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
+            + 0.065 * (pace - 1.3).max(0.) * (1. - crouch) * forward
+            + 0.06 * run * forward;
         // The heel kicks up early and the boot comes through low, more so
         // the faster the run, so the knee does not climb as it passes.
         let arc = (PI * s.powf(1. - (0.25 + 0.2 * run) * forward))
@@ -893,7 +894,7 @@ impl Footing {
             return 0.;
         };
         let side = if foot == 0 { 1. } else { -1. };
-        side * smoothstep(progress / 0.3) * smoothstep((1. - progress) / 0.3)
+        side * smoothstep(progress / 0.2) * smoothstep((1. - progress) / 0.25)
     }
 
     /// Advances by `dt` for a soldier facing `yaw` and moving at `speed`
@@ -921,7 +922,7 @@ impl Footing {
             self.yaw[foot] = from + (towards - from) * smoothstep(swing);
             // Up quickly and held clear most of the swing, so the step
             // reads as a lift and not a slide.
-            lift[foot] = 0.065 * (swing * std::f32::consts::PI).sin().max(0.).powf(0.6);
+            lift[foot] = 0.075 * (swing * std::f32::consts::PI).sin().max(0.).powf(0.6);
             self.step = (progress < 1.).then_some((foot, progress, from));
             if progress >= 1. {
                 // The other foot closes up behind it.
@@ -1104,7 +1105,7 @@ impl Figure {
             let shoulder = rig.chest.rotation * pivot;
             let pace = speed.xz().length();
             let run = smoothstep((pace - 1.5) / 1.2) * drive;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive - 0.04 * run);
+            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive - 0.065 * run);
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
             // A walk vaults over the planted leg. A run sinks onto it and
             // rises between steps. Both stay in the same few centimetres, so
@@ -1112,7 +1113,7 @@ impl Figure {
             let vault = 0.032 * phase * phase;
             let spring = 0.003 + 0.048 * stride.cos().powi(2);
             let shift = vec3(
-                -0.031 * stride.cos() * (1. - 0.4 * run),
+                -0.042 * stride.cos() * (1. - 0.5 * run),
                 // A walk carries the hips nearly as high as standing, so the
                 // planted knee is almost straight; a run sinks lower.
                 -vault.lerp(spring, run) - 0.016 * run,
@@ -1122,10 +1123,12 @@ impl Figure {
             rig.pelvis = pelvis_swing(stride, speed, rig.crouch, rig.prone);
             rig.chest.translation += shift;
             rig.arms.translation += shift;
-            // The pack amplifies the roll against the pelvis as the stance
-            // leg loads. Translate the stock without changing the sight line.
+            // The hips swing out over the loaded leg and the shoulders lean
+            // back against them, so the head travels about half as far as
+            // the belt. A run keeps the pack's roll into the stance leg.
+            // Translate the stock without changing the sight line.
             let roll =
-                shoulder_roll(stride, speed, rig.crouch, rig.prone) * weight * (1.45 + 0.55 * run);
+                shoulder_roll(stride, speed, rig.crouch, rig.prone) * weight * (-1.7).lerp(2., run);
             let shoulder = rig.chest.rotation * pivot;
             rig.chest.rotation = Quat::from_rotation_z(roll) * rig.chest.rotation;
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
@@ -1275,7 +1278,7 @@ impl Figure {
         self.pelvis = hips * self.pelvis;
         // Move the hips and carried load over the supporting boot without
         // translating the pivot that keeps the planted soles in place.
-        let shift = hips * vec3(0.043 * load, -0.03 * load.abs(), 0.);
+        let shift = hips * vec3(0.05 * load, -0.03 * load.abs(), 0.);
         self.chest.translation += shift;
         self.arms.translation += shift;
         for i in 0..2 {
@@ -1420,8 +1423,12 @@ impl Figure {
         }
         let run = smoothstep((-speed.z - 1.6) / 2.8) * (1. - crouch);
         let swing = (stride - 0.28).sin();
-        let impact = (2. * stride - 0.65).cos();
-        let pitch = (0.045 + 0.19 * run + (0.027 + 0.048 * run) * impact) * weight + low;
+        // Each landing jolts the muzzle down and the shoulder takes it back
+        // up within a tenth of a second, instead of an even bob.
+        let after =
+            (2. * stride + 0.74).rem_euclid(std::f32::consts::TAU) / 0.3 / std::f32::consts::TAU;
+        let impact = (std::f32::consts::PI * after.min(1.)).sin().powi(2) - 0.15;
+        let pitch = (0.045 + 0.19 * run + (0.025 + 0.08 * run) * impact) * weight + low;
         // The muzzle trails the shoulders' turn a little.
         let trail = 0.035 * (stride - 1.2).cos() * weight * (1. - run);
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
@@ -3791,8 +3798,17 @@ mod tests {
         );
         let rib = |phase| run(phase).chest.transform_point(Vec3::Y * 0.44);
         assert!(rib(PI).x - rib(0.).x > 0.08);
+        // Each landing jolts the muzzle down 5 to 7 degrees and it is back
+        // within a third of the step.
         let muzzle = |phase| (run(phase).arms.rotation * Vec3::NEG_Z).y;
-        assert!(muzzle(FRAC_PI_2) - muzzle(0.) > 0.09);
+        let step: Vec<f32> = (0..24).map(|i| muzzle(i as f32 * PI / 24.)).collect();
+        let (low, high) = step
+            .iter()
+            .fold((1f32, -1f32), |(a, b), &y| (a.min(y), b.max(y)));
+        assert!((0.085..0.125).contains(&(high - low)), "{}", high - low);
+        let jolted = step.iter().filter(|&&y| y < high - 0.02).count();
+        assert!(jolted <= 8, "{jolted} of 24");
+        assert!(muzzle(FRAC_PI_2) - muzzle(0.) > 0.07);
     }
 
     #[test]
@@ -4104,5 +4120,32 @@ mod tests {
             }
         }
         assert_eq!(checked, 5 * 3 * 12 * 6 * 4 * 3);
+    }
+
+    #[test]
+    fn a_walk_swings_the_hips_over_the_loaded_boot_under_a_steadier_head() {
+        let rig = Rig::new(1.75, 0., 0.);
+        let mut widest: f32 = 0.;
+        for k in 0..32 {
+            let stride = k as f32 / 32. * std::f32::consts::TAU;
+            let f = Figure::new(&rig, stride, vec3(0., 0., -1.4), 0.);
+            let hips = f.chest.translation.x;
+            let head = f.head().transform_point(HEAD_PIVOT).x;
+            // The hips lean towards the boot on the ground.
+            let planted = if f.shins[0].end().y < f.shins[1].end().y {
+                -1.
+            } else {
+                1.
+            };
+            if hips.abs() > 0.02 {
+                assert_eq!(hips.signum(), planted, "hips {hips} at {stride}");
+            }
+            assert!(
+                head.abs() < 0.6 * hips.abs() + 0.012,
+                "head {head}, hips {hips}"
+            );
+            widest = widest.max(hips.abs());
+        }
+        assert!(widest > 0.038, "the hips shift {widest} m");
     }
 }
