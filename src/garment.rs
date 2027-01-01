@@ -1206,9 +1206,16 @@ fn hood_strips() -> Vec<Strip> {
             let jute = tuft.jute(&mut rng);
             // Keep the straw edging off the cheek. Fan the longest pale
             // ends back towards the ear instead of tracing the face rim.
-            if cheek && around < -1. && jute >= 6 && drift < -0.065 && y > 0.56 {
-                drift *= 0.36;
-                fall = (fall - 0.036).max(0.04);
+            if cheek && around < -1. && jute >= 6 && drift < 0. && y > 0.56 {
+                // Bias the lower fan away from the brow tufts. The rim
+                // clamp otherwise draws both along the same curve.
+                if drift < -0.065 {
+                    drift *= 0.36;
+                    fall = (fall - 0.036).max(0.04);
+                } else if y < 0.67 && fall > 0.08 {
+                    drift += fall * 0.12;
+                    fall -= 0.036;
+                }
             }
             strips.push(Strip {
                 root,
