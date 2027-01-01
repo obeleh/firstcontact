@@ -728,6 +728,9 @@ pub const MAG: Vec3 = Vec3::new(0., -0.121, -0.404);
 const FLARE: [Vec3; 2] = [Vec3::new(0.12, 0.03, 0.21), Vec3::new(0.20, 0.08, 0.20)];
 /// The furthest a closed hand rolls round its grip, in radians.
 const MAX_ROLL: f32 = 0.28;
+/// How far a clavicle turns up for each degree its upper arm rises past
+/// the rest skin's: Rocketbox's clavicles take 0.16-0.26 deg per degree.
+const CLAVICLE_FOLLOW: f32 = 0.165;
 
 /// A shoulder joint in the `Joint::Arms` frame; `side` is -1 left, 1 right.
 pub fn shoulder(side: f32) -> Vec3 {
@@ -1582,8 +1585,77 @@ impl Figure {
         figure.shoulders[0].z -= 0.036 * smoothstep(aim) * (1. - rig.prone) + swing;
         figure.shoulders[1].z += swing;
         figure.shoulders[0] += vec3(0.022, -0.038, -0.075) * rig.prone;
-        figure.solve_arms(1. - crawl_blend(rig.prone, movement));
+        let resting = 1. - crawl_blend(rig.prone, movement);
+        // Running, the arms pump about a shoulder girdle the trunk holds;
+        // the clavicles follow the carry, not each footfall's throw.
+        let pumping = smoothstep((speed.xz().length() - 2.4) / 0.8);
+        let hints = figure.elbows;
+        figure.solve_arms(resting);
+        figure.follow_clavicles(1. - pumping);
+        figure.elbows = hints;
+        figure.solve_arms(resting);
         figure
+    }
+
+    /// Turn each clavicle about the sternum to follow its upper arm: up by a
+    /// share of the arm's rise past the rest skin's A pose, so the shoulder
+    /// joint comes up with a raised rifle and settles under a hanging arm.
+    /// The clavicle's fore-aft reach (protraction, the walking swing) stays.
+    /// Lying down, the shoulders keep their propped pose. `share` fades the
+    /// follow out.
+    fn follow_clavicles(&mut self, share: f32) {
+        use crate::skeleton::{
+            BONES, CLAVICLE_L, CLAVICLE_R, PELVIS, UPPERARM01_L, UPPERARM02_L,
+        };
+        let weight = (1. - self.prone) * share;
+        if weight <= 0. {
+            return;
+        }
+        let rest_arm = (BONES[UPPERARM02_L].head - BONES[UPPERARM01_L].head)
+            .normalize()
+            .dot(Vec3::NEG_Y)
+            .acos();
+        let rest_reach = BONES[UPPERARM01_L].head - BONES[CLAVICLE_L].head;
+        let rest_clavicle = (rest_reach.y / rest_reach.length()).asin();
+        // From the chest frame to the arms frame.
+        let chest = self.arms.rotation.inverse() * self.chest.rotation;
+        let to_arms = self.arms.to_matrix().inverse();
+        for (i, (side, bone)) in [(-1., CLAVICLE_L), (1., CLAVICLE_R)].into_iter().enumerate() {
+            let upper = chest.inverse() * (self.elbows[i] - self.shoulders[i]);
+            let elevation = upper
+                .normalize_or(Vec3::NEG_Y)
+                .dot(Vec3::NEG_Y)
+                .clamp(-1., 1.)
+                .acos();
+            let sternum =
+                to_arms.transform_point3(self.chest.transform_point(BONES[bone].head - PELVIS));
+            let reach = self.shoulders[i] - sternum;
+            let local = chest.inverse() * reach;
+            let now = (local.y / local.length()).asin();
+            let goal = rest_clavicle + CLAVICLE_FOLLOW * (elevation - rest_arm);
+            let turned = |share: f32| {
+                let turn = (goal - now) * weight * share;
+                sternum + Quat::from_axis_angle(chest * Vec3::Z, side * turn) * reach
+            };
+            // Never lift a shoulder out of reach of the hand on the rifle:
+            // near a straight arm, turn only as far as the arm still spans.
+            let wrist = crate::skeleton::wrist(side, self.hands[i], self.hand_rotations()[i]);
+            let span = (crate::skeleton::UPPER_ARM + crate::skeleton::FOREARM - 0.002)
+                .max(self.shoulders[i].distance(wrist));
+            let (mut low, mut high) = (0f32, 1f32);
+            if turned(1.).distance(wrist) > span {
+                for _ in 0..12 {
+                    let mid = 0.5 * (low + high);
+                    if turned(mid).distance(wrist) > span {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+                high = low;
+            }
+            self.shoulders[i] = turned(high);
+        }
     }
 
     /// Each hand's turn from the skinned skeleton's rest, in the arms frame:
@@ -2899,6 +2971,69 @@ mod tests {
             };
             assert_eq!(hit(inside), Some((Region::Thigh, false)), "{height}");
             assert_eq!(hit(outside), None, "{height}");
+        }
+    }
+
+    #[test]
+    fn a_clavicle_rises_with_its_upper_arm_like_the_captured_ones() {
+        use crate::skeleton::{CLAVICLE_L, CLAVICLE_R, solve};
+        // Rocketbox's clavicles turn up 0.16-0.26 deg for each degree the
+        // upper arm rises, about 6-8 deg for a rifle hold.
+        // Each arm's elevation from hanging and its clavicle's from level,
+        // sternum to shoulder joint, both in the chest frame.
+        let angles = |f: &Figure| -> [(f32, f32); 2] {
+            let d = f.drivers();
+            let bones = solve(&d);
+            let back = d.chest.rotation.inverse();
+            [CLAVICLE_L, CLAVICLE_R].map(|c| {
+                let i = usize::from(c == CLAVICLE_R);
+                let reach = back * (d.shoulders[i] - bones[c].translation);
+                let arm = (back * (d.elbows[i] - d.shoulders[i])).normalize();
+                (
+                    arm.dot(Vec3::NEG_Y).acos().to_degrees(),
+                    (reach.y / reach.length()).asin().to_degrees(),
+                )
+            })
+        };
+        let rest = angles(&Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 0.));
+        let pose = |height: f32, look: f32, aim: f32| {
+            angles(&Figure::with_aim(
+                &Rig::new(height, 0., 0.).looking(look),
+                0.,
+                Vec3::ZERO,
+                0.,
+                aim,
+            ))
+        };
+        let mut samples = vec![rest];
+        for look in [-0.6, -0.3, 0., 0.3, 0.6] {
+            samples.push(pose(1.75, look, 1.));
+            samples.push(pose(1.25, look, 1.));
+        }
+        for side in [0, 1] {
+            let n = samples.len() as f32;
+            let (mx, my) = samples
+                .iter()
+                .fold((0., 0.), |(x, y), s| (x + s[side].0 / n, y + s[side].1 / n));
+            let (sxy, sxx) = samples.iter().fold((0., 0.), |(a, b), s| {
+                let (dx, dy) = (s[side].0 - mx, s[side].1 - my);
+                (a + dx * dy, b + dx * dx)
+            });
+            let slope = sxy / sxx;
+            assert!((0.16..0.26).contains(&slope), "side {side}: {slope} deg/deg");
+        }
+        // The firing clavicle with the sights up sits 6-8 deg above the
+        // rest skin's (sternum to shoulder 13.5 deg below level), whose
+        // upper arm hangs at the A pose.
+        let sighted = pose(1.75, 0., 1.)[1];
+        let rest_clavicle = -13.5;
+        assert!((6.0..8.0).contains(&(sighted.1 - rest_clavicle)), "{sighted:?}");
+        // Inside a human clavicle's range: at most 25 deg of shrug and 15
+        // deg of slump from the rest skin.
+        for s in &samples {
+            for (_, clavicle) in s {
+                assert!((rest_clavicle - 15.0..rest_clavicle + 25.0).contains(clavicle), "{s:?}");
+            }
         }
     }
 
@@ -4756,8 +4891,10 @@ mod tests {
         let shoulder = still.arms.transform_point(shoulder(-1.));
         assert!(shoulder.z < -0.08 && still.chest.translation.y <= 0.821);
         assert!(still.hands[0].z > (RIFLE + SUPPORT).z + 0.035);
+        // The support elbow hangs well under the guard; its clavicle lifts
+        // the shoulder a centimetre with the rifle held up.
         assert!(
-            still.elbows[0].y < still.hands[0].y - 0.13,
+            still.elbows[0].y < still.hands[0].y - 0.12,
             "{:?} {:?}",
             still.hands,
             still.elbows
@@ -5282,7 +5419,7 @@ mod tests {
                 // The skeleton's arm bones keep their lengths through the stride.
                 let lengths = |f: &Figure| {
                     let wrist = crate::skeleton::wrist(side, f.hands[j], f.hand_rotations()[j]);
-                    vec2(pivot.distance(f.elbows[j]), f.elbows[j].distance(wrist))
+                    vec2(f.shoulders[j].distance(f.elbows[j]), f.elbows[j].distance(wrist))
                 };
                 let bones = vec2(crate::skeleton::UPPER_ARM, crate::skeleton::FOREARM);
                 assert!(lengths(&run).abs_diff_eq(bones, 1e-4));
@@ -5885,3 +6022,4 @@ mod gait_bounds {
         }
     }
 }
+
