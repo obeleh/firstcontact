@@ -24,6 +24,8 @@ pub(super) struct Wardrobe {
     mount: Handle<Mesh>,
     black: Handle<StandardMaterial>,
     brown: Handle<StandardMaterial>,
+    /// Jute strips that sway one by one, shared only to warm the pipeline.
+    strips: Handle<Strips>,
     faded: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
     knit: Handle<StandardMaterial>,
@@ -110,6 +112,9 @@ impl FromWorld for Wardrobe {
                 perceptual_roughness: 0.9,
                 ..default()
             });
+        let strips = world
+            .resource_mut::<Assets<Strips>>()
+            .add(strip_material(Vec4::ZERO, Vec4::ZERO));
         let (normal, orm) = relief(
             &mut world.resource_mut::<Assets<Image>>(),
             include_bytes!("../assets/kit/twill-normal.png"),
@@ -171,6 +176,7 @@ impl FromWorld for Wardrobe {
             mount,
             black,
             brown,
+            strips,
             faded,
             cloth,
             knit,
@@ -181,9 +187,65 @@ impl FromWorld for Wardrobe {
 }
 
 pub(super) fn plugin(app: &mut App) {
+    app.add_plugins(MaterialPlugin::<Strips>::default());
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(
+            STRIP_SHADER.id(),
+            Shader::from_wesl(include_str!("ghillie.wesl"), "ghillie.wesl"),
+        )
+        .expect("static shader UUID");
     app.init_resource::<Wardrobe>()
-        .add_systems(Update, (detail, swing, skin, collar_neck));
+        .add_systems(Update, (detail, swing, sway_strips, skin, collar_neck));
 }
+
+const STRIP_SHADER: Handle<Shader> =
+    bevy::asset::uuid_handle!("3d0c6b52-8f4e-4a1d-b7e9-5c2a91f04d63");
+
+/// Ghillie strips whose free ends swing one by one, each by how far it
+/// hangs below its knot, while the knots stay on the hood or the net.
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
+pub(super) struct StripSway {
+    /// How far a hanging strip leans per metre below its knot, in the
+    /// joint's frame, and how hard the wind flutters it.
+    #[uniform(100)]
+    lean: Vec4,
+    /// The axis the strips hang round, X and Z in the joint's frame.
+    #[uniform(101)]
+    axis: Vec4,
+}
+
+impl bevy::pbr::MaterialExtension for StripSway {
+    fn vertex_shader() -> bevy::shader::ShaderRef {
+        STRIP_SHADER.into()
+    }
+    fn prepass_vertex_shader() -> bevy::shader::ShaderRef {
+        STRIP_SHADER.into()
+    }
+}
+
+pub(super) type Strips = bevy::pbr::ExtendedMaterial<StandardMaterial, StripSway>;
+
+fn strip_material(lean: Vec4, axis: Vec4) -> Strips {
+    bevy::pbr::ExtendedMaterial {
+        base: StandardMaterial {
+            cull_mode: None,
+            double_sided: true,
+            perceptual_roughness: 0.9,
+            ..default()
+        },
+        extension: StripSway { lean, axis },
+    }
+}
+
+/// The spring that swings the hood's strips.
+const HOOD_SWAY: Dangle = Dangle::new(0.03, 0.5, 45., 5., 0.15, -1.);
+/// The cape's strips are heavier, so they swing slower.
+const CAPE_SWAY: Dangle = Dangle::new(0.025, 0.45, 35., 4.5, 0.12, -1.);
+
+/// A soldier's own ghillie strips, swung by the spring on this pivot.
+#[derive(Component)]
+struct Drape(Handle<Strips>);
 
 // A close opponent adds the dithered variant of each uniform material.
 impl Wardrobe {
@@ -206,30 +268,37 @@ impl Wardrobe {
             scene::warmup(self.strap.clone(), self.cloth.clone()),
             uniform_range(),
         ));
+        camera.spawn((
+            scene::warmup(self.hood.clone(), self.strips.clone()),
+            uniform_range(),
+        ));
     }
 }
 
 impl Wardrobe {
-    /// Hangs ghillie strips from a pivot `height` up the joint so they sway.
+    /// Hangs ghillie strips on the joint. A spring at `height` up the
+    /// joint lags behind the body, and each strip's free end swings with
+    /// it, tied round the vertical axis at `axis` (X, Z).
     fn drape(
-        &self,
         commands: &mut Commands,
+        strips: &mut Assets<Strips>,
         parent: Entity,
         mesh: &Handle<Mesh>,
-        height: f32,
+        (height, axis): (f32, Vec2),
         sway: Dangle,
     ) {
+        let own = strips.add(strip_material(Vec4::ZERO, vec4(axis.x, 0., axis.y, 0.)));
         commands
             .spawn((
                 ChildOf(parent),
                 sway,
-                Hang(Quat::IDENTITY),
+                Drape(own.clone()),
                 Transform::from_xyz(0., height, 0.),
                 Visibility::default(),
             ))
             .with_child((
                 Mesh3d(mesh.clone()),
-                MeshMaterial3d(self.brown.clone()),
+                MeshMaterial3d(own),
                 Transform::from_xyz(0., -height, 0.),
                 uniform_range(),
             ));
@@ -849,8 +918,11 @@ fn cape_strips() -> Vec<Strip> {
 fn strip_mesh(strips: &[Strip]) -> Mesh {
     let mut positions = Vec::new();
     let mut colors = Vec::new();
+    let mut along = Vec::new();
     let mut indices = Vec::new();
-    for strip in strips {
+    for (i, strip) in strips.iter().enumerate() {
+        // The strip's own phase for the sway shader.
+        let phase = (i as f32 * 0.618_034).fract();
         let side = strip.side();
         let fold = if strip.flat { Vec3::Y } else { strip.out };
         // About half the strips end torn: blunt, with the fold frayed back
@@ -873,9 +945,11 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             .enumerate()
         {
             let value = 0.62 + 0.38 * t;
+            let reach = strip.at(t).distance(strip.at(0.));
             for vertex in section(t, w) {
                 positions.push(vertex.to_array());
                 colors.push([r * value, g * value, b * value, 1.]);
+                along.push([phase, reach]);
             }
             if s > 0 {
                 let next = positions.len() as u32 - 3;
@@ -896,6 +970,7 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
     Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, along)
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
         .with_computed_smooth_normals()
 }
@@ -1037,6 +1112,11 @@ impl Dangle {
     fn rotation(&self) -> Quat {
         Quat::from_rotation_x(self.state.angle.x) * Quat::from_rotation_z(self.state.angle.y)
     }
+
+    /// Where a hanging strip's end moves per metre below its pivot.
+    fn lean(&self) -> Vec3 {
+        self.rotation() * Vec3::NEG_Y + Vec3::Y
+    }
 }
 
 /// Hangs a thigh pocket from its top edge so it bounces against the leg as
@@ -1073,6 +1153,7 @@ fn detail(
     mut commands: Commands,
     joints: Query<(Entity, &kit::Joint, Has<Ghillie>), NewUniformJoint>,
     kit: Res<Wardrobe>,
+    mut strips: ResMut<Assets<Strips>>,
 ) {
     for (parent, joint, ghillie) in &joints {
         let range = uniform_range();
@@ -1086,15 +1167,28 @@ fn detail(
                         MeshMaterial3d(kit.brown.clone()),
                         range.clone(),
                     ));
-                    let sway = Dangle::new(0.004, 0.02, 60., 8., 0.02, -1.);
-                    kit.drape(&mut commands, parent, &kit.hood, 0.7, sway);
+                    let axis = (0.7, vec2(0., HOOD_AXIS_Z));
+                    Wardrobe::drape(
+                        &mut commands,
+                        &mut strips,
+                        parent,
+                        &kit.hood,
+                        axis,
+                        HOOD_SWAY,
+                    );
                 }
             }
             kit::Joint::Chest => {
                 if ghillie {
-                    // The cape hangs from the shoulder line and sways less.
-                    let sway = Dangle::new(0.003, 0.025, 70., 9., 0.02, -1.);
-                    kit.drape(&mut commands, parent, &kit.cape, 0.5, sway);
+                    let axis = (0.5, Vec2::ZERO);
+                    Wardrobe::drape(
+                        &mut commands,
+                        &mut strips,
+                        parent,
+                        &kit.cape,
+                        axis,
+                        CAPE_SWAY,
+                    );
                 }
                 // The radio's whip antenna, up from the back of the carrier.
                 let lean = Quat::from_rotation_x(0.22) * Quat::from_rotation_z(0.08);
@@ -1171,6 +1265,41 @@ fn swing(
         let parent = world.rotation() * local.rotation.inverse();
         dangle.step(at, parent, breeze(t, at), dt);
         local.rotation = hang.0 * dangle.rotation();
+    }
+}
+
+/// Swings each soldier's ghillie strips with the spring on its pivot and
+/// flutters them in the wind.
+fn sway_strips(
+    time: Res<Time>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut drapes: Query<(&mut Dangle, &Drape, &GlobalTransform)>,
+    mut strips: ResMut<Assets<Strips>>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    if dt <= 0. {
+        return;
+    }
+    let t = time.elapsed_secs();
+    for (mut dangle, drape, world) in &mut drapes {
+        let at = world.translation();
+        let near = at.distance_squared(camera.translation()) <= 10. * 10.;
+        if near {
+            let wind = breeze(t, at);
+            dangle.step(at, world.rotation(), wind, dt);
+        } else if dangle.state == Swing::default() {
+            continue;
+        } else {
+            dangle.state = Swing::default();
+        }
+        let lean = dangle.lean().extend(if near {
+            0.04 + 0.06 * breeze(t, at).length()
+        } else {
+            0.
+        });
+        if let Some(mut m) = strips.get_mut(&drape.0) {
+            m.extension.lean = lean;
+        }
     }
 }
 
@@ -1270,6 +1399,41 @@ mod dangle_tests {
         // carries a hanging tip (below the pivot) towards +X.
         let a = *blown.last().unwrap();
         assert!(a.y > 0.02 && a.y <= 0.035 * 1.5, "{a}");
+    }
+
+    #[test]
+    fn ghillie_strips_trail_a_running_start_by_centimetres_then_hang_again() {
+        for sway in [HOOD_SWAY, CAPE_SWAY] {
+            let mut d = sway;
+            // Standing, then speeding up forward (-Z) to 3.5 m/s over 0.4 s.
+            let run = |t: f32| {
+                let t = (t - 0.5).max(0.);
+                let ramp = t.min(0.4);
+                Vec3::NEG_Z * (3.5 / 0.8 * ramp * ramp + 3.5 * (t - ramp))
+            };
+            let dt = 1. / 120.;
+            let leans: Vec<Vec3> = (0..480)
+                .map(|i| {
+                    d.step(run(i as f32 * dt), Quat::IDENTITY, Vec3::ZERO, dt);
+                    d.lean()
+                })
+                .collect();
+            // A 20 cm strip's end trails 2-10 cm behind the body.
+            let trail = leans[60..180].iter().map(|l| l.z).fold(0., f32::max);
+            assert!((0.1..0.5).contains(&trail), "trails {trail} per metre");
+            assert!(leans.last().unwrap().length() < 0.01);
+        }
+        // Each strip carries its own phase and how far it hangs below its
+        // knot, so the shader swings its end and never its knot.
+        let mesh = strip_mesh(&cape_strips());
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("no strip UVs");
+        };
+        assert!(uv[..3].iter().all(|u| u[1] < 1e-4));
+        assert!(uv.iter().map(|u| u[1]).fold(0., f32::max) > 0.1);
+        assert_ne!(uv[0][0], uv[15][0]);
     }
 
     #[test]
