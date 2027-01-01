@@ -43,11 +43,13 @@ pointer settings stay unchanged.
 
 Anti-aliasing is MSAA 4× by default. If foliage, railings or distant walls shimmer as you move, set `anti_aliasing = taa` in `settings.cfg` and restart. Temporal anti-aliasing calms the shimmer but softens the image a little and can leave faint trails behind fast movement.
 
-Sun shadows use a fixed filter by default. To try variable shadow softness, set `pcss = true` in `settings.cfg` and restart. PCSS requires full shadow resolution and can introduce grain along shadow edges with MSAA.
+Sun shadows use a fixed filter by default. To try variable shadow softness, set `pcss = true` in `settings.cfg` and restart. PCSS works only on the High preset, which has full shadow resolution, and can introduce grain along shadow edges with MSAA.
 
 In built-up areas, `occlusion_culling = true` in `settings.cfg` makes the graphics card skip scenery hidden behind walls, buildings and terrain. It is off by default because Bevy still calls it experimental. If an object goes missing while it should be visible, set it back to `false` and report where it happened.
 
-For softer, more natural light, set `lighting = enhanced` in `settings.cfg` and restart. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. It is off by default because it lowers the frame rate, by about a quarter on an M5 Pro at 1440p.
+The High preset adds HDR colour and bloom. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. HDR takes effect after a restart and lowers the frame rate by about a fifth on an M5 Pro at 1440p.
+
+[docs/graphics.md](docs/graphics.md) lists what each graphics preset (Performance, Balanced and High) turns on, and what each costs.
 
 ## Screenshots
 
@@ -82,7 +84,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Map rotation**: set `FC_MAP_ROTATION` to a comma-separated list of maps, for example `embassy,range,castle`. In the team modes the server moves to the next map in the list when the match results have shown. Admins can use `/map next` to move on at once. Connected players follow the server to the new map without rejoining. Without the variable the map changes only when an admin uses `/map`.
 - **Rifle finish** — Press **K** and click **Factory**, **Service** or **Field**, or use Left/Right. Press Enter to apply or Esc to cancel. A finish alone keeps your ammunition and reload progress. Other players see your choice, which stays through kit changes and respawns for this session.
 - **Common commands**: `/map <range|embassy|castle>`, `/map next`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name|all]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier> [rifle [finish]]`, `/finish <factory|service|field>` (or **K**, the kit menu), `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
-- **Rocket launcher**: `/role grenadier rocket` (or the kit menu) swaps the 40mm launcher for an unguided shoulder-fired rocket launcher with an M4A1. Press 3 to shoulder it. The sight's marks hold for drop at 100 to 500 m, and a standing soldier who fits a numbered step of the stadia lines is that many hundred metres away. Rounds arm after 17 m, drift with the `/weather` wind and throw a lethal backblast behind the tube. Reloading takes 4 seconds and works while walking, but not while sprinting; neither does firing. A launch from the hip strays, so aim for anything far off. You carry two spares.
+- **Rocket launcher**: `/role grenadier rocket` (or the kit menu) swaps the 40mm launcher for an unguided shoulder-fired rocket launcher with an M4A1. Press 3 to shoulder it. The sight's marks hold for drop at 100 to 500 m, and a standing soldier who fits a numbered step of the stadia lines is that many hundred metres away. Rounds arm after 17 m, drift with the `/weather` wind and throw a lethal backblast behind the tube. Reloading takes 4 seconds and works while walking, but not while sprinting. You cannot fire while sprinting or peeking. A launch from the hip strays, so aim for anything far off. You carry two spares.
 - **Suppressed M4A1**: `/role rifleman m4a1sopmod` or `/role sniper m4a1sopmod` (or the kit menu) gives an M4A1 with the SOPMOD Block I kit and the M16A4's iron sights. Its suppressor hides nearly all muzzle flash, its report is softer, carries about a quarter as far and does not show on the minimap. It kicks harder than the M4A1, strays more from the hip and is 10% slower to aim. A clean shot to the head kills at any range and one to the chest within about 60 m; from there its bullets lose damage, up to 15% at 130 m.
 - **M18 pistol**: every soldier carries one with 17 rounds. Press 6 to draw it. A clean shot to the head kills within 50 m; any two hits to the torso kill within 30 m, and its bullets lose damage from there. Its bullets fly at 375 m/s, so they arrive later and drop sooner than a rifle's.
 - **Bots** (`/bot add [1-5]`) plan walking routes over any map's ground, through doorways and up stairs and ramps, to the enemies they lost and to patrol spawns; see [docs/bots.md](docs/bots.md).
@@ -132,4 +134,4 @@ git fc-commit "fix(net): describe the change"
 ```
 
 - **Movement & server trace diagnostics**: set `FIRST_CONTACT_NET_LOG=<dir>` on the client and/or `FIRST_CONTACT_SERVER_LOG=<dir>` on the server, then analyze with `python3 scripts/net_report.py`.
-- **More docs**: [CLAUDE.md](CLAUDE.md) · [docs/map-format.md](docs/map-format.md) · [docs/level-editor.md](docs/level-editor.md) · [docs/load-testing.md](docs/load-testing.md) · [docs/hit-registration.md](docs/hit-registration.md)
+- **More docs**: [CLAUDE.md](CLAUDE.md) · [docs/map-format.md](docs/map-format.md) · [docs/level-editor.md](docs/level-editor.md) · [docs/load-testing.md](docs/load-testing.md) · [docs/hit-registration.md](docs/hit-registration.md) · [docs/graphics.md](docs/graphics.md)

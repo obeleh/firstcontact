@@ -90,6 +90,7 @@ impl EditorSession {
             size: size.to_array(),
             color,
             collision_only: false,
+            material: None,
         };
         self.file.solids.push(solid);
         match self.file.to_range(self.level) {
@@ -2056,6 +2057,7 @@ mod tests {
                 size: [1., 1.35, 1.],
                 color: 0x594937,
                 collision_only: true,
+                material: None,
             });
             file.scene_objects.insert(
                 key.into(),
