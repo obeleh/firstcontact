@@ -277,6 +277,7 @@ def main():
     cloth = snap_seams(cloth, tri_v, fregion, tri_arm, rest)
 
     W = seat_band(W, fitted, vregion)
+    shape_sleeves(W, cloth, vregion, rest)
     shapes = correctives(cloth, vertex_normals(cloth, faces), vregion, rest)
     write_glb(cloth, uvs, tris, fregion, W, rest, shapes)
     write_rust(rest, tail, parents)
@@ -350,6 +351,45 @@ def crotch_back(p, vregion):
 def smoothstep(t):
     t = np.clip(t, 0, 1)
     return t * t * (3 - 2 * t)
+
+
+def shape_sleeves(W, p, vregion, rest):
+    """Keep the elbow hinge local and carry the shoulder over the deltoid.
+    Preserve the seams and exchange weights only between neighbouring bones.
+    The cloth over the point of the elbow gets up to 5 mm of extra ease."""
+    jacket = vregion == "jacket"
+    for s in SIDES:
+        cap, upper, sleeve, fore = [
+            KEEP.index(f"{bone}.{s}") for bone in ("clavicle", "upperarm01", "upperarm02", "lowerarm01")
+        ]
+        shoulder, elbow, wrist = [rest[f"{bone}.{s}"] for bone in ("upperarm01", "lowerarm01", "wrist")]
+
+        # Follow the bisector of the bent rest sleeve. A 94 mm smoothstep
+        # leaves about 68 mm between 5% and 95% forearm influence.
+        along = (p - elbow) @ unit(wrist - shoulder)
+        band = jacket & (W[:, sleeve] + W[:, fore] > 0) & (np.abs(along) < 0.16)
+        total = W[band, sleeve] + W[band, fore]
+        W[band, fore] = total * smoothstep(0.5 + (along[band] + 0.009) / 0.094)
+        W[band, sleeve] = total - W[band, fore]
+
+        # Slight ease over the olecranon. Taper along and around the
+        # outside of the joint so the sleeve can straighten without a ridge.
+        outside = unit(unit(elbow - shoulder) - unit(wrist - elbow))
+        rel = p[band] - elbow
+        extent = smoothstep((0.05 - np.abs(along[band])) / 0.045)
+        extent *= smoothstep((rel @ outside - 0.006) / 0.045)
+        p[band] += (0.005 * extent)[:, None] * outside
+
+        # Across the cap keep the clavicle in the first part of the lift.
+        # Avoid pulling the collar or the far side of the chest into it.
+        down = (p - shoulder) @ unit(elbow - shoulder)
+        arm = W[:, cap] + W[:, upper] + W[:, sleeve]
+        band = jacket & (W[:, upper] > 0) & (W[:, cap] > 0) & (arm > 0.44)
+        total = W[band, cap] + W[band, upper]
+        blend = smoothstep((arm[band] - 0.44) / 0.14)
+        lift = total * smoothstep((down[band] + 0.086) / 0.166)
+        W[band, upper] += (lift - W[band, upper]) * blend
+        W[band, cap] = total - W[band, upper]
 
 
 def seat_band(W, p, vregion):
