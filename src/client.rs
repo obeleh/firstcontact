@@ -588,6 +588,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-in.ogg",
         "reload-bolt.ogg",
         "shot.ogg",
+        "blast-far.ogg",
+        "blast-room.ogg",
         "frag-blast.ogg",
         "grenade-land.ogg",
         "grenade-rebound.ogg",
@@ -2464,13 +2466,22 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast, blasts: &mut Vec<Ve
 }
 /// Armed rocket hits also arrive in the ordinary blast list for visuals.
 /// Keep the rocket report without stacking a frag detonation on top.
-fn queue_blast(c: &mut Controls, blast: Vec3, eye: Vec3) {
+fn queue_blast(c: &mut Controls, map: &Range, blast: Vec3, eye: Vec3) {
     if !c
         .rocket_cues
         .iter()
         .any(|cue| matches!(cue, net::GrenadeCue::RocketHit {at, armed:true, ..} if *at == blast))
     {
-        c.sounds.push(blast_sound(blast, eye, c.elapsed));
+        let mut boom = blast_sound(blast, eye, c.elapsed);
+        if eye.distance_squared(blast) > 60. * 60. {
+            boom.path = "blast-far.ogg";
+        } else if map
+            .ray(blast, Vec3::Y, 8.)
+            .is_some_and(|h| h.normal.y < -0.5)
+        {
+            boom.path = "blast-room.ogg";
+        }
+        c.sounds.push(boom);
     }
 }
 
@@ -2602,7 +2613,6 @@ fn simulate(
     let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
     let previous_hits = p.health.hits;
-    let launcher_ready = p.grenade_reload <= 0.;
     let previous_height = p.height;
     let previous_hop = (p.jumped, p.recovery);
     let first_blast = grenades.blasts.len();
@@ -2640,6 +2650,7 @@ fn simulate(
         if link.error.is_some() {
             return;
         }
+        let launcher_ready = p.grenade_reload <= 0.;
         match link.update(input, &mut p, &mut map) {
             Ok(_) if link.map_switching().is_some() || link.loading() => {
                 // Freeze the old world while the network worker loads the new one,
@@ -2941,7 +2952,7 @@ fn simulate(
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
     for &blast in &grenades.blasts[first_blast..] {
-        queue_blast(&mut c, blast, p.eye());
+        queue_blast(&mut c, &map, blast, p.eye());
     }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;

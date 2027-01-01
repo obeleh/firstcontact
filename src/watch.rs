@@ -1370,7 +1370,7 @@ fn recorded_sounds(
     }
     let blasts = std::mem::take(&mut watch.blasts);
     for &blast in &blasts {
-        super::queue_blast(c, blast, eye);
+        super::queue_blast(c, map, blast, eye);
     }
     blasts
 }
