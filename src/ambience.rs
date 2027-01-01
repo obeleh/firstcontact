@@ -229,9 +229,17 @@ fn update(
         return;
     }
     if map.3 == Level::Embassy {
-        // Periodic faint wind creak from nearby swaying Embassy trees (#115).
-        ambience.next_cue = 9. + 10. * ambience.random();
-        let Some(clip) = clips.get(&ambience.creak) else {
+        // Keep birds off the street loop so they move between distant trees
+        // and never repeat in sync with traffic. Keep nearby tree creaks (#115).
+        ambience.next_cue = 12. + 12. * ambience.random();
+        let bird = ambience.room < 0.5 && sky.now.rain == 0. && ambience.random() < 0.65;
+        let (handle, distances, height, gain) = if bird {
+            let index = usize::from(ambience.random() < 0.5);
+            (&ambience.cues[index], 14. ..32., 6., 0.19)
+        } else {
+            (&ambience.creak, 4. ..34., 4.5, 0.16)
+        };
+        let Some(clip) = clips.get(handle) else {
             return;
         };
         let trees = map
@@ -239,7 +247,7 @@ fn update(
             .iter()
             .filter(|(name, pose)| {
                 matches!(*name, "fir" | "pine" | "birch" | "linden")
-                    && (4. ..34.).contains(&eye.distance(pose.translation))
+                    && distances.contains(&eye.distance(pose.translation))
             })
             .map(|(_, pose)| pose.translation);
         let mut chosen = None;
@@ -249,8 +257,7 @@ fn update(
             }
         }
         if let Some(tree) = chosen {
-            let position = tree + Vec3::Y * 4.5;
-            let gain = 0.16;
+            let position = tree + Vec3::Y * height;
             let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
             commands.spawn((
                 AudioPlayer(voices.add(voice)),
