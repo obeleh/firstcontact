@@ -618,14 +618,16 @@ pub(super) fn update(
     mut commands: Commands,
     shots: Option<ResMut<Shots>>,
     mut exit: MessageWriter<AppExit>,
+    pending: Query<(), With<Screenshot>>,
 ) {
     let Some(mut shots) = shots else {
         return;
     };
     shots.frame += 1;
     if shots.shot == shots.poses.len() {
-        // The last file is written a few frames after the request.
-        if shots.frame > 10 {
+        // Files are written some frames after the request, later on a busy
+        // GPU: wait until every screenshot has been read back.
+        if shots.frame > 10 && (pending.is_empty() || shots.frame > 1800) {
             exit.write(AppExit::Success);
         }
     } else if shots.frame > shots.settle {
