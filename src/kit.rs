@@ -1394,31 +1394,40 @@ impl AimSpring {
         let lag = Quat::from_rotation_x((-0.09 * self.rate.y).clamp(-0.09, 0.09) * (1. - f.prone));
         f.arms.translation = pivot + lag * (f.arms.translation - pivot);
         f.arms.rotation = lag * f.arms.rotation;
-        let socket = ArmJoint::Rifle.pose(f).transform_point(
-            injury::RIFLE + injury::CARRY_SUPPORT.lerp(injury::PRONE_SUPPORT, f.prone),
-        );
-        // Turn the palm into the lower quadrant of the handguard.
-        // As the butt rises and the elbow comes under the weapon, tip
-        // the knuckles up with the forearm instead of cocking the wrist.
-        use crate::skeleton::hand_turn;
-        let ready = hand_turn(-1., vec3(0.20, 0.76, 0.61), vec3(0.75, 0.32, -0.58));
-        let aim = hand_turn(-1., vec3(0.12, 0.60, 0.78), vec3(0.55, 0.65, -0.52));
-        let prone = hand_turn(-1., vec3(0.05, 0.56, 0.83), vec3(0.69, 0.58, -0.435));
+        // At low ready carry the stock closer to the centreline. Let the
+        // support shoulder reach around the ribs. Moving the pole alone
+        // cannot bend a fixed-length arm or shorten the cross-body reach.
         let raise = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
+        let grip = 1. - injury::reload_phases(f.reload).0;
+        let brace = grip * (1. - f.prone);
+        let low = brace * (1. - raise);
+        f.shoulders[0] += vec3(0.025 * brace + 0.010 * low, 0., -0.018 * low);
+        let shift = Vec3::NEG_X * (0.054 * low);
+        f.raise += shift;
+        for hand in &mut f.hands {
+            *hand += shift;
+        }
+        // Roll the glove with the forearm while the finger pads keep
+        // their contacts on the underside and far side of the guard.
+        use crate::skeleton::hand_turn;
+        let ready = hand_turn(-1., vec3(0.38, 0.35, 0.86), vec3(0.72, 0.47, -0.51));
+        let aim = hand_turn(-1., vec3(0.42, 0.29, 0.86), vec3(0.56, 0.69, -0.46));
+        let prone = hand_turn(-1., vec3(0.05, 0.56, 0.83), vec3(0.69, 0.58, -0.435));
         let turn = ready.slerp(aim, raise).slerp(prone, f.prone);
         let pad = vec3(0.001, -0.001, 0.004);
         if f.reload < 1. {
             actions::reload(f, turn, pad);
-            let reach = injury::reload_phases(f.reload).0;
-            if reach < 1. {
-                Self::brace_support(f, 1. - reach);
+            if grip > 0. {
+                Self::brace_support(f, grip);
             }
             return;
         }
         f.rolls[0] = turn * crate::skeleton::grip_rotation(-1.).inverse();
         // Offset to the pad under the index, inside the 5 mm grip tolerance.
-        let socket = socket + pad;
-        f.hands[0] = socket;
+        let socket = ArmJoint::Rifle.pose(f).transform_point(
+            injury::RIFLE + injury::CARRY_SUPPORT.lerp(injury::PRONE_SUPPORT, f.prone),
+        );
+        f.hands[0] = socket + pad;
 
         // Seat the firing glove slightly farther forward on the grip,
         // keeping the middle phalanx outside the front strap as it curls.
@@ -1436,24 +1445,20 @@ impl AimSpring {
         let down = f.arms.rotation.inverse() * (f.chest.rotation * Vec3::NEG_Y);
         let chest = Joint::Chest.pose(f);
         let lateral = f.arms.rotation.inverse() * (chest.rotation * Vec3::X);
-        // Guide the elbow down and in, then take out
-        // lateral drift towards the ribs. Reproject onto the bend circle
-        // so neither the grip nor either bone length has to give.
-        let hint = f.shoulders[0] + down * crate::skeleton::UPPER_ARM + Vec3::X * 0.10;
-        let elbow = support_elbow(f.shoulders[0], wrist, f.elbows[0].lerp(hint, grip), down);
-        // Tuck inside the shoulder line, a palm width off the
-        // sternum, measured in the jacket frame including its twist.
-        let tuck =
-            (chest.rotation * Vec3::X).dot(f.arms.transform_point(elbow) - chest.translation);
+        // Start below and outside the shoulder. The two-bone projection
+        // absorbs part of a sideways correction, so compensate for that
+        // loss to keep the elbow just outside the shoulder through a step.
         let shoulder = f.shoulders[0];
-        let tucked =
-            crate::skeleton::elbow(shoulder, wrist, elbow - lateral * (tuck + 0.086) * grip);
+        let hint = shoulder + down * crate::skeleton::UPPER_ARM - lateral * 0.26;
+        let elbow = support_elbow(shoulder, wrist, f.elbows[0].lerp(hint, grip), down);
+        let error = lateral.dot(elbow - shoulder) + 0.012;
+        let braced = crate::skeleton::elbow(shoulder, wrist, elbow - lateral * error * 1.90 * grip);
         // Keep the planted elbow (and the crawl phase). Roll the bend
         // plane slightly to compensate for the new wrist position.
         let axis = (wrist - shoulder).normalize_or(Vec3::NEG_Z);
         let prop = crate::skeleton::elbow(shoulder, wrist, f.elbows[0]);
         let planted = shoulder + Quat::from_axis_angle(axis, 0.12 * grip) * (prop - shoulder);
-        f.elbows[0] = crate::skeleton::elbow(shoulder, wrist, tucked.lerp(planted, f.prone));
+        f.elbows[0] = crate::skeleton::elbow(shoulder, wrist, braced.lerp(planted, f.prone));
     }
 }
 
@@ -1790,7 +1795,7 @@ mod tests {
     fn support_elbow_tracks_the_chest_through_each_step() {
         use crate::skeleton::{LOWERARM01_L, WRIST_L, solve};
         let rig = Rig::new(1.75, 0., 0.);
-        for pace in [1.4, 3.5] {
+        for (pace, phase) in [(1.4, 0.618), (3.5, 0.618), (1.4, 1.236), (3.5, 1.236)] {
             let velocity = Vec3::NEG_Z * pace;
             let rate = pace * injury::gait_rate(velocity, 1.75);
             let mut lag = AimSpring::default();
@@ -1803,8 +1808,8 @@ mod tests {
             for k in 0..=(2. * TAU / (rate * dt)).ceil() as usize {
                 let t = k as f32 * dt;
                 let mut f = Figure::with_aim(&rig, t * rate, velocity, 0., 0.);
-                f.breathe(t, 0.618, pace / 6.);
-                f.habit(0.618, 1. - pace / 2.);
+                f.breathe(t, phase, pace / 6.);
+                f.habit(phase, 1. - pace / 2.);
                 f.lean_into(surge.follow(velocity, dt));
                 lag.advance(0., 0., dt);
                 lag.pose(&mut f, 0.);
@@ -1814,9 +1819,20 @@ mod tests {
                 path.push((chest.rotation.inverse() * (elbow - chest.translation)).x);
                 // The whole rifle moves rearward at running footfall. A
                 // snap in the arm itself shows up relative to the shoulder.
-                arm.push(
-                    chest.rotation.inverse() * (elbow - f.arms.transform_point(f.shoulders[0])),
+                let upper = elbow - f.arms.transform_point(f.shoulders[0]);
+                let fore = b[WRIST_L].translation - elbow;
+                let flex = upper.angle_between(fore).to_degrees();
+                let local = chest.rotation.inverse() * upper;
+                // A quiet arm can still be overextended or tucked across
+                // the chest. Keep the elbow below the shoulder and the
+                // load above the elbow through both footfalls.
+                assert!((70. ..=100.).contains(&flex), "{pace} m/s: {flex}°");
+                assert!(
+                    (-0.04..=0.).contains(&local.x) && upper.y < 0. && fore.y > 0.,
+                    "{pace} m/s: upper {local:?}, fore {fore:?}"
                 );
+                collapse::tests::check_action(&f);
+                arm.push(local);
                 wrist.push(b[WRIST_L].translation.z - chest.translation.z);
             }
             let span = |xs: &[f32]| {
@@ -1834,7 +1850,7 @@ mod tests {
                 .map(|p| p[0].distance(p[1]))
                 .fold(0., f32::max);
             println!(
-                "{pace} m/s: elbow {travel:.4} m per step, {jump:.4} m per frame at shoulder, lateral {side_jump:.4}, wrist {:.4} m fore-aft",
+                "{pace} m/s phase {phase}: elbow {travel:.4} m per step, {jump:.4} m per frame at shoulder, lateral {side_jump:.4}, wrist {:.4} m fore-aft",
                 span(&wrist)
             );
             assert!(
