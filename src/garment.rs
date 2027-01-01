@@ -876,6 +876,31 @@ fn collar_top(z: f32) -> f32 {
 }
 /// How far the knit stands off the skin.
 const COLLAR_LOFT: f32 = 0.007;
+/// Over how far from the jacket seam the knit comes out from under it, and
+/// how far out from the neck's axis the seam must be: over the shoulders
+/// and the chest, not round the neck itself.
+const SEAM_TUCK: f32 = 0.025;
+const SEAM_OUT: f32 = 0.08;
+
+/// Where the neck meets the jacket: the points of the neck's open edges
+/// below the collar line (a closed neck has none).
+fn jacket_seam(positions: &[[f32; 3]], indices: &bevy::mesh::Indices) -> Vec<Vec3> {
+    let mut edges = std::collections::HashMap::<(usize, usize), u32>::new();
+    let all: Vec<_> = indices.iter().collect();
+    for t in all.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    edges
+        .into_iter()
+        .filter(|&(_, n)| n == 1)
+        .flat_map(|((a, b), _)| [a, b])
+        .map(|i| Vec3::from(positions[i]))
+        .filter(|p| p.y < collar_top(p.z) - 0.005 && p.xz().length() > SEAM_OUT)
+        .collect()
+}
 
 /// The collar as a shell over the lower skinned neck: the same vertices and
 /// joint weights lifted off the skin and cut parallel to the jacket opening, so it
@@ -890,22 +915,37 @@ fn collar_from(neck: &Mesh) -> Option<Mesh> {
         return None;
     };
     let rim = |i: usize| positions[i][1] >= collar_top(positions[i][2]) - 0.001;
+    let seam = jacket_seam(positions, indices);
     let mut lifted = Vec::with_capacity(positions.len());
     let mut lining = Vec::with_capacity(positions.len());
     let mut colors = Vec::with_capacity(positions.len() * 2);
     for (i, (&p, &n)) in positions.iter().zip(normals).enumerate() {
         let p = Vec3::from(p);
         let n = Vec3::from(n);
+        // Over the shoulders and chest, where the neck meets the jacket, the knit goes
+        // in under it, in its shade, instead of standing off in a flat
+        // patch whose edge cuts through the cloth.
+        let near = seam
+            .iter()
+            .map(|s| s.distance(p))
+            .fold(f32::INFINITY, f32::min);
+        let tuck = (near / SEAM_TUCK).clamp(0., 1.);
+        let tuck = tuck * tuck * (3. - 2. * tuck);
         // Roll the binding over the top of the knit, then turn it
         // down inside the neck. The inner edge shares the outer rim's
         // skin weights so the return stays closed during a head turn.
-        let outer = p + n * (COLLAR_LOFT + if rim(i) { 0.004 } else { 0. });
+        let loft = if rim(i) {
+            COLLAR_LOFT + 0.004
+        } else {
+            COLLAR_LOFT * (0.15 + 0.85 * tuck)
+        };
+        let outer = p + n * loft;
         let height = collar_top(outer.z);
         let top = if rim(i) { height } else { outer.y.min(height) };
         lifted.push(outer.with_y(top).to_array());
         let inner = p - n * 0.001;
         lining.push(inner.with_y(collar_top(inner.z) - 0.004).to_array());
-        let shade = if rim(i) { 1.18 } else { 0.76 };
+        let shade = if rim(i) { 1.18 } else { 0.5 + 0.26 * tuck };
         colors.push([shade, shade, shade, 1.]);
     }
     let count = positions.len() as u32;
@@ -935,6 +975,85 @@ fn collar_from(neck: &Mesh) -> Option<Mesh> {
     Some(collar)
 }
 
+/// How far the collar's rolled edge stands out from the knit, and how far
+/// down it turns.
+const ROLL_OUT: f32 = 0.010;
+const ROLL_DOWN: f32 = 0.011;
+
+/// The collar's upper edge rolled outwards all round the neck: from the
+/// knit's top out ROLL_OUT and back down ROLL_DOWN onto the knit, with a
+/// shaded seam where it meets it. The same neck vertices and joint weights
+/// as `collar_from`, so it turns with the neck; at the sides it runs on
+/// round over the shoulders instead of the knit ending on them in a flat
+/// patch.
+fn collar_roll_from(neck: &Mesh) -> Option<Mesh> {
+    use bevy::mesh::{Indices, VertexAttributeValues::Float32x3};
+    let (Some(Float32x3(positions)), Some(Float32x3(normals)), Some(indices)) = (
+        neck.attribute(Mesh::ATTRIBUTE_POSITION),
+        neck.attribute(Mesh::ATTRIBUTE_NORMAL),
+        neck.indices(),
+    ) else {
+        return None;
+    };
+    let rim = |i: usize| positions[i][1] >= collar_top(positions[i][2]) - 0.001;
+    let count = positions.len();
+    let mut rings = vec![[0.; 3]; count * 3];
+    let mut colors = vec![[0.9, 0.9, 0.9, 1.]; count * 3];
+    let mut out = vec![Vec3::X; count];
+    for (i, (&p, &n)) in positions.iter().zip(normals).enumerate() {
+        let p = Vec3::from(p);
+        let n = Vec3::from(n);
+        let across = n
+            .with_y(0.)
+            .normalize_or(p.with_y(0.).normalize_or(Vec3::Z));
+        out[i] = across;
+        let top = p + n * (COLLAR_LOFT + 0.004);
+        let top = top.with_y(collar_top(top.z));
+        rings[i] = top.to_array();
+        rings[i + count] = (top + across * ROLL_OUT - Vec3::Y * 0.4 * ROLL_DOWN).to_array();
+        rings[i + 2 * count] = (top + across * 0.2 * ROLL_OUT - Vec3::Y * ROLL_DOWN).to_array();
+        colors[i] = [1.18, 1.18, 1.18, 1.];
+        colors[i + 2 * count] = [0.5, 0.5, 0.5, 1.];
+    }
+    let mut kept: Vec<u32> = Vec::new();
+    let all: Vec<_> = indices.iter().collect();
+    for t in all.chunks_exact(3) {
+        if t.iter().all(|&i| rim(i)) {
+            continue;
+        }
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            // A seam's coincident twins make no edge.
+            if !(rim(a) && rim(b)) || Vec3::from(rings[a]).distance(Vec3::from(rings[b])) < 1e-5 {
+                continue;
+            }
+            for ring in 0..2 {
+                let (a0, b0) = (a + ring * count, b + ring * count);
+                let (a1, b1) = (a0 + count, b0 + count);
+                let [pa, pb, pc] = [a0, b0, a1].map(|i| Vec3::from(rings[i]));
+                let facing = (pb - pa).cross(pc - pa).dot(out[a] + out[b]);
+                let quad = if facing > 0. {
+                    [a0, b0, a1, a1, b0, b1]
+                } else {
+                    [b0, a0, a1, b0, a1, b1]
+                };
+                kept.extend(quad.map(|i| i as u32));
+            }
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let mut roll = neck.clone();
+    roll.merge(neck).ok()?;
+    roll.merge(neck).ok()?;
+    roll.insert_attribute(Mesh::ATTRIBUTE_POSITION, rings);
+    roll.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    roll.insert_indices(Indices::U32(kept));
+    roll.compute_smooth_normals();
+    Some(roll)
+}
+
 /// Gives the veteran's bare neck a knit collar that follows it, so no more
 /// than the neck itself shows above the open field shirt.
 #[allow(clippy::type_complexity)]
@@ -952,31 +1071,38 @@ fn collar_neck(
     >,
     kit: Res<Wardrobe>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut made: Local<std::collections::HashMap<AssetId<Mesh>, Handle<Mesh>>>,
+    mut made: Local<std::collections::HashMap<AssetId<Mesh>, Vec<Handle<Mesh>>>>,
 ) {
     for (mesh, skin, material, parent, place) in &necks {
         if material.0 != kit.necks[1] {
             continue;
         }
-        let collar = if let Some(done) = made.get(&mesh.id()) {
+        let pieces = if let Some(done) = made.get(&mesh.id()) {
             done.clone()
         } else {
-            let Some(collar) = meshes.get(mesh.id()).and_then(collar_from) else {
+            let Some(neck) = meshes.get(mesh.id()) else {
                 continue;
             };
-            let handle = meshes.add(collar);
-            made.insert(mesh.id(), handle.clone());
-            handle
+            let Some(collar) = collar_from(neck) else {
+                continue;
+            };
+            let roll = collar_roll_from(neck);
+            let mut pieces = vec![meshes.add(collar)];
+            pieces.extend(roll.map(|roll| meshes.add(roll)));
+            made.insert(mesh.id(), pieces.clone());
+            pieces
         };
-        commands.spawn((
-            ChildOf(parent.parent()),
-            Mesh3d(collar),
-            MeshMaterial3d(kit.knit.clone()),
-            skin.clone(),
-            *place,
-            bevy::camera::visibility::NoAutoAabb,
-            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-2.), Vec3::splat(2.)),
-        ));
+        for piece in pieces {
+            commands.spawn((
+                ChildOf(parent.parent()),
+                Mesh3d(piece),
+                MeshMaterial3d(kit.knit.clone()),
+                skin.clone(),
+                *place,
+                bevy::camera::visibility::NoAutoAabb,
+                bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-2.), Vec3::splat(2.)),
+            ));
+        }
     }
 }
 
@@ -3194,5 +3320,36 @@ mod collar_tests {
             used.iter()
                 .all(|&i| skin[i % skin.len()][1] < collar_top(skin[i % skin.len()][2]) + 0.03)
         );
+    }
+
+    #[test]
+    fn the_veterans_collar_edge_rolls_out_all_round_his_neck() {
+        use bevy::mesh::VertexAttributeValues::Float32x3;
+        use std::f32::consts::{PI, TAU};
+        let neck = Mesh::from(Cylinder::new(0.065, 0.2).mesh().resolution(24).segments(10))
+            .translated_by(Vec3::Y * 1.46);
+        let roll = collar_roll_from(&neck).unwrap();
+        let Some(Float32x3(points)) = roll.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!()
+        };
+        let used: Vec<usize> = roll.indices().unwrap().iter().collect();
+        // Every way round, the roll stands out 8-12 mm past the knit.
+        let mut reach = [0f32; 12];
+        for &i in &used {
+            let p = Vec3::from(points[i]);
+            let sector = ((p.x.atan2(p.z) + PI) / TAU * 12.) as usize % 12;
+            reach[sector] = reach[sector].max(p.xz().length() - 0.065 - COLLAR_LOFT - 0.004);
+            assert!(p.y <= collar_top(p.z) + 1e-5);
+        }
+        assert!(
+            reach.iter().all(|r| (0.008..0.012).contains(r)),
+            "{reach:?}"
+        );
+        // Its faces look out and up or out and down, never into the neck.
+        for t in used.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(points[i]));
+            let face = (b - a).cross(c - a);
+            assert!(face.dot(a.with_y(0.)) > 0., "{a} {b} {c}");
+        }
     }
 }
