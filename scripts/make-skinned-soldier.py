@@ -395,7 +395,10 @@ def seat_band(W, p, vregion):
     share(reach * np.clip(z / 0.04, 0, 1) * trousers, depth, left)
     # The crotch midline, split evenly across the thighs and blending into
     # them over 7 cm, so a leg spread prone rounds the crotch, not creases it.
-    midline = np.exp(-((x / 0.05) ** 2)) * np.clip((y - 0.6) / 0.04, 0, 1) * np.clip((0.83 - y) / 0.06, 0, 1)
+    # It stops at the crotch: the inner thighs below it lie near the midline
+    # too, and half-pinned to the pelvis they stayed behind as flaps when the
+    # legs spread.
+    midline = np.exp(-((x / 0.05) ** 2)) * np.clip((y - 0.715) / 0.03, 0, 1) * np.clip((0.83 - y) / 0.06, 0, 1)
     share(midline * trousers, 0.58, left)
     across = np.clip(0.5 - x / 0.08, 0, 1)
     thigh = W[:, thighs[0]] + W[:, thighs[1]]
