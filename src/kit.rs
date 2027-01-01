@@ -322,6 +322,7 @@ pub struct LocalShadowBody {
     windup: f32,
     alive: bool,
     pub(super) collapse: Option<Collapse>,
+    motion: collapse::History,
     rest_feet: Vec3,
     rest_yaw: f32,
 }
@@ -333,6 +334,7 @@ impl Default for LocalShadowBody {
             windup: 0.,
             alive: true,
             collapse: None,
+            motion: default(),
             rest_feet: Vec3::ZERO,
             rest_yaw: 0.,
         }
@@ -503,6 +505,7 @@ pub fn local_shadow(
             actions::toss(&mut figure, actor.windup, p.frag_cooldown);
         }
         figure.breathe(time.elapsed_secs(), 0., p.speed.length() / 6.);
+        actor.motion.sample(&figure, p.yaw, dt);
         for child in children.iter() {
             if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                 *transform = joint.pose(&figure);
@@ -521,7 +524,8 @@ pub fn local_shadow(
             actor.collapse = Some(
                 Collapse::new(p.health.last, p.speed, p.yaw)
                     .with_stance(p.height)
-                    .with_stride(p.stride),
+                    .with_stride(p.stride)
+                    .from_live(&mut actor.motion),
             );
             actor.alive = false;
         }
@@ -530,15 +534,11 @@ pub fn local_shadow(
         let collapse = actor.collapse.as_mut().unwrap();
         **root = collapse.advance(&map, base, dt);
         let rig = collapse::collapsed_rig(p.health, collapse);
-        let blend = collapse.blend(dt);
-        let mut figure = collapse.figure(&rig);
-        collapse.limp(&mut figure, dt);
+        let figure = collapse.figure(&rig);
         let dressed = collapse::dressed(collapse, &figure);
         for child in children.iter() {
             if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                let goal = dressed(joint);
-                pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
-                pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
+                *pose_t = dressed(joint);
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
@@ -558,6 +558,7 @@ pub struct Remote {
     speed: Vec3,
     alive: bool,
     pub(super) collapse: Option<Collapse>,
+    motion: collapse::History,
     rest_feet: Vec3,
     rest_yaw: f32,
     /// How far the sights are up, eased like the server raises them.
@@ -1008,6 +1009,7 @@ pub fn remotes(
                 flinch.apply(&root, &mut figure);
                 collapse::stagger(flinch, &root, &mut figure);
             }
+            actor.motion.sample(&figure, pose.yaw, dt);
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&figure);
@@ -1036,7 +1038,8 @@ pub fn remotes(
                         seed,
                     )
                     .with_stance(actor.height)
-                    .with_stride(actor.stride),
+                    .with_stride(actor.stride)
+                    .from_live(&mut actor.motion),
                 );
                 actor.alive = false;
                 flashes.clear_remote(actor.id);
@@ -1046,15 +1049,11 @@ pub fn remotes(
             let collapse = actor.collapse.as_mut().unwrap();
             *root = collapse.advance(&map, base, dt);
             let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
-            let blend = collapse.blend(dt);
-            let mut figure = collapse.figure(&rig);
-            collapse.limp(&mut figure, dt);
+            let figure = collapse.figure(&rig);
             let dressed = collapse::dressed(collapse, &figure);
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                    let goal = dressed(joint);
-                    pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
-                    pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
+                    *pose_t = dressed(joint);
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
@@ -1085,6 +1084,7 @@ pub fn remotes(
                     speed: pose.speed,
                     alive: true,
                     collapse: None,
+                    motion: default(),
                     rest_feet: pose.feet,
                     rest_yaw: pose.yaw,
                     ads: f32::from(pose.glasses && pose.aiming),
@@ -1493,6 +1493,7 @@ pub struct Dummy {
     hits: u8,
     elapsed: f32,
     pub(super) collapse: Option<Collapse>,
+    motion: collapse::History,
 }
 impl Dummy {
     pub fn new(index: usize) -> Self {
@@ -1501,6 +1502,7 @@ impl Dummy {
             hits: 0,
             elapsed: 1.,
             collapse: None,
+            motion: default(),
         }
     }
     pub fn index(&self) -> usize {
@@ -1547,7 +1549,8 @@ pub fn react(
             dummy.hits = health.hits;
             dummy.elapsed = 0.;
             if fell && dummy.collapse.is_none() {
-                dummy.collapse = Some(Collapse::new(health.last, Vec3::ZERO, 0.));
+                dummy.collapse =
+                    Some(Collapse::new(health.last, Vec3::ZERO, 0.).from_live(&mut dummy.motion));
             } else if health.hits == 0 {
                 // T reset or respawn restores the standing dummy and clears wound marks.
                 dummy.collapse = None;
@@ -1587,16 +1590,15 @@ pub fn react(
                     1. - (-dt * 17.).exp()
                 }
             },
-            |c| c.blend(dt),
+            |_| 1.,
         );
-        let figure = dummy.collapse.as_mut().map_or_else(
-            || Figure::new(&rig, 0., Vec3::ZERO, 0.),
-            |c| {
-                let mut figure = c.figure(&rig);
-                c.limp(&mut figure, dt);
-                figure
-            },
-        );
+        let figure = dummy
+            .collapse
+            .as_mut()
+            .map_or_else(|| Figure::new(&rig, 0., Vec3::ZERO, 0.), |c| c.figure(&rig));
+        if dummy.collapse.is_none() {
+            dummy.motion.sample(&figure, 0., dt);
+        }
         let dressed = dummy
             .collapse
             .as_ref()
