@@ -2023,10 +2023,16 @@ impl Body {
             if i == 0 {
                 elbow -= Vec3::Y * (0.025 * fold * rifle);
             }
+            // The left sleeve hangs 2 cm outside the shoulder joint, closing
+            // onto the bone at the elbow.
+            let mut shoulder = arm(self.figure.shoulders[i]);
+            if i == 0 {
+                shoulder += self.figure.arms.rotation * Vec3::NEG_X * 0.02;
+            }
             test(
                 Region::UpperArm,
                 side > 0.,
-                arm(self.figure.shoulders[i]),
+                shoulder,
                 elbow,
                 0.074 - 0.010 * fold,
             );
@@ -2690,8 +2696,16 @@ mod tests {
                         Region::UpperArm => {
                             let shoulder = bones[[UPPERARM01_L, UPPERARM01_R][i]].translation;
                             let elbow = bones[[LOWERARM01_L, LOWERARM01_R][i]].translation;
+                            // The left sleeve's capsule starts 2 cm outside
+                            // the shoulder, away from the other one.
+                            let out = if i == 0 { 0.02 } else { 0. };
+                            let across = (bones[UPPERARM01_L].translation
+                                - bones[UPPERARM01_R].translation)
+                                .normalize();
                             assert!(
-                                v.a.distance(shoulder) < 0.001 && v.b.distance(elbow) < 0.001,
+                                (v.a.distance(shoulder) - out).abs() < 0.001
+                                    && (v.a - shoulder).dot(across) >= 0.9 * out
+                                    && v.b.distance(elbow) < 0.001,
                                 "{height} {pace} {frame} {i}"
                             );
                         }
