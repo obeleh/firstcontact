@@ -36,6 +36,8 @@ wk.FINISH.update({
     "black": (0x070707, 0.0, 0.95, 0.0, 0x070707, 0.0, 900, 0.0),
     "white": (0x77776F, 0.0, 0.7, 0.2, 0x777777, 0.0, 900, 0.0),
 })
+wk.COAT.update({"anodised": "Baked receiver", "rail": "Baked metal", "can": "Baked metal", "polymer": "Baked polymer",
+                "magazine": "Baked magazine"})
 
 
 def side(points, half, mat, bevel=0.001, x=0.0, detail=1.0):

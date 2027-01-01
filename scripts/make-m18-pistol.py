@@ -38,6 +38,8 @@ wk.FINISH.update({
     "white": (0xC9C9BD, 0.0, 0.6, 0.0, 0xC9C9BD, 0.0, 900, 0.0),
     "vial": (0x7FAE5A, 0.0, 0.35, 0.0, 0x7FAE5A, 0.0, 900, 0.0),
 })
+wk.COAT.update({"slide": "Baked receiver", "frame": "Baked polymer", "grip": "Baked polymer", "polymer": "Baked polymer",
+                "magazine": "Baked magazine"})
 
 
 def side(points, half, mat, bevel=0.001, x=0.0, detail=1.0):

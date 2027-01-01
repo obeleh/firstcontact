@@ -27,6 +27,8 @@ struct Treatment {
     hand_shadow: f32,
     wear: f32,
     paint: f32,
+    /// Covers a texture that holds the colour itself: linear RGB and how much.
+    cover: Vec4,
 }
 
 const SHADER: Handle<Shader> = bevy::asset::uuid_handle!("e1a70d42-dfa8-4525-ae29-c45be59cb100");
@@ -218,18 +220,21 @@ fn coating(tone: Option<&Tone>, name: Option<&str>) -> Option<Coat> {
         };
     }
     Some(match name? {
-        "Hard anodized receiver"
+        "Baked receiver"
+        | "Hard anodized receiver"
         | "Satin charcoal bridge"
         | "Satin charcoal carry handle"
         | "Midnight steel receiver"
         | "Fore-end hard coat"
         | "rifle_232528" => Receiver,
-        "Blued upper and windage wheels"
+        "Baked metal"
+        | "Blued upper and windage wheels"
         | "Blued upper and sight drums"
         | "Milled rail and action"
         | "Graphite mounting saddles"
         | "rifle_484d4e" => Metal,
-        "Pebbled grip and stock"
+        "Baked polymer"
+        | "Pebbled grip and stock"
         | "Moulded fore-end"
         | "Polymer grip and butt"
         | "Ribbed carbon launcher exterior"
@@ -237,15 +242,27 @@ fn coating(tone: Option<&Tone>, name: Option<&str>) -> Option<Coat> {
         | "rifle_34362c"
         | "rifle_43442e" => Polymer,
         "Blued optic housing" | "Saddle and split clamps" | "Coyote tan reflex hood" => Optic,
-        "Folded shell" | "Pressed ribs" => Magazine,
+        "Baked magazine" | "Folded shell" | "Pressed ribs" => Magazine,
         _ => return None,
     })
+}
+
+/// The suppressed M4A1 and the M18 keep their colours, even the pistol's
+/// camouflage, in the texture (`COAT` in `scripts/weapon_kit.py`).
+fn baked(name: Option<&str>) -> bool {
+    name.is_some_and(|name| name.starts_with("Baked "))
 }
 
 impl Coat {
     /// Reuse the authored grain, edge highlights, normals and occlusion. Change
     /// the substrate under them and let the shader break up the surface.
-    fn apply(self, choice: RifleFinish, base: &mut StandardMaterial, treatment: &mut Treatment) {
+    fn apply(
+        self,
+        choice: RifleFinish,
+        baked: bool,
+        base: &mut StandardMaterial,
+        treatment: &mut Treatment,
+    ) {
         use Coat::*;
         let (rgb, blend, roughness) = match choice {
             RifleFinish::Factory => return,
@@ -273,6 +290,12 @@ impl Coat {
                 (tint, coverage, base.perceptual_roughness.max(0.65))
             }
         };
+        if baked {
+            // Tinting would leave the old pattern under the new paint.
+            let rgb = scene::color(rgb).to_linear().to_vec3();
+            treatment.cover = rgb.extend(blend);
+            return;
+        }
         base.base_color = base
             .base_color
             .to_linear()
@@ -323,7 +346,8 @@ fn apply_finish(
         };
         let weapon = matches!(surface, ViewSurface::Rifle(_));
         let local = !matches!(surface, ViewSurface::Rifle(Owner::Remote(_)));
-        let coat = coating(tone, name.map(|n| n.0.as_str())).filter(|_| weapon);
+        let name = name.map(|n| n.0.as_str());
+        let coat = coating(tone, name).filter(|_| weapon);
         let mut mesh = commands.entity(entity);
         mesh.remove::<ViewSurface>();
         if base.unlit || (!local && coat.is_none()) {
@@ -341,7 +365,7 @@ fn apply_finish(
                         ..default()
                     };
                     if let Some(coat) = coat {
-                        coat.apply(choice, &mut base, &mut treatment);
+                        coat.apply(choice, baked(name), &mut base, &mut treatment);
                     }
                     materials.add(ExtendedMaterial {
                         base,
@@ -405,6 +429,13 @@ fn all_modular_rifles_and_magazines_have_paintable_surfaces_without_coating_the_
         ("magazine-charcoal", Coat::Magazine),
         ("magazine-coyote", Coat::Magazine),
         ("magazine-midnight", Coat::Magazine),
+        ("rifle-sopmod", Coat::Receiver),
+        ("rifle-sopmod", Coat::Metal),
+        ("rifle-sopmod", Coat::Polymer),
+        ("magazine-sopmod", Coat::Magazine),
+        ("pistol-m18", Coat::Receiver),
+        ("pistol-m18", Coat::Polymer),
+        ("magazine-m18", Coat::Magazine),
     ] {
         let model = gltf::Gltf::open(format!("assets/kit/{name}.glb")).unwrap();
         assert!(
@@ -420,6 +451,10 @@ fn all_modular_rifles_and_magazines_have_paintable_surfaces_without_coating_the_
         "Front sight index",
         "Butt pad rubber",
         "Oxidized recess",
+        // Sights, rubber, steel and markings of the baked weapons.
+        "rifle-sopmod",
+        "pistol-m18",
+        "magazine-m18",
     ] {
         assert_eq!(coating(None, Some(protected)), None);
     }
@@ -435,7 +470,7 @@ fn all_modular_rifles_and_magazines_have_paintable_surfaces_without_coating_the_
         };
         let original = base.clone();
         let mut treatment = Treatment::default();
-        Coat::Receiver.apply(finish, &mut base, &mut treatment);
+        Coat::Receiver.apply(finish, false, &mut base, &mut treatment);
         assert_eq!(
             base.base_color == original.base_color,
             finish == RifleFinish::Factory
@@ -446,6 +481,11 @@ fn all_modular_rifles_and_magazines_have_paintable_surfaces_without_coating_the_
             base.metallic < original.metallic,
             finish == RifleFinish::Field
         );
+        // A baked weapon is covered, so its own colours do not shine through.
+        let (mut base, mut treatment) = (original.clone(), Treatment::default());
+        Coat::Receiver.apply(finish, true, &mut base, &mut treatment);
+        assert_eq!(base.base_color, original.base_color);
+        assert_eq!(treatment.cover.w > 0.7, finish != RifleFinish::Factory);
     }
 }
 

@@ -19,6 +19,7 @@ from PIL import Image  # noqa: E402
 KIT = Path(__file__).parent.parent / "assets" / "kit"
 FINISH = {}
 CAMO = {}  # finish name: (four colours, pattern scale)
+COAT = {}  # finish name: the surface the game may repaint; the rest stays as baked
 MATS = {}
 DUST = [0.22]  # how much dust lies on everything
 
@@ -399,7 +400,10 @@ def corners(obj):
     index = index.reshape(-1, 3)
     p = rows[:, :3]
     area = np.linalg.norm(np.cross(p[index[:, 1]] - p[index[:, 0]], p[index[:, 2]] - p[index[:, 0]]), axis=1)
-    return rows, index[area > 1e-10]
+    slots = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("material_index", slots)
+    coats = np.array([COAT.get(m.name, "") for m in mesh.materials])[slots]
+    return rows, index[area > 1e-10], coats[area > 1e-10]
 
 
 def lens(centre, radius, z, bulge, sides=32, rows=5):
@@ -461,14 +465,14 @@ def studio(out, view, size, samples, clear):
     bpy.ops.render.render(write_still=True)
 
 
-def material(glb, files, name):
-    """Adds a baked finish and returns its number."""
-    orm = glb.texture(files["orm"])
-    glb.doc["materials"].append({
-        "name": name,
-        "pbrMetallicRoughness": {"baseColorTexture": {"index": glb.texture(files["colour"])}, "metallicRoughnessTexture": {"index": orm}},
-        "normalTexture": {"index": glb.texture(files["normal"])}, "occlusionTexture": {"index": orm}})
-    return len(glb.doc["materials"]) - 1
+def materials(glb, files, names):
+    """Adds a material of each name. They share the baked textures."""
+    orm, colour, normal = (glb.texture(files[k]) for k in ("orm", "colour", "normal"))
+    for name in names:
+        glb.doc["materials"].append({
+            "name": name,
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": colour}, "metallicRoughnessTexture": {"index": orm}},
+            "normalTexture": {"index": normal}, "occlusionTexture": {"index": orm}})
 
 
 def export(name, parts, finishes, size, samples, shift=(0, 0, 0)):
@@ -477,10 +481,16 @@ def export(name, parts, finishes, size, samples, shift=(0, 0, 0)):
     with tempfile.TemporaryDirectory() as folder:
         files = bake(obj, finishes, size, samples, folder)
     glb = Glb()
-    look = material(glb, files, name)
-    rows, index = corners(obj)
-    glb.doc["meshes"].append({"name": name, "primitives": [
-        glb.mesh(rows[:, :3] - np.array(shift), rows[:, 3:6], rows[:, 6:8], rows[:, 8:12], index, look)]})
+    rows, index, coats = corners(obj)
+    rows[:, :3] -= np.array(shift)
+    surfaces = []
+    looks = np.unique(coats)
+    materials(glb, files, [coat or name for coat in looks])
+    for look, coat in enumerate(looks):
+        used, local = np.unique(index[coats == coat], return_inverse=True)
+        r = rows[used]
+        surfaces.append(glb.mesh(r[:, :3], r[:, 3:6], r[:, 6:8], r[:, 8:12], local.reshape(-1, 3), look))
+    glb.doc["meshes"].append({"name": name, "primitives": surfaces})
     glb.doc["nodes"].append({"name": name, "mesh": 0})
     glb.doc["scenes"].append({"name": name, "nodes": [0]})
     out = KIT / f"{name}.glb"
