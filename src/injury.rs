@@ -341,7 +341,7 @@ pub fn shoulder_roll(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> f32 {
 
 /// How far the shoulders turn against the pelvis through a walking stride,
 /// radians each way.
-const SHOULDER_TURN: f32 = 0.055;
+const SHOULDER_TURN: f32 = 0.095;
 
 /// Where a stride is from the left heel strike in radians, how much of the
 /// gait shows and how far the pace is above a walk.
@@ -688,8 +688,8 @@ pub const GRIP: Vec3 = Vec3::new(0., -0.134, -0.284);
 pub const MAG: Vec3 = Vec3::new(0., -0.121, -0.404);
 
 /// How far the firing elbow's bend is pushed out and up from where the
-/// carry puts it, in the arms frame.
-const FLARE: Vec3 = Vec3::new(0.1, 0.15, 0.);
+/// carry puts it, in the arms frame: at the ready, and with the sights up.
+const FLARE: [Vec3; 2] = [Vec3::new(0.1, 0.05, 0.), Vec3::new(0.1, 0.15, 0.)];
 /// The furthest a closed hand rolls round its grip, in radians.
 const MAX_ROLL: f32 = 1.2;
 
@@ -1016,11 +1016,11 @@ impl Figure {
 
     /// Turn the head ahead of the body into a turn: the eyes find the new
     /// heading first. `spin` is the turn rate, radians a second left
-    /// positive. The head runs about a sixth of a second ahead, so a slow
-    /// sweep leads by some 7 degrees. Drawn only, like a glance, and held
-    /// under 12 degrees.
+    /// positive. The head runs a quarter of a second ahead, so a slow
+    /// sweep leads by some 10 degrees. Drawn only, like a glance, and held
+    /// under 16 degrees.
     pub fn lead(&mut self, spin: f32) {
-        self.glance += (0.17 * spin).clamp(-0.2, 0.2);
+        self.glance += (0.25 * spin).clamp(-0.27, 0.27);
     }
 
     /// Lean the upper body into a change of speed, in the soldier's frame:
@@ -1064,7 +1064,7 @@ impl Figure {
         self.chest.rotation = q * self.chest.rotation;
         self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
         self.arms.rotation =
-            q * self.arms.rotation * Quat::from_rotation_x(-0.07 * (draw(3.7) + 0.3) * idle);
+            q * self.arms.rotation * Quat::from_rotation_x(-0.12 * (draw(3.7) + 0.3) * idle);
     }
 
     /// How far a soldier standing at ease rests on one boot, for
@@ -1269,7 +1269,7 @@ impl Figure {
         self.pelvis = hips * self.pelvis;
         // Move the hips and carried load over the supporting boot without
         // translating the pivot that keeps the planted soles in place.
-        let shift = hips * vec3(0.043 * load, -0.016 * load.abs(), 0.);
+        let shift = hips * vec3(0.043 * load, -0.03 * load.abs(), 0.);
         self.chest.translation += shift;
         self.arms.translation += shift;
         for i in 0..2 {
@@ -1338,7 +1338,8 @@ impl Figure {
             let hint = self.elbows[i] + (vec3(side * 0.1, 0., 0.) - up * 0.4) * self.prone;
             // On the pistol grip the firing elbow swings out to the side, so
             // the forearm comes in across the grip rather than along it.
-            let hint = hint + FLARE * f32::from(i == 1 && self.hold.is_none()) * (1. - self.prone);
+            let flare = FLARE[0].lerp(FLARE[1], (self.raise.y / AIM_RAISE.y).clamp(0., 1.));
+            let hint = hint + flare * f32::from(i == 1 && self.hold.is_none()) * (1. - self.prone);
             // The fist rolls round the grip it closes on until the forearm
             // runs into the back of the hand; the wrist takes only what is
             // left across the grip.
@@ -1397,7 +1398,7 @@ impl Figure {
         let impact = (2. * stride - 0.65).cos();
         let pitch = (0.045 + 0.19 * run + (0.027 + 0.048 * run) * impact) * weight + low;
         // The muzzle trails the shoulders' turn a little.
-        let trail = 0.02 * (stride - 1.2).cos() * weight * (1. - run);
+        let trail = 0.035 * (stride - 1.2).cos() * weight * (1. - run);
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
         let shoulder_offset = self.arms.rotation * pivot;
         self.arms.rotation *= Quat::from_rotation_y(trail) * Quat::from_rotation_x(-pitch);
@@ -2271,6 +2272,11 @@ mod tests {
                 }
             }
         }
+        // At the ready the firing elbow hangs well below the shoulder
+        // instead of winging out level with the chest.
+        let ready = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let drop = shoulder(1.).y - ready.elbows[1].y;
+        assert!(drop > 0.2, "firing elbow {drop} m under the shoulder");
     }
     use super::*;
     use crate::sim::MUZZLE;
@@ -2982,8 +2988,8 @@ mod tests {
             .iter()
             .map(|m| m.distance(muzzles[0]))
             .fold(0f32, f32::max);
-        assert!(spread > 0.02, "rest muzzles all within {spread} m");
-        assert!(spread < 0.12, "rest muzzles spread {spread} m");
+        assert!(spread > 0.07, "rest muzzles all within {spread} m");
+        assert!(spread < 0.16, "rest muzzles spread {spread} m");
         let mut aiming = base;
         aiming.habit(3.1, 0.);
         assert_eq!(aiming.arms, base.arms);
@@ -3749,7 +3755,7 @@ mod tests {
             let aimed = Figure::with_aim(&rig, phase, speed, 0., 1.);
             aimed_widest = aimed_widest.max(yaw(aimed.chest.rotation).abs());
         }
-        assert!((0.045..0.07).contains(&widest), "shoulders turn {widest}");
+        assert!((0.08..0.11).contains(&widest), "shoulders turn {widest}");
         assert!(aimed_widest < 0.01, "aimed shoulders turn {aimed_widest}");
     }
 
@@ -3870,7 +3876,7 @@ mod tests {
         // Turning left the head looks ahead into the turn, a few degrees on
         // a slow sweep and never far.
         let nose = |f: &Figure| f.head().rotation * Vec3::NEG_Z;
-        for (spin, least, most) in [(0.7, 0.09, 0.15), (6., 0.18, 0.21), (-0.7, -0.15, -0.09)] {
+        for (spin, least, most) in [(0.7, 0.15, 0.2), (6., 0.25, 0.28), (-0.7, -0.2, -0.15)] {
             let mut f = still;
             f.lead(spin);
             let turned = nose(&still).cross(nose(&f)).y.asin();
