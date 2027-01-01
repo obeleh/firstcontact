@@ -558,7 +558,32 @@ pub(super) fn face(
         if weights.weights()[..n] != pose[..n] {
             weights.weights_mut()[..n].copy_from_slice(&pose[..n]);
         }
+        if let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) {
+            for &(k, w) in held_shapes() {
+                if weights.weights()[first + k] != w {
+                    weights.weights_mut()[first + k] = w;
+                }
+            }
+        }
     }
+}
+
+/// `FC_FACE`, as in `jawOpen=1,mouthSmileLeft=0.5`, holds those ARKit
+/// shapes on every face, for pictures of them.
+fn held_shapes() -> &'static [(usize, f32)] {
+    static HELD: std::sync::OnceLock<Vec<(usize, f32)>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        let spec = std::env::var("FC_FACE").unwrap_or_default();
+        spec.split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let (name, w) = s.split_once('=').unwrap_or((s, "1"));
+                let k = ARKIT.iter().position(|n| *n == name);
+                let k = k.unwrap_or_else(|| panic!("FC_FACE: no shape {name:?}"));
+                (k, w.parse().unwrap_or_else(|_| panic!("FC_FACE: not a weight {w:?}")))
+            })
+            .collect()
+    })
 }
 
 /// Only the veteran has a third target. His relaxed upper margin rests
