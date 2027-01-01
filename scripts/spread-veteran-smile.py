@@ -96,6 +96,15 @@ def main():
     share = smooth((REACH - across) / (REACH - BEND))
     # Full height up the lip, fading under the nose.
     height = smooth((NOSE - points[:, 1]) / 0.004)
+    # Soft at the edges of what is averaged over, so the two halves stay
+    # each other's mirror image: not the inside of the lip, the lower lip
+    # or the lip line's underside.
+    inside = (
+        smooth((BEHIND - 0.004 - points[:, 2]) / 0.004)
+        * smooth((LOWER_LIP - 0.002 - np.linalg.norm(jaw[where], axis=1)) / 0.004)
+        * smooth((points[:, 1] - LIP + 0.002) / 0.002)
+    )
+    height *= inside
     share *= height
     rise = RAISE * smooth(1 - across / REACH) * height
     report = []
