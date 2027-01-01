@@ -43,7 +43,7 @@ impl Anchor {
 /// Shared across all observers. The middle control is the fold at t=0.68.
 pub(super) struct Guide {
     joint: usize,
-    sheltered: bool,
+    shelter: f32,
     root: Anchor,
     spans: [Anchor; 2],
     out: Vec3,
@@ -74,12 +74,16 @@ pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
             let light = (i as f32 * 0.618_034).fract();
             Guide {
                 joint,
-                // Overlapping chest tufts break the gust hitting the
-                // finer, shorter strips behind them.
-                sheltered: matches!(s.lie, Lie::Hood | Lie::Pleat)
+                // Between the outer chest fringe and the backing, each
+                // fold catches a different share of the delayed breeze.
+                shelter: if matches!(s.lie, Lie::Hood | Lie::Pleat)
                     && root.z < -0.07
                     && root.y < 0.56
-                    && s.reach < 0.03,
+                {
+                    ((0.042 - s.reach) / 0.026 + 0.36 * (light - 0.5)).clamp(0., 1.)
+                } else {
+                    0.
+                },
                 root: anchor(root),
                 spans: [anchor(mid), anchor(end)],
                 out: s.out,
@@ -130,6 +134,10 @@ struct Strand {
     spans: [Span; 2],
 }
 
+// A gust reaches folds underneath the chest fringe later and weaker.
+const LEE_DELAY: f32 = 0.145;
+const LEE_GAIN: f32 = 0.54;
+
 struct Frame<'a> {
     bones: [GlobalTransform; CAPE_BONES],
     obstacles: &'a [Capsule],
@@ -161,11 +169,7 @@ impl Strand {
         // or a prone body the unbalanced component pulls the cloth down.
         let gravity = (turn * Vec3::Y - Vec3::Y) * 9.81;
         let give = guide.length.min(0.24);
-        let wind = if guide.sheltered {
-            frame.lee
-        } else {
-            frame.wind
-        };
+        let wind = frame.wind.lerp(frame.lee, guide.shelter);
         let air = wind * 0.075 - velocity.with_y(0.) * 0.066;
         let target = air.clamp_length_max(0.29) * give;
         let kick = self.pending.clamp_length_max(1.25) / frame.ticks.max(1) as f32;
@@ -333,7 +337,7 @@ pub(super) fn simulate(
             obstacles: &obstacles,
             floor: body.translation().y,
             wind: breeze(time.elapsed_secs(), world.translation()),
-            lee: breeze(time.elapsed_secs() - 0.12, world.translation()) * 0.65,
+            lee: breeze(time.elapsed_secs() - LEE_DELAY, world.translation()) * LEE_GAIN,
             dt,
             ticks: drape.clock.ticks(dt),
         };
@@ -465,6 +469,39 @@ mod ghillie_motion {
             moving.y > 0.001 && quiet.length() < 1e-5,
             "{moving} {quiet}"
         );
+    }
+
+    #[test]
+    fn overlapping_chest_folds_peak_separately_in_a_gust() {
+        let guides = guides(&hood_strips(), false);
+        let mut peaks = Vec::new();
+        for g in &guides {
+            if g.root.point.y >= 0.56 || g.root.point.z >= -0.07 || g.length < 0.08 {
+                continue;
+            }
+            let mut clock = Clock::default();
+            let mut strand = Strand::default();
+            let mut peak = (0., 0.);
+            let gust = |t: f32| Vec3::X * (1. - ((t - 0.3) / 0.24).powi(2)).max(0.);
+            for k in 0..120 {
+                let t = k as f32 / 120.;
+                let mut f = frame(120, &mut clock, Vec3::ZERO);
+                f.wind = gust(t);
+                f.lee = gust(t - LEE_DELAY) * LEE_GAIN;
+                let travel = strand.step(g, &f)[1].length();
+                if travel > peak.1 {
+                    peak = (t, travel);
+                }
+            }
+            peaks.push(peak);
+        }
+        peaks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let spread = peaks[peaks.len() * 9 / 10].0 - peaks[peaks.len() / 10].0;
+        peaks.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (low, high) = (peaks.first().unwrap().1, peaks.last().unwrap().1);
+        eprintln!("chest peaks p10–p90 {spread:.3} s, travel {low:.4}–{high:.4} m");
+        assert!((0.08..0.18).contains(&spread));
+        assert!(low > 0. && high > 1.5 * low && high < 0.025);
     }
 
     #[test]
