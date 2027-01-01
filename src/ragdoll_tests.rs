@@ -76,3 +76,484 @@ fn front_back_and_side_hits_end_in_distinct_poses() {
     );
     assert!(side.distance(back) > 0.5 && side.distance(front) > 0.5);
 }
+const REGIONS: [Region; 8] = [
+    Region::Chest,
+    Region::Head,
+    Region::Thigh,
+    Region::UpperArm,
+    Region::Shin,
+    Region::Forearm,
+    Region::Pelvis,
+    Region::Abdomen,
+];
+
+#[derive(Default)]
+struct Peak {
+    value: f32,
+    at: String,
+}
+
+impl Peak {
+    fn record(&mut self, value: f32, at: impl FnOnce() -> String) {
+        assert!(value.is_finite(), "non-finite sample {}", at());
+        if value > self.value {
+            self.value = value;
+            self.at = at();
+        }
+    }
+}
+
+fn sweep(h: f32, speed: f32) {
+    let m = floor();
+    let mut peaks: [Peak; 9] = std::array::from_fn(|_| Peak::default());
+    let mut tips = f32::INFINITY;
+    let mut count = 0;
+    for n in 0..8 {
+        let dir = Quat::from_rotation_y(n as f32 * std::f32::consts::FRAC_PI_4) * Vec3::Z;
+        for region in REGIONS {
+            for seed in 0..5 {
+                count += 1;
+                let mut c =
+                    Collapse::with_impact(Some(region), Some(dir), Vec3::NEG_Z * speed, 0., seed)
+                        .with_stance(h)
+                        .with_stride(seed as f32 * 1.17);
+                let mut last = [Quat::IDENTITY; COUNT];
+                let mut plants = [None; COUNT];
+                for frame in 0..=360 {
+                    let root = c.advance(&m, Transform::IDENTITY, if frame == 0 { 0. } else { H });
+                    let island = c.island.as_ref().unwrap();
+                    let b = &island.links;
+                    let at = |i: usize| {
+                        format!("{region:?}, hit {n}, seed {seed}, tick {frame}, link {i}")
+                    };
+                    let mut bottom = [(f32::INFINITY, Vec3::ZERO); COUNT];
+                    for shape in &island.shapes {
+                        let j = shape.link;
+                        for p in shape.ends {
+                            let touch = b[j].at.transform_point(p) - Vec3::Y * shape.radius;
+                            peaks[0].record(-touch.y, || at(j));
+                            if touch.y < bottom[j].0 {
+                                bottom[j] = (touch.y, touch);
+                            }
+                        }
+                    }
+                    for j in THIGH {
+                        for i in [j + 1, j + 2] {
+                            // Track the same point on the tread or pad until
+                            // it lifts. Rolling onto a new lug is not slip.
+                            let link = b[i].at;
+                            if let Some((origin, local)) = plants[i] {
+                                let point = link.transform_point(local);
+                                if point.y > 0.006 {
+                                    plants[i] = None;
+                                } else {
+                                    peaks[1].record(point.xz().distance(origin), || at(i));
+                                }
+                            }
+                            if plants[i].is_none() && bottom[i].0 <= 0.004 {
+                                let point = bottom[i].1;
+                                plants[i] = Some((
+                                    point.xz(),
+                                    link.rotation.inverse() * (point - link.translation),
+                                ));
+                            }
+                        }
+                    }
+                    for (i, l) in b.iter().enumerate().take(GUN).skip(1) {
+                        let q = b[l.parent].at.rotation.inverse() * l.at.rotation;
+                        let (lo, hi) = l.joint.bounds();
+                        assert!(l.q.cmpge(lo).all() && l.q.cmple(hi).all(), "{}", at(i));
+                        if frame > 0 {
+                            peaks[2].record(
+                                (q * last[i].inverse())
+                                    .to_scaled_axis()
+                                    .length()
+                                    .to_degrees()
+                                    / H,
+                                || at(i),
+                            );
+                        }
+                        last[i] = q;
+                    }
+                    for (k, a) in island
+                        .shapes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.link < GUN)
+                    {
+                        for z in &island.shapes[..k] {
+                            if !collision::collide(a.link, z.link, b) {
+                                continue;
+                            }
+                            let (_, _, gap) = collision::separation(a, z, b);
+                            peaks[3].record(-gap, || format!("{} vs {}", at(a.link), z.link));
+                        }
+                    }
+                    let d = c.pose();
+                    {
+                        for (joint, i, v, lo, hi) in super::super::tests::anatomy(&d) {
+                            peaks[4].record((lo - v).max(v - hi), || {
+                                format!("{} {} {v}", at(i), joint)
+                            });
+                        }
+                    }
+                    use skeleton::*;
+                    let bones = solve(&d);
+                    let rest = BONES[HEAD].head.distance(BONES[NECK01].head);
+                    let reach = bones[HEAD].translation.distance(bones[NECK01].translation);
+                    peaks[5].record((reach - rest).abs(), || at(SKULL));
+                    for (k, bone) in BONES.iter().enumerate() {
+                        let tip = bones[k].transform_point(bone.tail - bone.head);
+                        let low = tip.y.min(bones[k].translation.y) + root.translation.y;
+                        peaks[6].record(-low, || format!("{} {}", at(k), bone.name));
+                    }
+                    for j in [
+                        FINGER1_3_L,
+                        FINGER2_3_L,
+                        FINGER3_3_L,
+                        FINGER4_3_L,
+                        FINGER5_3_L,
+                        FINGER1_3_R,
+                        FINGER2_3_R,
+                        FINGER3_3_R,
+                        FINGER4_3_R,
+                        FINGER5_3_R,
+                    ] {
+                        tips = tips.min(
+                            bones[j].transform_point(BONES[j].tail - BONES[j].head).y
+                                + root.translation.y,
+                        );
+                    }
+                    if h == STAND_HEIGHT && speed == 0. && [2, 4, 6].contains(&n) && frame >= 72 {
+                        for i in [FOOT_L, FOOT_R] {
+                            let foot = bones[i];
+                            let toe = foot.transform_point(BONES[i].tail - BONES[i].head);
+                            let hips = (bones[UPPERLEG01_L].translation
+                                + bones[UPPERLEG01_R].translation)
+                                * 0.5;
+                            let lift = toe.y.max(foot.translation.y) - hips.y;
+                            peaks[7].record(lift, || at(i));
+                        }
+                    }
+                    if island.quiet >= SLEEP || frame == 360 {
+                        peaks[8]
+                            .record(if island.quiet >= SLEEP { c.elapsed } else { 4. }, || at(0));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let caps = [0.01, 0.03, 400., 0.01, 0., 0.01, 0.01, 0.02, 3.001];
+    let names = [
+        "floor",
+        "slip",
+        "joint rate",
+        "self",
+        "anatomy",
+        "neck",
+        "bone",
+        "boot",
+        "sleep",
+    ];
+    for (j, p) in peaks.iter().enumerate() {
+        println!("h{h} v{speed} {count} {} {:.6} {}", names[j], p.value, p.at);
+    }
+    println!("h{h} v{speed} lowest gloved fingertip centre {tips:.5} m");
+    assert!(tips >= 0.008);
+    assert!(peaks.iter().zip(caps).all(|(p, limit)| p.value <= limit));
+}
+#[test]
+fn standing_deaths() {
+    sweep(STAND_HEIGHT, 0.);
+}
+#[test]
+fn crouching_deaths() {
+    sweep(1.25, 0.);
+}
+#[test]
+fn prone_deaths() {
+    sweep(0.5, 0.);
+}
+#[test]
+fn running_deaths() {
+    sweep(STAND_HEIGHT, 3.5);
+}
+
+// Test actual link support rather than the old invisible floor-aligned root.
+fn land(map: &Range, base: Transform, speed: Vec3) -> (Vec3, Vec3, Vec<(usize, Vec3)>) {
+    let mut c = Collapse::new(None, speed, 0.);
+    let mut mid = Vec3::ZERO;
+    for tick in 1..=360 {
+        c.advance(map, base, H);
+        let island = c.island.as_ref().unwrap();
+        let body = base.transform_point(island.links[CHEST].centre());
+        if tick == 30 {
+            mid = body
+        }
+        let cs = contacts(&island.links, &island.shapes, map, base, island.released);
+        let mut support = Vec::new();
+        for a in cs.iter().filter(|a| a.b == COUNT) {
+            assert!(
+                a.gap >= -0.013,
+                "tick {tick}, link {}, depth {}",
+                a.a,
+                -a.gap
+            );
+            if a.gap < 0.003 && a.a != GUN && a.normal.y > 0.5 {
+                support.push((a.a, base.transform_point(a.point)));
+            }
+        }
+        if island.quiet >= SLEEP {
+            assert!(!support.is_empty());
+            let saved = island.links.each_ref().map(|l| l.at);
+            c.advance(map, base, 0.2);
+            assert_eq!(saved, c.island.unwrap().links.map(|l| l.at));
+            return (mid, body, support);
+        }
+    }
+    panic!("still moving");
+}
+
+#[test]
+fn embassy_fall_spans_the_curb_with_both_ends_supported() {
+    let map = crate::sim::Level::Embassy.build();
+    let (_, _, points) = land(&map, Transform::from_xyz(1.15, 1.5, -4.85), Vec3::ZERO);
+    let at = |i| points.iter().find(|(j, _)| *j == i).unwrap().1.y;
+    assert!((at(CHEST) - at(THIGH[0] + 2)).abs() > 0.08);
+}
+
+#[test]
+fn falling_from_a_ledge_keeps_momentum_until_the_floor_catches_the_body() {
+    let mut map = floor();
+    map.block("ledge", vec3(-1., 0.9, 0.), vec3(2., 0.2, 4.), 0);
+    let (mid, end, points) = land(&map, Transform::from_xyz(-0.15, 1., 0.), Vec3::X * 3.);
+    assert!(mid.x > 0.25 && mid.y < 2.1 && end.x > mid.x && end.y < 0.35);
+    assert!(points.iter().all(|(_, p)| p.y.abs() < 0.01));
+}
+
+#[test]
+fn oblique_wall_contact_keeps_tangential_motion_and_stops_penetration() {
+    let mut map = floor();
+    map.block("wall", vec3(0.55, 1., 0.), vec3(0.1, 2., 20.), 0);
+    let (mid, end, _) = land(&map, Transform::IDENTITY, vec3(4., 0., -2.));
+    assert!(mid.x < 0.4 && end.x < 0.4 && end.z < -0.25);
+}
+
+#[test]
+fn a_body_lands_on_a_rotated_solid_and_follows_its_slope() {
+    let mut map = Range::default();
+    map.block("ramp", Vec3::ZERO, vec3(10., 0.2, 10.), 0);
+    let tilt = Quat::from_rotation_x(0.28);
+    map.solids_mut()[0].pose.rotation = tilt;
+    let (_, _, points) = land(&map, Transform::from_xyz(0., 1.8, 0.), Vec3::Y);
+    let normal = tilt * Vec3::Y;
+    assert!(
+        points
+            .iter()
+            .all(|(_, p)| (normal.dot(*p) - 0.1).abs() < 0.01)
+    );
+    assert!(points.iter().any(|(_, p)| p.distance(points[0].1) > 0.8));
+}
+
+#[test]
+fn falling_boot_keeps_the_tread_out_of_the_ground() {
+    use kit::Joint;
+    let map = floor();
+    let kit = gltf::Gltf::open("assets/kit/shin.glb").unwrap();
+    let boot = kit.scenes().nth(1).unwrap();
+    let mut points = Vec::new();
+    for node in boot.nodes() {
+        if !matches!(node.name(), Some("shin_272821" | "shin_493e32")) {
+            continue;
+        }
+        let at = Mat4::from_cols_array_2d(&node.transform().matrix());
+        for part in node.mesh().unwrap().primitives() {
+            let reader = part.reader(|_| kit.blob.as_deref());
+            for p in reader.read_positions().unwrap() {
+                let p = at.transform_point3(p.into());
+                if p.y <= 0.015 {
+                    points.push(p);
+                }
+            }
+        }
+    }
+    assert!(points.len() > 1000);
+    let mut worst = (f32::INFINITY, String::new());
+    for (height, speed) in [
+        (STAND_HEIGHT, 0.),
+        (1.25, 0.),
+        (0.5, 0.),
+        (STAND_HEIGHT, 3.5),
+    ] {
+        for dir in [Vec3::X, Vec3::NEG_Z, Vec3::Z, Vec3::NEG_X] {
+            for seed in 0..5 {
+                let mut c = Collapse::with_impact(
+                    Some(Region::Chest),
+                    Some(dir),
+                    Vec3::NEG_Z * speed,
+                    0.,
+                    seed,
+                )
+                .with_stance(height)
+                .with_stride(seed as f32 * 1.17);
+                for frame in 0..90 {
+                    let root = c.advance(&map, Transform::IDENTITY, 1. / 30.);
+                    let f = c.figure(&collapsed_rig(Health::default(), &c));
+                    let pose = dressed(&c, &f);
+                    for side in [-1., 1.] {
+                        let at = root * pose(&Joint::Boot(side));
+                        let up = at.rotation.inverse() * Vec3::Y;
+                        let bottom = points
+                            .iter()
+                            .map(|p| at.translation.y + up.dot(*p))
+                            .fold(f32::INFINITY, f32::min);
+                        if bottom < worst.0 {
+                            worst = (
+                                bottom,
+                                format!("{height} {speed} {dir} {seed} {frame} {side}"),
+                            );
+                        }
+                    }
+                    if c.island.as_ref().unwrap().quiet >= SLEEP {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    println!("Tread minimum {worst:?}");
+    assert!(worst.0 >= -0.0001, "{worst:?}");
+}
+
+#[test]
+#[ignore = "manual timing, run alone in release mode"]
+fn time_sixteen_simultaneous_deaths() {
+    use std::{hint::black_box, time::Instant};
+    let map = crate::sim::Level::Range.build();
+    let samples = 5;
+    let mut active = 0;
+    let mut ticks = 0;
+    let mut times = Vec::new();
+    let mut starts = Vec::new();
+    let mut asleep = 0.;
+    let mut elapsed = 0.;
+    for run in 0..samples {
+        let mut batch = Vec::new();
+        for n in 0..16 {
+            let base = injury::station(map.5.stations[n % map.5.stations.len()]);
+            let dir = Quat::from_rotation_y((n % 8) as f32 * std::f32::consts::FRAC_PI_4) * Vec3::Z;
+            let (h, v) = [
+                (STAND_HEIGHT, 0.),
+                (1.25, 0.),
+                (0.5, 0.),
+                (STAND_HEIGHT, 3.5),
+            ][n % 4];
+            let c = Collapse::with_impact(
+                Some(REGIONS[(n + run) % 8]),
+                Some(base.rotation * dir),
+                base.rotation * Vec3::NEG_Z * v,
+                base.rotation.to_euler(EulerRot::YXZ).0,
+                run as u64,
+            )
+            .with_stance(h)
+            .with_stride(n as f32);
+            batch.push((base, c));
+        }
+        let mut tick = || {
+            let now = Instant::now();
+            let mut count = 0;
+            let mut steps = 0;
+            for (base, c) in &mut batch {
+                let t = c.elapsed;
+                black_box(c.advance(&map, *base, 1. / 60.));
+                count += usize::from(c.elapsed > t);
+                steps += ((c.elapsed - t) / H).round() as usize;
+            }
+            (count, steps, now.elapsed().as_secs_f64() * 1000.)
+        };
+        for frame in 0..180 {
+            let (n, s, ms) = tick();
+            if n == 0 {
+                break;
+            }
+            if frame == 0 {
+                starts.push(ms);
+            }
+            times.push(ms);
+            elapsed += ms;
+            active += n;
+            ticks += s;
+        }
+        for _ in 0..120 {
+            let (n, _, ms) = tick();
+            assert_eq!(n, 0);
+            asleep += ms;
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let at = |q: usize| times[(times.len() - 1) * q / 100];
+    println!(
+        "{samples} batches of 16 on Range, {active} active draws, {ticks} substeps, {:.2} us/active draw, {:.2} us/substep, first frame {starts:.2?} ms, batch p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} ms, sleeping batch {:.3} us",
+        elapsed * 1000. / active as f64,
+        elapsed * 1000. / ticks as f64,
+        at(50),
+        at(95),
+        at(99),
+        at(100),
+        asleep * 1000. / (samples * 120) as f64
+    );
+}
+
+#[test]
+fn fallen_belt_and_knee_pads_follow_the_same_bones_as_the_skin() {
+    use kit::{Joint, belt_turns, belt_weights};
+    use skeleton::{SPINE05, solve};
+    let map = floor();
+    let at = vec3(-0.15, 0.12, 0.08);
+    let ring = belt_turns(&[at.to_array()], &[Vec3::Y.to_array()]);
+    for dir in [Vec3::X, Vec3::NEG_Z, Vec3::Z, Vec3::NEG_X] {
+        let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., 1);
+        for _ in 0..90 {
+            c.advance(&map, Transform::IDENTITY, 1. / 30.);
+            let f = c.figure(&collapsed_rig(Health::default(), &c));
+            let pose = dressed(&c, &f);
+            let d = c.pose();
+            let chest = pose(&Joint::Chest).rotation;
+            let seat = solve(&d)[SPINE05].rotation * at;
+            let weights = belt_weights(chest, pose(&Joint::Pelvis).rotation);
+            let belt = chest
+                * ring
+                    .iter()
+                    .zip(weights)
+                    .fold(at, |v, (shape, w)| v + shape.position * w);
+            assert!(belt.distance(seat) < 0.001);
+            for (i, s) in SIDES.into_iter().enumerate() {
+                assert!(pose(&Joint::Shin(s)).translation.distance(d.knees[i]) < 0.001);
+                let boot = pose(&Joint::Boot(s));
+                assert!(boot.translation.distance(d.ankles[i]) < 0.001);
+                let turn = boot.rotation * Quat::from_rotation_y(s * 0.08);
+                assert!((turn * d.feet[i].inverse()).to_scaled_axis().length() < 0.002);
+            }
+        }
+    }
+}
+
+#[test]
+fn runner_starts_from_the_last_live_stride() {
+    let speed = Vec3::NEG_Z * 3.4;
+    let rig = Rig::new(STAND_HEIGHT, 0., 0.);
+    for stride in [0.2, 1.8, 3.6, 5.] {
+        let live = Figure::new(&rig, stride, speed, 0.);
+        let mut history = History::default();
+        history.sample(&live, 0., 1. / 60.);
+        let c = Collapse::new(Some(Region::Chest), speed, 0.)
+            .with_stride(stride)
+            .from_live(&mut history);
+        let first = c.figure(&rig);
+        for i in 0..2 {
+            let error = live.shins[i].end().distance(first.shins[i].end());
+            assert!(error < 0.02, "boot jumped by {error} m at stride {stride}");
+        }
+    }
+}
