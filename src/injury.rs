@@ -308,7 +308,10 @@ fn stance(speed: Vec3) -> (f32, f32, f32) {
     // A walk keeps each boot down for more than half the cycle, landing
     // ahead of the hips on a nearly straight leg and leaving well behind.
     let walk = smoothstep(pace / 0.8) * (1. - ((pace - 1.5) / 1.5).clamp(0., 1.));
-    let reach = 0.46 + (0.04 + 0.05 * pace + 0.16 * walk) * forward;
+    // A run is on the ground for less of its stride: it lands nearer the
+    // hips on a bent knee.
+    let run = ((pace - 1.3) / 2.).clamp(0., 1.);
+    let reach = 0.46 + (0.04 + 0.05 * pace + 0.16 * walk - 0.1 * run) * forward;
     let planted = reach
         .min(0.2356 / direction.x.abs().max(0.01))
         .min(0.58 * cycle);
@@ -365,20 +368,23 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
     let phase = (stride + if side < 0. { PI } else { 0. }).rem_euclid(TAU);
     let u = phase / TAU;
     let t = (u - 0.5 + duty * 0.5).rem_euclid(1.);
-    // The boot lands closer to the hips than it leaves them.
-    let trail = (0.05 * planted + hips).lerp(-0.09, crouch) * forward;
+    let run = ((pace - 1.3) / 2.).clamp(0., 1.) * (1. - crouch);
+    // The boot lands closer to the hips than it leaves them; a runner's
+    // much closer, on a bent knee, and pushes off further behind.
+    let sprint = (pace - 3.3).clamp(0., 1.5);
+    let trail = (0.05 * planted + hips + 0.06 * run + 0.05 * sprint).lerp(-0.09, crouch) * forward;
     let front = planted * 0.5 - trail;
     let back = front - planted;
     let push = (0.35 + 0.12 * pace) * (1. - 0.6 * crouch) * forward;
     // Heel strike and toe-off as in the CMU walks and runs (subject 16): a
     // walk lands on the heel with the toes up 20 degrees, a run flatter.
-    let strike = -(0.4 - 0.05 * pace).max(0.2) * forward;
+    let strike = -(0.4 - 0.05 * pace).max(0.2).lerp(0.14, run) * forward;
 
-    let (along, lift, pitch) = if t < duty {
+    let (along, lift, pitch, clear) = if t < duty {
         let s = t / duty;
         let pitch = strike * (1. - smoothstep(s / 0.2)) + push * smoothstep((s - 0.5) / 0.5);
         let (ahead, up) = foot_roll(pitch);
-        (front - t * cycle + ahead * forward, up, pitch)
+        (front - t * cycle + ahead * forward, up, pitch, 0.)
     } else {
         let s = (t - duty) / (1. - duty);
         let (off, on) = (foot_roll(push), foot_roll(strike));
@@ -394,10 +400,9 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         // Heels rise early in the swing, and higher the faster the run.
         let high = 0.075
             + 0.055 * (pace / 3.).min(1.)
-            + 0.035 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
+            + 0.065 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
         // The heel kicks up early and the boot comes through low, more so
         // the faster the run, so the knee does not climb as it passes.
-        let run = ((pace - 1.3) / 2.).clamp(0., 1.) * (1. - crouch);
         let arc = (PI * s.powf(1. - (0.25 + 0.2 * run) * forward))
             .sin()
             .powi(2);
@@ -408,19 +413,25 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
             + early * (0.65 - 0.08 * pace).max(0.) * (1. - crouch) * forward;
         // The heel stays up while the leg reaches through, then comes down
         // onto the ground instead of skimming in over it.
-        let land = 0.035 * forward * (1. - 0.5 * crouch) * (PI * ((s - 0.5) / 0.5).max(0.)).sin();
+        let land = (0.035 + 0.02 * run)
+            * forward
+            * (1. - 0.5 * crouch)
+            * (PI * ((s - 0.5) / 0.5).max(0.)).sin();
         let up = off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high + land;
         // Toes down, the ankle rides at least high enough to clear the ball.
+        // The swinging boot bows out round the planted one as it passes.
+        let clear = 0.015 * (PI * s).sin().powi(2) * forward;
         (
             from.lerp(to, ease) + follow,
             up.max(foot_roll(pitch.max(0.)).1),
             pitch,
+            clear,
         )
     };
     // Limit only the airborne sweep, after the boot has lifted.
-    // Walking forward the boots come in under the hips, about 15 cm
+    // Walking forward the boots come in under the hips, about 12 cm
     // apart, from the wider stance at rest.
-    let width = side * ((lateral * 0.25).min(0.115) - 0.065 * forward);
+    let width = side * ((lateral * 0.25).min(0.115) - 0.08 * forward + clear);
     let x = direction.x * along;
     let edge = (x.abs() - 0.12).max(0.);
     let roll = edge / (0.06 + edge);
@@ -2133,8 +2144,14 @@ mod tests {
                 let (ankle, pitch) = (figure.shins[1].end(), figure.boots[1]);
                 let gap = (figure.shins[1].end().x - figure.shins[0].end().x).abs();
                 assert!(
-                    (0.12..0.18).contains(&gap),
+                    (0.1..0.15).contains(&gap),
                     "{speed} {phase}: boots {gap} apart"
+                );
+                // Boots 11.6 cm across pass each other without touching.
+                let beside = (figure.shins[1].end().z - figure.shins[0].end().z).abs() < 0.25;
+                assert!(
+                    !beside || gap > 0.12,
+                    "{speed} {phase}: boots pass {gap} apart"
                 );
                 let tip = Quat::from_rotation_x(-pitch);
                 let sole =
@@ -3226,10 +3243,11 @@ mod tests {
 
     /// Heel strike and toe-off within the range of the CMU captures
     /// (`scripts/cmu-gait-reference.py`): a walk lands toes up by about 20
-    /// degrees and swings the toes down by about 50; a run lands flatter.
+    /// degrees and swings the toes down by about 50; a run lands flatter,
+    /// about 8 degrees, on a bent knee.
     #[test]
     fn boots_strike_and_toe_off_like_the_captured_walk_and_run() {
-        for (speed, strike, toe_off) in [(1.06, -0.3, 0.75), (3.0, -0.2, 0.75)] {
+        for (speed, strike, toe_off) in [(1.06, -0.3, 0.75), (3.0, -0.12, 0.75)] {
             let v = vec3(0., 0., -speed);
             let pitches: Vec<f32> = (0..64)
                 .map(|i| walking_step(i as f32 / 64. * std::f32::consts::TAU, 1., v, 0., 0.).1)
