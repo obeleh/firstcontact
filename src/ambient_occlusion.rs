@@ -11,7 +11,7 @@
 //! costs nothing extra.
 //!
 //! With `FC_CONTACT_SHADOWS=1` the same depth prepass also feeds short
-//! contact shadows from the sun on the High and Native presets: each sunlit
+//! contact shadows from the sun on the High preset: each sunlit
 //! pixel marches a short ray towards the sun through the depth buffer. They
 //! sharpen fluting and rustication on stonework, but the engine jitters the
 //! march every frame, and SMAA leaves that as grain on the first-person rifle
@@ -270,7 +270,6 @@ mod tests {
     fn contact_shadows_are_opt_in_and_never_on_performance() {
         assert!(contact(Detail::High, false).is_none());
         assert!(contact(Detail::High, true).is_some());
-        assert!(contact(Detail::Native, true).is_some());
         assert!(contact(Detail::Performance, true).is_none());
     }
 

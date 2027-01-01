@@ -728,8 +728,9 @@ mod tests {
             fs::remove_file(&file).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
-            let art =
-                map_art::preload(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
+            let art = map_art::preload(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+            );
             for (i, &(name, _, _)) in map_art::FILES.iter().enumerate() {
                 if name != "sky.jpg" && name != "grass.glb" {
                     fs::write(
