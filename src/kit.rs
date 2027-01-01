@@ -1335,8 +1335,12 @@ impl AimSpring {
     }
 
     fn pose(&self, f: &mut Figure, held: f32) {
-        // Aim is already solved. Drag the receiver about the stock, then
-        // solve to the socket in that dragged receiver's frame.
+        // A loaded clavicle follows the rifle. Retain a little of the
+        // opposing shoulder swing before adding the reach into a turn.
+        if f.hold.is_none() && !f.climbing && f.prone == 0. {
+            let ready = (1. - f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
+            f.shoulders[0].z = f.shoulders[0].z.lerp(shoulder(-1.).z, 0.85 * ready);
+        }
         f.lead_held(self.rate.x, held);
         if f.hold.is_some() || f.climbing || f.prone > 0.5 {
             return;
@@ -1354,22 +1358,47 @@ impl AimSpring {
         let pad = vec3(0.0035, -0.003, 0.001);
         if f.reload < 1. {
             actions::reload(f, turn, pad);
+            let reach = injury::reload_phases(f.reload).0;
+            if reach < 1. {
+                Self::brace_support(f, 1. - reach);
+            }
             return;
         }
         f.rolls[0] = turn * crate::skeleton::grip_rotation(-1.).inverse();
         // Offset to the pad under the index, inside the 5 mm grip tolerance.
         let socket = socket + pad;
         f.hands[0] = socket;
-        let wrist = crate::skeleton::wrist(-1., socket, f.hand_rotations()[0]);
+
         // Seat the firing glove slightly farther forward on the grip,
         // keeping the middle phalanx outside the front strap as it curls.
         f.hands[1] += Vec3::NEG_Z * 0.008;
         let rear = crate::skeleton::wrist(1., f.hands[1], f.hand_rotations()[1]);
         f.elbows[1] = crate::skeleton::elbow(f.shoulders[1], rear, f.elbows[1]);
+        Self::brace_support(f, 1.);
+    }
+
+    fn brace_support(f: &mut Figure, grip: f32) {
+        let wrist = crate::skeleton::wrist(-1., f.hands[0], f.hand_rotations()[0]);
+        let ready = (1. - f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.) * grip;
         // Near extension the bend plane loses its normal. Supply chest
         // down as the elbow direction (Holden's two-joint pole rule).
         let down = f.arms.rotation.inverse() * (f.chest.rotation * Vec3::NEG_Y);
-        f.elbows[0] = support_elbow(f.shoulders[0], wrist, f.elbows[0], down);
+        let chest = Joint::Chest.pose(f);
+        let lateral = f.arms.rotation.inverse() * (chest.rotation * Vec3::X);
+        // At low ready guide the elbow down and out, then take out
+        // lateral drift towards the ribs. Reproject onto the bend circle
+        // so neither the grip nor either bone length has to give.
+        let hint = f.shoulders[0] + down * crate::skeleton::UPPER_ARM - Vec3::X * 0.16;
+        let elbow = support_elbow(f.shoulders[0], wrist, f.elbows[0].lerp(hint, ready), down);
+        // Tuck inside the shoulder line, a palm width off the
+        // sternum, measured in the jacket frame including its twist.
+        let tuck =
+            (chest.rotation * Vec3::X).dot(f.arms.transform_point(elbow) - chest.translation);
+        f.elbows[0] = crate::skeleton::elbow(
+            f.shoulders[0],
+            wrist,
+            elbow - lateral * (tuck + 0.130) * ready,
+        );
     }
 }
 
@@ -1468,12 +1497,13 @@ impl Joint {
             Self::Head => figure.head(),
             Self::Pelvis => Transform::from_rotation(figure.pelvis),
             Self::Chest => {
-                // A small counter-turn at the hips without dragging the weapon
-                // or changing the aim or head transform.
+                // The gait already counter-turns the shoulders. Keep just a
+                // small residual twist so the jacket follows the arms.
                 let mut chest = figure.chest;
                 let stride = figure.shins[0].end().z - figure.shins[1].end().z;
                 let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
-                chest.rotation *= Quat::from_rotation_y((stride * 0.11).clamp(-0.1, 0.1) * upright);
+                chest.rotation *=
+                    Quat::from_rotation_y((stride * 0.055).clamp(-0.1, 0.1) * upright);
                 chest
             }
             Self::Boot(side) => {
@@ -1699,6 +1729,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn support_elbow_tracks_the_chest_through_each_step() {
+        use crate::skeleton::{LOWERARM01_L, WRIST_L, solve};
+        let rig = Rig::new(1.75, 0., 0.);
+        for pace in [1.4, 3.5] {
+            let velocity = Vec3::NEG_Z * pace;
+            let rate = pace * injury::gait_rate(velocity, 1.75);
+            let mut lag = AimSpring::default();
+            let mut surge = injury::Surge::default();
+            let mut path = Vec::new();
+            let mut arm = Vec::new();
+            let mut wrist = Vec::new();
+            // Two strides at 60 Hz include steps across the phase wrap.
+            let dt = 1. / 60.;
+            for k in 0..=(2. * TAU / (rate * dt)).ceil() as usize {
+                let t = k as f32 * dt;
+                let mut f = Figure::with_aim(&rig, t * rate, velocity, 0., 0.);
+                f.breathe(t, 0.618, pace / 6.);
+                f.habit(0.618, 1. - pace / 2.);
+                f.lean_into(surge.follow(velocity, dt));
+                lag.advance(0., 0., dt);
+                lag.pose(&mut f, 0.);
+                let b = solve(&f.drivers());
+                let chest = Joint::Chest.pose(&f);
+                let elbow = b[LOWERARM01_L].translation;
+                path.push((chest.rotation.inverse() * (elbow - chest.translation)).x);
+                // The whole rifle moves rearward at running footfall. A
+                // snap in the arm itself shows up relative to the shoulder.
+                arm.push(
+                    chest.rotation.inverse() * (elbow - f.arms.transform_point(f.shoulders[0])),
+                );
+                wrist.push(b[WRIST_L].translation.z - chest.translation.z);
+            }
+            let span = |xs: &[f32]| {
+                xs.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+                    - xs.iter().copied().fold(f32::INFINITY, f32::min)
+            };
+            let step = (PI / (rate * dt)).ceil() as usize + 1;
+            let travel = path.windows(step).map(span).fold(0., f32::max);
+            let side_jump = path
+                .windows(2)
+                .map(|p| (p[0] - p[1]).abs())
+                .fold(0., f32::max);
+            let jump = arm
+                .windows(2)
+                .map(|p| p[0].distance(p[1]))
+                .fold(0., f32::max);
+            println!(
+                "{pace} m/s: elbow {travel:.4} m per step, {jump:.4} m per frame at shoulder, lateral {side_jump:.4}, wrist {:.4} m fore-aft",
+                span(&wrist)
+            );
+            assert!(
+                travel <= 0.020 && side_jump < 0.004 && jump < 0.015,
+                "{pace} m/s: {travel}, {jump}"
+            );
+            assert!(span(&wrist) <= 0.12);
         }
     }
 
