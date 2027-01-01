@@ -606,7 +606,8 @@ mod tests {
                         index.z < -0.084 && ring.y < 0.021,
                         "eyecup clearance {index} {ring}"
                     );
-                    assert!(bend.to_degrees() < 33., "support wrist {bend} rad");
+                    assert!(bend.to_degrees() < 27., "support wrist {bend} rad");
+                    assert!(elbow.z < -0.159, "elbow behind the objective {elbow}");
                 }
                 let barrel = vec2(side * 0.034, 0.);
                 for (finger, &bone) in tips[i].iter().enumerate() {
@@ -624,14 +625,15 @@ mod tests {
                         tip.z > -0.125,
                         "{raised} {side} {finger}: over the lens {tip}"
                     );
-                    if !raised && finger >= 3 {
-                        // Both distal joints hook over the far side.
+                    if !raised && finger != 0 {
+                        // The index hooks around the rubber and the last two
+                        // fingers close progressively more tightly.
                         let first = posed[bone - 2];
                         let a = first.rotation * (BONES[bone - 1].head - BONES[bone - 2].head);
                         let b = t.rotation * (BONES[bone].tail - BONES[bone].head);
                         let curl = a.angle_between(b).to_degrees();
                         assert!(
-                            curl > if finger == 4 { 85. } else { 77. },
+                            curl > [0., 78., 84., 90., 105.][finger],
                             "carry finger {finger} bends {curl} degrees"
                         );
                         if finger == 4 {
@@ -640,7 +642,7 @@ mod tests {
                                 BONES[FINGER2_3_R].tail - BONES[FINGER2_3_R].head,
                             ));
                             assert!(
-                                tip.x - start.x > 0.035 && start.z - tip.z < 0.071,
+                                tip.x - start.x > 0.045 && start.z - tip.z < 0.071,
                                 "carry fingertips {start} {tip}"
                             );
                         }

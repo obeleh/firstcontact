@@ -1395,11 +1395,20 @@ mod tests {
                 (0.035..0.048).contains(&tip.x) && (-0.105..-0.085).contains(&tip.y),
                 "{tip}"
             );
+            // A straight run along the outside of the receiver, with
+            // daylight above the curled middle finger even while reloading.
+            let distal = local(last.translation);
+            assert!((joint - tip).length() > 0.052 && (joint.y - tip.y).abs() < 0.003);
+            assert!((joint.x - distal.x).abs() < 0.002 && joint.y - middle.y > 0.034);
             if reload == 0. {
                 // Fingers and thumb bracket the charcoal fore-end.
                 let thumb = local(bones[FINGER1_3_L].translation);
                 let fingers = local(bones[FINGER3_3_L].translation);
                 assert!(thumb.x < -0.025 && fingers.x > 0.025, "{thumb} {fingers}");
+                // The index knuckle should be under the ribs of the
+                // handguard and the thumb should climb the near wall.
+                let pad = local(bones[FINGER2_1_L].translation);
+                assert!(pad.y < -0.109 && thumb.x < -0.037, "{pad} {thumb}");
                 let start = local(bones[FINGER1_1_L].translation);
                 let end = local(
                     bones[FINGER1_3_L]

@@ -221,7 +221,7 @@ pub struct Drivers {
     pub rifle: Option<Quat>,
 }
 
-/// A rifle hold: the firing index finger lies along the trigger guard.
+/// A rifle hold: the firing index lies along the receiver above the guard.
 pub const RIFLE_FINGERS: [[f32; 5]; 2] = [
     [1.0, 0.205, 0.41, 0.455, 0.41],
     [0.51, 0., 0.32, 0.38, 0.35],
@@ -324,6 +324,12 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         out[arm.wrist] = Transform::from_translation(wrist_pose).with_rotation(d.hands[i]);
 
         let (palm, knuckles) = hand_axes(i);
+        // Fade the arch of the palm as the support hand leaves the
+        // fore-end. Keep the knuckle corrections in the weapon frame.
+        let guard = d.rifle.map_or(0., |rifle| {
+            let reach = (rifle.inverse() * (d.held[1] - d.held[0])).z;
+            ((reach - 0.145) / 0.04).clamp(0., 1.)
+        });
         for (f, joints) in arm.fingers.iter().enumerate() {
             let curl = d.fingers[i][f];
             let dir = BONES[joints[2]].tail - head(joints[0]);
@@ -345,6 +351,22 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
             };
             let mut rot = d.hands[i];
             let mut at = wrist_pose + d.hands[i] * (head(joints[0]) - head(arm.wrist));
+            if let Some(rifle) = d.rifle {
+                if i == 0 {
+                    // Roll the heel of the thumb up the near wall, the
+                    // first two metacarpals under the lower quadrant.
+                    let cup = [
+                        vec3(-0.005, 0.009, 0.),
+                        vec3(0.004, -0.018, 0.),
+                        vec3(-0.002, -0.013, 0.),
+                        vec3(-0.003, -0.006, 0.),
+                        vec3(-0.006, -0.004, 0.),
+                    ];
+                    at += rifle * cup[f] * guard;
+                } else if f == 1 {
+                    at += rifle * vec3(0.006, 0.005, 0.);
+                }
+            }
             for (j, &bone) in joints.iter().enumerate() {
                 rot *= Quat::from_axis_angle(axis, bends[j] * curl);
                 let next = if j < 2 {
@@ -359,7 +381,7 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
                     && let Some(rifle) = d.rifle
                 {
                     let along = rifle
-                        * vec3([0.50, 0.08, -0.16][j], [0.53, 0.15, -0.15][j], -1.).normalize();
+                        * vec3([0.23, -0.02, -0.08][j], [0.49, 0.035, -0.06][j], -1.).normalize();
                     let rest = d.hands[i] * (next - head(bone)).normalize();
                     rot = Quat::from_rotation_arc(rest, along) * d.hands[i];
                 }
@@ -369,11 +391,8 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
                     && f == 0
                     && let Some(rifle) = d.rifle
                 {
-                    // Release smoothly on the way back to the magazine.
-                    let reach = (rifle.inverse() * (d.held[1] - d.held[0])).z;
-                    let guard = ((reach - 0.145) / 0.04).clamp(0., 1.);
-                    let along =
-                        rifle * vec3([0.05, 0.14, 0.2][j], [0.90, 0.54, 0.22][j], -1.).normalize();
+                    let along = rifle
+                        * vec3([-0.10, 0.05, 0.16][j], [1.12, 0.73, 0.28][j], -1.).normalize();
                     let rest = d.hands[i] * (next - head(bone)).normalize();
                     let laid = Quat::from_rotation_arc(rest, along) * d.hands[i];
                     rot = rot.slerp(laid, guard);

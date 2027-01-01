@@ -811,7 +811,7 @@ pub fn glasses_fingers(raised: bool) -> [[f32; 5]; 2] {
         // opposing thumb takes the load on its underside.
         [
             [0.18, 0.14, 0.2, 0.24, 0.28],
-            [0.981, 0.396, 0.509, 0.540, 0.587],
+            [0.428, 0.441, 0.527, 0.556, 0.738],
         ]
     }
 }
@@ -830,13 +830,18 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
         Transform::from_xyz(0.025, 0.395, -0.28).with_rotation(Quat::from_rotation_x(-0.88))
     };
     figure.shoulders = [-1., 1.].map(shoulder);
+    // Reach from the clavicle. The upper arm is already almost
+    // horizontal, so moving the elbow pole alone folds the wrist back.
+    if raised {
+        figure.shoulders[0].z -= 0.038;
+    }
     // Fit the left knuckles forward and below the rim, keeping
     // fingertip contact on the rubber rather than the objective hood.
     let support = (
         vec3(-0.0513, -0.030, -0.115),
         vec3(0.798, -0.268, 0.541),
         vec3(0.109, 0.945, 0.308),
-        0.209,
+        0.225,
     );
     let right = if raised {
         // Tuck the right elbow by taking more of the weight under
@@ -849,10 +854,10 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
         )
     } else {
         (
-            vec3(0.065, 0.0092, -0.0715),
-            vec3(-0.926, -0.266, -0.266),
-            vec3(-0.374, 0.729, 0.573),
-            0.078,
+            vec3(0.0606, 0.0104, -0.1004),
+            vec3(-0.919, -0.343, -0.192),
+            vec3(-0.394, 0.775, 0.495),
+            0.081,
         )
     };
     let mut turns = [Quat::IDENTITY; 2];
@@ -860,7 +865,7 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
         let (grasp, palm, knuckles, spread) = [support, right][i];
         figure.hands[i] = pair.transform_point(grasp);
         turns[i] = pair.rotation * crate::skeleton::hand_turn(side, palm, knuckles);
-        figure.elbows[i] = shoulder(side) + vec3(side * spread, -0.4, 0.05);
+        figure.elbows[i] = figure.shoulders[i] + vec3(side * spread, -0.4, 0.05);
     }
     if !raised {
         turns[0] = hanging_hand();
