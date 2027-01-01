@@ -513,7 +513,17 @@ pub(super) struct Face {
     soldier: Option<Entity>,
 }
 
-type NewFace = (With<bevy::mesh::morph::MorphWeights>, Without<Face>);
+/// The teeth, tongue and mouth bag behind a scanned face's lips
+/// (`scripts/add-mouth-interior.py`): a sibling of the face whose one
+/// morph target, `jawOpen`, follows the face's own.
+#[derive(Component)]
+pub(super) struct Mouth;
+
+type NewFace = (
+    With<bevy::mesh::morph::MorphWeights>,
+    Without<Face>,
+    Without<Mouth>,
+);
 
 /// Blink every few seconds, each soldier on its own beat; wince with a
 /// hit's flinch; lids half shut once dead.
@@ -526,18 +536,29 @@ pub(super) fn face(
     new: Query<(Entity, &Name), NewFace>,
     parents: Query<&ChildOf>,
     remotes: Query<&kit::Remote>,
-    mut faces: Query<(&Face, &mut bevy::mesh::morph::MorphWeights)>,
+    mut faces: Query<(&Face, &ChildOf, &mut bevy::mesh::morph::MorphWeights)>,
+    mut mouths: Query<
+        (&ChildOf, &mut bevy::mesh::morph::MorphWeights),
+        (With<Mouth>, Without<Face>),
+    >,
 ) {
     for (entity, name) in &new {
-        if matches!(name.as_str(), "face1" | "Veteran head") {
-            let soldier = parents
-                .iter_ancestors(entity)
-                .find(|e| remotes.contains(*e));
-            commands.entity(entity).insert(Face { soldier });
+        match name.as_str() {
+            "face1" | "Veteran head" => {
+                let soldier = parents
+                    .iter_ancestors(entity)
+                    .find(|e| remotes.contains(*e));
+                commands.entity(entity).insert(Face { soldier });
+            }
+            "face1 mouth" | "Veteran head mouth" => {
+                commands.entity(entity).insert(Mouth);
+            }
+            _ => {}
         }
     }
     let now = time.elapsed_secs();
-    for (face, mut weights) in &mut faces {
+    let jaw = ARKIT.iter().position(|n| *n == "jawOpen").unwrap();
+    for (face, head, mut weights) in &mut faces {
         let Some(remote) = face.soldier.and_then(|e| remotes.get(e).ok()) else {
             continue;
         };
@@ -558,11 +579,19 @@ pub(super) fn face(
         if weights.weights()[..n] != pose[..n] {
             weights.weights_mut()[..n].copy_from_slice(&pose[..n]);
         }
-        if let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) {
-            for &(k, w) in held_shapes() {
-                if weights.weights()[first + k] != w {
-                    weights.weights_mut()[first + k] = w;
-                }
+        let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
+            continue;
+        };
+        for &(k, w) in held_shapes() {
+            if weights.weights()[first + k] != w {
+                weights.weights_mut()[first + k] = w;
+            }
+        }
+        // The mouth shares the face's parent: the head's scene.
+        let open = weights.weights()[first + jaw];
+        for (mouth, mut inside) in &mut mouths {
+            if mouth.parent() == head.parent() && inside.weights()[0] != open {
+                inside.weights_mut()[0] = open;
             }
         }
     }
@@ -575,7 +604,10 @@ fn held_gaze() -> Option<Vec2> {
     *HELD.get_or_init(|| {
         let spec = std::env::var("FC_GAZE").ok()?;
         let (x, y) = spec.split_once(',').expect("FC_GAZE: yaw,pitch");
-        Some(vec2(x.trim().parse().expect("FC_GAZE yaw"), y.trim().parse().expect("FC_GAZE pitch")))
+        Some(vec2(
+            x.trim().parse().expect("FC_GAZE yaw"),
+            y.trim().parse().expect("FC_GAZE pitch"),
+        ))
     })
 }
 
@@ -591,7 +623,11 @@ fn held_shapes() -> &'static [(usize, f32)] {
                 let (name, w) = s.split_once('=').unwrap_or((s, "1"));
                 let k = ARKIT.iter().position(|n| *n == name);
                 let k = k.unwrap_or_else(|| panic!("FC_FACE: no shape {name:?}"));
-                (k, w.parse().unwrap_or_else(|_| panic!("FC_FACE: not a weight {w:?}")))
+                (
+                    k,
+                    w.parse()
+                        .unwrap_or_else(|_| panic!("FC_FACE: not a weight {w:?}")),
+                )
             })
             .collect()
     })
@@ -693,13 +729,23 @@ fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
     let up = (gaze.y - REST_PITCH) / 0.45;
     let across = gaze.x / 0.6;
     // Yaw right turns the subject's right eye out, his left eye in.
-    let (out, inward) = if right { (across, -across) } else { (-across, across) };
+    let (out, inward) = if right {
+        (across, -across)
+    } else {
+        (-across, across)
+    };
     let side = |l: &'static str, r: &'static str| if right { r } else { l };
     [
         (side("eyeLookUpLeft", "eyeLookUpRight"), up.clamp(0., 1.)),
-        (side("eyeLookDownLeft", "eyeLookDownRight"), (-up).clamp(0., 1.)),
+        (
+            side("eyeLookDownLeft", "eyeLookDownRight"),
+            (-up).clamp(0., 1.),
+        ),
         (side("eyeLookOutLeft", "eyeLookOutRight"), out.clamp(0., 1.)),
-        (side("eyeLookInLeft", "eyeLookInRight"), inward.clamp(0., 1.)),
+        (
+            side("eyeLookInLeft", "eyeLookInRight"),
+            inward.clamp(0., 1.),
+        ),
     ]
 }
 
@@ -858,7 +904,10 @@ mod eye_tests {
             let target = eyes[0] + sight[0] * (0.9 / -sight[0].z);
             let miss = sight[1].angle_between(target - eyes[1]).to_degrees();
             assert!(miss < 1., "{across}: {miss}°");
-            assert!(target.distance(viewer) < 0.08, "{across}: {target} {viewer}");
+            assert!(
+                target.distance(viewer) < 0.08,
+                "{across}: {target} {viewer}"
+            );
         }
     }
 
@@ -965,9 +1014,10 @@ pub(super) mod arkit_tests {
             let kit = gltf::Gltf::from_slice(&bytes).unwrap();
             let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
             let mesh = node.mesh().unwrap();
-            let names: Vec<String> =
-                serde_json::from_value(json["meshes"][mesh.index()]["extras"]["targetNames"].clone())
-                    .unwrap();
+            let names: Vec<String> = serde_json::from_value(
+                json["meshes"][mesh.index()]["extras"]["targetNames"].clone(),
+            )
+            .unwrap();
             let part = mesh.primitives().next().unwrap();
             let reader = part.reader(|_| kit.blob.as_deref());
             let at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
@@ -996,7 +1046,11 @@ pub(super) mod arkit_tests {
             for t in self.index.chunks(3) {
                 for k in 0..3 {
                     let (a, b) = (t[k], t[(k + 1) % 3]);
-                    let pair = if key(a) < key(b) { (key(a), key(b)) } else { (key(b), key(a)) };
+                    let pair = if key(a) < key(b) {
+                        (key(a), key(b))
+                    } else {
+                        (key(b), key(a))
+                    };
                     edges.entry(pair).or_insert((0, a)).0 += 1;
                 }
             }
@@ -1005,7 +1059,9 @@ pub(super) mod arkit_tests {
                 .filter(|(_, (n, _))| *n == 1)
                 .flat_map(|((a, b), _)| [*a, *b])
                 .collect();
-            (0..self.at.len()).filter(|&i| open.contains(&key(i))).collect()
+            (0..self.at.len())
+                .filter(|&i| open.contains(&key(i)))
+                .collect()
         }
     }
 
@@ -1015,21 +1071,108 @@ pub(super) mod arkit_tests {
             let head = Head::load(name);
             let names: Vec<&str> = head.targets.iter().map(|(n, _)| n.as_str()).collect();
             for shape in ARKIT {
-                assert_eq!(names.iter().filter(|n| **n == shape).count(), 1, "{name}: {shape}");
+                assert_eq!(
+                    names.iter().filter(|n| **n == shape).count(),
+                    1,
+                    "{name}: {shape}"
+                );
             }
             let seam = head.seam();
             assert!(seam.len() > 50, "{name}: {} seam vertices", seam.len());
             for shape in ARKIT {
                 let d = head.shape(shape);
                 for &i in &seam {
-                    assert!(d[i].length() < 1e-6, "{name} {shape} moves the seam at {}", head.at[i]);
+                    assert!(
+                        d[i].length() < 1e-6,
+                        "{name} {shape} moves the seam at {}",
+                        head.at[i]
+                    );
                 }
             }
             // And the shapes do move the face: a jaw drop of a few
             // centimetres at the chin, a smile of over a centimetre.
-            let most = |shape| head.shape(shape).iter().map(|d| d.length()).fold(0., f32::max);
+            let most = |shape| {
+                head.shape(shape)
+                    .iter()
+                    .map(|d| d.length())
+                    .fold(0., f32::max)
+            };
             assert!((0.025..0.045).contains(&most("jawOpen")), "{name}");
             assert!(most("mouthSmileLeft") > 0.01, "{name}");
+        }
+    }
+
+    /// A face's mouth (`scripts/add-mouth-interior.py`): each part's
+    /// material name, rest positions and `jawOpen` offsets.
+    fn mouth(face: &str) -> Vec<(String, Vec<Vec3>, Vec<Vec3>)> {
+        let kit = gltf::Gltf::from_slice(&std::fs::read("assets/kit/torso.glb").unwrap()).unwrap();
+        let node = kit
+            .nodes()
+            .find(|n| n.name() == Some(&format!("{face} mouth")))
+            .unwrap();
+        let mesh = node.mesh().unwrap();
+        mesh.primitives()
+            .map(|part| {
+                let reader = part.reader(|_| kit.blob.as_deref());
+                let at = reader.read_positions().unwrap().map(Vec3::from).collect();
+                let (jaw, _, _) = reader.read_morph_targets().next().unwrap();
+                let name = part.material().name().unwrap().to_string();
+                (name, at, jaw.unwrap().map(Vec3::from).collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_inner_lips_stay_in_front_of_the_teeth_shut_and_open() {
+        for face in ["face1", "Veteran head"] {
+            let head = Head::load(face);
+            let jaw = head.shape("jawOpen");
+            // The lips as seen from inside the mouth: their fronts and the
+            // first 9 mm of the sheets that run back from where they meet.
+            let lips: Vec<usize> = (0..head.at.len())
+                .filter(|&i| {
+                    let p = head.at[i];
+                    p.x.abs() < 0.022 && p.y > 0.565 && p.y < 0.61 && p.z < -0.125
+                })
+                .collect();
+            assert!(
+                lips.len() > 200,
+                "{face}: {} inner-lip vertices",
+                lips.len()
+            );
+            let parts = mouth(face);
+            let names: Vec<&str> = parts.iter().map(|(n, _, _)| n.as_str()).collect();
+            assert_eq!(
+                names,
+                [" · mouth bag", " · mouth gums and tongue", " · mouth teeth"]
+                    .map(|p| format!("{face}{p}")),
+            );
+            for open in [0., 0.5, 1.] {
+                for (part, at, d) in &parts[1..] {
+                    for (p, d) in at.iter().zip(d) {
+                        let p = p + open * d;
+                        for &i in &lips {
+                            let lip = head.at[i] + open * jaw[i];
+                            if lip.xy().distance(p.xy()) < 0.002 {
+                                assert!(
+                                    lip.z < p.z - 0.001,
+                                    "{part} at {p} pokes through the lip at {lip}, jawOpen {open}",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // The lower teeth (ICT's 2,204 of 4,412) drop with the chin;
+            // the upper ones stay.
+            let (_, _, d) = &parts[2];
+            let moved =
+                |lo: f32, hi: f32| d.iter().filter(|d| (lo..hi).contains(&d.length())).count();
+            assert_eq!((moved(0.005, 1.), moved(0., 0.001)), (2204, 2208), "{face}");
+            assert!(
+                d.iter().map(|d| d.length()).fold(0., f32::max) > 0.02,
+                "{face}"
+            );
         }
     }
 
@@ -1051,8 +1194,9 @@ pub(super) mod arkit_tests {
                 })
                 .filter_map(|i| {
                     let m = head.at[i] * vec3(-1., 1., 1.);
-                    let j = (0..head.at.len())
-                        .min_by(|a, b| head.at[*a].distance(m).total_cmp(&head.at[*b].distance(m)))?;
+                    let j = (0..head.at.len()).min_by(|a, b| {
+                        head.at[*a].distance(m).total_cmp(&head.at[*b].distance(m))
+                    })?;
                     (head.at[j].distance(m) < 0.001).then_some((i, j))
                 })
                 .collect();

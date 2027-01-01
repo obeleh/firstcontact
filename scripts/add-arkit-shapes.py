@@ -17,7 +17,8 @@ offsets are transferred:
    MakeHuman surface (triangle and barycentric coordinates). Around the
    mouth and eyes a vertex above the lip contact or lid line binds only to
    the upper lip or lid, below only to the lower one, so the lips and lids
-   part instead of smearing.
+   part instead of smearing. On the scan, which lip a vertex is on comes
+   from which of the two lip sheets it belongs to.
 3. Deltas. Each target's offsets are turned into the scan's frame through
    the warp's local Jacobian and carried over by the binding, then eased
    out to nothing at the neck seam and smoothed a little. Lid skin that
@@ -34,7 +35,9 @@ again gives the same file:
 
     uv run -q --with numpy --with scipy python scripts/add-arkit-shapes.py
 
-Rewrites assets/kit/torso.glb.
+Rewrites assets/kit/torso.glb. Run it after scripts/give-face1-eyeballs.py
+(the shapes keep the lids off the eyeballs), and run
+scripts/add-mouth-interior.py after it (the mouth follows `jawOpen`).
 """
 
 import importlib.util
@@ -355,8 +358,9 @@ def transfer(scan, scan_tris, mh, mh_tris, targets):
     laid = mh.copy()
     laid[head] = place(mh[head])
     # Side rule: labels from each head's own lines.
-    mh_side = sides(rigid(mh)[tris].mean(1), "mh")
-    scan_side = sides(scan, "scan")
+    # (MakeHuman's lines are in its own frame, before the fit.)
+    mh_side = sides(mh[tris].mean(1), "mh")
+    scan_side = lips_by_sheet(scan, scan_tris, sides(scan, "scan"))
     # Never bind to surface facing another way, such as the inside of
     # MakeHuman's lips and sockets.
     scan_normals = vertex_normals(scan, scan_tris)
@@ -402,6 +406,45 @@ def transfer(scan, scan_tris, mh, mh_tris, targets):
     # smoothing gave it.)
     for name in out:
         out[name] *= np.where(neck > 1e-3, 1.0, 0.0)[:, None]
+    return out
+
+
+def lips_by_sheet(scan, tris, side):
+    """Upper or lower lip by which sheet a vertex belongs to, rather than by
+    its height. The scan's lips are two sheets that touch along the mouth
+    and join only near its corners; behind the contact each curls back
+    into the mouth, so height alone puts some of one lip's inside on the
+    other lip.
+    Each sheet is flooded from a point on the front of its lip, out to as
+    near the corners as they stay apart; beyond that height decides."""
+    weld, edges = welded_edges(scan, tris)
+    n = weld.max() + 1
+    at = np.zeros((n, 3))
+    at[weld] = scan
+    seeds = [np.argmin(np.linalg.norm(at - p, axis=1)) for p in ([0, 0.5945, -0.145], [0, 0.586, -0.143])]
+    centre, half, corner = MOUTH["scan"]
+    line = centre + (corner - centre) * (at[:, 0] / half) ** 2
+    for reach in np.arange(half, 0.010, -0.0005):
+        inside = (np.abs(at[:, 0]) < reach) & (np.abs(at[:, 1] - line) < 0.016) & (at[:, 2] < -0.11)
+        e = edges[inside[edges].all(1)]
+        label = np.zeros(n, int)
+        for seed, value in zip(seeds, (1, -1)):
+            if label[seed]:
+                break
+            label[seed] = value
+            front = np.array([seed])
+            while len(front):
+                nxt = np.concatenate([e[np.isin(e[:, 0], front), 1], e[np.isin(e[:, 1], front), 0]])
+                nxt = np.unique(nxt[label[nxt] == 0])
+                label[nxt] = value
+                front = nxt
+        # Apart: the upper lip's flood did not reach the lower lip's seed.
+        if label[seeds[1]] == -1:
+            break
+    out = side.copy()
+    joined = label[weld] != 0
+    out[joined] = label[weld][joined]
+    print(f"  lips apart to |x| {reach * 1000:.1f} mm: {int((label == 1).sum())} upper, {int((label == -1).sum())} lower")
     return out
 
 
