@@ -11,6 +11,10 @@ const COM_LENGTH: f32 = 0.95;
 const GRAVITY: f32 = 9.81;
 /// How far through the fall the legs go limp.
 const LIMP_FROM: f32 = 0.8;
+/// How far through the fall the knees reach the ground, and how long the
+/// hips and then the chest take to follow them down.
+const KNEES_DOWN: f32 = 0.45;
+const LANDING: f32 = 0.6;
 
 /// Knee and ankle of each leg, then elbow and hand of each arm.
 type Chain = [[[Vec3; 2]; 2]; 2];
@@ -59,6 +63,8 @@ pub struct Collapse {
     pub region: Option<Region>,
     /// The legs once they go limp on the ground.
     limp: Limp,
+    /// When the knees reached the ground.
+    knees_down: Option<f32>,
 }
 
 impl Collapse {
@@ -167,6 +173,7 @@ impl Collapse {
             run: (-local_motion.z / 3.4).clamp(0., 1.),
             region,
             limp: Limp::default(),
+            knees_down: None,
         }
     }
 
@@ -340,7 +347,7 @@ impl Collapse {
         let steps = (dt * 120.).ceil() as usize;
         let sub = dt / steps as f32;
         let peak_pitch = 0.35 * self.upright() + self.impact_pitch;
-        for _ in 0..steps {
+        for k in 0..steps {
             // Pendulum from the feet. Gravity accelerates the fall as the body tips.
             let theta = self.fall.clamp(0., 1.) * std::f32::consts::FRAC_PI_2;
             let alpha = (GRAVITY / COM_LENGTH) * theta.sin();
@@ -366,6 +373,10 @@ impl Collapse {
             // Directional impact pitch snap peaks early and relaxes as the body lands.
             let hint_target = peak_pitch * (4. * self.fall * (1. - self.fall)).max(0.);
             self.pitch_hint += (hint_target - self.pitch_hint) * (1. - (-sub * 6.).exp());
+            let at = self.elapsed - dt + (k + 1) as f32 * sub;
+            if self.knees_down.is_none() && self.falling_at(at) >= KNEES_DOWN {
+                self.knees_down = Some(at);
+            }
         }
         if self.fall_vel.abs() < 0.04 && (self.fall - 1.).abs() < 0.01 {
             self.fall = 1.;
@@ -392,12 +403,29 @@ impl Collapse {
     }
 
     pub fn progress(&self) -> f32 {
-        let u = self.fall.clamp(0., 1.);
         if self.buckles() {
             // The struck knee goes first. Weight transfers to the hip before the shoulder lands.
             return 0.45 * ease(self.elapsed / 0.28) + 0.55 * ease((self.elapsed - 0.22) / 0.68);
         }
-        let dive = self.elapsed / 0.74 + 0.22 * ease((self.elapsed - 0.22) / 0.24);
+        let falling = self.falling();
+        // Past the knees the body lands in stages: the hips settle, then the
+        // chest and head go down, rather than toppling flat at once.
+        let landed = self.knees_down.map_or(falling, |at| {
+            let t = (self.elapsed - at) / LANDING;
+            let staged = 0.55 * ease(t / 0.6) + 0.45 * ease((t - 0.4) / 0.6);
+            KNEES_DOWN + (1. - KNEES_DOWN) * staged
+        });
+        landed.lerp(falling, self.run)
+    }
+
+    /// The fall as the pendulum and a runner's dive drive it.
+    fn falling(&self) -> f32 {
+        self.falling_at(self.elapsed)
+    }
+
+    fn falling_at(&self, elapsed: f32) -> f32 {
+        let u = self.fall.clamp(0., 1.);
+        let dive = elapsed / 0.74 + 0.22 * ease((elapsed - 0.22) / 0.24);
         let u = u.lerp(dive.min(1.), self.run);
         u * u * (3. - 2. * u)
     }
@@ -1046,6 +1074,31 @@ mod tests {
             }
             assert!((slow.progress() - fast.progress()).abs() < 0.01);
             assert!(slow.slide.distance(fast.slide) < 0.001);
+        }
+    }
+
+    #[test]
+    fn a_standing_soldier_lands_knees_then_hips_then_chest_over_half_a_second() {
+        for region in [Region::Chest, Region::Head, Region::Abdomen] {
+            let mut c = Collapse::new(Some(region), Vec3::ZERO, 0.);
+            let (mut knees, mut flat) = (None, None);
+            for frame in 1..=240 {
+                c.step(1. / 60.);
+                let t = frame as f32 / 60.;
+                if knees.is_none() && c.progress() >= 0.5 {
+                    knees = Some(t);
+                }
+                if flat.is_none() && c.progress() >= 0.98 {
+                    flat = Some(t);
+                }
+            }
+            let (knees, flat) = (knees.unwrap(), flat.unwrap());
+            assert!(
+                flat - knees > 0.4,
+                "{region:?}: kneeling to flat in {}",
+                flat - knees
+            );
+            assert!(flat < 2., "{region:?}: down by {flat}");
         }
     }
 
