@@ -921,6 +921,10 @@ const PELVIS_LAG: f32 = 0.35;
 
 /// The centre of the head capsule in the chest frame: the head turns about it.
 pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
+/// The base of the neck in the chest frame, where the `NECK01` bone starts.
+const NECK_BASE: Vec3 = vec3(0., 0.565, -0.019);
+/// How far a prone soldier's neck swings the head up from its base, radians.
+const NECK_EXTEND: f32 = 0.6;
 
 /// A soldier's posed joints, relative to their feet. The model is drawn from
 /// it and the damage volumes are built from it, so a bullet meets the limbs
@@ -1188,7 +1192,11 @@ impl Figure {
             * Quat::from_rotation_x(self.head_pitch())
             * Quat::from_rotation_z(-0.13 * weld)
             * Quat::from_rotation_x(-0.05 * weld);
-        Transform::from_translation(self.chest.transform_point(HEAD_PIVOT) - rotation * HEAD_PIVOT)
+        // Lying down, the neck extends from its base so the head rises
+        // over the shoulders and the eye comes up to the sights.
+        let extend = Quat::from_rotation_x(NECK_EXTEND * self.prone);
+        let pivot = NECK_BASE + extend * (HEAD_PIVOT - NECK_BASE);
+        Transform::from_translation(self.chest.transform_point(pivot) - rotation * HEAD_PIVOT)
             .with_rotation(rotation)
     }
 
@@ -3451,6 +3459,14 @@ mod tests {
             let arm_length = crate::skeleton::UPPER_ARM + crate::skeleton::FOREARM;
             assert!(reach < 0.86 * arm_length, "arm {side} straight");
         }
+        // The neck extends so the face comes up over the shoulders to the
+        // sights instead of sinking between them.
+        let nape = figure.head().transform_point(HEAD_PIVOT).y;
+        let shoulders = arm(shoulder(1.)).y;
+        assert!(
+            nape - shoulders > 0.08,
+            "head {nape} under shoulders {shoulders}"
+        );
         assert!(figure.hands[0].distance(RIFLE + figure.raise + PRONE_SUPPORT) < 1e-5);
         assert!(figure.hands[1].distance(RIFLE + figure.raise + GRIP) < 1e-5);
         // The sights and magazine stand clear of the ground.

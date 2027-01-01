@@ -236,8 +236,15 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         frame.rotation = turn * d.chest.rotation;
         out[bone] = on(&frame, bone);
     }
-    out[NECK01] = on(&d.chest, NECK01).with_rotation(d.chest.rotation.slerp(d.head.rotation, 0.5));
     out[HEAD] = on(&d.head, HEAD);
+    // The neck twists half way to the head and points at it, wherever the
+    // head has gone, so the skin between them never tears.
+    let neck = on(&d.chest, NECK01);
+    let half = d.chest.rotation.slerp(d.head.rotation, 0.5);
+    let along = half * (head(HEAD) - head(NECK01));
+    let reach = out[HEAD].translation - neck.translation;
+    let swing = Quat::from_rotation_arc(along.normalize(), reach.normalize_or(along.normalize()));
+    out[NECK01] = neck.with_rotation(swing * half);
 
     for (i, side) in SIDES.into_iter().enumerate() {
         let leg = &LEGS[i];
