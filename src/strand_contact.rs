@@ -76,14 +76,29 @@ impl Ground {
     }
 
     // Last 112 vec4s of each 16 KiB binding. See ghillie.wesl.
-    pub(super) fn write(&self, controls: &mut [Vec4; CONTROLS], guards: &[Capsule], shins: u32) {
+    pub(super) fn write(
+        &self,
+        controls: &mut [Vec4; CONTROLS],
+        guards: &[Capsule],
+        shins: u32,
+        receiver_right: Vec3,
+    ) {
         for (slot, ys) in controls[FIELD..]
             .iter_mut()
             .zip(self.heights.chunks_exact(4))
         {
             *slot = Vec4::from_slice(ys);
         }
-        controls[HEADER] = self.origin.extend(self.scale).extend(guards.len() as f32);
+        // The hood uses one receiver plane instead of radial guards.
+        // Leave the final slot for the rifle's right direction.
+        debug_assert!(guards.len() <= 5);
+        let radial = if receiver_right == Vec3::ZERO {
+            guards.len()
+        } else {
+            0
+        };
+        controls[HEADER] = self.origin.extend(self.scale).extend(radial as f32);
+        controls[CONTROLS - 1] = receiver_right.extend(if radial < guards.len() { 1. } else { 0. });
         for (i, (slot, c)) in controls[HEADER + 1..]
             .chunks_exact_mut(2)
             .zip(guards)

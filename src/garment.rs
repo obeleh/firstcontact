@@ -2012,7 +2012,6 @@ fn follow(swing: f32, reach: f32, dt: f32) -> f32 {
 /// joints, after the skinned body is posed from the same joints.
 fn pose_cape(
     time: Res<Time>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
     mut bones: Query<(&mut CapeBone, &ChildOf, &mut Transform), Without<kit::Joint>>,
     bodies: Query<(&Children, &Transform), Without<CapeBone>>,
     joints: Query<(&kit::Joint, &Transform)>,
@@ -2053,10 +2052,9 @@ fn pose_cape(
                 };
                 let world = body.mul_transform(seat);
                 let pivot = world.transform_point(Vec3::X * (*side * 0.11));
-                if pivot.distance_squared(camera.translation()) > strand::NEAR_SQ {
-                    dangle.state = Swing::default();
-                    *swing = reach;
-                } else if dt > 0. {
+                // Keep both hem pivots continuous across camera cuts. Only
+                // the individual free spans sleep at a distance.
+                if dt > 0. {
                     *swing = follow(*swing, reach, dt);
                     dangle.step(pivot, world.rotation, breeze(t, pivot), dt);
                 }

@@ -31,6 +31,26 @@ fn height(i: u32, before: bool) -> f32 {
     return control(912u + i / 4u, before)[i % 4u];
 }
 
+// A point on the rifle axis has no unique radial normal. Use the
+// tangent under the sewn knot for the entire strip. Bias it towards
+// the sewn side of the sight so a raised rifle can pass above a fold.
+fn receiver(knot: vec3<f32>, side: f32, before: bool) -> vec4<f32> {
+    let right = control(1023u, before);
+    if right.w == 0.0 { return vec4(0.0); }
+    let start = control(1013u, before);
+    let axis = control(1014u, before);
+    let along = clamp(dot(knot - start.xyz, axis.xyz) * axis.w, 0.0, 1.0);
+    let centre = start.xyz + along * axis.xyz;
+    let d = knot - centre + right.xyz * (side * 0.032);
+    var normal = right.xyz;
+    if dot(d, d) > 1e-10 { normal = normalize(d); }
+    return vec4(normal, dot(normal, centre) + start.w);
+}
+
+fn above(at: vec3<f32>, plane: vec4<f32>) -> vec3<f32> {
+    return at + plane.xyz * max(0.0, plane.w - dot(plane.xyz, at));
+}
+
 fn contact(at: vec3<f32>, field: vec4<f32>, before: bool) -> vec3<f32> {
     if field.z == 0.0 { return at; }
     var p = at;
@@ -81,12 +101,14 @@ fn draped(at: vec3<f32>, pin: vec3<f32>, reach: f32, field: vec4<f32>, before: b
     return p;
 }
 
-fn sway(world: vec4<f32>, strip: vec2<f32>, time: f32, before: bool) -> vec4<f32> {
+fn sway(world: vec4<f32>, strip: vec2<f32>, seam_x: f32, time: f32, before: bool) -> vec4<f32> {
     let field = control(1012u, before);
 
     // Only the two woven backings have tangent frames and tiled UVs.
     @if(VERTEX_TANGENTS) {
-        return vec4(contact(world.xyz, field, before), 1.0);
+        let side = select(-1.0, 1.0, seam_x > 0.075);
+        let woven = above(world.xyz, receiver(world.xyz, side, before));
+        return vec4(contact(woven, field, before), 1.0);
     }
     @if(!VERTEX_TANGENTS) {
         let ribbon = floor(strip.x);
@@ -107,11 +129,12 @@ fn sway(world: vec4<f32>, strip: vec2<f32>, time: f32, before: bool) -> vec4<f32
         let knot = knots[u32(ribbon) + select(0u, 512u, before)];
         let free = knot.w;
         let rest = mix(knot.xyz, world.xyz, free);
-        let pin = contact(knot.xyz, field, before);
+        let plane = receiver(knot.xyz, end.w, before);
+        let pin = contact(above(knot.xyz, plane), field, before);
         let reach = distance(rest, knot.xyz) * 1.06 + 0.002;
-        let anchor = draped(rest, pin, reach, field, before);
+        let anchor = draped(above(rest, plane), pin, reach, field, before);
         let limit = mid.w * t * free;
-        var p = draped(rest + free * offset, pin, reach, field, before);
+        var p = draped(above(rest + free * offset, plane), pin, reach, field, before);
         let stretch = distance(p, anchor);
         if stretch > limit {
             p = contact(mix(anchor, p, limit / stretch), field, before);
@@ -143,10 +166,10 @@ fn vertex(input: Vertex) -> VertexOutput {
             previous = skinning::skin_prev_model(v.joint_indices, v.joint_weights, input.instance_index);
         }
         let before = mesh_functions::mesh_position_local_to_world(previous, vec4(v.position, 1.0));
-        out.previous_world_position = sway(before, strip, globals.time - globals.delta_time, true);
+        out.previous_world_position = sway(before, strip, v.position.x, globals.time - globals.delta_time, true);
     }
     let rest = mesh_functions::mesh_position_local_to_world(model, vec4(v.position, 1.0));
-    let world = sway(rest, strip, globals.time, false);
+    let world = sway(rest, strip, v.position.x, globals.time, false);
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {

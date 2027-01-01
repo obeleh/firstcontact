@@ -7,7 +7,6 @@ use bevy::mesh::skinning::SkinnedMesh;
 mod contact;
 use contact::Ground;
 
-pub(super) const NEAR_SQ: f32 = 20. * 20.;
 pub(super) const STEP: f32 = 1. / 120.;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
@@ -169,7 +168,8 @@ impl Strand {
                 self.pending += prev - v;
                 v
             }
-            _ => {
+            None => Vec3::ZERO,
+            Some(_) => {
                 *self = Self::default();
                 Vec3::ZERO
             }
@@ -239,12 +239,58 @@ impl Strand {
     }
 }
 
+/// Only the two free spans sleep at distance. Keep contact constraints
+/// attached until the jute itself has dithered out. A zoom changes apparent
+/// size, while a cut can cross the entire blend band in a single frame.
+#[derive(Default)]
+struct Lod {
+    gain: f32,
+    asleep: f32,
+    hidden: bool,
+}
+
+impl Lod {
+    fn advance(&mut self, distance: f32, fov: f32, dt: f32) -> f32 {
+        let apparent = distance * ((0.5 * fov).tan() / 0.525_f32.tan()).min(1.);
+        // A strip can be closer than the body origin. Leave two metres
+        // beyond the 23..25 m visibility dither for the largest pose.
+        self.hidden = distance >= 27.;
+        let fraction = ((20. - apparent) / 2.).clamp(0., 1.);
+        let target = if self.hidden {
+            0.
+        } else {
+            fraction * fraction * (3. - 2. * fraction)
+        };
+        let rise = dt.min(0.05) * 6.;
+        self.gain += (target - self.gain).clamp(-rise, rise);
+        if self.hidden || self.gain == 0. {
+            self.asleep = (self.asleep + dt).min(1.);
+        }
+        self.gain
+    }
+}
+
+impl Strand {
+    fn wake(&mut self, guide: &Guide, elapsed: f32) {
+        // Motion while the solver was asleep isn't an acceleration.
+        // Rebase the sample and decay residual motion over the gap.
+        self.last = None;
+        self.pending = Vec3::ZERO;
+        let decay = (-0.5 * guide.omega * elapsed).exp();
+        for span in &mut self.spans {
+            span.offset *= decay;
+            span.speed *= decay;
+        }
+    }
+}
+
 #[derive(Component)]
 pub(super) struct Drape {
     body: Entity,
     backing: Option<Handle<Strips>>,
     clock: Clock,
     fibers: Vec<Strand>,
+    lod: Lod,
 }
 
 impl Drape {
@@ -254,13 +300,14 @@ impl Drape {
             backing,
             clock: default(),
             fibers: Vec::new(),
+            lod: default(),
         }
     }
 }
 
 pub(super) fn simulate(
     time: Res<Time>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
     wardrobe: Res<Wardrobe>,
     map: Res<crate::sim::Range>,
     mut drapes: Query<(
@@ -280,25 +327,25 @@ pub(super) fn simulate(
     if dt <= 0. {
         return;
     }
+    let fov = match camera.1 {
+        Projection::Perspective(lens) => lens.fov,
+        _ => 1.05,
+    };
     for (mut drape, mesh, material, world, skin) in &mut drapes {
         let Ok(body) = poses.get(drape.body) else {
             continue;
         };
-        let distance = body.translation().distance_squared(camera.translation());
-        if distance > NEAR_SQ {
-            if !drape.fibers.is_empty() {
-                drape.fibers.clear();
-                drape.clock = default();
-                for handle in std::iter::once(&material.0).chain(&drape.backing) {
-                    let Some(mut m) = materials.get_mut(handle.id()) else {
-                        continue;
-                    };
-                    m.extension.current.fill(Vec4::ZERO);
-                    m.extension.previous.fill(Vec4::ZERO);
-                }
-            }
+        let distance = body.translation().distance(camera.0.translation());
+        let returning = drape.lod.hidden;
+        let fade = drape.lod.advance(distance, fov, dt);
+        if drape.lod.hidden {
             continue;
         }
+        let gap = if fade > 0. {
+            std::mem::take(&mut drape.lod.asleep)
+        } else {
+            0.
+        };
         let legs = mesh.0 == wardrobe.legs;
         let mut bones = [*world; CAPE_BONES];
         let guides = if let Some(skin) = skin {
@@ -318,6 +365,7 @@ pub(super) fn simulate(
         let mut obstacles = Vec::with_capacity(6);
         let mut guards = Vec::with_capacity(4);
         let mut shins = 0u32;
+        let mut receiver_right = Vec3::ZERO;
         if legs {
             obstacles.extend(
                 bones
@@ -364,6 +412,9 @@ pub(super) fn simulate(
                         {
                             let at =
                                 |z| gun.transform_point(crate::injury::RIFLE + vec3(0., -0.058, z));
+                            if skin.is_none() {
+                                receiver_right = gun.right().as_vec3();
+                            }
                             guards.push(Capsule {
                                 a: at(-0.02),
                                 b: at(-0.54),
@@ -375,7 +426,12 @@ pub(super) fn simulate(
                 _ => {}
             }
         }
-        obstacles.extend_from_slice(&guards);
+        // The hood clears the receiver on a single tangent plane per
+        // strip in the vertex pass. Radially pushing its two spans here
+        // can flip a pleat across the bore as the sight sways past it.
+        if receiver_right == Vec3::ZERO {
+            obstacles.extend_from_slice(&guards);
+        }
         let (centre, pitch) = if legs {
             (
                 bones
@@ -405,15 +461,17 @@ pub(super) fn simulate(
         {
             let field = &mut shell.extension;
             field.previous[contact::FIELD..].copy_from_slice(&field.current[contact::FIELD..]);
-            ground.write(&mut field.current, &guards, shins);
+            ground.write(&mut field.current, &guards, shins, receiver_right);
+            if returning {
+                field.previous[contact::FIELD..].copy_from_slice(&field.current[contact::FIELD..]);
+            }
         }
         let Some(mut m) = materials.get_mut(material.id()) else {
             continue;
         };
         let sway = &mut m.extension;
         sway.previous = sway.current;
-        ground.write(&mut sway.current, &guards, shins);
-        let fade = ((20. - distance.sqrt()) * 0.5).clamp(0., 1.);
+        ground.write(&mut sway.current, &guards, shins, receiver_right);
         drape.fibers.resize(guides.len(), Strand::default());
         sway.knots.copy_within(..guides.len(), CONTROLS / 2);
         for (i, ((fiber, guide), pair)) in drape
@@ -423,9 +481,20 @@ pub(super) fn simulate(
             .zip(sway.current.chunks_exact_mut(2))
             .enumerate()
         {
-            let [mid, end] = fiber.step(guide, &frame);
+            if gap > 0. {
+                fiber.wake(guide, gap);
+            }
+            let [mid, end] = if fade > 0. {
+                fiber.step(guide, &frame)
+            } else {
+                [Vec3::ZERO; 2]
+            };
             pair[0] = (mid * fade).extend(guide.tether());
-            pair[1] = (end * fade).extend(0.);
+            // The sight separates the chin fringe from the right cheek.
+            // Choose the side in the sewn pose, so neither the sway nor a
+            // camera cut can send an end over the sight and across the eye.
+            let side = if guide.root.point.x > 0.075 { 1. } else { -1. };
+            pair[1] = (end * fade).extend(side);
             let root = guide.root.posed(&bones);
             // Compress the free length where a buried shin would otherwise
             // leave loose islands of jute on the tread above its knots.
@@ -435,6 +504,11 @@ pub(super) fn simulate(
                 0.
             };
             sway.knots[i] = root.extend(1. - squeeze * squeeze * (3. - 2. * squeeze));
+        }
+        if returning {
+            // The previous field belonged to a different patch of ground.
+            sway.previous = sway.current;
+            sway.knots.copy_within(..guides.len(), CONTROLS / 2);
         }
     }
 }
@@ -456,6 +530,60 @@ mod ghillie_motion {
             dt,
             ticks: clock.ticks(dt),
         }
+    }
+
+    #[test]
+    fn approach_retreat_and_optic_cuts_limit_the_change_of_bend() {
+        let mut lod = Lod::default();
+        for hz in [30, 60, 120, 144] {
+            let dt = 1. / hz as f32;
+            let mut last = lod.gain;
+            // Keep a 60 mm tip within 12 mm of its previous bend even
+            // when the camera crosses the whole band at 30 Hz.
+            for (distance, fov, expected) in [
+                (18., 1.05, 1.),
+                (19., 1.05, 0.5),
+                (22., 1.05, 0.),
+                (22., 0.21, 1.),
+                (18., 1.05, 1.),
+                (27.5, 1.05, 0.),
+                (18., 1.05, 1.),
+            ] {
+                for _ in 0..hz / 3 {
+                    let bend = lod.advance(distance, fov, dt);
+                    assert!((bend - last).abs() * 0.06 <= 0.01201);
+                    last = bend;
+                }
+                assert!((last - expected).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn waking_after_a_camera_cut_preserves_rebound_without_a_teleport_impulse() {
+        let guides = guides(&cape_strips(), true);
+        let g = guides
+            .iter()
+            .find(|g| g.length > 0.19 && g.out.z > 0.8)
+            .unwrap();
+        let mut clock = Clock::default();
+        let mut fiber = Strand::default();
+        for i in 0..90 {
+            fiber.step(g, &frame(60, &mut clock, Vec3::NEG_Z * (i as f32 / 20.)));
+        }
+        let prior = fiber.spans[1].offset.length();
+        assert!(prior > 0.015);
+        let mut remote = fiber;
+        for (f, at) in [(&mut fiber, Vec3::ZERO), (&mut remote, Vec3::X * 25.)] {
+            f.wake(g, 1. / 60.);
+            f.step(g, &frame(60, &mut clock, at));
+        }
+        let tip = remote.spans[1].offset;
+        assert!(tip.length() > 0.5 * prior && tip.length() <= prior);
+        assert!(tip.distance(fiber.spans[1].offset) < 1e-5);
+        remote.wake(g, 1.);
+        let rest = remote.step(g, &frame(60, &mut clock, Vec3::X * 50.))[1];
+        assert!(rest.length() < 0.001);
     }
 
     #[test]
