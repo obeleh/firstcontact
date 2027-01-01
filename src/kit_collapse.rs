@@ -15,6 +15,14 @@ const LIMP_FROM: f32 = 0.8;
 /// hips and then the chest take to follow them down.
 const KNEES_DOWN: f32 = 0.45;
 const LANDING: f32 = 0.6;
+/// How high a fallen soldier's pelvis rests.
+const HIPS_REST: f32 = 0.13;
+/// The spine's rise from the floor while a falling torso is on its hands.
+const HELD_SPINE: f32 = 0.75;
+/// How far a limp arm stays from the spine, and the height of the back
+/// above the spine line over which an arm may lie across it.
+const TORSO_CLEAR: f32 = 0.25;
+const TORSO_BACK: f32 = 0.11;
 
 /// Knee and ankle of each leg, then elbow and hand of each arm.
 type Chain = [[[Vec3; 2]; 2]; 2];
@@ -470,19 +478,27 @@ fn leg_end(start: Vec3, target: Vec3) -> Vec3 {
     start + direction * (0.16 - dy * dy).max(0.).sqrt() + Vec3::Y * dy
 }
 
-/// One step of a limp two-link chain (middle joint, end) pinned at `pin`:
-/// verlet under gravity, damped and capped at 3 m/s, its lengths kept, the
+/// A limp two-link chain (middle joint, end) pinned at `pin`, with the
 /// middle joint bending only towards `bend` when given, resting on the
-/// floor heights with friction.
-fn hang(
+/// `floors` heights and held where `keep` moves its joints.
+struct Hanging<'a> {
     pin: Vec3,
-    [upper, lower]: [f32; 2],
-    now: &mut [Vec3; 2],
-    before: &mut [Vec3; 2],
+    lengths: [f32; 2],
     bend: Option<Vec3>,
     floors: [f32; 2],
-    h: f32,
-) {
+    keep: &'a dyn Fn(Vec3) -> Vec3,
+}
+
+/// One step of a limp chain: verlet under gravity, damped and capped at
+/// 3 m/s, its lengths kept, resting on the floor with friction.
+fn hang(chain: &Hanging, now: &mut [Vec3; 2], before: &mut [Vec3; 2], h: f32) {
+    let Hanging {
+        pin,
+        lengths: [upper, lower],
+        bend,
+        floors,
+        keep,
+    } = *chain;
     for (at, was) in now.iter_mut().zip(before.iter_mut()) {
         let v = ((*at - *was) * 0.96).clamp_length_max(3. * h);
         *was = *at;
@@ -504,6 +520,10 @@ fn hang(
             }
         }
         for (j, floor) in floors.into_iter().enumerate() {
+            // A push out of the torso places the joint; it does not throw it.
+            let kept = keep(now[j]);
+            before[j] += kept - now[j];
+            now[j] = kept;
             if now[j].y < floor {
                 now[j].y = floor;
                 // Friction on the floor.
@@ -512,6 +532,18 @@ fn hang(
             }
         }
     }
+}
+
+/// `point` moved out to its arm's side of a body lying with its spine along
+/// `chest`, so a limp elbow or hand never ends inside or beneath the torso.
+/// An arm lying across the back is left where it is.
+fn beside_torso(chest: Transform, side: f32, point: Vec3) -> Vec3 {
+    let local = chest.rotation.inverse() * (point - chest.translation);
+    let (from, to) = (-0.1, 0.5);
+    if local.y < from || local.y > to || local.z > TORSO_BACK || side * local.x >= TORSO_CLEAR {
+        return point;
+    }
+    chest.translation + chest.rotation * local.with_x(side * TORSO_CLEAR)
 }
 
 /// The end of a bone of `length` from `start` towards `toward`, swung up
@@ -650,6 +682,7 @@ impl Collapse {
             return;
         }
         let dt = dt.clamp(0., 0.05);
+        let chest = f.chest;
         let forward = f.chest.rotation * Vec3::NEG_Z;
         let state = limp.chain.get_or_insert_with(|| {
             // Start where the pose is, moving as it was moving.
@@ -661,15 +694,21 @@ impl Collapse {
             for limb in 0..2 {
                 let bend = (limb == 0).then_some(forward);
                 for i in 0..2 {
-                    hang(
-                        pins[limb][i],
-                        lengths[limb][i],
-                        &mut state.0[limb][i],
-                        &mut state.1[limb][i],
+                    let keep = |p: Vec3| {
+                        if limb == 0 {
+                            p
+                        } else {
+                            beside_torso(chest, sides[i], p)
+                        }
+                    };
+                    let chain = Hanging {
+                        pin: pins[limb][i],
+                        lengths: lengths[limb][i],
                         bend,
-                        FLOORS[limb],
-                        h,
-                    );
+                        floors: FLOORS[limb],
+                        keep: &keep,
+                    };
+                    hang(&chain, &mut state.0[limb][i], &mut state.1[limb][i], h);
                 }
             }
         }
@@ -680,10 +719,17 @@ impl Collapse {
                 let (pin, [upper, lower], [near, far]) =
                     (pins[limb][i], lengths[limb][i], FLOORS[limb]);
                 let (authored, physics) = (procedural[limb][i], state.0[limb][i]);
-                let middle = rest_on_floor(pin, authored[0].lerp(physics[0], w), upper, near);
+                let keep = |p: Vec3| {
+                    if limb == 0 {
+                        p
+                    } else {
+                        beside_torso(chest, sides[i], p)
+                    }
+                };
+                let middle = rest_on_floor(pin, keep(authored[0].lerp(physics[0], w)), upper, near);
                 [
                     middle,
-                    rest_on_floor(middle, authored[1].lerp(physics[1], w), lower, far),
+                    rest_on_floor(middle, keep(authored[1].lerp(physics[1], w)), lower, far),
                 ]
             })
         });
@@ -710,6 +756,16 @@ impl Collapse {
         let prone_live = (low > 0.).then(|| Rig::new(PRONE_HEIGHT, 0., 0.));
         let buckle = self.buckles();
         let contact = ease((p - 0.35) / 0.65);
+        // Once the knees are down the hips drop onto the heels first; the
+        // chest and head follow them about a fifth of a second later.
+        let (hips_down, chest_down) = if buckle {
+            (0., contact)
+        } else {
+            (
+                ease((p - 0.5) / 0.35) * (1. - self.run),
+                ease((p - 0.8) / 0.2).lerp(contact, self.run),
+            )
+        };
         let jolt =
             ease((self.elapsed - 0.12) / 0.15) * (1. - ease((self.elapsed - 0.27) / 0.42)) * low;
         let tip = if buckle {
@@ -744,6 +800,7 @@ impl Collapse {
         hip.y += self.run * 0.035 * tip * (1. - contact);
         hip.y += if buckle { 0.036 * contact } else { 0. };
         hip.y -= 0.045 * sink + (0.015 + 0.025 * relax) * contact * (1. - low);
+        hip.y = hip.y.min(hip.y.lerp(HIPS_REST, hips_down));
         let pelvis = *hip;
         let shoulder_turn = if self.region == Some(Region::Head) {
             low * ease(self.elapsed / 0.045) * (1. - 0.15 * ease((self.elapsed - 0.07) / 0.18))
@@ -757,14 +814,23 @@ impl Collapse {
             - 0.09 * self.run * self.reaction()
             - (if buckle { 0.48 } else { 0.78 }) * tip
             - 0.19 * (1. - self.run) * self.upright() * self.reaction())
-            * (1. - contact);
+            * (1. - chest_down);
         f.chest.rotation = Quat::from_rotation_y(
             side * (-0.31 * shoulder_turn + 0.08 * sink - 0.03 * low * relax),
         ) * Quat::from_rotation_x(pitch)
             * f.chest
                 .rotation
-                .slerp(Quat::from_rotation_x(-1.55), contact.max(sink))
+                .slerp(Quat::from_rotation_x(-1.55), chest_down.max(sink))
             * Quat::from_rotation_y(roll);
+        // Hold the torso up on the arms while the hips settle; the rig alone
+        // would flatten it as fast as the pelvis drops.
+        let spine = f.chest.rotation * Vec3::Y;
+        let held = HELD_SPINE * (1. - chest_down) * (1. - self.run) * (1. - low);
+        let lift = held - spine.y.clamp(-1., 1.).asin();
+        if lift > 0. && !buckle {
+            let axis = spine.cross(Vec3::Y).normalize_or(Vec3::X);
+            f.chest.rotation = Quat::from_axis_angle(axis, lift) * f.chest.rotation;
+        }
         let release = ease(
             (self.elapsed - 0.08 + 0.08 * self.run - low * 0.005)
                 / (0.42 - low * 0.03 - self.run * 0.15 + if buckle { 0.16 } else { 0. }),
@@ -1339,6 +1405,67 @@ mod tests {
                     assert!(hand.y < 0.35, "{region:?} {height} hand held up at {hand}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn limp_arms_rest_beside_the_torso_rather_than_under_it() {
+        for region in [
+            None,
+            Some(Region::Chest),
+            Some(Region::Head),
+            Some(Region::Abdomen),
+        ] {
+            let mut c = Collapse::new(region, Vec3::ZERO, 0.).with_stance(STAND_HEIGHT);
+            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+            for _ in 0..240 {
+                c.step(1. / 60.);
+                f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+            }
+            for (i, side) in [-1., 1.].into_iter().enumerate() {
+                for joint in [f.elbows[i], f.hands[i]] {
+                    let world = f.arms.transform_point(joint);
+                    let local = f.chest.rotation.inverse() * (world - f.chest.translation);
+                    let beside = side * local.x > TORSO_CLEAR - 0.01;
+                    let across_back = local.z > TORSO_BACK;
+                    let past_torso = !(-0.1..=0.5).contains(&local.y);
+                    assert!(
+                        beside || across_back || past_torso,
+                        "{region:?} arm {i} joint under the torso at {local}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_falling_soldier_drops_the_hips_before_the_chest_lands() {
+        for region in [None, Some(Region::Chest), Some(Region::Head)] {
+            let mut c = Collapse::new(region, Vec3::ZERO, 0.).with_stance(STAND_HEIGHT);
+            let (mut hips, mut chest) = (None, None);
+            for frame in 1..=120 {
+                c.step(1. / 60.);
+                let f = c.figure(&collapsed_rig(Health::default(), &c));
+                let t = frame as f32 / 60.;
+                let neck = f.chest.transform_point(vec3(0., 0.5, 0.)).y;
+                if hips.is_none() && f.chest.translation.y < HIPS_REST + 0.02 {
+                    hips = Some((t, neck));
+                }
+                if chest.is_none() && neck < 0.2 {
+                    chest = Some(t);
+                }
+            }
+            let ((hips, neck), chest) = (hips.unwrap(), chest.unwrap());
+            assert!(
+                neck > 0.4,
+                "{region:?}: chest already at {neck} when the hips land"
+            );
+            assert!(
+                (0.15..0.3).contains(&(chest - hips)),
+                "{region:?}: chest lands {} s after the hips",
+                chest - hips
+            );
         }
     }
 
