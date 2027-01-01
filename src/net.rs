@@ -14311,6 +14311,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(feature = "client")]
     #[test]
     fn a_demo_plays_back_exactly_what_the_player_had_on_every_tick() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
