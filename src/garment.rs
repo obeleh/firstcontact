@@ -1297,6 +1297,12 @@ fn hood_strips() -> Vec<Strip> {
     strips
 }
 
+/// Whether a knot is on the middle or lower back of the radio pack, where
+/// the cape's folded groups are tied. Chest frame.
+fn on_dome(root: Vec3) -> bool {
+    root.x.abs() < 0.19 && root.y < 0.4
+}
+
 /// The observer's cape: tufts and burlap patches tied to a net over the
 /// shoulders and the upper back, thinning to a ragged hem. Chest frame.
 fn cape_strips() -> Vec<Strip> {
@@ -1331,7 +1337,7 @@ fn cape_strips() -> Vec<Strip> {
         } else {
             (rng.range(-1.9, 1.9), rng.next())
         };
-        for _ in 0..4 + (rng.next() * 5.) as usize {
+        for strand in 0..4 + (rng.next() * 5.) as usize {
             let angle = (centre + rng.range(-0.17, 0.17)).clamp(-1.95, 1.95);
             let depth = (deep + rng.range(-0.12, 0.12)).clamp(0., 1.) * hem(angle);
             let (root, normal) = knot(angle, depth);
@@ -1341,8 +1347,9 @@ fn cape_strips() -> Vec<Strip> {
             // Down the back a tuft hangs together over the pack.
             let splay = 0.2 + 0.3 * shoulder;
             // Free ends staggered from 8 to 25 cm, kinked, lying over the
-            // pack rather than standing off it.
-            strips.push(Strip {
+            // pack rather than standing off it. On the middle of the pack
+            // the folded groups below take their place.
+            let strip = Strip {
                 root,
                 out: (normal + side * rng.range(-splay, splay)).normalize(),
                 reach: rng.range(0.008, 0.022),
@@ -1357,7 +1364,11 @@ fn cape_strips() -> Vec<Strip> {
                 lie: Lie::Pack,
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.78, 1.22),
-            });
+            };
+            // Six strands a tuft at most, within the strip budget.
+            if strand < 6 && !on_dome(root) {
+                strips.push(strip);
+            }
         }
     }
     // Below the pack the strips are tied onto the cape in staggered rows
@@ -1419,7 +1430,7 @@ fn cape_strips() -> Vec<Strip> {
     for _ in 0..26 {
         let angle = rng.range(-1.8, 1.8);
         let (root, normal) = knot(angle, rng.next() * 0.8 * hem(angle));
-        strips.push(Strip {
+        let patch = Strip {
             root,
             out: normal,
             reach: rng.range(0.004, 0.012),
@@ -1433,7 +1444,44 @@ fn cape_strips() -> Vec<Strip> {
             lie: Lie::Pack,
             jute: rng.weighted(&JUTE_SHARE),
             value: rng.range(0.7, 1.05),
-        });
+        };
+        if !on_dome(root) {
+            strips.push(patch);
+        }
+    }
+    // Over the middle and lower pack, irregular groups of folded strips
+    // 8 to 15 cm long, tied in staggered rows so each overlaps the row
+    // below and no smooth stretch of cape shows between them.
+    let mut rng = Lcg(572);
+    for row in 0..3 {
+        let count = 7 + row % 2;
+        for j in 0..count {
+            let tuft = Tuft::new(&mut rng);
+            let u = (j as f32 + rng.range(0.2, 0.8)) / count as f32;
+            let centre = (2. * u - 1.) * 0.95;
+            let y0 = 0.36 - 0.055 * row as f32 + rng.range(-0.01, 0.01);
+            for _ in 0..2 + (rng.next() * 3.) as usize {
+                let angle = centre + rng.range(-0.09, 0.09);
+                let y = y0 + rng.range(-0.012, 0.012);
+                let (s, c) = angle.sin_cos();
+                let root = cape_at(y, angle);
+                strips.push(Strip {
+                    root: root.with_z(root.z.max(pack_back(y) + 0.012)),
+                    out: vec3(s, 0., c).normalize(),
+                    reach: rng.range(0.004, 0.01),
+                    lift: 0.002,
+                    fall: rng.range(0.08, 0.145),
+                    drift: rng.range(-0.025, 0.025),
+                    bend: rng.range(0.003, 0.01),
+                    width: 0.007 + rng.next().powi(2) * 0.011,
+                    twist: rng.next() - 0.5,
+                    flat: false,
+                    lie: Lie::Pack,
+                    jute: tuft.jute(&mut rng),
+                    value: rng.range(0.74, 1.16),
+                });
+            }
+        }
     }
     strips
 }
@@ -2489,6 +2537,45 @@ mod ghillie_tests {
         assert!(
             staggered * 100 >= pairs * 80,
             "{staggered} of {pairs} staggered"
+        );
+    }
+
+    #[test]
+    fn folded_strips_break_up_the_cape_over_the_middle_and_lower_pack() {
+        let cape = cape_strips();
+        let strips: Vec<Vec3> = cape
+            .iter()
+            .flat_map(|s| (0..=12).map(|i| s.at(i as f32 / 12.)))
+            .collect();
+        // Across the back of the pack, from its middle to below its
+        // bottom, no bare stretch of cape is wider than about 6 cm: every
+        // point has a strip within 3 cm of it.
+        let mut widest = (0_f32, Vec3::ZERO);
+        for j in 0..=18 {
+            let y = 0.2 + 0.01 * j as f32;
+            for i in -15..=15 {
+                let x = 0.01 * i as f32;
+                let at = cape_at(y, cape_around(x, y));
+                let near = strips
+                    .iter()
+                    .map(|p| p.distance(at))
+                    .fold(f32::MAX, f32::min);
+                if near > widest.0 {
+                    widest = (near, at);
+                }
+            }
+        }
+        assert!(widest.0 < 0.03, "bare cape {} m round {}", widest.0, widest.1);
+        // The strips tied over it are 8 to 15 cm long, in groups.
+        let over: Vec<f32> = cape
+            .iter()
+            .filter(|s| s.lie == Lie::Pack && on_dome(s.root))
+            .map(length)
+            .collect();
+        assert!(over.len() > 60, "{}", over.len());
+        assert!(
+            over.iter().all(|l| (0.075..0.16).contains(l)),
+            "{over:?}"
         );
     }
 
