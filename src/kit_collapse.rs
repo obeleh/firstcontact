@@ -1844,10 +1844,13 @@ impl Collapse {
 /// How far a standing soldier's stagger step reaches when a full-weight
 /// bullet knocks the body off balance.
 const STAGGER_STEP: f32 = 0.2;
-/// How far, in radians, a full-weight hit tips the trunk over the hips,
-/// the flinch's own lean included: a hit from the front or behind, then
-/// one from the side, which the spine gives to further.
+/// How far, in radians, a full-weight hit tips the trunk over the hips
+/// from upright, the flinch's own lean included: a hit from the front or
+/// behind, then one from the side, which the spine gives to further.
 const STAGGER_TILT: [f32; 2] = [0.19, 0.225];
+/// How far, in radians, the head tips back past the trunk on a hit from
+/// the front.
+const STAGGER_HEAD: f32 = 0.14;
 
 /// A non-lethal hit pushes the body the way the bullet travelled. The
 /// weight goes over the struck side and that foot takes a quick step to
@@ -1903,8 +1906,16 @@ pub(in crate::client) fn stagger(
     let lean =
         (flinched.chest.rotation * f.chest.rotation.inverse() * Vec3::Y).angle_between(Vec3::Y);
     let hold = ease(u / 0.18) * (1. - ease(back));
-    let tilt = STAGGER_TILT[0].lerp(STAGGER_TILT[1], push.x.abs()) * weight * hold;
+    // A ready stance leans into the rifle. Knocked back, the trunk first
+    // undoes that lean, so the tilt is measured from the vertical and the
+    // shoulders end up behind the belt rather than over it.
+    let up = f.chest.rotation * Vec3::Y;
+    let stood = up.dot(push).atan2(up.y) - lean;
+    let tilt =
+        (STAGGER_TILT[0].lerp(STAGGER_TILT[1], push.x.abs()) + (-stood).max(0.)) * weight * hold;
     let bend = Quat::from_axis_angle(Vec3::Y.cross(push).normalize(), (tilt - lean).max(0.));
+    // The head trails the trunk going back, chin up.
+    f.look += STAGGER_HEAD * push.z.max(0.) * weight * hold;
     let pelvis = f.chest.translation;
     f.chest.rotation = bend * f.chest.rotation;
     f.arms.translation = pelvis + bend * (f.arms.translation - pelvis);
@@ -2240,27 +2251,50 @@ mod tests {
         };
         let sternum =
             |f: &Figure| f.chest.transform_point(vec3(0., 0.42, -0.1)) - f.chest.translation;
-        // Judge round 20 wants 8 cm and 10 degrees from the front, 9 cm and
-        // 11 degrees from the side, from the jolt through the step.
-        for (point, dir, lean, tilt) in [
-            (vec3(0.1, 1.3, -0.15), Vec3::Z, 0.075..0.09, 10. ..12.),
-            (vec3(-0.15, 1.3, 0.), Vec3::X, 0.083..0.1, 11. ..13.),
-        ] {
-            let rest = pose(point, dir, FLINCH_DURATION);
-            for u in [0.18, 0.3, 0.45] {
-                let f = pose(point, dir, u * FLINCH_DURATION);
-                let lead = (sternum(&f) - sternum(&rest)).dot(dir);
-                let up = |f: &Figure| (f.chest.rotation * Vec3::Y).reject_from(Vec3::Y.cross(dir));
-                let bend = up(&f).angle_between(up(&rest)).to_degrees();
-                assert!(
-                    lean.contains(&lead),
-                    "{dir} at {u}: the sternum leads by {lead} m"
-                );
-                assert!(
-                    tilt.contains(&bend),
-                    "{dir} at {u}: the trunk bends {bend} degrees"
-                );
-            }
+        // Judge round 20 wants 9 cm and 11 degrees from the side, from the
+        // jolt through the step.
+        let (point, dir) = (vec3(-0.15, 1.3, 0.), Vec3::X);
+        let rest = pose(point, dir, FLINCH_DURATION);
+        for u in [0.18, 0.3, 0.45] {
+            let f = pose(point, dir, u * FLINCH_DURATION);
+            let lead = (sternum(&f) - sternum(&rest)).dot(dir);
+            let up = |f: &Figure| (f.chest.rotation * Vec3::Y).reject_from(Vec3::Y.cross(dir));
+            let bend = up(&f).angle_between(up(&rest)).to_degrees();
+            assert!(
+                (0.083..0.1).contains(&lead),
+                "{dir} at {u}: the sternum leads by {lead} m"
+            );
+            assert!(
+                (11. ..13.).contains(&bend),
+                "{dir} at {u}: the trunk bends {bend} degrees"
+            );
+        }
+        // Judge round 21: from the front the shoulders stayed over the belt
+        // and the head upright, as the ready stance leans into the rifle.
+        // Now the shoulder line ends 6-8 cm behind the pelvis, the trunk
+        // about 10 degrees past vertical, and the head tips back past it.
+        let (point, dir) = (vec3(0.1, 1.3, -0.15), Vec3::Z);
+        let rest = pose(point, dir, FLINCH_DURATION);
+        let nod = |f: &Figure| (f.head().rotation * Vec3::NEG_Z).y.asin().to_degrees();
+        for u in [0.18, 0.3, 0.45] {
+            let f = pose(point, dir, u * FLINCH_DURATION);
+            let shoulders = [-1., 1.].map(|side| f.arms.transform_point(shoulder(side)));
+            let behind = ((shoulders[0] + shoulders[1]) / 2. - f.chest.translation).dot(dir);
+            assert!(
+                (0.06..0.08).contains(&behind),
+                "at {u}: the shoulders are {behind} m behind the pelvis"
+            );
+            let up = f.chest.rotation * Vec3::Y;
+            let tilt = up.dot(dir).atan2(up.y).to_degrees();
+            assert!(
+                (9. ..12.).contains(&tilt),
+                "at {u}: the trunk tilts {tilt} degrees"
+            );
+            let chin = nod(&f) - nod(&rest);
+            assert!(
+                (5. ..10.).contains(&chin),
+                "at {u}: the head tips back {chin} degrees"
+            );
         }
     }
 
