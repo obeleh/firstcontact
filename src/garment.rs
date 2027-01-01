@@ -860,7 +860,7 @@ fn hood_strips() -> Vec<Strip> {
     // Bias-cut bundles between the knots. Fan neighbouring ends in
     // different directions and tear the broad ends into finer fibres.
     for (row, height) in [0.51, 0.60, 0.675, 0.75, 0.796].into_iter().enumerate() {
-        let n = if row == 0 { 15 } else { 9 };
+        let n = if row == 0 { 23 } else { 12 };
         for j in 0..n {
             let a = ((j as f32 + rng.range(0.25, 0.75)) / n as f32 - 0.5)
                 * if row == 0 { 2. * PI } else { 4.3 };
@@ -874,7 +874,7 @@ fn hood_strips() -> Vec<Strip> {
                 fall: rng.range(0.061, 0.151) + if row == 0 && j % 2 == 0 { 0.032 } else { 0. },
                 drift: bias * rng.range(0.041, 0.075),
                 bend: rng.range(0.004, 0.012),
-                width: rng.range(0.008, 0.014),
+                width: rng.range(0.004, 0.007),
                 twist: bias * rng.range(0.14, 0.36),
                 flat: false,
                 lie: Lie::Pleat,

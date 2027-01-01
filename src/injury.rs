@@ -982,7 +982,7 @@ impl Footing {
             }
             // Up quickly and held clear most of the swing, so the step
             // reads as a lift and not a slide.
-            lift[foot] = 0.075 * (swing * std::f32::consts::PI).sin().max(0.).powf(0.6);
+            lift[foot] = TURN_LIFT * (swing * std::f32::consts::PI).sin().max(0.).powf(0.6);
             self.step = (progress < 1.).then_some((foot, progress, from));
             if progress >= 1. {
                 // The other foot closes up behind it.
@@ -1007,6 +1007,10 @@ impl Footing {
         ([0, 1].map(|i| wrap(self.yaw[i] - yaw)), lift)
     }
 }
+
+/// How high a boot lifts stepping round in a turn on the spot: it skims
+/// the ground rather than kicking up behind.
+pub const TURN_LIFT: f32 = 0.045;
 
 /// How much of the planted feet's lag the pelvis keeps in a turn on the spot.
 const PELVIS_LAG: f32 = 0.35;
@@ -1390,11 +1394,11 @@ impl Figure {
             let hip = pivot + shift + hips * (self.thighs[i].at.translation - pivot);
             // Clear the planted calf and lead with the heel. At zero lift
             // neither the contact point nor the planted heading changes.
-            let swing = (lift[i] / 0.075).clamp(0., 1.);
+            let swing = (lift[i] / TURN_LIFT).clamp(0., 1.);
             // Only enough sideways to pass the planted boot; the step itself
             // is the arc round the pivot.
             let out = hips * Vec3::X * [-0.04, 0.04][i] * swing;
-            self.boots[i] -= 0.21 * swing;
+            self.boots[i] -= 0.11 * swing;
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + out + Vec3::Y * lift[i];
             // A planted knee tracks its toes; a lifted one swings with the
             // pelvis, open in a crouch.
@@ -2586,12 +2590,12 @@ mod tests {
             let i = usize::from(side > 0.);
             let mut step = rest;
             let mut lift = [0.; 2];
-            lift[i] = 0.075;
+            lift[i] = TURN_LIFT;
             step.plant([0.; 2], lift, -side);
             assert!((step.chest.translation.x - rest.chest.translation.x) * side < -0.08);
             let wide = (step.shins[i].end().x - rest.shins[i].end().x) * side;
             assert!((0.02..0.06).contains(&wide), "{wide}");
-            assert!((step.boot(side) * Vec3::NEG_Z).y > 0.14);
+            assert!((step.boot(side) * Vec3::NEG_Z).y > 0.06);
             assert!(step.shins[1 - i].end().distance(rest.shins[1 - i].end()) < 1e-4);
         }
     }
@@ -2622,7 +2626,7 @@ mod tests {
                     let up = lift[i] > 0.;
                     onsets[i] += usize::from(up && !lifted[i]);
                     lifted[i] = up;
-                    if lift[i] > 0.05 {
+                    if lift[i] > 0.03 {
                         // The stepping boot swings round the pivot near its
                         // own line instead of flicking out to the side.
                         let side = [-1., 1.][i];
@@ -3448,7 +3452,7 @@ mod tests {
             let mut clear = 0;
             for frame in 1..=24 {
                 let (turn, lift) = footing.follow(yaw, 0., dt);
-                if frame <= 10 && lift[usize::from(direction < 0.)] > 0.04 {
+                if frame <= 10 && lift[usize::from(direction < 0.)] > 0.025 {
                     clear += 1;
                 }
                 let mut pose = rest;
@@ -3460,7 +3464,7 @@ mod tests {
                 }
                 if frame == 5 {
                     let support = usize::from(direction > 0.);
-                    assert!(lift[1 - support] > 0.05 && direction * shift.x > 0.03);
+                    assert!(lift[1 - support] > 0.03 && direction * shift.x > 0.03);
                     let planted = Quat::from_rotation_y(yaw) * pose.shins[support].end();
                     assert!(planted.distance(rest.shins[support].end()) < 0.006);
                 }
