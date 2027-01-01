@@ -1330,7 +1330,7 @@ mod tests {
                     };
                     let at = hand.pose(&drawn).translation;
                     let carried = aiming || v.right;
-                    assert_eq!(at.distance(injury::glasses_at(aiming)) < 0.105, carried);
+                    assert_eq!(at.distance(injury::glasses_at(aiming)) < 0.13, carried);
                     assert!(
                         world
                             .transform_point(bones[elbow].translation)

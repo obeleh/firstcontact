@@ -564,8 +564,10 @@ mod tests {
                         off_axis > 0.028,
                         "{raised} {side} {finger}: in the barrel {tip}"
                     );
+                    // Fingertips may reach the back of the objective bell
+                    // but not its hood, which starts at -0.126.
                     assert!(
-                        tip.z > -0.12,
+                        tip.z > -0.125,
                         "{raised} {side} {finger}: over the lens {tip}"
                     );
                     if finger == 0 {

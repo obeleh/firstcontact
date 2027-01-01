@@ -775,14 +775,23 @@ pub fn glasses_at(raised: bool) -> Vec3 {
 }
 
 /// Where each hand closes round its barrel, in the pair's frame, left then
-/// right: the left hand a little further forward than the right.
-const GLASSES_GRASP: [Vec3; 2] = [vec3(-0.048, 0., -0.092), vec3(0.048, 0., -0.07)];
+/// right: the left hand further forward than the right, clear of the
+/// eyecups so they meet the face.
+const GLASSES_GRASP: [Vec3; 2] = [vec3(-0.048, 0., -0.1), vec3(0.048, 0., -0.078)];
+
+/// How far each hand has rolled round its barrel from the mirror of the
+/// other, radians about the pair's +Z: the right hand sits higher over its
+/// barrel than the left over its own, so the two do not read as a pair of
+/// columns.
+const GLASSES_ROLL: [f32; 2] = [0.06, 0.2];
 
 /// How far each finger of a hand on a barrel closes, thumb first: the
 /// thumb lies along the underside, the index finger stays straightest and
 /// the others close further over the top.
-pub const GLASSES_FINGERS: [[f32; 5]; 2] =
-    [[0.3, 0.4, 0.46, 0.5, 0.5], [0.28, 0.38, 0.46, 0.5, 0.48]];
+pub const GLASSES_FINGERS: [[f32; 5]; 2] = [
+    [0.3, 0.32, 0.48, 0.52, 0.54],
+    [0.26, 0.42, 0.44, 0.52, 0.46],
+];
 
 /// Each hand's turn from rest on its barrel: the palm against the outside,
 /// the wrist below, the fingers over the top and the thumb beneath, its tip
@@ -800,13 +809,17 @@ fn barrel_turn(side: f32) -> Quat {
 pub fn hold_glasses(figure: &mut Figure, raised: bool) {
     let at = glasses_at(raised);
     figure.raise = Vec3::ZERO;
-    figure.hold = Some([-1., 1.].map(barrel_turn));
+    let mut turns = [Quat::IDENTITY; 2];
     for (i, side) in [-1f32, 1.].into_iter().enumerate() {
-        figure.hands[i] = at + GLASSES_GRASP[i];
+        let roll = Quat::from_rotation_z(GLASSES_ROLL[i]);
+        let axis = vec3(side * 0.034, 0., GLASSES_GRASP[i].z);
+        figure.hands[i] = at + axis + roll * (GLASSES_GRASP[i] - axis);
+        turns[i] = roll * barrel_turn(side);
         figure.elbows[i] = shoulder(side) + vec3(side * 0.15, -0.4, 0.05);
     }
+    figure.hold = Some(turns);
     if !raised {
-        figure.hold = Some([hanging_hand(), barrel_turn(1.)]);
+        figure.hold = Some([hanging_hand(), turns[1]]);
         figure.hands[0] = shoulder(-1.) + HANGING_HAND;
         figure.elbows[0] = shoulder(-1.) + vec3(0., -0.3, 0.15);
     }
