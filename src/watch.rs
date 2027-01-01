@@ -748,11 +748,11 @@ impl Watch {
         let Some((_, hidden)) = self.shown().filter(|_| self.overlay) else {
             return Vec::new();
         };
-        let scores = &self.scores;
+        let me = self.viewer();
         self.poses
             .iter()
             .filter(|p| p.alive() && Some(p.id) != hidden)
-            .map(|pose| Tag::new(pose, scores.iter().find(|s| s.id == pose.id)))
+            .map(|pose| Tag::new(pose, &self.scores, me))
             .collect()
     }
 
@@ -770,6 +770,8 @@ impl Watch {
 pub struct Tag {
     pub pose: Pose,
     pub name: String,
+    /// The player followed, or on their team.
+    pub friend: bool,
 }
 
 /// The kill feed of a recording under the playhead.
@@ -783,16 +785,28 @@ pub struct KillFeed<'a> {
 }
 
 impl Tag {
-    fn new(pose: &Pose, score: Option<&Score>) -> Self {
+    /// `me` is the player followed. Without teams everyone else is an enemy.
+    fn new(pose: &Pose, scores: &[Score], me: Option<u64>) -> Self {
+        let score = |id| scores.iter().find(|s| s.id == id);
+        let team = |id| score(id).and_then(|s| s.team);
         Self {
             pose: *pose,
-            name: score.map_or_else(|| format!("Soldier {}", pose.id), |s| s.name.clone()),
+            name: score(pose.id).map_or_else(|| format!("Soldier {}", pose.id), |s| s.name.clone()),
+            friend: me
+                .is_some_and(|me| me == pose.id || team(me).is_some() && team(me) == team(pose.id)),
         }
     }
 
-    /// What the label says: `Player (33hp)`.
-    pub fn line(&self) -> String {
-        format!("{} ({}hp)", self.name, self.pose.hp)
+    /// The label, `Player (33hp)`, in two parts with their colours: the name
+    /// in Blue's for friends and Gold's for enemies, and the health as on the
+    /// scoreboard.
+    pub fn label(&self) -> [(String, Color); 2] {
+        let side = if self.friend { Team::Blue } else { Team::Gold };
+        let hp = self.pose.hp;
+        [
+            (self.name.clone(), super::match_hud::team_color(side)),
+            (format!(" ({hp}hp)"), super::scoreboard::status(Some(hp)).1),
+        ]
     }
 
     /// Just above their head, where the label goes.
@@ -821,6 +835,9 @@ pub struct Labels;
 pub struct Label(usize);
 #[derive(Component)]
 pub struct LabelText(usize);
+/// The health after the name.
+#[derive(Component)]
+pub struct LabelHealth(usize);
 
 /// Labels on screen at once.
 const LABELS: usize = net::MAX_PLAYERS;
@@ -963,12 +980,23 @@ pub fn setup(mut commands: Commands) {
                             ..default()
                         },
                     ))
-                    .with_child((
-                        LabelText(n),
-                        text(12., super::match_hud::BLUE),
-                        TextLayout::justify(Justify::Center),
-                        TextShadow::default(),
-                    ));
+                    .with_children(|label| {
+                        label
+                            .spawn((
+                                LabelText(n),
+                                text(12., hud_style::TEXT_PRIMARY),
+                                TextLayout::justify(Justify::Center),
+                                TextShadow::default(),
+                            ))
+                            .with_child((
+                                LabelHealth(n),
+                                TextSpan::default(),
+                                TextFont {
+                                    font_size: FontSize::Px(12.),
+                                    ..default()
+                                },
+                            ));
+                    });
             }
         });
 }
@@ -1423,21 +1451,24 @@ pub fn overlay(
     camera: Single<(&Camera, &Transform), With<Camera3d>>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut labels: Query<(&Label, &mut Node)>,
-    mut texts: Query<(&LabelText, &mut Text)>,
+    (mut names, mut healths): (
+        Query<(&LabelText, &mut Text, &mut TextColor)>,
+        Query<(&LabelHealth, &mut TextSpan, &mut TextColor), Without<LabelText>>,
+    ),
 ) {
     let tags = match link.filter(|_| demo.overlay()) {
         Some(link) => soldiers
             .iter()
             // The one whose eyes the camera is in is hidden.
             .filter(|(s, visibility)| s.pose().alive() && **visibility != Visibility::Hidden)
-            .map(|(s, _)| Tag::new(s.pose(), link.scores().iter().find(|o| o.id == s.id())))
+            .map(|(s, _)| Tag::new(s.pose(), link.scores(), Some(link.id)))
             .collect(),
         None => watch.tags(),
     };
     let (lens, at) = *camera;
     let clip_from_world = lens.clip_from_view() * at.to_matrix().inverse();
     let size = vec2(window.width(), window.height());
-    let mut placed = vec![None; LABELS];
+    let mut placed = [None; LABELS];
     for (n, tag) in tags.iter().enumerate() {
         if let Some(slot) = placed.get_mut(n) {
             *slot = screen(clip_from_world, tag.head(), size).map(|p| (p, tag));
@@ -1453,12 +1484,21 @@ pub fn overlay(
             None => node.display = Display::None,
         }
     }
-    for (label, mut text) in &mut texts {
-        if let Some((_, tag)) = placed[label.0] {
-            let line = tag.line();
-            if text.0 != line {
-                text.0 = line;
+    let parts = placed.map(|slot: Option<(Vec2, &Tag)>| slot.map(|(_, tag)| tag.label()));
+    for (slot, mut text, mut color) in &mut names {
+        if let Some([(name, tint), _]) = &parts[slot.0] {
+            if text.0 != *name {
+                text.0.clone_from(name);
             }
+            color.set_if_neq(TextColor(*tint));
+        }
+    }
+    for (slot, mut text, mut color) in &mut healths {
+        if let Some([_, (health, tint)]) = &parts[slot.0] {
+            if text.0 != *health {
+                text.0.clone_from(health);
+            }
+            color.set_if_neq(TextColor(*tint));
         }
     }
 }
@@ -1962,15 +2002,51 @@ mod tests {
         assert_eq!(tags[0].name, "Sjuul");
         assert_eq!(tags[1].name, "Soldier 9", "a soldier the scores lack");
         assert!(tags[0].head().y > tags[0].pose.feet.y + tags[0].pose.height);
-        let mut hurt = tags[0].clone();
-        hurt.pose.hp = 33;
-        assert_eq!(hurt.line(), "Sjuul (33hp)");
+        // The player followed is a friend; without teams others are enemies.
+        let me = watch.viewer();
+        assert!(tags.iter().all(|t| t.friend == (Some(t.pose.id) == me)));
         // The fallen get no tag.
         watch.advance(1.5);
         assert_eq!(ids(&mut watch), [9]);
         watch.overlay = false;
         assert!(watch.tags().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn labels_show_friends_in_blue_enemies_in_gold_and_health_as_the_scoreboard() {
+        use super::super::{match_hud::team_color, scoreboard::status};
+        let score = |id, team| Score {
+            id,
+            name: format!("P{id}"),
+            team,
+            ..default()
+        };
+        let teams = [
+            score(1, Some(Team::Gold)),
+            score(2, Some(Team::Gold)),
+            score(3, Some(Team::Blue)),
+        ];
+        let label = |scores: &[Score], id, hp| {
+            let mut pose = pose(id, 0., true);
+            pose.hp = hp;
+            Tag::new(&pose, scores, Some(1)).label()
+        };
+        // The colour says friend or enemy of the player followed, who plays
+        // for Gold here.
+        for (id, color) in [(1, Team::Blue), (2, Team::Blue), (3, Team::Gold)] {
+            assert_eq!(
+                label(&teams, id, 90)[0],
+                (format!("P{id}"), team_color(color))
+            );
+        }
+        let alone = [score(1, None), score(2, None)];
+        assert_eq!(label(&alone, 1, 90)[0].1, team_color(Team::Blue));
+        assert_eq!(label(&alone, 2, 90)[0].1, team_color(Team::Gold));
+        for hp in [100, 70, 69, 35, 34, 1] {
+            let health = (format!(" ({hp}hp)"), status(Some(hp)).1);
+            assert_eq!(label(&teams, 2, hp)[1], health);
+        }
     }
 
     #[test]

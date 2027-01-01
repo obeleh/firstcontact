@@ -34,7 +34,7 @@ Demos are saved in the `replays/` folder beside the game, named like replays but
 | **K** | Turn the killcam on or off. |
 | **H** | Hide or show the whole HUD, this viewer's panel included. The crosshair and the view through a scope or goggles stay. |
 | **X** | Hide or show the crosshair. A scope keeps its own. |
-| **O** | Show or hide every player's name and health, such as `Player (33hp)`, also through walls. All names are blue, whatever the team. The player whose eyes you look through is left out. |
+| **O** | Show or hide every player's name and health, such as `Player (33hp)`, also through walls. The player's own side is blue and enemies are gold, whichever team they play for; without teams everyone else is an enemy. The health is green from 70, amber from 35 and red below, as on the scoreboard. The player whose eyes you look through is left out. |
 | **Esc** | Leave. |
 
 The free camera starts just behind the recorded player. In it you see the recorded player's own soldier. The scope, night vision, crosshair and hit direction belong to their view and are hidden. Sounds are still heard from where the player stands.

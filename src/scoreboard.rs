@@ -173,7 +173,8 @@ pub fn summary(game: Option<Match>, map: &str, players: usize) -> String {
     format!("GOLD {gold} : {blue} BLUE  |  {time}  |  {map}")
 }
 
-fn status(hp: Option<u8>) -> (String, Color) {
+/// How a soldier is doing and its colour, here and over their head with O.
+pub fn status(hp: Option<u8>) -> (String, Color) {
     let (label, tint) = match hp {
         None => ("-", TEXT_DIM),
         Some(0) => ("DEAD", Color::srgba(0.50, 0.55, 0.55, 0.6)),
