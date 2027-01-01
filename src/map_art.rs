@@ -419,7 +419,7 @@ fn scene_hash_and_resource_boundaries() {
 }
 
 #[test]
-fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
+fn fir_lods_keep_needle_geometry_within_mesh_and_texture_budgets() {
     let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
     assert_eq!(&raw[0..4], b"glTF");
     let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
@@ -454,15 +454,8 @@ fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
             "fir.glb mesh {mi} must contain needle-card vertices in green sprig UV region (u > 0.15), got {needle_verts}"
         );
     }
-}
 
-/// Three bark textures once shipped in the file without any use (2.3 MB).
-#[test]
-fn fir_glb_only_carries_textures_its_materials_use() {
-    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
-    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
-    let gltf: serde_json::Value =
-        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
+    // Three unused bark textures once added 2.3 MB to the file.
     let used: std::collections::HashSet<_> = gltf["materials"]
         .as_array()
         .unwrap()
@@ -479,16 +472,7 @@ fn fir_glb_only_carries_textures_its_materials_use() {
         .map(|t| gltf["textures"][t as usize]["source"].as_u64().unwrap())
         .collect();
     assert_eq!(used.len(), gltf["images"].as_array().unwrap().len());
-}
 
-#[test]
-fn fir_glb_stays_within_triangle_budget_for_both_lods() {
-    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
-    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
-    let gltf: serde_json::Value =
-        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
-    let accs = gltf["accessors"].as_array().unwrap();
-    let meshes = gltf["meshes"].as_array().unwrap();
     let tri_count = |mi: usize| -> usize {
         meshes[mi]["primitives"]
             .as_array()

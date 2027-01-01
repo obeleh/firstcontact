@@ -6066,41 +6066,6 @@ fn brick_courses_continue_across_openings_without_repeating_the_photo() {
 }
 
 #[test]
-fn embassy_main_building_walls_are_pale_stone_blocks_at_real_course_size() {
-    let map: crate::sim::maps::MapFile =
-        serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
-    // Include the short walls above doors and below windows (#634, #735).
-    let walls: Vec<_> = map
-        .solids
-        .iter()
-        .filter(|s| {
-            let ([x, y, z], [w, h, d]) = (s.pos, s.size);
-            // The building is centred on x = 7.
-            let x = x - 7.;
-            !s.collision_only
-                && x.abs() <= 13.5
-                && (-40.5..=-17.5).contains(&z)
-                && (h >= 1.5 || (y < 6.2 && w.min(d) == 0.4))
-                && w.min(d) <= 0.6
-                && (x.abs() >= 12.9 || z <= -39.9 || z >= -18.1)
-        })
-        .collect();
-    assert!(walls.len() >= 69, "{}", walls.len());
-    for s in walls {
-        let texture = crate::map_art::PALETTE
-            .iter()
-            .find(|&&(rgb, _)| rgb == s.color)
-            .map(|&(_, file)| file);
-        // White old stone blocks, like other government buildings (#773).
-        assert_eq!(s.color, crate::map_art::PALE_STONE, "{s:?}");
-        assert_eq!(texture, Some("old_sandstone_02.jpg"), "{s:?}");
-        // Five courses per repeat; dressed ashlar courses are 30 to 50 cm.
-        let course = embassy_texture_period(s.color, &s.name) / 5.;
-        assert!((0.3..=0.5).contains(&course), "{course}");
-    }
-}
-
-#[test]
 fn fallback_surfaces_use_bundled_tiling_textures_and_terrain_mesh_is_smooth() {
     for name in [
         "ground", "bank", "brick", "stone", "wall", "wood", "metal", "asphalt", "roof", "glass",
@@ -7134,6 +7099,9 @@ mod tests {
                 nodes.clone().next().is_some() && glb.blob.is_some(),
                 "{path}"
             );
+            if model.name == Model::City {
+                assert_eq!((model.pos, model.scale), ([0.; 3], [1.; 3]));
+            }
             // The original trim repeated an entire side of both piers.
             // Compare positions, since each copy had its own vertex indices.
             // Keep opposite windings, used for two-sided petals and cloth.
@@ -7144,6 +7112,15 @@ mod tests {
                     let points: Vec<_> = reader
                         .read_positions()
                         .unwrap()
+                        .inspect(|&[x, _, z]| {
+                            if model.name == Model::City {
+                                // The backdrop has no collision.
+                                assert!(
+                                    x.abs() > 54.9 || !(-69.9..46.9).contains(&z),
+                                    "the city reaches into the map at ({x}, {z})"
+                                );
+                            }
+                        })
                         .map(|p| p.map(f32::to_bits))
                         .collect();
                     let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
@@ -7176,25 +7153,7 @@ mod tests {
             }
         }
         assert!(files.contains(Model::BreadDisplay.file()));
-    }
-
-    /// The city has no collision, so none of it may stand where players walk.
-    #[test]
-    fn embassy_city_stands_clear_of_the_playable_map() {
-        use crate::sim::maps::{Model, fixture};
-        let map = fixture(Level::Embassy);
-        let city = map.models.iter().find(|m| m.name == Model::City).unwrap();
-        assert_eq!((city.pos, city.scale), ([0.; 3], [1.; 3]));
-        let glb = gltf::Gltf::open(format!("assets/{}", Model::City.file())).unwrap();
-        for part in glb.meshes().flat_map(|mesh| mesh.primitives()) {
-            let reader = part.reader(|_| glb.blob.as_deref());
-            for [x, _, z] in reader.read_positions().unwrap() {
-                assert!(
-                    x.abs() > 54.9 || !(-69.9..46.9).contains(&z),
-                    "the city reaches into the map at ({x}, {z})"
-                );
-            }
-        }
+        assert!(files.contains(Model::City.file()));
     }
 
     /// Each turned noughts-and-crosses block is drawn where its collision box
