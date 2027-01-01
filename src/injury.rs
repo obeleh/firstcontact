@@ -2094,6 +2094,54 @@ pub fn resolve<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn walking_boots_land_at_ground_speed_close_together_and_stand_half_the_cycle() {
+        use std::f32::consts::TAU;
+        let rig = Rig::new(1.75, 0., 0.);
+        for speed in [1.4f32, 3.5] {
+            let velocity = Vec3::NEG_Z * speed;
+            let rate = gait_rate(velocity, 1.75);
+            let (mut down, mut approach, mut last) = (0, 0f32, None::<f32>);
+            for i in 0..720 {
+                let phase = i as f32 * TAU / 720.;
+                let figure = Figure::new(&rig, phase, velocity, 0.);
+                let (ankle, pitch) = (figure.shins[1].end(), figure.boots[1]);
+                let gap = (figure.shins[1].end().x - figure.shins[0].end().x).abs();
+                assert!(
+                    (0.12..0.18).contains(&gap),
+                    "{speed} {phase}: boots {gap} apart"
+                );
+                let tip = Quat::from_rotation_x(-pitch);
+                let sole =
+                    [vec3(0., -ANKLE, -BALL), vec3(0., -ANKLE, HEEL)].map(|p| ankle + tip * p);
+                let low = if sole[0].y < sole[1].y {
+                    sole[0]
+                } else {
+                    sole[1]
+                };
+                let world = low.z - phase / rate;
+                if low.y < 0.0005 {
+                    down += 1;
+                } else if low.y < 0.02
+                    && pitch < 0.
+                    && let Some(at) = last
+                {
+                    // Coming down heel first, the boot barely moves over
+                    // the ground: it meets it at its speed.
+                    approach += (world - at).abs();
+                }
+                last = Some(world);
+            }
+            assert!(
+                approach < 0.03,
+                "{speed}: heel skims {approach} m before it lands"
+            );
+            // About half the cycle walking; it was under 40%, a run's share.
+            if speed < 2. {
+                assert!(down > 340, "{speed}: a walking boot stands {down}/720");
+            }
+        }
+    }
 
     #[test]
     fn the_hands_close_on_the_rifle_without_an_impossible_wrist_bend() {
