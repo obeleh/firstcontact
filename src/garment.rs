@@ -1445,6 +1445,15 @@ fn cape_strips() -> Vec<Strip> {
                 let split = (1. - (angle / 0.72).powi(2)).max(0.);
                 let hem = cape_hem(angle) - fray * (1. - split);
                 let y = (y0 + rng.range(-0.025, 0.025)).clamp(hem + 0.045, cape_top(angle) - 0.03);
+                // Lap one broad fold in each upper tuft under the pack
+                // fringe. Follow the net around the lip into the hollow
+                // instead of hanging vertically off the pack.
+                let lap = y_lo > 0. && strand == 0 && angle.abs() < 0.86;
+                let y = if lap {
+                    0.18 + 0.014 * (j as f32 * 2.4).sin()
+                } else {
+                    y
+                };
                 let (s, c) = angle.sin_cos();
                 let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt())
                     .max(0.06)
@@ -1452,22 +1461,32 @@ fn cape_strips() -> Vec<Strip> {
                 let strip = Strip {
                     root: cape_at(y, angle),
                     out: vec3(s, 0., c).normalize(),
-                    reach: if y < 0. && angle.abs() < 0.88 && strand % 2 == 0 {
+                    reach: if lap {
+                        rng.range(0.016, 0.020) * c
+                    } else if y < 0. && angle.abs() < 0.88 && strand % 2 == 0 {
                         rng.range(0.013, 0.017)
                     } else {
                         rng.range(0.004, 0.012)
                     },
                     lift: 0.002,
-                    fall,
+                    fall: if lap {
+                        y - 0.07 + 0.015 * (j as f32 * 4.).cos()
+                    } else {
+                        fall
+                    },
                     // Let the inner tips fall to either side of the notch.
                     drift: rng.range(-0.02, 0.02) + angle.signum() * split * (0.1 * fall),
                     bend: rng.range(0.003, 0.009),
-                    width: 0.004 + rng.next().powi(2) * 0.009,
+                    width: if lap {
+                        rng.range(0.012, 0.018)
+                    } else {
+                        0.004 + rng.next().powi(2) * 0.009
+                    },
                     twist: rng.next() - 0.5,
                     flat: false,
                     lie: Lie::Cape,
                     jute: tuft.jute(&mut rng),
-                    value: rng.range(0.74, 1.16),
+                    value: rng.range(0.74, 1.16) * if lap { 1.25 } else { 1. },
                 };
                 // Move one end per dense lower tuft to the trousers.
                 // Keep the knots and dye sequence on the rest of the cape.
