@@ -414,6 +414,9 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
             + 0.06 * run * forward;
         // The heel kicks up early and the boot comes through low, more so
         // the faster the run, so the knee does not climb as it passes.
+        // Extend through the ball before the knee folds. The extra reach
+        // starts and ends at zero velocity, wholly in the airborne arc.
+        let push_off = (PI * (s / 0.42).min(1.)).sin().powi(2) * run * forward;
         let arc = (PI * s.powf(1. - (0.25 + 0.2 * run) * forward))
             .sin()
             .powi(2);
@@ -442,8 +445,8 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         // The swinging boot bows out round the planted one as it passes.
         let clear = 0.015 * (PI * s).sin().powi(2) * forward;
         (
-            from.lerp(to, ease) + follow,
-            up.max(foot_roll(pitch.max(0.)).1),
+            from.lerp(to, ease) + follow - 0.104 * push_off,
+            (up - 0.072 * push_off).max(foot_roll(pitch.max(0.)).1),
             pitch,
             clear,
         )
@@ -473,7 +476,7 @@ fn ready_stance(speed: Vec3, prone: f32) -> f32 {
 pub const LOW_READY: f32 = 0.2;
 
 /// How far the rear boot of a crouch tips onto its ball, toes down, radians.
-const CROUCH_HEEL: f32 = 0.54;
+const CROUCH_HEEL: f32 = 0.40;
 
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
@@ -915,10 +918,12 @@ pub struct Footing {
     /// The stepping foot, its progress from 0 to 1 and the yaw it left.
     step: Option<(usize, f32, f32)>,
     planted: bool,
+    last_yaw: f32,
+    rate: f32,
 }
 impl Footing {
     /// How far the body turns before a foot steps.
-    pub const STEP: f32 = 0.35;
+    pub const STEP: f32 = 0.27;
     /// How far the feet trail the body at most; past it they are dragged.
     pub const LIMIT: f32 = 1.1;
 
@@ -944,19 +949,30 @@ impl Footing {
                 yaw: [yaw; 2],
                 step: None,
                 planted: true,
+                last_yaw: yaw,
+                rate: 0.,
             };
             return ([0.; 2], [0.; 2]);
         }
+        if dt > 0. {
+            let rate = (wrap(yaw - self.last_yaw) / dt).clamp(-1.6, 1.6);
+            self.rate = self.rate.lerp(rate, 1. - (-dt * 16.).exp());
+        }
+        self.last_yaw = yaw;
         let mut lift = [0.; 2];
         if let Some((foot, previous, from)) = self.step {
             let progress = (previous + dt / TURN_STEP_SECONDS).min(1.);
-            let towards = from + wrap(yaw - from);
-            // Spend the first fifth loading the planted foot. Land before
-            // the weight comes back to centre for the closing step.
-            let swing = ((progress - 0.2) / 0.72).clamp(0., 1.);
-            // Stop chasing the torso once the sole touches down.
+            // Start the swing after transferring weight. Look ahead to
+            // touchdown so the recovery knee turns with the body instead
+            // of chasing its heading at the end of the step.
+            let swing = ((progress - 0.1) / 0.82).clamp(0., 1.);
             if previous < 0.92 {
-                self.yaw[foot] = from + (towards - from) * smoothstep(swing);
+                let remaining = (1. - swing) * 0.82 * TURN_STEP_SECONDS;
+                let landing = wrap(yaw + self.rate * remaining - from);
+                // Only lead a short step. A wide recovery needs the
+                // entire swing just to meet the current facing.
+                let lead = self.rate * 0.13 * (1. - smoothstep((landing.abs() - 0.70) / 0.27));
+                self.yaw[foot] = from + (landing + lead) * swing;
             }
             // Up quickly and held clear most of the swing, so the step
             // reads as a lift and not a slide.
@@ -1164,19 +1180,20 @@ impl Figure {
             let shoulder = rig.chest.rotation * pivot;
             let pace = speed.xz().length();
             let run = smoothstep((pace - 1.5) / 1.2) * drive;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive - 0.065 * run);
+            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * drive - 0.09 * run);
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
             // A walk vaults over the planted leg. A run sinks onto it and
             // rises between steps. Both stay in the same few centimetres, so
             // the chest and head remain where players aim.
             let vault = 0.032 * phase * phase;
-            // Load the knee after contact without lowering the chest seam below its clearance.
-            let spring = 0.003 + 0.048 * stride.cos().powi(8);
+            // Delay peak compression until just past mid-stance. Recover
+            // higher in flight without lowering the chest seam at impact.
+            let spring = 0.005 + 0.0629 * (stride - 0.08).cos().powi(4);
             let shift = vec3(
                 -0.042 * stride.cos() * (1. - 0.5 * run),
                 // A walk carries the hips nearly as high as standing, so the
                 // planted knee is almost straight; a run sinks lower.
-                -vault.lerp(spring, run) - 0.016 * run,
+                -vault.lerp(spring, run),
                 0.035 * drive + 0.012 * run,
             ) * weight;
             rig.hips = shift.z;
@@ -1213,6 +1230,12 @@ impl Figure {
             let sink = vec3(0., -0.035, 0.01) * ready;
             rig.chest.translation += sink;
             rig.arms.translation += sink + rig.chest.rotation * pivot - shoulder;
+            // Put the sternum over the lead boot when shouldering the
+            // weapon. Carry the stock with the eye, keeping its pitch.
+            let brace = ready * smoothstep(aim) * smoothstep((reload_progress(reload) - 0.9) / 0.1);
+            let eye = rig.chest.rotation * HEAD_PIVOT;
+            rig.chest.rotation *= Quat::from_rotation_x(-0.105 * brace);
+            rig.arms.translation += rig.chest.rotation * HEAD_PIVOT - eye;
         }
         let mut arms = rig.arms;
         if climbing {
@@ -1279,7 +1302,7 @@ impl Figure {
         // Let the clavicles alternate inside the jacket. When sighting,
         // the support shoulder reaches around the rib cage instead.
         let walk = smoothstep(-speed.z / 1.4) * (1. - smoothstep((-speed.z - 1.6) / 1.2));
-        let swing = 0.021 * walk * (stride - 0.5).cos() * (1. - aim) * (1. - rig.prone);
+        let swing = 0.024 * walk * (stride - 0.91).cos() * (1. - aim) * (1. - rig.prone);
         figure.shoulders[0].z -= 0.036 * smoothstep(aim) * (1. - rig.prone) + swing;
         figure.shoulders[1].z += swing;
         figure.shoulders[0] += vec3(0.022, -0.038, -0.075) * rig.prone;
@@ -1361,9 +1384,11 @@ impl Figure {
             // Clear the planted calf and lead with the heel. At zero lift
             // neither the contact point nor the planted heading changes.
             let swing = (lift[i] / 0.075).clamp(0., 1.);
-            let out = Vec3::X * [-0.08, 0.08][i] * swing;
-            self.boots[i] -= 0.18 * swing;
-            let ankle = pivot + foot * (self.shins[i].end() - pivot + out) + Vec3::Y * lift[i];
+            // Open in the pelvis frame even when the trailing boot is
+            // still pointing across the turn.
+            let out = hips * Vec3::X * [-0.14, 0.14][i] * swing;
+            self.boots[i] -= 0.21 * swing;
+            let ankle = pivot + foot * (self.shins[i].end() - pivot) + out + Vec3::Y * lift[i];
             // The knee keeps the way it points, open in a crouch.
             let (from, to) = (self.thighs[i].at.translation, self.shins[i].end());
             let open = self.shins[i].at.translation - from.lerp(to, 0.5);
@@ -1371,7 +1396,7 @@ impl Figure {
                 hip,
                 ankle,
                 self.thighs[i].length,
-                foot * (open + Vec3::NEG_Z * 1e-3),
+                foot * (open + Vec3::NEG_Z * 1e-3) + out * 0.45,
             );
             self.thighs[i] = Limb::between(hip, knee);
             self.shins[i] = Limb::between(knee, ankle);
@@ -1520,7 +1545,7 @@ impl Figure {
         let impact = (std::f32::consts::PI * after.min(1.)).sin().powi(2) - 0.15;
         let pitch = (0.045 + 0.19 * run + (0.025 + 0.08 * run) * impact) * weight + low;
         // The muzzle trails the shoulders' turn a little.
-        let trail = 0.035 * (stride - 1.2).cos() * weight * (1. - run);
+        let trail = 0.014 * (stride - 1.2).cos() * weight * (1. - run);
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
         let shoulder_offset = self.arms.rotation * pivot;
         self.arms.rotation *= Quat::from_rotation_y(trail) * Quat::from_rotation_x(-pitch);
@@ -1869,12 +1894,17 @@ impl Body {
             // up from the sole and short of the cap so toes dug in lying
             // down stay above the ground.
             let (ankle, boot) = (shin.end(), self.figure.boot(side));
-            let sole = |z| ankle + boot * vec3(0., FOOT_RADIUS + 0.01 - ANKLE, z);
+            // The flat supporting boot in a crouch has a higher instep
+            // and more toe visible. Fade the extension out as the heel
+            // lifts and the leather folds over the ball.
+            let flat = fold * (1. - smoothstep(self.figure.boots[i].abs() / CROUCH_HEEL));
+            let sole =
+                |z, rise| ankle + boot * vec3(0., FOOT_RADIUS + 0.01 - ANKLE + flat * rise, z);
             test(
                 Region::Shin,
                 side > 0.,
-                sole(HEEL_BACK - FOOT_RADIUS),
-                sole(FOOT_RADIUS + 0.018 - TOE_TIP),
+                sole(HEEL_BACK - FOOT_RADIUS, 0.014),
+                sole(FOOT_RADIUS + 0.018 - TOE_TIP - 0.027 * flat, -0.006),
                 FOOT_RADIUS,
             );
         }
@@ -2511,7 +2541,7 @@ mod tests {
         use std::f32::consts::{PI, TAU};
         let crouch = Figure::new(&Rig::new(1.25, 0., 0.), 0., Vec3::ZERO, 0.);
         let heel = crouch.shins[1].end() + crouch.boot(1.) * vec3(0., -ANKLE, HEEL);
-        assert!((0.08..0.105).contains(&heel.y), "{heel}");
+        assert!((0.07..0.08).contains(&heel.y), "{heel}");
         let walk = Vec3::NEG_Z * 1.4;
         let duty = stance(walk).2;
         let passing = PI * (1. + duty) + TAU * (1. - duty) * 0.42;
@@ -2553,6 +2583,70 @@ mod tests {
             assert!((step.shins[i].end().x - rest.shins[i].end().x) * side > 0.07);
             assert!((step.boot(side) * Vec3::NEG_Z).y > 0.14);
             assert!(step.shins[1 - i].end().distance(rest.shins[1 - i].end()) < 1e-4);
+        }
+    }
+
+    #[test]
+    fn sustained_pivot_recovers_outside_the_support_knee_without_snapping_heading() {
+        for direction in [-1., 1.] {
+            let mut feet = Footing::default();
+            let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+            let mut headings = [[0.; 2]; 3];
+            let mut peaks = [0; 2];
+            for frame in 0..60 {
+                let yaw = direction * 70f32.to_radians() * frame as f32 / 30.;
+                let (turn, lift) = feet.follow(yaw, 0., 1. / 30.);
+                let mut pose = rest;
+                pose.plant(turn, lift, feet.load());
+                for i in 0..2 {
+                    let heading = yaw + turn[i];
+                    let delta = (heading - headings[frame % 3][i]).abs().to_degrees();
+                    assert!(
+                        delta < 25.,
+                        "foot {i} turned {delta} degrees at frame {frame}"
+                    );
+                    headings[frame % 3][i] = heading;
+                    if lift[i] > 0.071 {
+                        peaks[i] += 1;
+                        let side = [-1., 1.][i];
+                        let knee = pose.shins[i].at.translation;
+                        assert!(
+                            knee.x * side > 0.17 && pose.shins[i].end().x * side > 0.245,
+                            "knee {knee}, boot {}",
+                            pose.shins[i].end()
+                        );
+                        assert!((pose.boot(side) * Vec3::NEG_Z).y > 0.18);
+                    }
+                }
+            }
+            assert!(peaks.into_iter().all(|count| count >= 2));
+        }
+    }
+
+    #[test]
+    fn the_running_thigh_extends_before_heel_recovery_and_the_walk_swings_both_shoulders() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let rig = Rig::new(1.75, 0., 0.);
+        let run = |phase| Figure::new(&rig, phase, Vec3::NEG_Z * 3.5, 0.);
+        let push = run(FRAC_PI_2);
+        let hip = push.thighs[0].at.translation;
+        let knee = push.shins[0].at.translation;
+        let ankle = push.shins[0].end();
+        assert!(
+            (knee.z - hip.z) > 0.135 && ankle.z - hip.z > 0.535 && ankle.y < 0.4,
+            "{hip} {knee} {ankle}"
+        );
+        let height = |phase| run(phase).chest.translation.y;
+        assert!(height(FRAC_PI_2) - height(0.08) > 0.06 && height(0.08) < height(-0.08));
+        assert!((push.chest.rotation * Vec3::Y).z < -0.247);
+        for i in 0..2 {
+            let travel = (0..32)
+                .map(|k| {
+                    let f = Figure::new(&rig, k as f32 * TAU / 32., Vec3::NEG_Z * 1.4, 0.);
+                    f.arms.transform_point(f.shoulders[i]).z
+                })
+                .fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+            assert!((0.05..0.065).contains(&(travel.1 - travel.0)), "{travel:?}");
         }
     }
 
@@ -3474,6 +3568,25 @@ mod tests {
     }
 
     #[test]
+    fn crouched_support_boot_covers_the_instep_and_stops_inside_the_toe_cap() {
+        let body = Body::player(&Player {
+            height: 1.25,
+            feet: Vec3::ZERO,
+            ..default()
+        });
+        let ankle = body.figure.shins[0].end();
+        let boot = body.figure.boot(-1.);
+        let across = |height, z| {
+            let at = ankle + boot * vec3(0., height - ANKLE, z);
+            struck_at(&body, at - boot * Vec3::X, boot * Vec3::X)
+        };
+        let foot = Some((Region::Shin, false));
+        assert_eq!(across(0.04, -0.202), foot);
+        assert_eq!(across(0.094, -0.054), foot);
+        assert_eq!(across(0.04, -0.235), None);
+    }
+
+    #[test]
     fn a_shot_across_the_boot_hits_the_foot_from_heel_to_toe() {
         for height in [1.75, 1.25] {
             let body = Body::player(&Player {
@@ -3832,12 +3945,16 @@ mod tests {
             figure.boots[0]
         );
         // The firing heel is up on the ball of the boot, and its knee lower.
-        assert!(figure.boots[1] > 0.5, "firing boot {}", figure.boots[1]);
+        assert!(
+            (0.38..0.43).contains(&figure.boots[1]),
+            "firing boot {}",
+            figure.boots[1]
+        );
         let tip = Quat::from_rotation_x(-figure.boots[1]);
         let ball = ankle[1] + tip * vec3(0., -ANKLE, -BALL);
         let heel = ankle[1] + tip * vec3(0., -ANKLE, HEEL);
         assert!(ball.y.abs() < 0.01, "ball {ball}");
-        assert!(heel.y > 0.08, "heel {heel}");
+        assert!((0.07..0.08).contains(&heel.y), "heel {heel}");
         assert!(knee[0].y - knee[1].y > 0.1, "knees {knee:?}");
     }
 
@@ -4230,6 +4347,9 @@ mod tests {
         let (r, a) = (ready.figure, aiming.figure);
         assert_eq!(r.raise, Vec3::ZERO);
         assert_eq!(a.raise, AIM_RAISE);
+        let sternum = |f: &Figure| f.chest.transform_point(vec3(0., 0.46, -0.05));
+        assert!(sternum(&r).z - sternum(&a).z > 0.044);
+        assert!(a.chest.translation.distance(r.chest.translation) < 1e-5);
         // The stock comes up to just under the eye (1.55 m for a standing
         // soldier) and in towards the centre line, under the right eye.
         let eye = 1.75 - 0.2;

@@ -75,9 +75,13 @@ fn toe_shapes(
     let offset = node.transform_point(position) - crate::injury::BOOT_BALL;
     // Leave the ankle and laces alone. Ease the leather into the crease
     // over a wider band than the rubber outsole.
-    // Keep the last 80 mm of the toe cap rigid with the outsole.
-    let width = (0.01 + offset.y.max(0.) * 0.6).min(TOE - 0.08);
-    let bend = (-offset.z / width).clamp(0., 1.);
+    // Centre the leather crease over the ball. A crease entirely in
+    // front of it shortens the upper as the heel lifts. Keep the final
+    // nine centimetres of the cap rigid with the outsole.
+    let leather = (offset.y / 0.05).clamp(0., 1.);
+    let behind = 0.018 * leather;
+    let ahead = 0.01 + 0.007 * leather;
+    let bend = ((behind - offset.z) / (behind + ahead)).clamp(0., 1.);
     let n = normal / node.scale;
     let tangent = |v: Vec3| Vec3::X.cross(v) * bend;
     let radial = |v: Vec3| -v.with_x(0.) * bend;
@@ -852,7 +856,7 @@ mod tests {
                     toes += 1;
                 }
                 if rest.z > 0.04 && share == 1. {
-                    assert!((0.08..0.14).contains(&at.y), "heel {at}");
+                    assert!((0.065..0.115).contains(&at.y), "heel {at}");
                 }
             }
             assert!(toes > 10);
@@ -868,7 +872,7 @@ mod tests {
             let rotation = Quat::from_rotation_x(-pitch);
             let boot = Transform::from_translation(-(rotation * ball)).with_rotation(rotation);
             let [sin, cos] = super::toe_weights(&boot);
-            for z in [0.027, 0.055, 0.107] {
+            for z in [0.017, 0.027, 0.055, 0.107] {
                 let cap = vec3(0., 0.065, -z);
                 let p = ball + cap;
                 let [a, b] = super::toe_shapes(p, Vec3::Y, &Transform::IDENTITY);
