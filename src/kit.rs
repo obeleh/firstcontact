@@ -263,6 +263,7 @@ fn bolt_hand(grip: Transform, t: f32) -> Transform {
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn animate(
     watch: Res<watch::Watch>,
     killcam: Res<super::killcam::Killcam>,
