@@ -480,7 +480,9 @@ pub fn local_shadow(
         };
         if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
             super::rocket_launcher::hold(&mut figure, carry);
-        } else if p.slot != WeaponSlot::Binoculars && !rifle_in_hand(p.slot) {
+        } else if rifle_in_hand(p.slot) {
+            AimSpring::default().pose(&mut figure, 0.);
+        } else if p.slot != WeaponSlot::Binoculars {
             // Only the local shadow changes pose. Keep the elbow motion
             // from crawling and draw the throwing hand back as it charges.
             let windup = p.throw_strength();
@@ -550,9 +552,7 @@ pub struct Remote {
     reload: f32,
     /// The change of pace the drawn upper body leans into.
     surge: injury::Surge,
-    /// Smoothed turn rate, radians a second left positive, for the head
-    /// leading a turn.
-    spin: f32,
+    lag: AimSpring,
     /// The feet through turns on the spot.
     footing: injury::Footing,
 }
@@ -899,6 +899,10 @@ pub fn remotes(
         };
         if pose.alive() {
             if !actor.alive || actor.collapse.is_some() {
+                actor.lag = AimSpring {
+                    pitch: pose.pitch,
+                    ..default()
+                };
                 // Respawn: clear any collapse, wound marks, and flinch cleanly.
                 actor.collapse = None;
                 actor.alive = true;
@@ -914,8 +918,7 @@ pub fn remotes(
             actor.height = pose.height;
             if dt > 0. {
                 let turned = (pose.yaw - actor.rest_yaw + PI).rem_euclid(TAU) - PI;
-                let rate = (turned / dt).clamp(-8., 8.);
-                actor.spin = scan_rate(actor.spin, rate, dt);
+                actor.lag.advance(turned, pose.pitch, dt);
             }
             actor.speed = pose.speed;
             actor.stride = pose.stride;
@@ -958,8 +961,10 @@ pub fn remotes(
                 phase,
                 (1. - actor.ads) * (1. - actor.speed.length() / 3.),
             );
-            if !pose.glasses {
-                figure.lead_held(actor.spin, actor.footing.turning());
+            if pose.rocket {
+                figure.lead_held(actor.lag.rate.x, actor.footing.turning());
+            } else if !pose.glasses {
+                actor.lag.pose(&mut figure, actor.footing.turning());
             }
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
@@ -1047,7 +1052,10 @@ pub fn remotes(
                     ads: 0.,
                     reload: 0.,
                     surge: default(),
-                    spin: 0.,
+                    lag: AimSpring {
+                        pitch: pose.pitch,
+                        ..default()
+                    },
                     footing: default(),
                 },
                 Transform::from_translation(pose.feet)
@@ -1192,14 +1200,68 @@ fn belt_weights(chest: Quat, pelvis: Quat) -> [f32; 9] {
     ]
 }
 
-/// Pick up a scan in two frames at 30 Hz, then ease back onto the stock.
-fn scan_rate(previous: f32, rate: f32, dt: f32) -> f32 {
-    let response = if rate.abs() > previous.abs() {
-        26.
-    } else {
-        14.
-    };
-    previous.lerp(rate, 1. - (-dt * response).exp())
+/// Critically damped response to the aim rate. The steady yaw gain and
+/// shoulder pivot live in Figure::lead_held. Keep the two axes together so
+/// a diagonal sweep and a reversal have the same decay at any frame rate.
+#[derive(Default)]
+struct AimSpring {
+    rate: Vec2,
+    velocity: Vec2,
+    pitch: f32,
+}
+
+impl AimSpring {
+    fn advance(&mut self, yaw_delta: f32, pitch: f32, dt: f32) {
+        if dt <= 0. {
+            return;
+        }
+        let delta = vec2(yaw_delta, pitch - self.pitch);
+        self.pitch = pitch;
+        let goal = (delta / dt).clamp_length_max(8.);
+        // 80% of a step in two 30 Hz frames, under 1% in five.
+        let omega = 45.;
+        let fall = (-omega * dt).exp();
+        let displacement = self.rate - goal;
+        let slope = self.velocity + omega * displacement;
+        self.rate = goal + (displacement + slope * dt) * fall;
+        self.velocity = (self.velocity - omega * slope * dt) * fall;
+    }
+
+    fn pose(&self, f: &mut Figure, held: f32) {
+        // Aim is already solved. Drag the receiver about the stock, then
+        // solve to the socket in that dragged receiver's frame.
+        f.lead_held(self.rate.x, held);
+        if f.hold.is_some() || f.climbing || f.prone > 0.5 || f.reload < 1. {
+            return;
+        }
+        let pivot = f.arms.transform_point(f.shoulders[1]);
+        let lag = Quat::from_rotation_x((-0.09 * self.rate.y).clamp(-0.09, 0.09));
+        f.arms.translation = pivot + lag * (f.arms.translation - pivot);
+        f.arms.rotation = lag * f.arms.rotation;
+        let socket = ArmJoint::Rifle.pose(f).transform_point(
+            injury::RIFLE + injury::CARRY_SUPPORT.lerp(injury::PRONE_SUPPORT, f.prone),
+        );
+        // Roll the support hand onto the rear edge of the fore-end.
+        // A palm turned fully up needs over 110 degrees of supination.
+        let turn = crate::skeleton::hand_turn(-1., vec3(-0.09, 0.30, 0.95), vec3(0.97, 0.24, 0.));
+        f.rolls[0] = turn * crate::skeleton::grip_rotation(-1.).inverse();
+        // Offset to the pad under the index, inside the 5 mm grip tolerance.
+        let socket = socket + vec3(0.0035, -0.003, 0.001);
+        f.hands[0] = socket;
+        let wrist = crate::skeleton::wrist(-1., socket, f.hand_rotations()[0]);
+        // Near extension the bend plane loses its normal. Supply chest
+        // down as the elbow direction (Holden's two-joint pole rule).
+        let down = f.arms.rotation.inverse() * (f.chest.rotation * Vec3::NEG_Y);
+        f.elbows[0] = support_elbow(f.shoulders[0], wrist, f.elbows[0], down);
+    }
+}
+
+fn support_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, down: Vec3) -> Vec3 {
+    use crate::skeleton::{FOREARM, UPPER_ARM, elbow as solve};
+    let remaining = UPPER_ARM + FOREARM - wrist.distance(shoulder);
+    let fade = (1. - remaining / 0.05).clamp(0., 1.);
+    let hint = elbow.lerp(shoulder + down * UPPER_ARM, fade * fade * (3. - 2. * fade));
+    solve(shoulder, wrist, hint)
 }
 
 /// Turns a posed joint by a hit's snap about the base of the skull, where
@@ -1497,15 +1559,82 @@ mod tests {
     }
 
     #[test]
+    fn support_follows_the_lagged_handguard_through_sweeps_stops_and_reversals() {
+        use crate::skeleton::*;
+        let mut drift = 0f32;
+        let mut worst = 0f32;
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            for height in [1.75, 1.25] {
+                let mut lag = AimSpring::default();
+                let mut pitch = 0.;
+                for frame in 0..hz * 2 {
+                    let rate = if frame < hz / 2 {
+                        1.
+                    } else if frame < hz {
+                        -1.
+                    } else {
+                        0.
+                    };
+                    pitch += rate * dt * 0.36;
+                    lag.advance(rate * dt, pitch, dt);
+                    let mut f = Figure::with_aim(
+                        &Rig::new(height, 0., 0.).looking(pitch),
+                        0.,
+                        Vec3::ZERO,
+                        0.,
+                        1.,
+                    );
+                    let original = f.arms.rotation;
+                    let old = f.arms.transform_point(f.elbows[0]);
+                    lag.pose(&mut f, frame as f32 * dt);
+                    collapse::tests::check_action(&f);
+                    let drag = original.angle_between(f.arms.rotation).to_degrees();
+                    if frame == hz / 3 {
+                        assert!(drag > 4. && drag < 6., "{drag}");
+                    }
+                    if frame > hz * 3 / 2 {
+                        assert!(drag < 0.1);
+                    }
+                    let b = solve(&f.drivers());
+                    let w = b[WRIST_L];
+                    let palm = w.translation - wrist(-1., Vec3::ZERO, w.rotation);
+                    let socket = (f.arms * ArmJoint::Rifle.pose(&f))
+                        .transform_point(injury::RIFLE + injury::CARRY_SUPPORT);
+                    worst = worst.max(palm.distance(socket));
+                    assert!(worst < 0.005, "{hz} Hz, frame {frame}: {worst}");
+                    let elbow = b[LOWERARM01_L].translation;
+                    drift = drift.max(old.distance(elbow));
+                    assert!((w.translation.distance(elbow) - FOREARM).abs() < 0.001);
+                }
+            }
+        }
+        println!("Max elbow displacement {:.1} mm", drift * 1000.);
+        println!("Max support hand error {:.4} mm", 1000. * worst);
+    }
+
+    #[test]
+    fn support_elbow_bends_down_even_when_the_old_hint_crosses_a_straight_arm() {
+        for offset in [-0.001, 0., 0.001] {
+            let wrist = Vec3::NEG_Z * 0.579;
+            let elbow = support_elbow(Vec3::ZERO, wrist, vec3(0., offset, -0.32), Vec3::NEG_Y);
+            assert!(elbow.y < -0.01);
+        }
+    }
+
+    #[test]
     fn the_head_finds_the_scan_in_two_frames_and_returns_to_the_stock() {
         let dt = 1. / 30.;
         let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
         let at_rest = f.head().rotation * Vec3::NEG_Z;
         let rate = 40f32.to_radians();
-        let mut spin = scan_rate(scan_rate(0., rate, dt), rate, dt);
+        let mut lag = AimSpring::default();
+        for _ in 0..2 {
+            lag.advance(rate * dt, 0., dt);
+        }
         let rest_shoulder = f.arms.transform_point(f.shoulders[0]);
         let rest_receiver = f.arms.rotation * Vec3::NEG_Z;
-        f.lead_held(spin, 0.);
+        lag.pose(&mut f, 0.);
         let turn = at_rest
             .angle_between(f.head().rotation * Vec3::NEG_Z)
             .to_degrees();
@@ -1529,10 +1658,10 @@ mod tests {
             "left shoulder protraction {shoulder_travel} m"
         );
         for _ in 0..6 {
-            spin = scan_rate(spin, 0., dt);
+            lag.advance(0., 0., dt);
         }
         let mut settled = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
-        settled.lead_held(spin, 0.);
+        lag.pose(&mut settled, 0.);
         assert!(
             at_rest
                 .angle_between(settled.head().rotation * Vec3::NEG_Z)
