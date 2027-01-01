@@ -3,8 +3,9 @@
 
     python3 scripts/make-distillery-hall.py [--solids FILE]
 
-Pure Python; run it from the repository root. It shares its casks, crates and
-materials with scripts/make-distillery.py. Two oak washbacks stand beside the
+Needs numpy and Pillow; run it from the repository root. It shares its casks,
+crates and materials with scripts/make-distillery.py, and the copper still and
+its finishes are in scripts/distillery_still.py. Two oak washbacks stand beside the
 east wall. The steel gantry their lids are worked from is reached by a stair
 by the doors, and passes the open loading gate over the alley. Casks lie
 racked along the west wall with a copper pot still between them, and the
@@ -24,6 +25,8 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("distillery", Path(__file__).with_name("make-distillery.py"))
 d = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(d)
+sys.path.insert(0, str(Path(__file__).parent))
+import distillery_still as copper  # noqa: E402
 
 ORIGIN = (-35.0, 0.0, -37.5)
 FLOOR = 0.02
@@ -37,6 +40,7 @@ RISE = DECK / RISERS
 WASHBACKS = (-36.15, -39.35)
 VAT_X, VAT_R, VAT_TOP = -33.77, 1.2, 4.25
 IRON = (0.95, 1.0, 1.0)
+STILL = 0.8  # the pot still's scale
 rng = random.Random(4807)
 solids, nodes = [], []
 
@@ -402,8 +406,8 @@ def wash_line(name):
     shade = d.const((0.95, 0.9, 0.86))
     far = WASHBACKS[-1]
     elbow = d.arc(W(x, y - 0.2, far + 0.2), 0.2, math.pi, math.pi / 2, 8, ((0, 0, 1), (0, 1, 0)))
-    d.tube(part, "copper", [W(x, VAT_TOP - 0.02, far), *elbow, W(x, y, WALL_S + 0.02)], 0.06, 20, color=shade)
-    d.tube(part, "copper", [W(x, VAT_TOP - 0.02, WASHBACKS[0]), W(x, y, WASHBACKS[0])], 0.06, 20, color=shade)
+    d.tube(part, "sheet", [W(x, VAT_TOP - 0.02, far), *elbow, W(x, y, WALL_S + 0.02)], 0.06, 20, color=shade)
+    d.tube(part, "sheet", [W(x, VAT_TOP - 0.02, WASHBACKS[0]), W(x, y, WASHBACKS[0])], 0.06, 20, color=shade)
     for z in WASHBACKS:
         for h in (VAT_TOP, VAT_TOP + 0.9):
             d.cylinder(part, "brass", 0.105, 0.0, 0.028, 24, t=W(x, h, z))
@@ -425,7 +429,7 @@ def wash_line(name):
     return part
 
 
-def build():
+def build(length):
     vat = washback("washback")
     for z in WASHBACKS:
         place(vat, (VAT_X, 0, z))
@@ -458,7 +462,9 @@ def build():
     for at in ((-30.85, -40.6), (-31.58, -40.75), (-30.9, -39.85), (-33.75, -46.95), (-34.5, -46.75)):
         stand(*at)
     x, z = -32.0, -46.15
-    place(d.receiver("filling vat", 0.95, 2.3), (x, FLOOR, z), turn(math.pi * 0.75))
+    vat = d.receiver("filling vat", 0.95, 2.3)
+    copper.dress_receiver(d, vat, 0.95, 2.3, 1.5)
+    place(vat, (x, FLOOR, z), turn(math.pi * 0.75))
     drum(x, z, 0.96, 0, 3.15, "metal")
     # Cases of bottles by the west wall.
     crates = [d.crate(f"bottle crate {k + 1}", c) for k, c in enumerate(((0.42, 0.24, 0.1), (0.22, 0.32, 0.16)))]
@@ -479,11 +485,11 @@ def build():
     place(d.pendant("loft lamp", 0.55), (-36.0, 7.21, -42.85))
     # The pot still and its condenser stand in line between the cask racks, the
     # manway to the aisle and the lyne arm along the wall.
-    s, still, cond = 0.8, (-38.35, -35.27), (-38.8, -33.72)
+    s, still, cond = STILL, (-38.35, -35.27), (-38.8, -33.72)
     dx, dz = cond[0] - still[0], cond[1] - still[1]
     aside = (0, math.sqrt(0.5), 0, math.sqrt(0.5))
-    place(d.pot_still("pot still", s, (-dz, 3.05, dx)), (still[0], FLOOR, still[1]), aside)
-    place(d.condenser("condenser", 2.9, 0.27), (cond[0], FLOOR, cond[1]), aside)
+    place(copper.pot_still(d, "pot still", s, (-dz, 2.99, dx), length), (still[0], FLOOR, still[1]), aside)
+    place(copper.condenser(d, "condenser", 2.9, 0.27), (cond[0], FLOOR, cond[1]), aside)
     drum(*still, 1.38 * s, 0, 2.1, "metal")
     solid((still[0] - 0.25, 2.1, still[1] - 0.25), (still[0] + 0.25, 4.3, still[1] + 0.25), "metal")
     solid((cond[0] - 0.23, 0, cond[1] - 0.23), (cond[0] + 0.23, 3.0, cond[1] + 0.23), "metal")
@@ -496,6 +502,9 @@ if __name__ == "__main__":
     d.MATERIALS.pop("ghost")
     d.MATERIALS["cloth"] = dict(color=(1.0, 1.0, 1.0), metallic=0.0, roughness=0.95)
     d.ghost_texture = lambda: d.png(1, 1, [[255, 255, 255]])
-    d.write(build())
+    materials, images, length = copper.finishes(d, STILL)
+    d.MATERIALS.update(materials)
+    d.IMAGES.update(images)
+    d.write(build(length))
     if "--solids" in sys.argv:
         Path(sys.argv[sys.argv.index("--solids") + 1]).write_text(json.dumps(solids))

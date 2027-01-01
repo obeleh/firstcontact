@@ -4126,6 +4126,13 @@ fn spawn_details(
     let mut palette = Vec::new();
     use crate::sim::maps::Texture;
     let mut hall_done = false;
+    if visuals.name == "embassy" {
+        // The distillery's hall, whose copper and steel mirror its roof lights.
+        commands.spawn(super::indirect::room_probe(
+            vec3(-32.6, 0., -47.6),
+            vec3(-23.4, 8.6, -27.4),
+        ));
+    }
     let mut groups = super::facade_batches::Batches::default();
     let mut varied = super::variation::Palette::default();
     let mut receivers = std::collections::HashMap::new();
@@ -4819,7 +4826,7 @@ fn striped_lawn(map: &Range, s: &Solid) -> bool {
 
 /// Lift dark fallback tints gently toward neutral white so tiled PBR textures
 /// keep surface detail readable instead of crushing into flat dark slabs.
-fn soft_surface_tint(rgb: u32) -> Color {
+pub(super) fn soft_surface_tint(rgb: u32) -> Color {
     let c = color(rgb).to_srgba();
     Color::srgb(
         0.55 + 0.45 * c.red,

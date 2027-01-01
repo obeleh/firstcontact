@@ -303,8 +303,8 @@ def jitter(c, amount):
 
 # ---------------------------------------------------------------- materials
 MATERIALS = {
-    # Worn copper on the stills and condensers. A polished finish picks up
-    # a blue rim from the sky even inside the still room.
+    # Worn copper on plain pipes. A polished finish picks up a blue rim from
+    # the sky even indoors.
     "copper": dict(color=(0.80, 0.44, 0.27), metallic=0.55, roughness=0.78),
     "patina": dict(color=(0.42, 0.63, 0.56), metallic=0.1, roughness=0.7),
     "steel": dict(color=(0.66, 0.68, 0.70), metallic=0.85, roughness=0.26),
@@ -317,6 +317,10 @@ MATERIALS = {
     "lamp": dict(color=(1.0, 0.92, 0.75), metallic=0.0, roughness=0.4, emissive=(1.0, 0.78, 0.45)),
     "ghost": dict(color=(1.0, 1.0, 1.0), metallic=0.0, roughness=0.9, texture="ghost", blend=True),
 }
+
+
+# More pictures for a model's materials, by name: PNG or JPEG bytes.
+IMAGES = {}
 
 
 # ---------------------------------------------------------------- textures
@@ -475,106 +479,26 @@ def stamp_segment(ink, ax, ay, bx, by, width):
 
 
 # ---------------------------------------------------------------- pieces
-COPPER = (1.0, 1.0, 1.0)
-
-
-def copper_tint(th, i, y):
-    # Heat-darkened near the base, brighter on the neck; a little mottling.
-    k = 0.78 + 0.22 * min(1.0, y / 3.0) + 0.05 * math.sin(th * 7 + y * 5)
-    return (min(1.0, k), min(1.0, k * 0.97), min(1.0, k * 0.94))
-
-
-def pot_still(name, s, arm_to):
-    """A copper pot still on a steel ring, with a boil ball, swan neck and a
-    lyne arm falling to `arm_to` (local to the still)."""
-    part = Part(name)
-    body = [
-        (0.0, 0.45), (0.85, 0.45), (1.18, 0.62), (1.34, 1.05), (1.38, 1.55), (1.30, 2.05),
-        (1.06, 2.45), (0.72, 2.72), (0.50, 2.92), (0.56, 3.08), (0.64, 3.30), (0.60, 3.52),
-        (0.44, 3.68), (0.36, 4.05), (0.29, 4.5), (0.24, 4.9), (0.22, 5.15),
-    ]
-    body = [(r * s, y * s) for r, y in body]
-    lathe(part, "copper", smooth(body, 5), 64, color=copper_tint)
-    top = body[-1]
-    # The neck's top bend, closed by a dome.
-    lathe(part, "copper", smooth([(top[0], top[1]), (top[0] * 0.95, top[1] + 0.08 * s), (top[0] * 0.6, top[1] + 0.16 * s), (0.0, top[1] + 0.19 * s)], 4), 48, color=copper_tint)
-    # Riveted seams and the shoulder band.
-    for y in (1.05, 1.55, 2.05, 2.92):
-        r = next(rr for rr, yy in body if abs(yy - y * s) < 1e-6) if any(abs(yy - y * s) < 1e-6 for _, yy in body) else None
-        if r:
-            ring(part, "copper", r + 0.012 * s, 0.016 * s, y * s, 64, 6, color=const((0.8, 0.6, 0.5)))
-    # A steel skirt it sits in, and a firebox door.
-    cylinder(part, "iron", 0.95 * s, 0.0, 0.5 * s, 48)
-    ring(part, "iron", 0.97 * s, 0.03 * s, 0.5 * s, 48, 6)
-    box(part, "iron", (0.0, 0.24 * s, 0.96 * s), (0.42 * s, 0.3 * s, 0.04), color=const((0.6, 0.6, 0.6)))
-    # A brass manway on the shoulder, facing the room, and two sight glasses.
-    manway_m = rot_x(math.radians(-62))
-    manway_t = (0.0, 2.38 * s, 0.98 * s)
-    cylinder(part, "brass", 0.24 * s, -0.02, 0.06 * s, 32, manway_m, manway_t)
-    for k in range(8):
-        a = 2 * math.pi * k / 8
-        cylinder(part, "brass", 0.022 * s, 0.05 * s, 0.1 * s, 8, manway_m, add(manway_t, apply(manway_m, (0.2 * s * math.cos(a), 0, 0.2 * s * math.sin(a)))))
-    for a in (0.6, -0.6):
-        m = mat_mul(rot_y(a), rot_x(math.pi / 2))
-        p = apply(rot_y(a), (0.0, 3.3 * s, 0.6 * s))
-        cylinder(part, "brass", 0.1 * s, 0.0, 0.05 * s, 24, m, p)
-        cylinder(part, "glass", 0.075 * s, 0.05 * s, 0.06 * s, 24, m, p, color=const((0.25, 0.22, 0.18)))
-    # The lyne arm: up out of the neck, over, and down to the condenser.
-    neck = (0.0, top[1] + 0.1 * s, 0.0)
-    dx, dz = arm_to[0], arm_to[2]
-    flat = norm((dx, 0, dz))
-    bend = add(neck, (0, 0.18 * s, 0))
-    elbow = add(bend, mul(flat, 0.35 * s))
-    path = [neck, add(neck, (0, 0.1 * s, 0))]
-    path += arc(add(neck, add(mul(flat, 0.3 * s), (0, 0.12 * s, 0))), 0.3 * s, math.pi, math.pi / 2, 8, (flat, (0, 1, 0)))[1:]
-    start = path[-1]
-    path += [lerp(start, arm_to, k / 10) for k in range(1, 11)]
-    tube(part, "copper", path, [0.13 * s] * 3 + [0.12 * s] * (len(path) - 3), 24, color=const((0.95, 0.9, 0.86)))
-    _ = (bend, elbow)
-    # Steel tie rods to the floor ring, as on the old stills.
-    for k in range(4):
-        a = math.pi / 4 + k * math.pi / 2
-        foot = (0.88 * s * math.cos(a), 0.5 * s, -0.88 * s * math.sin(a))
-        lug = (1.22 * s * math.cos(a), 0.62 * s, -1.22 * s * math.sin(a))
-        tube(part, "iron", [foot, lug], 0.02, 8)
-    return part
-
-
-def condenser(name, h, r):
-    part = Part(name)
-    lathe(part, "copper", smooth([(0, 0.25), (r * 0.9, 0.25), (r, 0.4), (r, h - 0.3), (r * 0.85, h - 0.05), (r * 0.45, h + 0.08), (0, h + 0.1)], 4), 40, color=copper_tint)
-    for y in (0.7, h * 0.5, h - 0.45):
-        ring(part, "brass", r + 0.01, 0.022, y, 40, 6)
-    for k in range(3):
-        a = 2 * math.pi * k / 3 + 0.4
-        tube(part, "iron", [(r * 0.8 * math.cos(a), 0.0, -r * 0.8 * math.sin(a)), (r * 0.8 * math.cos(a), 0.5, -r * 0.8 * math.sin(a))], 0.035, 8)
-    # Cooling water in and out, and the low wines pipe to the spirit safe.
-    tube(part, "copper", [(r * 0.9, 0.7, 0.0), (r + 0.25, 0.7, 0.0), (r + 0.3, 0.65, 0.0), (r + 0.3, 0.0, 0.0)], 0.035, 12)
-    tube(part, "copper", [(-r * 0.9, h - 0.4, 0.0), (-r - 0.2, h - 0.4, 0.0), (-r - 0.25, h - 0.35, 0.0), (-r - 0.25, CEILING - 0.3, 0.0)], 0.04, 12)
-    return part
-
-
 def receiver(name, r, h):
     """A stainless spirit receiver on legs, with a gauge glass and manway."""
     part = Part(name)
     leg = 0.55
-    steel = lambda th, i, y: jitter((0.96, 0.97, 1.0), 0.0) if i % 2 else (0.92, 0.93, 0.95)
-    lathe(part, "steel", smooth([(0.0, leg), (r * 0.25, leg + 0.02), (r * 0.8, leg + 0.18), (r, leg + 0.3)], 4), 56)
-    lathe(part, "steel", [(r, leg + 0.3), (r, leg + h)], 56, color=steel)
-    lathe(part, "steel", smooth([(r, leg + h), (r * 0.94, leg + h + 0.12), (r * 0.6, leg + h + 0.26), (0.0, leg + h + 0.3)], 4), 56)
+    lathe(part, "plate", smooth([(0.0, leg), (r * 0.25, leg + 0.02), (r * 0.8, leg + 0.18), (r, leg + 0.3)], 4), 56, u_wrap=6.0, v_scale=-1)
+    lathe(part, "plate", [(r, leg + 0.3), (r, leg + h)], 56, u_wrap=6.0, v_scale=-1)
+    lathe(part, "plate", smooth([(r, leg + h), (r * 0.94, leg + h + 0.12), (r * 0.6, leg + h + 0.26), (0.0, leg + h + 0.3)], 4), 56, u_wrap=6.0, v_scale=-1)
     # Weld seams round the shell.
     for k in range(1, 4):
-        ring(part, "steel", r + 0.004, 0.008, leg + 0.3 + h * k / 4, 56, 4, color=const((0.75, 0.75, 0.76)))
+        ring(part, "plate", r + 0.004, 0.008, leg + 0.3 + h * k / 4, 56, 4, color=const((0.75, 0.75, 0.76)))
     for k in range(4):
         a = math.pi / 4 + k * math.pi / 2
         x, z = (r - 0.12) * math.cos(a), -(r - 0.12) * math.sin(a)
-        cylinder(part, "steel", 0.05, 0.0, leg + 0.25, 12, t=(x, 0, z))
-        cylinder(part, "steel", 0.09, 0.0, 0.02, 16, t=(x, 0, z))
+        cylinder(part, "plate", 0.05, 0.0, leg + 0.25, 12, t=(x, 0, z))
+        cylinder(part, "plate", 0.09, 0.0, 0.02, 16, t=(x, 0, z))
     # Top manway and vent.
-    cylinder(part, "steel", 0.3, leg + h + 0.2, leg + h + 0.42, 32)
-    ring(part, "steel", 0.3, 0.025, leg + h + 0.42, 32, 6)
-    cylinder(part, "steel", 0.06, leg + h + 0.25, leg + h + 0.75, 12)
-    tube(part, "steel", [(0.0, leg + h + 0.75, 0.0), (0.0, leg + h + 0.85, 0.0), (0.1, leg + h + 0.9, 0.0), (0.18, leg + h + 0.82, 0.0)], 0.06, 12)
+    cylinder(part, "plate", 0.3, leg + h + 0.2, leg + h + 0.42, 32)
+    ring(part, "plate", 0.3, 0.025, leg + h + 0.42, 32, 6)
+    cylinder(part, "plate", 0.06, leg + h + 0.25, leg + h + 0.75, 12)
+    tube(part, "plate", [(0.0, leg + h + 0.75, 0.0), (0.0, leg + h + 0.85, 0.0), (0.1, leg + h + 0.9, 0.0), (0.18, leg + h + 0.82, 0.0)], 0.06, 12)
     # A gauge glass up the side facing the room, with brass cocks.
     gx = r + 0.09
     for y in (leg + 0.5, leg + h - 0.2):
@@ -582,9 +506,9 @@ def receiver(name, r, h):
         cylinder(part, "brass", 0.035, y - 0.05, y + 0.05, 12, t=(gx, 0, 0))
     cylinder(part, "glass", 0.018, leg + 0.55, leg + h - 0.25, 12, t=(gx, 0, 0), color=const((0.75, 0.55, 0.25)))
     # The outlet valve and a stencilled ID band.
-    tube(part, "steel", [(0.0, leg + 0.05, 0.0), (0.0, 0.3, 0.0), (0.1, 0.22, 0.0), (0.45, 0.22, 0.0)], 0.045, 12)
+    tube(part, "plate", [(0.0, leg + 0.05, 0.0), (0.0, 0.3, 0.0), (0.1, 0.22, 0.0), (0.45, 0.22, 0.0)], 0.045, 12)
     cylinder(part, "paint", 0.09, 0.15, 0.3, 16, rot_z(math.pi / 2), (0.32, 0.22, 0.0), color=const((0.55, 0.12, 0.1)))
-    lathe(part, "paint", [(r + 0.003, leg + h * 0.62), (r + 0.003, leg + h * 0.72)], 56, color=lambda th, i, y: (0.12, 0.2, 0.15) if abs(th % (2 * math.pi)) < 1.2 or abs(th % (2 * math.pi)) > 5.1 else (0.92, 0.93, 0.95))
+    lathe(part, "paint", [(r + 0.003, leg + h * 0.66), (r + 0.003, leg + h * 0.7)], 56, color=const((0.12, 0.2, 0.15)))
     return part
 
 
@@ -847,8 +771,9 @@ def write(nodes):
 
     textures = {"wood": wood_texture(), "ghost": ghost_texture()}
     images, tex_index = [], {}
-    for key, data in textures.items():
-        images.append({"bufferView": view(data), "mimeType": "image/png", "name": key})
+    for key, data in {**textures, **IMAGES}.items():
+        kind = "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png"
+        images.append({"bufferView": view(data), "mimeType": kind, "name": key})
         tex_index[key] = len(images) - 1
 
     mat_index, materials = {}, []
@@ -857,6 +782,11 @@ def write(nodes):
         if "texture" in m:
             pbr["baseColorTexture"] = {"index": tex_index[m["texture"]]}
         entry = {"name": key, "pbrMetallicRoughness": pbr}
+        if "orm" in m:
+            pbr["metallicRoughnessTexture"] = {"index": tex_index[m["orm"]]}
+            entry["occlusionTexture"] = {"index": tex_index[m["orm"]]}
+        if "normal" in m:
+            entry["normalTexture"] = {"index": tex_index[m["normal"]]}
         if "emissive" in m:
             entry["emissiveFactor"] = list(m["emissive"])
         if m.get("blend"):
