@@ -542,6 +542,8 @@ pub struct Remote {
     rest_yaw: f32,
     /// How far the sights are up, eased like the server raises them.
     ads: f32,
+    /// Seconds left on the rifle's reload, zero when not reloading.
+    reload: f32,
     /// Smoothed change of speed, for the drawn lean into starts and stops.
     accel: Vec3,
     /// Smoothed turn rate, radians a second left positive, for the head
@@ -567,6 +569,10 @@ impl Remote {
     /// Ground speed, metres a second.
     pub fn speed(&self) -> f32 {
         self.speed.length()
+    }
+    /// Seconds left on the rifle's reload, zero when not reloading.
+    pub fn reload(&self) -> f32 {
+        self.reload
     }
 }
 #[derive(Component)]
@@ -916,6 +922,7 @@ pub fn remotes(
             actor.stride = pose.stride;
             actor.rest_feet = pose.feet;
             actor.rest_yaw = pose.yaw;
+            actor.reload = pose.rifle_reload();
             // The sights come up and go down over the time the server
             // takes to raise them (#717).
             actor.ads = super::killcam::ease_sights(
@@ -1038,6 +1045,7 @@ pub fn remotes(
                     rest_feet: pose.feet,
                     rest_yaw: pose.yaw,
                     ads: 0.,
+                    reload: 0.,
                     accel: Vec3::ZERO,
                     spin: 0.,
                     footing: default(),

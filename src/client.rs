@@ -1206,6 +1206,7 @@ fn launch(
     app.add_systems(Last, decals::resolve_imported);
     app.init_resource::<auto_lod::LodCache>()
         .init_resource::<escape_menu::EscapeMenu>()
+        .init_resource::<skin::Speech>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
         .add_systems(First, level_editor::design::release_capture)
@@ -1482,6 +1483,7 @@ fn launch(
                         .after(kit::remotes)
                         .after(kit::local_shadow)
                         .after(kit::react),
+                    skin::callouts.after(kit::remotes).before(skin::face),
                     skin::face.after(kit::remotes),
                     skin::eyes.after(kit::remotes),
                 ),

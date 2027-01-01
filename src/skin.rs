@@ -789,11 +789,14 @@ type NewFace = (
     Without<Mouth>,
 );
 
-/// Callouts being spoken: each soldier's line and when it started. Whatever
-/// raises a soldier's voice calls `say`; `FC_SAY` makes every soldier
-/// repeat a line every 3 seconds, for pictures.
+/// Callouts being spoken: each soldier's line and when it started, and who
+/// is changing magazines. Whatever raises a soldier's voice calls `say`;
+/// `FC_SAY` makes every soldier repeat a line every 3 seconds, for pictures.
 #[derive(Resource, Default)]
-pub(super) struct Speech(std::collections::HashMap<u64, (f32, Vec<Spoken>)>);
+pub(super) struct Speech(
+    std::collections::HashMap<u64, (f32, Vec<Spoken>)>,
+    std::collections::HashSet<u64>,
+);
 
 /// A viseme, its start and its length, in TalkingHead's relative units.
 type Spoken = (face_speech::Viseme, f32, f32);
@@ -804,9 +807,17 @@ const SPEECH_UNIT: f32 = 0.075;
 
 impl Speech {
     /// Start soldier `id` saying `text` at `seconds`.
-    #[allow(dead_code)]
     pub(super) fn say(&mut self, id: u64, text: &str, seconds: f32) {
         self.0.insert(id, (seconds, face_speech::visemes(text)));
+    }
+
+    /// Soldier `id` calls out his reload as it starts.
+    fn reloading(&mut self, id: u64, reloading: bool, seconds: f32) {
+        if !reloading {
+            self.1.remove(&id);
+        } else if self.1.insert(id) {
+            self.say(id, RELOADING, seconds);
+        }
     }
 
     /// How far into a line soldier `id` is, in relative units, and the line.
@@ -819,6 +830,19 @@ impl Speech {
         let t = (seconds - start) / SPEECH_UNIT;
         let end = line.last().map_or(0., |v| v.1 + v.2 + 0.5);
         (t < end).then_some((t, line.as_slice()))
+    }
+}
+
+/// What a soldier says as his rifle reload starts. The reload reaches every
+/// client in the snapshot; chat from a named player carries no soldier id,
+/// and the bots keep their own callouts on the server.
+const RELOADING: &str = "Reloading, cover me";
+
+/// Let every living soldier call out the start of his reload.
+pub(super) fn callouts(time: Res<Time>, remotes: Query<&kit::Remote>, mut speech: ResMut<Speech>) {
+    let now = time.elapsed_secs();
+    for remote in &remotes {
+        speech.reloading(remote.id(), remote.alive() && remote.reload() > 0., now);
     }
 }
 
@@ -1535,6 +1559,23 @@ mod rig_tests {
         // Over after the line.
         assert!(Speech::at(Some(&speech), 7, 3.).is_none());
         assert!(at(3.).get("mouthRollLower") < 0.25);
+    }
+
+    #[test]
+    fn a_reload_is_called_out_once_as_it_starts() {
+        let mut speech = Speech::default();
+        speech.reloading(7, false, 1.);
+        assert!(Speech::at(Some(&speech), 7, 1.).is_none());
+        speech.reloading(7, true, 2.);
+        speech.reloading(7, true, 2.5);
+        // Still the line begun at 2 s, not one restarted each frame.
+        let (t, line) = Speech::at(Some(&speech), 7, 2.5).unwrap();
+        assert!((t - 0.5 / SPEECH_UNIT).abs() < 1e-3 && !line.is_empty());
+        assert!(Speech::at(Some(&speech), 8, 2.5).is_none());
+        // The next reload calls it again.
+        speech.reloading(7, false, 5.);
+        speech.reloading(7, true, 6.);
+        assert!(Speech::at(Some(&speech), 7, 6.1).unwrap().0 < 2.);
     }
 
     #[test]
