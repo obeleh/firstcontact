@@ -175,6 +175,7 @@ pub(super) struct Pass {
     pub muzzle: Vec3,
     /// Where the round stops; moved when the server says where it landed.
     pub stop: Vec3,
+    speed: f32,
     /// When the round was first seen in flight, by the frame clock.
     fired: Option<f32>,
     /// How far from the muzzle the growth has already been swung.
@@ -182,11 +183,12 @@ pub(super) struct Pass {
 }
 
 impl Pass {
-    pub fn new(key: (u64, u64), muzzle: Vec3, stop: Vec3) -> Self {
+    pub fn new(key: (u64, u64), muzzle: Vec3, stop: Vec3, speed: f32) -> Self {
         Self {
             key,
             muzzle,
             stop,
+            speed,
             fired: None,
             swept: f32::NEG_INFINITY,
         }
@@ -197,7 +199,7 @@ impl Pass {
     fn flown(&mut self, now: f32) -> f32 {
         let fired = *self.fired.get_or_insert(now);
         let length = self.muzzle.distance(self.stop);
-        let speed = injury::MUZZLE_SPEED.min(length / TRACER_MIN_LIFE);
+        let speed = self.speed.min(length / TRACER_MIN_LIFE);
         (speed * (now - fired).max(0.)).min(length)
     }
 
@@ -641,7 +643,9 @@ mod tests {
                 .advance_by(std::time::Duration::from_secs_f32(dt));
             world.run_system(system).unwrap();
         };
-        world.resource_mut::<Controls>().fire_tracer((9, 3), fired);
+        world
+            .resource_mut::<Controls>()
+            .fire_tracer((9, 3), fired, default());
         step(&mut world, 0.001);
         // Just out of the muzzle: nothing reached yet.
         assert_eq!(moved(&world), [false, false, false]);
@@ -651,6 +655,7 @@ mod tests {
                 end: vec3(0., 2., -80.),
                 ..fired
             },
+            default(),
         );
         // At tracer speed the round reaches the first stalk after about 25 ms.
         step(&mut world, 0.03);

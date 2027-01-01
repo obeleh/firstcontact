@@ -740,24 +740,29 @@ pub struct RifleSpecs {
     /// optic, held steadier by holding breath; 0 without an optic (#614).
     pub optic_sway: f32,
     /// Share of the damage left at [`FAR_DAMAGE`] and beyond; the loss
-    /// starts at [`NEAR_DAMAGE`].
+    /// starts at `full_damage`.
     pub far_damage: f32,
     /// Share of the usual distance its report carries.
     pub loudness: f32,
     /// Metres within which a clean hit to the head kills, for a weapon whose
     /// damage alone would not.
     pub lethal_head: f32,
+    /// Metres within which its bullets deal their full damage.
+    pub full_damage: f32,
+    /// Bullet speed in metres per second.
+    pub muzzle_speed: f32,
+    /// Metres at which the sights are zeroed: closer shots strike the aim
+    /// point, farther ones fall below it.
+    pub zero: f32,
 }
 
-/// Metres within which every firearm deals its full damage.
-pub const NEAR_DAMAGE: f32 = 30.;
 /// Metres at which a weaker round has lost all it loses.
 pub const FAR_DAMAGE: f32 = 130.;
 
 impl RifleSpecs {
     /// The wound multiplier of a bullet that struck `distance` metres out.
     pub fn power_at(&self, distance: f32) -> f32 {
-        let t = ((distance - NEAR_DAMAGE) / (FAR_DAMAGE - NEAR_DAMAGE)).clamp(0., 1.);
+        let t = ((distance - self.full_damage) / (FAR_DAMAGE - self.full_damage)).clamp(0., 1.);
         self.damage_scale * (1. + (self.far_damage - 1.) * t)
     }
 }
@@ -820,6 +825,9 @@ impl RifleVariant {
                 far_damage: 1.,
                 loudness: 1.,
                 lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -839,6 +847,9 @@ impl RifleVariant {
                 far_damage: 1.,
                 loudness: 1.,
                 lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -858,6 +869,9 @@ impl RifleVariant {
                 far_damage: 1.,
                 loudness: 1.,
                 lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::SniperBolt => RifleSpecs {
                 label: "M24 SWS",
@@ -877,6 +891,9 @@ impl RifleVariant {
                 far_damage: 1.,
                 loudness: 1.,
                 lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::SniperHeavy => RifleSpecs {
                 label: "M82A1",
@@ -896,6 +913,9 @@ impl RifleVariant {
                 far_damage: 1.,
                 loudness: 1.,
                 lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Suppressed => RifleSpecs {
                 label: "M4A1 SOPMOD",
@@ -915,7 +935,10 @@ impl RifleVariant {
                 hip_spread: 0.016,
                 far_damage: 0.85,
                 loudness: 0.3,
-                lethal_head: 0.,
+                lethal_head: f32::INFINITY,
+                full_damage: 60.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Pistol => RifleSpecs {
                 label: "M18",
@@ -935,6 +958,9 @@ impl RifleVariant {
                 far_damage: 0.5,
                 loudness: 0.75,
                 lethal_head: 50.,
+                full_damage: 30.,
+                muzzle_speed: 375.,
+                zero: 25.,
             },
         }
     }

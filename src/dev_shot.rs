@@ -362,7 +362,7 @@ pub(super) fn rustle(
         let stop = eye + look * Vec3::NEG_Z * 80.;
         controls
             .passes
-            .push(super::rustle::Pass::new(key, eye, stop));
+            .push(super::rustle::Pass::new(key, eye, stop, 850.));
     }
 }
 

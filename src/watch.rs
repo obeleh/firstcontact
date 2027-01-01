@@ -995,7 +995,7 @@ pub fn effects(
     for (tick, e) in std::mem::take(&mut watch.fresh) {
         let key = (e.shooter, e.seq);
         if !e.landed {
-            c.fire_tracer(key, e.shot);
+            c.fire_tracer(key, e.shot, e.rifle);
             let close = eyes == Some(e.shooter);
             if close {
                 flashes.trigger_local(e.rifle);
@@ -1016,7 +1016,7 @@ pub fn effects(
                 .extend(super::bolt_cycle(e.rifle, now, away, source));
             continue;
         }
-        c.land_tracer(key, e.shot);
+        c.land_tracer(key, e.shot, e.rifle);
         let confirmation = e
             .shot
             .strike

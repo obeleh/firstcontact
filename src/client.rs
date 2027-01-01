@@ -235,20 +235,23 @@ struct Tracer {
     start: Vec3,
     end: Vec3,
     created: f32,
+    /// The bullet's speed in metres per second.
+    speed: f32,
 }
 
 impl Tracer {
-    fn new(key: (u64, u64), start: Vec3, end: Vec3, now: f32) -> Option<Self> {
+    fn new(key: (u64, u64), start: Vec3, end: Vec3, now: f32, speed: f32) -> Option<Self> {
         (start.distance_squared(end) > 0.01).then_some(Self {
             key,
             start,
             end,
             created: now,
+            speed,
         })
     }
 
     fn point(&self, t: f32) -> Vec3 {
-        let drop = injury::bullet_drop(self.start.distance(self.end));
+        let drop = injury::bullet_drop(self.start.distance(self.end), self.speed);
         self.start.lerp(self.end, t) + Vec3::Y * drop * t * (1. - t)
     }
 
@@ -257,7 +260,7 @@ impl Tracer {
     /// muzzle; then it runs on at the bullet's speed.
     fn span(&self, now: f32) -> Option<(f32, f32)> {
         let length = self.start.distance(self.end);
-        let speed = injury::MUZZLE_SPEED.min(length / TRACER_MIN_LIFE);
+        let speed = self.speed.min(length / TRACER_MIN_LIFE);
         let tail = speed * (now - self.created).max(0.);
         (tail < length).then(|| (tail / length, (tail + TRACER_STREAK).min(length) / length))
     }
@@ -380,7 +383,7 @@ impl Controls {
 
     /// Starts the tracer of a shot as it is fired, toward where it would
     /// strike the map. Each shot, by shooter and sequence, starts once.
-    fn fire_tracer(&mut self, key: (u64, u64), shot: Shot) {
+    fn fire_tracer(&mut self, key: (u64, u64), shot: Shot, rifle: RifleVariant) {
         if self.fired.contains(&key) {
             return;
         }
@@ -389,18 +392,20 @@ impl Controls {
         }
         self.fired.push_back(key);
         let end = shot.hit.map_or(shot.end, |h| h.point);
-        self.passes.push(rustle::Pass::new(key, shot.muzzle, end));
+        let speed = rifle.specs().muzzle_speed;
+        self.passes
+            .push(rustle::Pass::new(key, shot.muzzle, end, speed));
         if shot.tracer {
             self.tracers
-                .extend(Tracer::new(key, shot.muzzle, end, self.elapsed));
+                .extend(Tracer::new(key, shot.muzzle, end, self.elapsed, speed));
         }
     }
 
     /// Moves a flying tracer's impact to where the server says the shot
     /// landed. A shot whose firing was never seen starts its tracer now.
-    fn land_tracer(&mut self, key: (u64, u64), shot: Shot) {
+    fn land_tracer(&mut self, key: (u64, u64), shot: Shot, rifle: RifleVariant) {
         if !self.fired.contains(&key) {
-            self.fire_tracer(key, Shot { hit: None, ..shot });
+            self.fire_tracer(key, Shot { hit: None, ..shot }, rifle);
         } else {
             if let Some(tracer) = self.tracers.iter_mut().find(|t| t.key == key) {
                 tracer.end = shot.end;
@@ -2473,7 +2478,7 @@ fn simulate(
                 reports = usize::from(link.predicted_fire);
                 c.flights.clear();
                 if let Some((seq, shot)) = link.predicted_shot {
-                    c.fire_tracer((link.id, seq), shot);
+                    c.fire_tracer((link.id, seq), shot, p.arm());
                     let occupants: Vec<Vec3> = link
                         .others
                         .iter()
@@ -2487,9 +2492,9 @@ fn simulate(
                 for e in events {
                     let key = (e.shooter, e.seq);
                     if e.landed {
-                        c.land_tracer(key, e.shot);
+                        c.land_tracer(key, e.shot, e.rifle);
                     } else {
-                        c.fire_tracer(key, e.shot);
+                        c.fire_tracer(key, e.shot, e.rifle);
                     }
                     if !e.landed {
                         if e.shooter == link.id {
@@ -2585,7 +2590,7 @@ fn simulate(
             reports += 1;
             c.shots_fired += 1;
             let seq = c.shots_fired;
-            c.fire_tracer((0, seq), shot);
+            c.fire_tracer((0, seq), shot, p.arm());
             let flight = injury::launch(&map, shot, std::iter::empty()).with_rifle(p.arm());
             c.flights.push((seq, flight));
         }
@@ -2606,7 +2611,7 @@ fn simulate(
         });
         c.flights = flights;
         for (key, shot) in landed {
-            c.land_tracer(key, shot);
+            c.land_tracer(key, shot, p.arm());
         }
         if let Some(door) = door {
             map.use_door(door);
@@ -4420,7 +4425,7 @@ mod tests {
 
     #[test]
     fn a_short_tracer_still_shows_for_a_few_ticks() {
-        let tracer = Tracer::new((1, 1), Vec3::ZERO, Vec3::NEG_Z * 5., 0.).unwrap();
+        let tracer = Tracer::new((1, 1), Vec3::ZERO, Vec3::NEG_Z * 5., 0., 850.).unwrap();
         let shown = (0..8)
             .filter(|&tick| tracer.span(tick as f32 * net::DT).is_some())
             .count();
@@ -4438,24 +4443,24 @@ mod tests {
         let mut c = Controls::default();
         // Fired locally, then the server's fired and landed events: one
         // tracer, starting when fired and ending at the confirmed impact.
-        c.fire_tracer((7, 1), shot);
+        c.fire_tracer((7, 1), shot, default());
         assert_eq!(c.tracers.len(), 1);
         let predicted_end = c.tracers[0].end;
         assert_eq!(Some(predicted_end), shot.hit.map(|h| h.point));
-        c.fire_tracer((7, 1), shot);
-        c.land_tracer((7, 1), confirmed);
-        c.land_tracer((7, 1), confirmed);
+        c.fire_tracer((7, 1), shot, default());
+        c.land_tracer((7, 1), confirmed, default());
+        c.land_tracer((7, 1), confirmed, default());
         assert_eq!(c.tracers.len(), 1);
         assert_eq!(c.tracers[0].end, confirmed.end);
         assert_eq!(c.tracers[0].start, shot.muzzle);
         // A late confirmation after the tracer finished adds nothing.
         c.tracers.clear();
-        c.land_tracer((7, 1), confirmed);
+        c.land_tracer((7, 1), confirmed, default());
         assert!(c.tracers.is_empty());
         // A rejected shot never confirms; its tracer just runs out.
         // A landing whose firing was never seen still shows its tracer once.
-        c.land_tracer((8, 4), confirmed);
-        c.land_tracer((8, 4), confirmed);
+        c.land_tracer((8, 4), confirmed, default());
+        c.land_tracer((8, 4), confirmed, default());
         assert_eq!(c.tracers.len(), 1);
         assert_eq!(c.tracers[0].end, confirmed.end);
         // Rounds without a tracer draw none, even if the confirmation has one.
@@ -4465,8 +4470,9 @@ mod tests {
                 tracer: false,
                 ..shot
             },
+            default(),
         );
-        c.land_tracer((7, 2), confirmed);
+        c.land_tracer((7, 2), confirmed, default());
         assert_eq!(c.tracers.len(), 1);
     }
 

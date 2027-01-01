@@ -6,8 +6,9 @@
 
 The suppressor takes the blast away: what is left is a dull, short thump, a
 little of the bullet's crack and the rifle's own action, taken from
-reload-bolt.ogg. The pistol's 9 mm is sharper, lighter and shorter than the
-rifle's 5.56. Writes assets/shot-sopmod.ogg and assets/shot-m18.ogg.
+reload-bolt.ogg. The pistol's 9 mm is a hard, short bang: a little higher
+than the rifle's 5.56, with its low end lifted, driven into soft clipping and
+given back a brief echo. Writes assets/shot-sopmod.ogg and assets/shot-m18.ogg.
 shot.ogg and reload-bolt.ogg are credited in assets/CREDITS.md.
 """
 
@@ -71,8 +72,16 @@ def main():
     at = int(0.030 * RATE)
     quiet[at: at + len(bolt)] += 0.22 * bolt[: len(quiet) - at]
     write("shot-sopmod.ogg", quiet, -10.0)
-    light = band(faster(shot, 1.24), 140, None, 2)
-    write("shot-m18.ogg", fade(light, 0.025, 0.42, 0.70), -4.0)
+    bang = faster(shot, 1.14)
+    bang = bang / np.abs(bang).max()
+    # The snap of the slide's short barrel over a lifted low end.
+    bang += 0.9 * band(bang, 60, 190) + 0.55 * band(bang, 1400, 5200)
+    bang = np.tanh(2.6 * bang / np.abs(bang).max())
+    bang = fade(bang, 0.085, 0.60, 0.95)
+    for delay, gain in ((0.031, 0.10), (0.053, 0.08), (0.083, 0.06), (0.121, 0.045), (0.167, 0.03)):
+        at = int(delay * RATE)
+        bang[at:] += gain * bang[:-at].copy()
+    write("shot-m18.ogg", bang, -4.5)
 
 
 main()

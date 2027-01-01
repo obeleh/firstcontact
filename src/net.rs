@@ -14947,7 +14947,7 @@ mod tests {
         // The bullet is in the air for several ticks.
         let distance = landed.shot.muzzle.distance(landed.shot.end);
         assert!(distance > 30., "{distance}");
-        let flight = (distance / injury::MUZZLE_SPEED / DT) as u64;
+        let flight = (distance / fired.rifle.specs().muzzle_speed / DT) as u64;
         assert!(
             landed.tick >= fired.tick + flight,
             "{} {}",
