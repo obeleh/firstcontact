@@ -14,7 +14,7 @@
 
 use crate::sim::{Level, Range, Solid};
 use avian3d::prelude::Collider;
-use bevy::math::{Quat, Vec2, Vec3};
+use bevy::math::{Quat, UVec2, Vec2, Vec3};
 use bevy::transform::components::Transform;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1343,6 +1343,32 @@ impl TerrainMesh {
             self.heights[r * self.cols + c],
             self.origin[1] + r as f32 * self.cell_size,
         )
+    }
+
+    /// The samples between `low` and `high`, `(x, z)`, as a terrain of their
+    /// own. None when it lies elsewhere.
+    pub fn crop(&self, low: Vec2, high: Vec2) -> Option<Self> {
+        let origin = Vec2::from(self.origin);
+        let last = UVec2::new(self.cols as u32 - 1, self.rows as u32 - 1);
+        let first = ((low - origin) / self.cell_size).floor().max(Vec2::ZERO);
+        let end = ((high - origin) / self.cell_size).ceil();
+        if end.cmplt(Vec2::ONE).any() || first.cmpge(last.as_vec2()).any() {
+            return None;
+        }
+        let (first, end) = (first.as_uvec2(), end.as_uvec2().min(last));
+        let row = |r: u32| {
+            let at = r as usize * self.cols;
+            &self.heights[at + first.x as usize..=at + end.x as usize]
+        };
+        Some(Self {
+            origin: (origin + first.as_vec2() * self.cell_size).into(),
+            cols: (end.x - first.x + 1) as usize,
+            rows: (end.y - first.y + 1) as usize,
+            heights: (first.y..=end.y).flat_map(row).copied().collect(),
+            wear: Vec::new(),
+            texture: self.texture.clone(),
+            ..*self
+        })
     }
 
     /// Exact height and triangle normal at `(x, z)` matching `scene::build_terrain_mesh`

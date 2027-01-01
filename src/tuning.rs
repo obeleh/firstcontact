@@ -513,13 +513,21 @@ mod tests {
             cloud.tune(&tuned(order));
             (cloud.step(age), cloud)
         };
-        let (_, normal) = cloud("smoke=5", 10.);
-        let (_, wide) = cloud("smoke=10", 10.);
-        assert!((wide.radius() / normal.radius() - 2.).abs() < 0.001);
+        let map = Range::layout();
+        let space = |order: &str| {
+            let (_, mut cloud) = cloud(order, 10.);
+            cloud.settle(&map);
+            cloud.fill_now().volume()
+        };
+        let grown = space("smoke=10") / space("smoke=5");
+        assert!(
+            (7.5..9.).contains(&grown),
+            "twice as wide, {grown} times the smoke"
+        );
         assert!(!cloud("burn=30", 29.).0 && cloud("burn=30", 30.).0);
         // Even a short burn thickens enough to hide someone.
         let (gone, short) = cloud("burn=2", 1.);
-        assert!(!gone && short.density() > 0.9, "{}", short.density());
+        assert!(!gone && short.strength() > 0.9 && short.front() > 1.);
     }
 
     #[test]

@@ -267,7 +267,10 @@ impl Watch {
                 self.world.clone_from(&frame.world);
                 self.game = frame.game;
                 self.grenades.clone_from(&frame.grenades);
-                self.smokes.clone_from(&frame.smokes);
+                let before = std::mem::replace(&mut self.smokes, frame.smokes.clone());
+                for cloud in &mut self.smokes {
+                    cloud.keep_fill(&before);
+                }
                 self.doors.clone_from(&frame.doors);
                 self.panes.clone_from(&frame.panes);
             }
@@ -1065,6 +1068,9 @@ pub fn effects(
     // Recordings keep positions only, so their grenades draw as frags.
     grenades.smoking.clear();
     grenades.sensors.clone_from(&watch.world.sensors);
+    for cloud in &mut watch.smokes {
+        cloud.follow(&map);
+    }
     grenades.smokes.clone_from(&watch.smokes);
     grenades.clock = now;
     map.set_door_states(&watch.doors);
