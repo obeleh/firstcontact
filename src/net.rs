@@ -12323,8 +12323,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC82"),
-            "expected FC82 tag, got {:?}",
+            encoded.starts_with(b"FC83"),
+            "expected FC83 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
