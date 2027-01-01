@@ -14,6 +14,10 @@ pub(super) struct Ghillie;
 
 #[derive(Resource)]
 pub(super) struct Wardrobe {
+    legs: Handle<Mesh>,
+    leg_guides: Vec<strand::Guide>,
+    leg_bind: Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
+    trousers: Handle<StandardMaterial>,
     hood: Handle<Mesh>,
     hood_guides: Vec<strand::Guide>,
     cape_guides: Vec<strand::Guide>,
@@ -66,6 +70,8 @@ impl FromWorld for Wardrobe {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let hood_strips = hood_strips();
         let cape_strips = cape_strips();
+        let leg_strips = strand_legs::strips();
+        let legs = meshes.add(strand_legs::mesh(&leg_strips));
         let hood = meshes.add(strip_mesh(&hood_strips));
         let hood_shell = meshes.add(hood_shell());
         let cape = meshes.add(skin_cape(strip_mesh(&cape_strips)));
@@ -74,6 +80,9 @@ impl FromWorld for Wardrobe {
         let whip = meshes.add(spring_chain::whip_mesh());
         let gooseneck = meshes.add(lathe(&gooseneck_rings(), 10));
         let mount = meshes.add(Cylinder::new(0.019, 0.042));
+        let leg_bind = world
+            .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .add(strand_legs::bind());
         let whip_bind = world
             .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
             .add(spring_chain::whip_bind());
@@ -137,6 +146,16 @@ impl FromWorld for Wardrobe {
             perceptual_roughness: 0.96,
             ..default()
         };
+        let burlap = world
+            .resource_mut::<Assets<Image>>()
+            .add(strand_legs::burlap());
+        let trousers = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color_texture: Some(burlap),
+                uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(0.25)),
+                ..cloth.clone()
+            });
         let faded = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
@@ -153,6 +172,10 @@ impl FromWorld for Wardrobe {
             world.resource_mut::<Assets<StandardMaterial>>().add(neck)
         });
         Self {
+            legs,
+            leg_guides: strand::guides(&leg_strips, false),
+            leg_bind,
+            trousers,
             hood,
             hood_guides: strand::guides(&hood_strips, false),
             cape_guides: strand::guides(&cape_strips, true),
@@ -193,6 +216,7 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         (
             detail,
+            strand_legs::dress.after(super::skin::pose),
             spring_chain::swing.after(super::skin::pose),
             skin,
             collar_neck,
@@ -206,6 +230,8 @@ const STRIP_SHADER: Handle<Shader> =
 
 #[path = "strand.rs"]
 mod strand;
+#[path = "strand_legs.rs"]
+mod strand_legs;
 
 // Two world-space offsets per ribbon. Keep each binding within 16 KiB,
 // including the previous pose for the motion-vector prepass.
@@ -380,6 +406,8 @@ const JUTE_SHARE: [f32; 8] = [3., 2.5, 2., 2., 1.6, 1.3, 1.1, 0.7];
 enum Lie {
     /// It hangs free.
     Free,
+    /// A short knot in one thigh or calf bone’s local frame.
+    Leg(usize),
     /// It lies along the observer's hood, then the shoulders, standing off
     /// by its reach, and never across the face opening.
     Hood,
@@ -426,7 +454,7 @@ impl Strip {
             + self.side() * (self.drift * t + kink)
             + Vec3::Y * (4. * self.lift * t * (1. - t) - self.fall * t * t);
         match self.lie {
-            Lie::Free => free,
+            Lie::Free | Lie::Leg(_) => free,
             Lie::Hood | Lie::Pleat => {
                 let y = free.y;
                 let around = free.x.atan2(free.z - HOOD_AXIS_Z);
@@ -1350,14 +1378,14 @@ fn cape_strips() -> Vec<Strip> {
             let u = (j as f32 + rng.range(0.15, 0.85)) / count as f32;
             let centre = (2. * u - 1.) * (CAPE_AROUND - 0.08);
             let y0 = rng.range(y_lo, y_hi);
-            for _ in 0..3 + (rng.next() * 2.) as usize {
+            for strand in 0..3 + (rng.next() * 2.) as usize {
                 let angle = (centre + rng.range(-0.1, 0.1)).clamp(-1.3, 1.3);
                 // Longer tufts hang a few centimetres past the hem.
                 let hem = cape_hem(angle) - rng.range(0., 0.02) - 0.03 * (tuft.length - 1.).max(0.);
                 let y = (y0 + rng.range(-0.025, 0.025)).min(cape_top(angle) - 0.03);
                 let (s, c) = angle.sin_cos();
                 let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt()).clamp(0.06, y - hem);
-                strips.push(Strip {
+                let strip = Strip {
                     root: cape_at(y, angle),
                     out: vec3(s, 0., c).normalize(),
                     reach: rng.range(0.004, 0.012),
@@ -1371,12 +1399,17 @@ fn cape_strips() -> Vec<Strip> {
                     lie: Lie::Cape,
                     jute: tuft.jute(&mut rng),
                     value: rng.range(0.74, 1.16),
-                });
+                };
+                // Move one end per dense lower tuft to the trousers.
+                // Keep the knots and dye sequence on the rest of the cape.
+                if strand != 0 || y_lo > 0. || centre.abs() > 1. {
+                    strips.push(strip);
+                }
             }
         }
     }
     // Burlap patches sewn onto the lower cape.
-    for _ in 0..16 {
+    for _ in 0..8 {
         let angle = rng.range(-1.2, 1.2);
         let y = rng.range(-0.16, 0.14);
         let (s, c) = angle.sin_cos();
@@ -1397,7 +1430,7 @@ fn cape_strips() -> Vec<Strip> {
         });
     }
     // Wide burlap patches sewn flat to the net under the strips.
-    for _ in 0..26 {
+    for _ in 0..12 {
         let angle = rng.range(-1.8, 1.8);
         let (root, normal) = knot(angle, rng.next() * 0.8 * hem(angle));
         let patch = Strip {
@@ -1546,7 +1579,9 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, along)
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
-        .with_computed_smooth_normals()
+        // A short strip has millimetre-wide triangles. Bevy's angle
+        // weighting discards tiny corners, leaving black, unlit folds.
+        .with_computed_area_weighted_normals()
 }
 
 /// How tall the ribbed spring between the radio mount and the whip stands.
@@ -2195,7 +2230,11 @@ mod ghillie_tests {
 
     #[test]
     fn the_strips_vary_in_length_and_dye() {
-        let strips: Vec<_> = hood_strips().into_iter().chain(cape_strips()).collect();
+        let strips: Vec<_> = hood_strips()
+            .into_iter()
+            .chain(cape_strips())
+            .chain(strand_legs::strips())
+            .collect();
         // The hanging strips: stubs, medium strips and long trailing ones,
         // not one curtain of similar lengths.
         let hanging: Vec<f32> = strips.iter().filter(|s| !s.flat).map(length).collect();

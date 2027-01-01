@@ -42,6 +42,7 @@ impl Anchor {
 
 /// Shared across all observers. The middle control is the fold at t=0.68.
 pub(super) struct Guide {
+    joint: usize,
     root: Anchor,
     spans: [Anchor; 2],
     out: Vec3,
@@ -56,12 +57,13 @@ pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
+            let joint = if let Lie::Leg(i) = s.lie { i } else { 0 };
             let anchor = |point| Anchor {
                 point,
                 weights: if cape {
                     cape_weights(point)
                 } else {
-                    [1., 0., 0., 0.]
+                    std::array::from_fn(|i| f32::from(i == joint))
                 },
             };
             let root = s.at(0.);
@@ -70,6 +72,7 @@ pub(super) fn guides(strips: &[Strip], cape: bool) -> Vec<Guide> {
             let length = root.distance(mid) + mid.distance(end);
             let light = (i as f32 * 0.618_034).fract();
             Guide {
+                joint,
                 root: anchor(root),
                 spans: [anchor(mid), anchor(end)],
                 out: s.out,
@@ -144,7 +147,7 @@ impl Strand {
             }
         };
         self.last = Some((root, velocity));
-        let turn = frame.bones[0].affine().matrix3;
+        let turn = frame.bones[guide.joint].affine().matrix3;
         let out = (turn * guide.out).normalize_or(Vec3::Z);
         // Preload against gravity in the authored upright pose. On a slope
         // or a prone body the unbalanced component pulls the cloth down.
@@ -215,6 +218,7 @@ pub(super) fn simulate(
     wardrobe: Res<Wardrobe>,
     mut drapes: Query<(
         &mut Drape,
+        &Mesh3d,
         &MeshMaterial3d<Strips>,
         &GlobalTransform,
         Option<&SkinnedMesh>,
@@ -229,7 +233,7 @@ pub(super) fn simulate(
     if dt <= 0. {
         return;
     }
-    for (mut drape, material, world, skin) in &mut drapes {
+    for (mut drape, mesh, material, world, skin) in &mut drapes {
         let Ok(body) = poses.get(drape.body) else {
             continue;
         };
@@ -245,6 +249,7 @@ pub(super) fn simulate(
             }
             continue;
         }
+        let legs = mesh.0 == wardrobe.legs;
         let mut bones = [*world; CAPE_BONES];
         let guides = if let Some(skin) = skin {
             for (bone, &joint) in bones.iter_mut().zip(&skin.joints) {
@@ -252,11 +257,23 @@ pub(super) fn simulate(
                     *bone = *pose;
                 }
             }
-            &wardrobe.cape_guides
+            if legs {
+                &wardrobe.leg_guides
+            } else {
+                &wardrobe.cape_guides
+            }
         } else {
             &wardrobe.hood_guides
         };
-        let mut obstacles = Vec::with_capacity(5);
+        let mut obstacles = Vec::with_capacity(6);
+        if legs {
+            obstacles.extend(
+                bones
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| strand_legs::panel(i, b)),
+            );
+        }
         let Ok(parts) = children.get(drape.body) else {
             continue;
         };
@@ -274,10 +291,10 @@ pub(super) fn simulate(
             match joint {
                 kit::Joint::Head if skin.is_none() => add(Vec3::Y * 0.59, Vec3::Y * 0.70, 0.092),
                 kit::Joint::Chest => add(Vec3::Y * 0.02, Vec3::Y * 0.40, 0.108),
-                kit::Joint::Thigh(_) if skin.is_some() => {
+                kit::Joint::Thigh(_) if skin.is_some() && !legs => {
                     add(Vec3::ZERO, Vec3::NEG_Y * 0.36, 0.067)
                 }
-                kit::Joint::Arms if skin.is_none() => {
+                kit::Joint::Arms if skin.is_none() || legs => {
                     let Ok(parts) = children.get(part) else {
                         continue;
                     };
@@ -462,6 +479,45 @@ mod ghillie_motion {
                 assert!(gun.normal(point).length() >= gun.radius + g.margin - 1e-5);
                 assert!(point.y >= f.floor + g.margin - 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn short_knots_follow_each_flexing_leg_and_clear_the_trouser_cylinder() {
+        let guides = guides(&strand_legs::strips(), false);
+        for g in &guides {
+            let calf = g.joint % 2 == 1;
+            let side = if g.joint < 2 { -1. } else { 1. };
+            let mut clock = Clock::default();
+            let mut strand = Strand::default();
+            let mut travel = 0_f32;
+            for k in 0..96 {
+                let t = k as f32 / 60.;
+                let mut f = frame(60, &mut clock, Vec3::ZERO);
+                let angle = (t * 8. + side).sin() * 0.5 + if calf { -0.5 } else { 0. };
+                let pose =
+                    Transform::from_xyz(side * 0.11, if calf { 0.45 } else { 0.85 }, -3.5 * t)
+                        .with_rotation(Quat::from_rotation_x(angle));
+                f.bones[g.joint] = pose.into();
+                let leg = strand_legs::panel(g.joint, &f.bones[g.joint]);
+                let obstacles = [leg];
+                f.obstacles = &obstacles;
+                f.floor = 0.;
+                let root = pose.transform_point(g.root.point);
+                assert!(root.distance(g.root.posed(&f.bones)) < 1e-5);
+                let offsets = strand.step(g, &f);
+                for (p, off) in g.spans.iter().zip(offsets) {
+                    let point = pose.transform_point(p.point) + off;
+                    assert!(leg.normal(point).length() >= leg.radius + g.margin - 1e-5);
+                    assert!(point.y >= g.margin);
+                    travel = travel.max(point.distance(root));
+                }
+            }
+            assert!(
+                travel <= g.length * 1.14,
+                "{travel} m from knot on {} m strip",
+                g.length
+            );
         }
     }
 }
