@@ -180,10 +180,10 @@ at one or select the relevant IDs through MCP. These local placement
 shortcuts search flat native maps. The agent can also design its own geometry
 directly using world coordinates.
 
-The F7 history shows the current step and nearby changes. Use undo and redo
-repeatedly to move through up to 64 changes, including edits made at other
-pins. A new accepted change drops the redo branch. The history lasts for
-the editing session. Saving stores the map, never the undo stack. F6 has its
+F7 and MCP share the latest 100 edits per layer across all pins and admins.
+A new edit after undo drops the redo branch. Appending a 101st edit drops
+the oldest entry. History lasts for the editing session.
+Saving stores the map, never the undo stack. F6 has its
 own undo stack. Switching between F6 geometry edits and F7 starts fresh history.
 
 ## Where you give the instruction
