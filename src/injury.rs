@@ -1019,6 +1019,14 @@ impl Footing {
         self.turning
     }
 
+    /// The boot stepping round now, or the one that last came down while
+    /// its weight is still passing over: left 0, right 1.
+    pub fn stepping(&self) -> Option<usize> {
+        self.step
+            .map(|(foot, ..)| foot)
+            .or(self.landed.map(|(foot, _)| foot))
+    }
+
     /// Signed load on the supporting foot, right positive. Both feet
     /// stay down as the weight crosses, then the free foot can lift. It
     /// peaks past 1 so that, added to [`Figure::rest_load`], a step still
@@ -1143,6 +1151,13 @@ impl Footing {
         ([0, 1].map(|i| wrap(self.yaw[i] - yaw)), lift)
     }
 }
+
+/// The stride a walk starts from to lift the left boot first, then the
+/// right: each just before that boot's toe-off (see [`walking_step`]).
+pub const FIRST_STRIDE: [f32; 2] = [
+    std::f32::consts::FRAC_PI_2,
+    3. * std::f32::consts::FRAC_PI_2,
+];
 
 /// How high a boot lifts stepping round in a turn on the spot: 3.6 cm, fitted
 /// to Rocketbox `turn_left_90` / `turn_right_90` peak ankle lifts (3.2–3.8 cm).

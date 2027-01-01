@@ -1656,6 +1656,10 @@ pub struct Player {
     /// Local footstep cadence survives prediction replay on the client.
     #[serde(skip)]
     pub steps: f32,
+    /// The boots stepping round in a turn on the spot, as the drawn body's
+    /// do. It rides in no snapshot; the stride it sets does.
+    #[serde(skip)]
+    pub footing: crate::injury::Footing,
     pub flash: f32,
     /// Set at takeoff and cleared by the landing it causes.
     pub jumped: bool,
@@ -1732,6 +1736,7 @@ impl Default for Player {
             endless: false,
             last: None,
             steps: 0.,
+            footing: default(),
             flash: 0.,
             jumped: false,
             recovery: 0.,
@@ -2816,6 +2821,7 @@ impl Player {
                 self.speed = Vec3::new(0.0, climb_dir * 2.8, 0.0);
                 self.steps += dy.abs();
                 self.stride += dy.abs() * 5.2;
+                self.footing = default();
                 // Step cleanly onto the rooftop when reaching the top rung.
                 if climb_dir > 0.0 && self.feet.y >= ladder.base.y + ladder.height - 0.02 {
                     self.feet = Vec3::new(
@@ -3002,6 +3008,18 @@ impl Player {
         if !self.jumped {
             let local = Quat::from_rotation_y(self.yaw).inverse() * self.speed;
             self.stride += distance * crate::injury::gait_rate(local, self.height);
+        }
+        // A walk out of a turn on the spot starts on the boot that did not
+        // step last, so the same boot never lifts twice running. Standing,
+        // the stride moves no limb, so it can hold that choice.
+        let pace = if self.prone || self.jumped {
+            9.
+        } else {
+            self.speed.length()
+        };
+        self.footing.follow(self.yaw, pace, dt);
+        if let Some(foot) = self.footing.stepping() {
+            self.stride = crate::injury::FIRST_STRIDE[1 - foot];
         }
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {
@@ -3351,6 +3369,51 @@ mod tests {
             blocked_dmg, 0,
             "solid cover should block 40mm splash damage"
         );
+    }
+    #[test]
+    fn a_walk_out_of_a_turn_on_the_spot_starts_on_the_boot_that_did_not_step_last() {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        let ankles = |p: &Player| {
+            let figure = crate::injury::Body::player(p).figure;
+            [0, 1].map(|i| figure.shins[i].end().y)
+        };
+        // Either way, 90 degrees at 100 degrees a second, then straight off
+        // or after the feet have settled.
+        for (turn, settle) in [(1., 0), (-1., 0), (1., 30), (-1., 30)] {
+            let mut p = Player::default();
+            for _ in 0..8 {
+                p.walk(&map, Vec2::ZERO, false, DT);
+            }
+            let rest = ankles(&p);
+            let mut last = None;
+            for _ in 0..54 {
+                p.yaw += turn * 100f32.to_radians() * DT;
+                p.walk(&map, Vec2::ZERO, false, DT);
+                last = p.footing.stepping().or(last);
+            }
+            for _ in 0..settle {
+                p.walk(&map, Vec2::ZERO, false, DT);
+                last = p.footing.stepping().or(last);
+            }
+            let last = last.expect("a 90 degree turn steps");
+            assert_eq!(ankles(&p), rest, "standing, the held stride moves no boot");
+            // The first boot to rise 2 cm clear of the other.
+            let mut first = None;
+            for _ in 0..60 {
+                p.walk(&map, Vec2::NEG_Y, false, DT);
+                let [left, right] = ankles(&p);
+                if (left - right).abs() > 0.02 {
+                    first = Some(if left > right { 0 } else { 1 });
+                    break;
+                }
+            }
+            assert_eq!(
+                first,
+                Some(1 - last),
+                "turn {turn} settle {settle}: boot {last} stepped last"
+            );
+        }
     }
     /// A room divided by a 12 cm wall whose near face is at z = -1.
     fn thin_wall() -> Range {

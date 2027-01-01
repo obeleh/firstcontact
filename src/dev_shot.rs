@@ -51,6 +51,10 @@
 //! an `FC_SHOT_FRAMES` recording it also turns them as the clip turns its
 //! chest, from standing at the first recorded frame, in place of
 //! `FC_PARADE_SPIN`.
+//! `FC_PARADE_PLAN` moves them through the game's own movement from the
+//! first recorded frame instead: legs of `seconds:pace:spin`, as in
+//! `0.5:0:0;0.9:0:100;1.6:1.4:0;1.5:0:0` (stand, turn left 90 degrees on the
+//! spot, walk off at 1.4 m/s, stop), spin in degrees a second.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -347,6 +351,54 @@ impl Shots {
         })
     }
 
+    /// Where `FC_PARADE_PLAN` has moved a soldier who stood at the origin
+    /// facing `yaw` by this frame, through [`Player::walk`] on open ground.
+    fn planned(&self, yaw: f32, height: f32) -> Option<Player> {
+        let plan: Vec<[f32; 3]> = std::env::var("FC_PARADE_PLAN")
+            .ok()?
+            .split(';')
+            .filter_map(|leg| {
+                let v: Vec<f32> = leg
+                    .split(':')
+                    .filter_map(|x| x.trim().parse().ok())
+                    .collect();
+                (v.len() == 3).then(|| [v[0], v[1], v[2]])
+            })
+            .collect();
+        let seconds = if self.frames > 0 {
+            let recorded = self.frame as f32 + self.frames as f32 - self.settle as f32 - 1.;
+            (recorded / RECORDING_RATE).max(0.)
+        } else {
+            0.
+        };
+        let mut map = crate::sim::Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
+        let duck = height < crate::sim::STAND_HEIGHT - 0.1;
+        let mut p = Player {
+            yaw,
+            height,
+            ..default()
+        };
+        let dt = crate::net::DT;
+        for _ in 0..8 {
+            p.walk(&map, Vec2::ZERO, duck, dt);
+        }
+        let mut ticks = (seconds / dt).round() as u32;
+        for [span, pace, spin] in plan {
+            for _ in 0..((span / dt).round() as u32).min(ticks) {
+                p.yaw += spin.to_radians() * dt;
+                p.walk(
+                    &map,
+                    vec2(0., -(pace / crate::sim::WALK_PACE).min(1.)),
+                    duck,
+                    dt,
+                );
+            }
+            ticks = ticks.saturating_sub((span / dt).round() as u32);
+        }
+        Some(p)
+    }
+
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
         let [speed, height, heading, distance] = self.gait?;
         let view = self.poses.get(self.shot).or(self.poses.last())?;
@@ -373,6 +425,7 @@ impl Shots {
         let moving = Quat::from_rotation_y(yaw + heading.to_radians()) * Vec3::NEG_Z;
         let middle = (count as f32 - 1.) / 2.;
         let walked = self.walked();
+        let planned = self.planned(view.yaw + turn.to_radians(), height);
         let step = walked
             * crate::injury::gait_rate(
                 Quat::from_rotation_y(heading.to_radians()) * Vec3::NEG_Z * speed,
@@ -391,6 +444,13 @@ impl Shots {
                         stride: i as f32 * std::f32::consts::FRAC_PI_4 + step,
                         ..default()
                     };
+                    if let Some(p) = &planned {
+                        soldier.feet = soldier.feet.with_y(view.feet.y) + p.feet.with_y(0.);
+                        soldier.yaw = p.yaw;
+                        soldier.speed = p.speed;
+                        soldier.stride = p.stride;
+                        soldier.height = p.height;
+                    }
                     // Fall dead this many frames before the capture.
                     let dies = env("FC_PARADE_DEATH").and_then(|v| v.parse::<u32>().ok());
                     soldier.health.hp = if dies.is_some_and(|d| self.frame + d >= self.settle) {
