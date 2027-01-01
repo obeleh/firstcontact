@@ -5,6 +5,9 @@ use bevy::mesh::morph::MeshMorphWeights;
 
 #[path = "kit_actions.rs"]
 mod actions;
+#[path = "kit_breath.rs"]
+mod respiration;
+use respiration::Breath;
 #[path = "kit_collapse.rs"]
 pub(super) mod collapse;
 #[path = "kit_contact.rs"]
@@ -323,6 +326,7 @@ pub struct LocalShadowBody {
     alive: bool,
     pub(super) collapse: Option<Collapse>,
     motion: collapse::History,
+    breath: Breath,
     rest_feet: Vec3,
     rest_yaw: f32,
 }
@@ -335,6 +339,7 @@ impl Default for LocalShadowBody {
             alive: true,
             collapse: None,
             motion: default(),
+            breath: default(),
             rest_feet: Vec3::ZERO,
             rest_yaw: 0.,
         }
@@ -480,6 +485,7 @@ pub fn local_shadow(
     if p.health.hp > 0 {
         if !actor.alive || actor.collapse.is_some() {
             actor.collapse = None;
+            actor.breath = Breath::default();
             actor.alive = true;
         }
         root.translation = p.feet;
@@ -505,7 +511,10 @@ pub fn local_shadow(
             }
             actions::toss(&mut figure, actor.windup, p.frag_cooldown);
         }
-        figure.breathe(time.elapsed_secs(), 0., p.speed.length() / 6.);
+        actor
+            .breath
+            .advance(dt, injury::IdleProfile::of(0.).breath_hz, p.speed.length());
+        actor.breath.apply(&mut figure, time.elapsed_secs(), 0.);
         actor.motion.sample(&figure, p.yaw, dt);
         for child in children.iter() {
             if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
@@ -564,6 +573,7 @@ pub struct Remote {
     alive: bool,
     pub(super) collapse: Option<Collapse>,
     motion: collapse::History,
+    breath: Breath,
     rest_feet: Vec3,
     rest_yaw: f32,
     /// How far the sights are up, eased like the server raises them.
@@ -593,6 +603,11 @@ impl Remote {
     /// Ground speed, metres a second.
     pub fn speed(&self) -> f32 {
         self.speed.length()
+    }
+    /// Current respiratory sample for the face driver. Reading it never
+    /// advances the clock, even when the face updates at a different LOD.
+    pub(super) fn breath(&self) -> Breath {
+        self.breath
     }
     /// Seconds left on the rifle's reload, zero when not reloading.
     pub fn reload(&self) -> f32 {
@@ -933,8 +948,10 @@ pub fn remotes(
             continue;
         };
         if pose.alive() {
+            let phase = (actor.id % 97) as f32 * 0.618;
             if !actor.alive || actor.collapse.is_some() {
                 actor.ads = 0.;
+                actor.breath = Breath::new(phase);
                 actor.lag = AimSpring {
                     pitch: pose.pitch,
                     ..default()
@@ -983,7 +1000,6 @@ pub fn remotes(
             let settled = figure.prone > 0. || figure.climbing;
             let pace = if settled { 9. } else { actor.speed.length() };
             let (turn, lift) = actor.footing.follow_with(pose.yaw, pace, dt, profile.turn);
-            let phase = (actor.id % 97) as f32 * 0.618;
             let at_ease = if settled || pose.glasses {
                 0.
             } else {
@@ -997,7 +1013,6 @@ pub fn remotes(
                 (actor.footing.load() + rest).clamp(-1., 1.),
                 profile.turn,
             );
-            figure.breathe_with(time.elapsed_secs(), phase, actor.speed.length() / 6., idle);
             if !pose.glasses {
                 figure.habit_with(
                     phase,
@@ -1021,6 +1036,12 @@ pub fn remotes(
                     Some((phase, actor.speed.length())),
                 );
             }
+            actor
+                .breath
+                .advance(dt, idle.breath_hz, pose.speed.length());
+            actor
+                .breath()
+                .apply(&mut figure, time.elapsed_secs(), phase);
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
                 collapse::stagger(flinch, &root, &mut figure);
@@ -1098,6 +1119,7 @@ pub fn remotes(
                     alive: true,
                     collapse: None,
                     motion: default(),
+                    breath: Breath::new((pose.id % 97) as f32 * 0.618),
                     rest_feet: pose.feet,
                     rest_yaw: pose.yaw,
                     ads: f32::from(pose.glasses && pose.aiming),
@@ -1842,6 +1864,7 @@ mod tests {
             let rate = pace * injury::gait_rate(velocity, 1.75);
             let mut lag = AimSpring::default();
             let mut surge = injury::Surge::default();
+            let mut breath = Breath::new(phase);
             let mut path = Vec::new();
             let mut arm = Vec::new();
             let mut wrist = Vec::new();
@@ -1850,11 +1873,12 @@ mod tests {
             for k in 0..=(2. * TAU / (rate * dt)).ceil() as usize {
                 let t = k as f32 * dt;
                 let mut f = Figure::with_aim(&rig, t * rate, velocity, 0., 0.);
-                f.breathe(t, phase, pace / 6.);
+                breath.advance(dt, injury::IdleProfile::of(phase).breath_hz, pace);
                 f.habit(phase, 1. - pace / 2.);
                 f.lean_into(surge.follow(velocity, dt));
                 lag.advance(0., 0., dt);
                 lag.pose(&mut f, 0.);
+                breath.apply(&mut f, t, phase);
                 let b = solve(&f.drivers());
                 let chest = Joint::Chest.pose(&f);
                 let elbow = b[LOWERARM01_L].translation;

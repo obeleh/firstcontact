@@ -358,6 +358,10 @@ mod tests {
                 let mut f = Figure::new(&rig, stride, velocity, 0.);
                 f.habit(phase, 1. - pace / 2.);
                 AimSpring::default().pose_with(&mut f, 0., Some((phase, pace)));
+                let mut clock = super::super::Breath::new(phase);
+                let t = k as f32 * 0.1;
+                clock.advance(t, injury::IdleProfile::of(phase).breath_hz, pace);
+                clock.apply(&mut f, t, phase);
                 collapse::tests::check_action(&f);
                 let d = f.drivers();
                 let b = solve_grip(&d);
