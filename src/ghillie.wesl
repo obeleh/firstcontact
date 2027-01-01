@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     mesh_functions,
+    skinning,
     view_transformations::position_world_to_clip,
 };
 @if(PREPASS_PIPELINE)
@@ -51,15 +52,23 @@ fn sway(local: vec3<f32>, strip: vec2<f32>, time: f32) -> vec3<f32> {
 fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
     var out: VertexOutput;
-    let model = mesh_functions::get_world_from_local(v.instance_index);
+    // The cape's strips are skinned to its bones; the hood's ride the head.
+    var model = mesh_functions::get_world_from_local(v.instance_index);
+    @if(SKINNED) {
+        model = skinning::skin_model(v.joint_indices, v.joint_weights, input.instance_index);
+    }
     var strip = vec2(0.0);
     @if(VERTEX_UVS_A) {
         strip = v.uv;
         out.uv = v.uv;
     }
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+        var previous = model;
+        @if(SKINNED) {
+            previous = skinning::skin_prev_model(v.joint_indices, v.joint_weights, input.instance_index);
+        }
         let before = v.position + sway(v.position, strip, globals.time - globals.delta_time);
-        out.previous_world_position = mesh_functions::mesh_position_local_to_world(model, vec4(before, 1.0));
+        out.previous_world_position = mesh_functions::mesh_position_local_to_world(previous, vec4(before, 1.0));
     }
     let local = v.position + sway(v.position, strip, globals.time);
     let world = mesh_functions::mesh_position_local_to_world(model, vec4(local, 1.0));
@@ -69,7 +78,9 @@ fn vertex(input: Vertex) -> VertexOutput {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
     }
-    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    @if((!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) && SKINNED)
+    out.world_normal = skinning::skin_normals(model, v.normal);
+    @if((!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) && !SKINNED)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, v.instance_index);
     @if(VERTEX_COLORS)
     out.color = v.color;

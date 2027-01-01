@@ -17,6 +17,10 @@ pub(super) struct Wardrobe {
     hood: Handle<Mesh>,
     hood_shell: Handle<Mesh>,
     cape: Handle<Mesh>,
+    /// The woven cape the cape strips are tied onto, skinned like them to
+    /// the chest, the seat and the two halves of the hem.
+    cape_shell: Handle<Mesh>,
+    cape_bind: Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
     strap: Handle<Mesh>,
     whip: Handle<Mesh>,
     /// The whip's spring and the mount that holds it on the radio.
@@ -83,11 +87,17 @@ impl FromWorld for Wardrobe {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let hood = meshes.add(strip_mesh(&hood_strips()));
         let hood_shell = meshes.add(hood_shell());
-        let cape = meshes.add(strip_mesh(&cape_strips()));
+        let cape = meshes.add(skin_cape(strip_mesh(&cape_strips())));
+        let cape_shell = meshes.add(skin_cape(cape_shell()));
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
         let whip = meshes.add(lathe(&whip_rings(), 8));
         let gooseneck = meshes.add(lathe(&gooseneck_rings(), 10));
         let mount = meshes.add(Cylinder::new(0.019, 0.042));
+        let cape_bind = world
+            .resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .add(bevy::mesh::skinning::SkinnedMeshInverseBindposes::from(
+                vec![Mat4::from_translation(-crate::skeleton::PELVIS); CAPE_BONES],
+            ));
         let black = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
@@ -172,6 +182,8 @@ impl FromWorld for Wardrobe {
             hood,
             hood_shell,
             cape,
+            cape_shell,
+            cape_bind,
             strap,
             whip,
             gooseneck,
@@ -197,8 +209,17 @@ pub(super) fn plugin(app: &mut App) {
             Shader::from_wesl(include_str!("ghillie.wesl"), "ghillie.wesl"),
         )
         .expect("static shader UUID");
-    app.init_resource::<Wardrobe>()
-        .add_systems(Update, (detail, swing, sway_strips, skin, collar_neck));
+    app.init_resource::<Wardrobe>().add_systems(
+        Update,
+        (
+            detail,
+            swing,
+            sway_strips,
+            skin,
+            collar_neck,
+            pose_cape.after(super::skin::pose),
+        ),
+    );
 }
 
 const STRIP_SHADER: Handle<Shader> =
@@ -316,26 +337,37 @@ impl Wardrobe {
         mesh: &Handle<Mesh>,
         (height, axis): (f32, Vec2),
         sway: Dangle,
+        skin: Option<bevy::mesh::skinning::SkinnedMesh>,
     ) {
         let own = strips.add(strip_material(Vec4::ZERO, vec4(axis.x, 0., axis.y, 0.)));
-        commands
-            .spawn((
-                ChildOf(parent),
-                sway,
-                Drape {
-                    material: own.clone(),
-                    bounce: default(),
-                },
-                Transform::from_xyz(0., height, 0.),
-                Visibility::default(),
-            ))
-            .with_child((
+        let mut pivot = commands.spawn((
+            ChildOf(parent),
+            sway,
+            Drape {
+                material: own.clone(),
+                bounce: default(),
+            },
+            Transform::from_xyz(0., height, 0.),
+            Visibility::default(),
+        ));
+        pivot.with_children(|pivot| {
+            let mut hung = pivot.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(own),
                 Transform::from_xyz(0., -height, 0.),
                 uniform_range(),
             ));
+            if let Some(skin) = skin {
+                hung.insert((skin, bevy::camera::visibility::NoAutoAabb, skinned_bounds()));
+            }
+        });
     }
+}
+
+/// Skinned parts draw wherever their bones take them, so give them bounds
+/// that hold the whole soldier in any pose.
+fn skinned_bounds() -> bevy::camera::primitives::Aabb {
+    bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-2.), Vec3::splat(2.))
 }
 
 fn uniform_range() -> bevy::camera::visibility::VisibilityRange {
@@ -418,6 +450,8 @@ enum Lie {
     Pleat,
     /// It falls over the radio pack rather than through it.
     Pack,
+    /// It lies along the woven cape, down over the seat and thighs.
+    Cape,
 }
 
 /// One strip of jute or burlap. It is tied on at `root`, reaches out along
@@ -465,8 +499,15 @@ impl Strip {
                 let off = self.reach * t * (2. - t);
                 hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * off
             }
+            Lie::Cape => {
+                let around = cape_around(free.x, free.y);
+                let off = self.reach * t * (2. - t);
+                cape_at(free.y, around) + cape_normal(around) * off
+            }
             Lie::Pack => {
-                let back = pack_back(free.y) + 0.012;
+                // Over the pack the woven cape lies on it; stay on top.
+                let cape = cape_depth(free.x, free.y).map_or(0., |z| z + 0.006);
+                let back = (pack_back(free.y) + 0.012).max(cape);
                 // Round the side of the pack instead of stepping across
                 // its corner in the middle of a ribbon.
                 let side = ((free.x.abs() - 0.16) / 0.065).clamp(0., 1.);
@@ -549,6 +590,203 @@ fn pack_back(y: f32) -> f32 {
     let i = BACK.windows(2).position(|w| y <= w[1][0]).unwrap_or(6);
     let [a, b] = [BACK[i], BACK[i + 1]];
     a[1] + (b[1] - a[1]) * (y - a[0]) / (b[0] - a[0])
+}
+
+/// The cape, chest frame (origin on the hip axis), by height: how far it
+/// stands behind the spine down the middle, how far it reaches to each
+/// side and how far back it is there. It lies on the radio pack, curves
+/// in about 13 cm beneath it onto the seat and hangs 3-5 cm off the seat
+/// and the backs of the thighs, wrapping round to their outer sides.
+const CAPE_PROFILE: [[f32; 4]; 10] = [
+    [-0.32, 0.091, 0.217, -0.006],
+    [-0.20, 0.096, 0.205, 0.],
+    [-0.10, 0.108, 0.195, 0.01],
+    [-0.02, 0.126, 0.19, 0.],
+    [0.04, 0.143, 0.188, 0.015],
+    [0.10, 0.174, 0.19, 0.045],
+    [0.16, 0.236, 0.196, 0.065],
+    [0.20, 0.275, 0.205, 0.09],
+    [0.36, 0.28, 0.215, 0.11],
+    [0.46, 0.216, 0.205, 0.08],
+];
+/// How far round from the spine the cape reaches to either side, radians.
+const CAPE_AROUND: f32 = 1.35;
+/// The cape's bones: the chest joint, the seat, then the left and right
+/// halves of the hem.
+const CAPE_BONES: usize = 4;
+
+fn cape_row(y: f32) -> [f32; 4] {
+    let y = y.clamp(CAPE_PROFILE[0][0], CAPE_PROFILE[CAPE_PROFILE.len() - 1][0]);
+    let i = CAPE_PROFILE
+        .windows(2)
+        .position(|w| y <= w[1][0])
+        .unwrap_or(CAPE_PROFILE.len() - 2);
+    let [a, b] = [CAPE_PROFILE[i], CAPE_PROFILE[i + 1]];
+    let k = (y - a[0]) / (b[0] - a[0]);
+    std::array::from_fn(|j| a[j] + (b[j] - a[j]) * k)
+}
+
+/// The cape's surface at height `y`, `around` from the spine (0) to the
+/// outer side of either thigh (±`CAPE_AROUND`).
+fn cape_at(y: f32, around: f32) -> Vec3 {
+    let [y, back, half, side] = cape_row(y);
+    let around = around.clamp(-CAPE_AROUND, CAPE_AROUND);
+    let (s, c) = around.sin_cos();
+    // Flat across the back of the pack, rounder over the seat.
+    let flat = 0.8 - 0.45 * ((y - 0.08) / 0.08).clamp(0., 1.);
+    vec3(half * s, y, side + (back - side) * c.max(0.).powf(flat))
+}
+
+/// How far round from the spine a point at `x` across the cape lies.
+fn cape_around(x: f32, y: f32) -> f32 {
+    let half = cape_row(y)[2];
+    (x / half)
+        .clamp(-1., 1.)
+        .asin()
+        .clamp(-CAPE_AROUND, CAPE_AROUND)
+}
+
+fn cape_normal(around: f32) -> Vec3 {
+    vec3(around.sin(), 0., around.cos().max(0.2)).normalize()
+}
+
+/// How far behind the spine the cape is at `x` across and `y` up, where
+/// it covers that point.
+fn cape_depth(x: f32, y: f32) -> Option<f32> {
+    let half = cape_row(y)[2] * CAPE_AROUND.sin();
+    (x.abs() < half && y > cape_hem(0.) && y < cape_top(0.))
+        .then(|| cape_at(y, cape_around(x, y)).z)
+}
+
+/// The cape's upper edge: over the pack's shoulders at the spine, lower
+/// at the sides so it passes under the arms.
+fn cape_top(around: f32) -> f32 {
+    0.44 - 0.2 * (around / CAPE_AROUND).powi(2)
+}
+
+/// The cape's lower edge: below mid-thigh behind, a little higher round
+/// the outer thighs.
+fn cape_hem(around: f32) -> f32 {
+    -0.29 + 0.07 * (around / CAPE_AROUND).powi(2)
+}
+
+/// How much each cape bone carries a point, chest frame: the chest over
+/// the pack, the seat from the belt down, and each half of the hem below
+/// the seat, blended across the middle.
+fn cape_weights(p: Vec3) -> [f32; CAPE_BONES] {
+    let smooth = |t: f32| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let chest = smooth((p.y - 0.04) / 0.12);
+    let hem = (1. - chest) * smooth((-0.02 - p.y) / 0.16);
+    let seat = 1. - chest - hem;
+    let left = smooth((0.07 - p.x) / 0.14);
+    [chest, seat, hem * left, hem * (1. - left)]
+}
+
+/// Moves a chest-frame cape mesh into the soldier frame of its bind pose
+/// and weights it to the cape bones.
+fn skin_cape(mut mesh: Mesh) -> Mesh {
+    use bevy::mesh::VertexAttributeValues::{Float32x3, Float32x4, Uint16x4};
+    let Some(Float32x3(positions)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else {
+        panic!("cape meshes have positions");
+    };
+    let weights: Vec<[f32; 4]> = positions
+        .iter_mut()
+        .map(|p| {
+            let at = Vec3::from(*p);
+            *p = (at + crate::skeleton::PELVIS).to_array();
+            cape_weights(at)
+        })
+        .collect();
+    let joints = vec![[0u16, 1, 2, 3]; weights.len()];
+    mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, Uint16x4(joints));
+    mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, Float32x4(weights));
+    mesh
+}
+
+/// The woven burlap base of the cape: over the radio pack from under the
+/// hood's skirt, in under the pack and down over the seat and the backs of
+/// the thighs. Overlapping folds 2-4 cm wide run down it, bunching where
+/// it turns in under the pack. Chest frame.
+fn cape_shell() -> Mesh {
+    const AROUND: usize = 110;
+    const ROWS: usize = 56;
+    let mut positions = vec![];
+    let mut colors = vec![];
+    let mut uv = vec![];
+    let mut indices = vec![];
+    for row in 0..=ROWS {
+        let v = row as f32 / ROWS as f32;
+        for col in 0..=AROUND {
+            let u = col as f32 / AROUND as f32;
+            let around = (2. * u - 1.) * CAPE_AROUND;
+            let h = |k: usize| ((col * k + 7) * 2_654_435_761 % 1000) as f32 / 1000.;
+            // A frayed hem with tongues of 1-4 cm.
+            let bottom = cape_hem(around)
+                - 0.012 * (around * 9. + 0.7).sin().max(0.)
+                - if h(13) > 0.7 {
+                    0.03 * h(17)
+                } else {
+                    0.008 * h(5)
+                };
+            let top = cape_top(around);
+            let y = bottom + (top - bottom) * v;
+            // Folds 2-4 cm wide and of uneven depth, each lapping over the
+            // next like shingles. Over the pack they are pulled down and
+            // in from its shoulders; below it they hang straight and
+            // wander a little.
+            let arc = around * cape_row(y)[2];
+            let over = ((y - 0.12) / 0.1).clamp(0., 1.);
+            let slant = arc - arc.signum() * over * (0.44 - y) * 0.7;
+            let wander = slant / 0.03
+                + 0.55 * (slant * 13. + y * 6.).sin()
+                + 0.35 * (slant * 29. - y * 4.).sin()
+                + 0.8 * y;
+            let (k, f) = (wander.floor(), wander.fract());
+            let depth = 0.002 + 0.005 * ((k * 12.9898).sin() * 43_758.547).fract().abs();
+            let tau = std::f32::consts::TAU;
+            let lap = depth * ((f * tau).sin() + 0.35 * (f * 2. * tau).sin());
+            // The cloth gathers where it turns in under the pack.
+            let under = (1. - ((y - 0.13) / 0.05).abs()).max(0.);
+            let gather = 0.005 * under * (y * 120. + around * 3.).sin();
+            // Free of the pack, the cloth hangs in deeper, softer folds.
+            let hang = ((0.1 - y) / 0.2).clamp(0., 1.);
+            let sway = 0.006 * hang * (arc * 24. + 0.4 * (y * 9.).sin()).sin();
+            let fold = lap + gather + sway;
+            let p = cape_at(y, around) + cape_normal(around) * (fold + 0.002);
+            positions.push(p.to_array());
+            uv.push([arc * 9., y * 9.]);
+            let patch = (p.x * 23.).sin() * (p.y * 19. + p.z * 13.).cos() * 0.5 + 0.5;
+            // Darker in the folds' hollows, with the weave's coarse slubs.
+            let slub = ((p.x * 211.).sin() * (p.y * 157.).sin() * 0.5 + 0.5).powi(3);
+            let grain = 0.5 + 0.4 * slub + fold * 30.;
+            let dye = JUTE[1]
+                .iter()
+                .zip(JUTE[4])
+                .map(|(a, b)| a + (b - a) * patch)
+                .collect::<Vec<_>>();
+            let value = 0.55 + 0.22 * grain;
+            colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
+        }
+    }
+    let width = AROUND as u32 + 1;
+    for row in 0..ROWS as u32 {
+        for col in 0..AROUND as u32 {
+            let a = row * width + col;
+            let b = a + width;
+            indices.extend([a, a + 1, b, b, a + 1, b + 1]);
+        }
+    }
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+        .with_computed_smooth_normals();
+    mesh.generate_tangents().expect("cape has woven UVs");
+    mesh
 }
 
 /// How far below its line the hood's hem hangs at column `col`: mostly
@@ -988,28 +1226,59 @@ fn cape_strips() -> Vec<Strip> {
             });
         }
     }
-    // Below the pack the smock's skirt carries longer strips past the seat
-    // to mid-thigh, back and sides only so the thighs lift clear in front.
-    // They flare back so a leg swinging behind the hip stays under them.
-    for _ in 0..44 {
-        let tuft = Tuft::new(&mut rng);
-        let angle = rng.range(-1.45, 1.45);
+    // Below the pack the strips are tied onto the cape in staggered rows
+    // down to mid-thigh. They lie along it and hang past the hem by a few
+    // centimetres at most rather than fanning out behind.
+    for (count, y_lo, y_hi) in [(12, 0.1, 0.19), (15, -0.02, 0.1), (15, -0.15, -0.02)] {
+        for j in 0..count {
+            let tuft = Tuft::new(&mut rng);
+            let u = (j as f32 + rng.range(0.15, 0.85)) / count as f32;
+            let centre = (2. * u - 1.) * (CAPE_AROUND - 0.08);
+            let y0 = rng.range(y_lo, y_hi);
+            for _ in 0..3 + (rng.next() * 2.) as usize {
+                let angle = (centre + rng.range(-0.1, 0.1)).clamp(-1.3, 1.3);
+                // Longer tufts hang a few centimetres past the hem.
+                let hem = cape_hem(angle) - rng.range(0., 0.02) - 0.03 * (tuft.length - 1.).max(0.);
+                let y = (y0 + rng.range(-0.025, 0.025)).min(cape_top(angle) - 0.03);
+                let (s, c) = angle.sin_cos();
+                let fall = (rng.range(0.1, 0.2) * tuft.length.sqrt()).clamp(0.06, y - hem);
+                strips.push(Strip {
+                    root: cape_at(y, angle),
+                    out: vec3(s, 0., c).normalize(),
+                    reach: rng.range(0.004, 0.012),
+                    lift: 0.002,
+                    fall,
+                    drift: rng.range(-0.02, 0.02),
+                    bend: rng.range(0.003, 0.009),
+                    width: 0.004 + rng.next().powi(2) * 0.009,
+                    twist: rng.next() - 0.5,
+                    flat: false,
+                    lie: Lie::Cape,
+                    jute: tuft.jute(&mut rng),
+                    value: rng.range(0.74, 1.16),
+                });
+            }
+        }
+    }
+    // Burlap patches sewn onto the lower cape.
+    for _ in 0..16 {
+        let angle = rng.range(-1.2, 1.2);
+        let y = rng.range(-0.16, 0.14);
         let (s, c) = angle.sin_cos();
-        let back = c.max(0.);
         strips.push(Strip {
-            root: vec3(s * 0.2, rng.range(0., 0.13), c * rng.range(0.16, 0.18)),
-            out: vec3(s, 0., c * 0.8).normalize(),
-            reach: rng.range(0.05, 0.08),
-            lift: 0.004,
-            fall: rng.range(0.22, 0.36) * (0.6 + 0.4 * back),
-            drift: rng.range(-0.03, 0.03),
-            bend: rng.range(0.004, 0.012),
-            width: 0.004 + rng.next().powi(2) * 0.01,
-            twist: rng.next() - 0.5,
+            root: cape_at(y, angle),
+            out: vec3(s, 0., c).normalize(),
+            reach: rng.range(0.004, 0.01),
+            lift: 0.002,
+            fall: rng.range(0.04, 0.08),
+            drift: rng.range(-0.018, 0.018),
+            bend: 0.,
+            width: rng.range(0.011, 0.019),
+            twist: rng.range(-0.04, 0.12),
             flat: false,
-            lie: Lie::Free,
-            jute: tuft.jute(&mut rng),
-            value: rng.range(0.78, 1.22),
+            lie: Lie::Cape,
+            jute: rng.weighted(&JUTE_SHARE),
+            value: rng.range(0.68, 1.0),
         });
     }
     // Wide burlap patches sewn flat to the net under the strips.
@@ -1309,6 +1578,131 @@ pub(super) fn hang_pocket(commands: &mut Commands, thigh: Entity, pocket: Entity
         .insert((ChildOf(hinge), Transform::from_translation(-pivot)));
 }
 
+/// One of the cape's bones, a sibling of the kit joints in the soldier
+/// frame.
+#[derive(Component)]
+enum CapeBone {
+    /// The seat: the chest frame turned by the stride's pelvis swing, as
+    /// the skinned hips are.
+    Seat,
+    /// One half of the hem: the seat swung about the hip axis with its
+    /// thigh, `swing` radians about X, with a spring for the cloth's sway.
+    Hem {
+        side: f32,
+        swing: f32,
+        dangle: Dangle,
+    },
+}
+
+impl CapeBone {
+    fn hem(side: f32) -> Self {
+        Self::Hem {
+            side,
+            swing: 0.,
+            dangle: CAPE_HEM,
+        }
+    }
+}
+
+/// The cape's cloth is heavier than its strips: drag and gusts tilt its
+/// hem a few degrees.
+const CAPE_HEM: Dangle = Dangle::new(0.006, 0.3, 70., 11., 0.06, -1.).with_drag(0.035);
+
+/// How far the hem swings about the hip axis, radians about X (negative
+/// is back), for a thigh along `thigh` in the seat frame. Left alone it
+/// hangs plumb, `hang`. A thigh swinging back behind that carries the
+/// cloth with it; one swinging forward leaves it behind, following 60% of
+/// the way.
+fn hem_reach(thigh: Vec3, hang: f32) -> f32 {
+    use crate::skeleton::{BONES, LOWERLEG01_L, UPPERLEG01_L};
+    let rest = BONES[LOWERLEG01_L].head - BONES[UPPERLEG01_L].head;
+    let turn = pitch(thigh) - pitch(rest);
+    if turn < hang {
+        turn.max(-0.9)
+    } else {
+        hang + (0.6 * (turn - hang)).min(0.5)
+    }
+}
+
+/// How far `down` leans forward of the frame's -Y, radians about X.
+fn pitch(down: Vec3) -> f32 {
+    -down.z.atan2(-down.y)
+}
+
+/// The swing about X that hangs the hem plumb under a seat turned by
+/// `seat`. Lying down, the cape lies along the legs instead.
+fn plumb(seat: Quat) -> f32 {
+    let upright = (((seat * Vec3::Y).y - 0.5) / 0.3).clamp(0., 1.);
+    pitch(seat.inverse() * Vec3::NEG_Y).clamp(-0.6, 0.6) * upright
+}
+
+/// The hem's swing a step of `dt` later. A thigh swinging back pushes the
+/// hem at once; after it swings forward the cloth trails by about 0.1 s.
+fn follow(swing: f32, reach: f32, dt: f32) -> f32 {
+    let lag = if reach < swing { 0.025 } else { 0.1 };
+    swing + (reach - swing) * (1. - (-dt / lag).exp())
+}
+
+/// Poses each ghillie cape's seat and hem bones from its soldier's kit
+/// joints, after the skinned body is posed from the same joints.
+fn pose_cape(
+    time: Res<Time>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut bones: Query<(&mut CapeBone, &ChildOf, &mut Transform), Without<kit::Joint>>,
+    bodies: Query<(&Children, &GlobalTransform)>,
+    joints: Query<(&kit::Joint, &Transform)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let t = time.elapsed_secs();
+    for (mut bone, parent, mut at) in &mut bones {
+        let Ok((children, body)) = bodies.get(parent.parent()) else {
+            continue;
+        };
+        let (mut chest, mut pelvis) = (None, Quat::IDENTITY);
+        let mut legs = [[None::<Vec3>; 2]; 2];
+        for (joint, place) in joints.iter_many(children).flatten() {
+            match *joint {
+                kit::Joint::Chest => chest = Some(*place),
+                kit::Joint::Pelvis => pelvis = place.rotation,
+                kit::Joint::Thigh(s) => legs[usize::from(s > 0.)][0] = Some(place.translation),
+                kit::Joint::Shin(s) => legs[usize::from(s > 0.)][1] = Some(place.translation),
+                _ => {}
+            }
+        }
+        let Some(chest) = chest else { continue };
+        let seat =
+            Transform::from_translation(chest.translation).with_rotation(pelvis * chest.rotation);
+        match &mut *bone {
+            CapeBone::Seat => *at = seat,
+            CapeBone::Hem {
+                side,
+                swing,
+                dangle,
+            } => {
+                let hang = plumb(seat.rotation);
+                let reach = match legs[usize::from(*side > 0.)] {
+                    [Some(hip), Some(knee)] => {
+                        hem_reach(seat.rotation.inverse() * (knee - hip), hang)
+                    }
+                    _ => hang,
+                };
+                let world = body.mul_transform(seat);
+                let pivot = world.translation();
+                if pivot.distance_squared(camera.translation()) > 10. * 10. {
+                    dangle.state = Swing::default();
+                    *swing = reach;
+                } else if dt > 0. {
+                    *swing = follow(*swing, reach, dt);
+                    dangle.step(pivot, world.rotation(), breeze(t, pivot), dt);
+                }
+                *at = seat.with_rotation(
+                    seat.rotation * Quat::from_rotation_x(*swing) * dangle.rotation(),
+                );
+            }
+        }
+    }
+}
+
 /// Where a pose sets the dangle's resting transform.
 #[derive(Component, Clone, Copy)]
 struct Hang(Quat);
@@ -1317,11 +1711,11 @@ type NewUniformJoint = (Added<kit::Joint>, Without<Bareheaded>);
 
 fn detail(
     mut commands: Commands,
-    joints: Query<(Entity, &kit::Joint, Has<Ghillie>), NewUniformJoint>,
+    joints: Query<(Entity, &kit::Joint, Has<Ghillie>, &ChildOf), NewUniformJoint>,
     kit: Res<Wardrobe>,
     mut strips: ResMut<Assets<Strips>>,
 ) {
-    for (parent, joint, ghillie) in &joints {
+    for (parent, joint, ghillie, soldier) in &joints {
         let range = uniform_range();
         match joint {
             kit::Joint::Head => {
@@ -1341,11 +1735,39 @@ fn detail(
                         &kit.hood,
                         axis,
                         HOOD_SWAY,
+                        None,
                     );
                 }
             }
             kit::Joint::Chest => {
                 if ghillie {
+                    // The cape hangs from the chest and pack, follows the
+                    // seat, and each half of its hem follows a thigh.
+                    let body = soldier.parent();
+                    let mut bone = |bone: CapeBone| {
+                        commands
+                            .spawn((
+                                ChildOf(body),
+                                bone,
+                                Transform::from_translation(crate::skeleton::PELVIS),
+                            ))
+                            .id()
+                    };
+                    let seat = bone(CapeBone::Seat);
+                    let [left, right] = [-1., 1.].map(|side| bone(CapeBone::hem(side)));
+                    let skin = bevy::mesh::skinning::SkinnedMesh {
+                        inverse_bindposes: kit.cape_bind.clone(),
+                        joints: vec![parent, seat, left, right],
+                    };
+                    commands.spawn((
+                        ChildOf(parent),
+                        Mesh3d(kit.cape_shell.clone()),
+                        MeshMaterial3d(kit.brown.clone()),
+                        skin.clone(),
+                        bevy::camera::visibility::NoAutoAabb,
+                        skinned_bounds(),
+                        range.clone(),
+                    ));
                     let axis = (0.5, Vec2::ZERO);
                     Wardrobe::drape(
                         &mut commands,
@@ -1354,6 +1776,7 @@ fn detail(
                         &kit.cape,
                         axis,
                         CAPE_SWAY,
+                        Some(skin),
                     );
                 }
                 // The radio's whip antenna, up from the back of the carrier.
@@ -1895,7 +2318,7 @@ mod ghillie_tests {
         // The tied strips kink as they hang; the sewn burlap patches do not.
         let hanging: Vec<f32> = cape
             .iter()
-            .filter(|s| s.bend > 0. && s.root.y > 0.14)
+            .filter(|s| s.bend > 0. && s.root.y > 0.14 && s.lie != Lie::Cape)
             .map(length)
             .collect();
         let longest = hanging.iter().copied().fold(0., f32::max);
@@ -1912,7 +2335,7 @@ mod ghillie_tests {
     }
 
     #[test]
-    fn the_cape_hangs_past_the_seat_and_clear_of_a_leg_swinging_back() {
+    fn the_cape_hangs_past_the_seat() {
         let cape = cape_strips();
         // The chest frame's origin is the hip joint; the seat ends about
         // 10 cm below it.
@@ -1922,16 +2345,194 @@ mod ghillie_tests {
             .filter(|p| p.x.abs() < 0.12 && p.z > 0.)
             .fold(f32::MAX, |low, p| low.min(p.y));
         assert!(lowest < -0.22, "the back of the cape ends at {lowest}");
-        // A running stride carries the back of the thigh about 27 degrees
-        // behind the hip; a 7.5 cm thick thigh.
-        for strip in &cape {
-            for i in 0..=8 {
-                let p = strip.at(i as f32 / 8.);
-                let rear = -p.y * 0.454 + 0.075;
-                if p.y < 0. && p.x.abs() < 0.18 && p.z > 0. {
-                    assert!(p.z > rear, "a strip at {p} lies inside a thigh swung back");
+        assert!(
+            cape_hem(0.) < -0.25,
+            "the cape itself ends at {}",
+            cape_hem(0.)
+        );
+    }
+
+    /// Every chest-frame position of the cape shell.
+    fn shell_points() -> Vec<Vec3> {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(at)) =
+            cape_shell().attribute(Mesh::ATTRIBUTE_POSITION).cloned()
+        else {
+            panic!()
+        };
+        at.into_iter().map(Vec3::from).collect()
+    }
+
+    #[test]
+    fn the_cape_strips_lie_on_the_cape_not_fanned_out_behind_it() {
+        let strips: Vec<_> = cape_strips()
+            .into_iter()
+            .filter(|s| s.lie == Lie::Cape)
+            .collect();
+        assert!(strips.len() > 100, "{}", strips.len());
+        for strip in &strips {
+            for t in [0.5, 1.] {
+                let p = strip.at(t);
+                let on = cape_at(p.y, cape_around(p.x, p.y));
+                assert!(
+                    p.distance(on) < 0.025,
+                    "a strip at {p} stands off the cape at {on}"
+                );
+            }
+            let (root, tip) = (strip.root, strip.at(1.));
+            assert!(
+                tip.z - root.z < 0.03 && (tip.x - root.x).abs() < 0.05,
+                "a strip fans out from {root} to {tip}"
+            );
+        }
+        // The hanging strips cover the cape from the pack to the hem.
+        for y in [0.15, 0.05, -0.05, -0.15] {
+            let count = strips
+                .iter()
+                .filter(|s| (s.root.y - y).abs() < 0.06)
+                .count();
+            assert!(count >= 20, "{count} strips at {y}");
+        }
+    }
+
+    /// The backs of the skinned trousers at rest, chest frame: the
+    /// furthest-back point within 1.5 cm of `x` and `y`.
+    fn trousers_back(x: f32, y: f32) -> f32 {
+        let kit = gltf::Gltf::open("assets/kit/soldier.glb").unwrap();
+        let blob = kit.blob.as_deref();
+        let mut back = f32::MIN;
+        for node in kit.nodes().filter(|n| n.name() == Some("trousers")) {
+            for part in node.mesh().unwrap().primitives() {
+                let reader = part.reader(|_| blob);
+                for p in reader.read_positions().unwrap().map(Vec3::from) {
+                    let p = p - crate::skeleton::PELVIS;
+                    if (p.x - x).abs() < 0.015 && (p.y - y).abs() < 0.015 {
+                        back = back.max(p.z);
+                    }
                 }
             }
+        }
+        assert!(back > f32::MIN, "no trousers at {x}, {y}");
+        back
+    }
+
+    #[test]
+    fn the_cape_curves_in_under_the_pack_and_hangs_close_over_the_seat() {
+        // About 12 cm in over the first 20 cm below the pack.
+        let under_pack = cape_at(0.18, 0.).z;
+        assert!(under_pack > pack_back(0.18));
+        let inward = under_pack - cape_at(-0.02, 0.).z;
+        assert!((0.1..0.16).contains(&inward), "curves in {inward}");
+        // Then 2-6 cm off the seat and the backs of the thighs, with no
+        // daylight between the cloth and the legs at rest.
+        // Between the thighs the cloth bridges the crotch.
+        for (y, across) in [(-0.02, 0.05), (-0.1, 0.05), (-0.2, 0.1), (-0.27, 0.1)] {
+            for x in [-0.15, -0.1, -across, across, 0.1, 0.15] {
+                let gap = cape_at(y, cape_around(x, y)).z - trousers_back(x, y);
+                assert!((0.015..0.06).contains(&gap), "{gap} m off at {x}, {y}");
+            }
+        }
+    }
+
+    /// The cape shell skinned with its hem halves swung `swing` (left,
+    /// right) about the hip axis under an upright seat.
+    fn swung_shell(swing: [f32; 2]) -> Vec<Vec3> {
+        shell_points()
+            .into_iter()
+            .map(|p| {
+                let w = cape_weights(p);
+                let hem = swing.map(|a| Quat::from_rotation_x(a) * p);
+                p * (w[0] + w[1]) + hem[0] * w[2] + hem[1] * w[3]
+            })
+            .collect()
+    }
+
+    /// How far outside a thigh of 6.8 cm radius turned `turn` about the
+    /// hip axis from rest (negative is back) the point `p` is, seen from
+    /// the side.
+    fn off_thigh(p: Vec3, turn: f32) -> f32 {
+        use crate::skeleton::{BONES, LOWERLEG01_L, UPPERLEG01_L};
+        let rest = BONES[LOWERLEG01_L].head - BONES[UPPERLEG01_L].head;
+        let dir = (Quat::from_rotation_x(turn) * rest).with_x(0.).normalize();
+        let side = p.with_x(0.);
+        (side - dir * side.dot(dir)).length() - 0.068
+    }
+
+    #[test]
+    fn the_hem_follows_a_running_thigh_without_a_gap_or_the_leg_poking_through() {
+        // A running stride: one thigh about 25 degrees behind its rest,
+        // the other 35 degrees in front of it.
+        let (back, front) = (-0.44, 0.61);
+        let left = hem_reach(Quat::from_rotation_x(back) * vec3(-0.04, -0.4, -0.03), 0.);
+        let right = hem_reach(Quat::from_rotation_x(front) * vec3(0.04, -0.4, -0.03), 0.);
+        assert!((left - back).abs() < 0.02, "{left}");
+        assert!(right > 0.25 && right < front, "{right}");
+        let shell = swung_shell([left, right]);
+        let over = |p: &&Vec3, side: f32| (p.x - side * 0.12).abs() < 0.03 && p.y < -0.12;
+        // The thigh swung back stays under the cloth.
+        let inside = shell
+            .iter()
+            .filter(|p| over(p, -1.))
+            .map(|p| off_thigh(*p, back))
+            .fold(f32::MAX, f32::min);
+        assert!(
+            inside > -0.01,
+            "the thigh pokes {inside} m through the cape"
+        );
+        // The cloth behind the thigh swung forward stays within 10 cm.
+        let gap = shell
+            .iter()
+            .filter(|p| over(p, 1.) && p.y > -0.24)
+            .map(|p| off_thigh(*p, front))
+            .fold(f32::MIN, f32::max);
+        assert!(gap < 0.1, "{gap} m of daylight behind the thigh");
+        // At rest it lies within 5 cm of the thighs.
+        let rest = swung_shell([0., 0.]);
+        let gap = rest
+            .iter()
+            .filter(|p| over(p, 1.) && p.y > -0.24)
+            .map(|p| off_thigh(*p, 0.))
+            .fold(f32::MIN, f32::max);
+        assert!(gap < 0.05, "{gap} m off the thigh at rest");
+    }
+
+    #[test]
+    fn the_hem_trails_a_thigh_swinging_forward_by_a_tenth_of_a_second() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / hz as f32;
+            let settle = |reach: f32| {
+                let mut swing = 0.;
+                let mut steps = 0;
+                while (swing / reach) < 0.63 {
+                    swing = follow(swing, reach, dt);
+                    steps += 1;
+                }
+                steps as f32 * dt
+            };
+            let forward = settle(0.3);
+            assert!((0.08..0.13).contains(&forward), "{hz} Hz: {forward}");
+            let pushed = settle(-0.3);
+            assert!(pushed < 0.05, "{hz} Hz: {pushed}");
+        }
+    }
+
+    #[test]
+    fn the_cape_hangs_plumb_from_a_leaning_seat_and_lies_along_the_legs_prone() {
+        // Leaning 20 degrees forward, the cloth swings forward to hang
+        // straight down rather than sticking out behind.
+        let lean = Quat::from_rotation_x(-0.35);
+        assert!((plumb(lean) - 0.35).abs() < 0.01, "{}", plumb(lean));
+        assert_eq!(plumb(Quat::from_rotation_x(-1.5)), 0.);
+        // The skinned cape: the chest over the pack, the seat across the
+        // belt, each half of the hem down each thigh.
+        let w = cape_weights(vec3(0., 0.3, 0.27));
+        assert_eq!(w, [1., 0., 0., 0.]);
+        let w = cape_weights(vec3(-0.12, -0.25, 0.09));
+        assert!(w[2] > 0.95, "{w:?}");
+        let w = cape_weights(vec3(0., -0.25, 0.09));
+        assert!((w[2] - w[3]).abs() < 0.01, "{w:?}");
+        for p in shell_points() {
+            let sum: f32 = cape_weights(p).iter().sum();
+            assert!((sum - 1.).abs() < 1e-5);
         }
     }
 
