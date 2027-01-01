@@ -448,7 +448,7 @@ pub(super) fn face(
             // Each shot's report and recoil shut the eyes for a moment.
             let shot = flashes.remotes.get(&id).map_or(0., |f| f.intensity());
             (
-                blink(now, id).max(0.6 * flinch).max(0.8 * shot),
+                blink(now, id).max(flinch).max(0.8 * shot),
                 flinch.max(0.4 * shot),
             )
         } else {
@@ -535,8 +535,9 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
     let jitter = if contact { 0.2 } else { 1. };
     let g = ahead + glance * size * jitter;
     // The lids do not follow the eye, so it turns only as far as the iris
-    // stays in the opening.
-    vec2(g.x.clamp(-0.35, 0.35), (g.y - 0.05).clamp(-0.18, 0.04))
+    // stays in the opening. At rest the ball sits a little low, tucking
+    // the iris under the upper lid with no white showing beneath it.
+    vec2(g.x.clamp(-0.35, 0.35), (g.y - 0.15).clamp(-0.26, -0.04))
 }
 
 /// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.

@@ -1666,6 +1666,65 @@ mod face_tests {
     }
 
     #[test]
+    fn the_veterans_upper_lids_arch_over_his_irises_and_blink_without_his_brows() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref();
+        let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+        let head = node("Veteran head");
+        let part = head.mesh().unwrap().primitives().next().unwrap();
+        let reader = part.reader(|_| blob);
+        let at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        let (blink, _, _) = reader.read_morph_targets().next().unwrap();
+        let blink: Vec<Vec3> = blink.unwrap().map(Vec3::from).collect();
+        let index: Vec<u32> = reader.read_indices().unwrap().into_u32().collect();
+        let skin: Vec<[Vec3; 3]> = index
+            .chunks(3)
+            .map(|t| [0, 1, 2].map(|k| at[t[k] as usize]))
+            .collect();
+        for side in ["L", "R"] {
+            let eye = node(&format!("Veteran eye {side}"));
+            let centre = Vec3::from(eye.transform().decomposed().0);
+            let outward = centre.x.signum();
+            // How high the upper lid opens over the ball, a column at a time:
+            // the lowest ray from the front that the lid skin stops short of
+            // the ball's surface.
+            let opening = |across: f32| {
+                let mut dy = -0.004;
+                while dy < 0.012 {
+                    let from = centre + vec3(outward * across, dy, -0.1);
+                    let front = (0.012f32.powi(2) - across.powi(2) - dy.powi(2))
+                        .max(0.)
+                        .sqrt();
+                    let ball = 0.1 - front;
+                    if hit(&skin, from, Vec3::Z).is_some_and(|lid| lid < ball - 0.0002) {
+                        return dy;
+                    }
+                    dy += 0.00025;
+                }
+                dy
+            };
+            let (middle, outer) = (opening(0.), opening(0.0065));
+            // Over the outer third the lid stays clear of the eye's centre
+            // line instead of drooping down to it, and arches up to the
+            // middle.
+            assert!(
+                outer > 0.0005 && middle > outer,
+                "{side}: middle {middle}, outer {outer}"
+            );
+            // The brows, whose hair starts about 9 mm over the opening,
+            // hardly move.
+            let brow = at
+                .iter()
+                .zip(&blink)
+                .filter(|(p, _)| (p.x - centre.x).abs() < 0.012 && p.z < centre.z)
+                .filter(|(p, _)| p.y > centre.y + middle + 0.009)
+                .map(|(_, d)| d.length())
+                .fold(0., f32::max);
+            assert!(brow < 0.002, "{side}: the blink moves the brow {brow} m");
+        }
+    }
+
+    #[test]
     fn the_veterans_crop_thins_down_onto_his_scalp_without_a_ledge() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let blob = kit.blob.as_deref();
