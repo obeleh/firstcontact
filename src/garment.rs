@@ -605,27 +605,49 @@ fn collar_from(neck: &Mesh) -> Option<Mesh> {
     ) else {
         return None;
     };
-    let lifted: Vec<[f32; 3]> = positions
-        .iter()
-        .zip(normals)
-        .map(|(&p, &n)| {
-            let p = Vec3::from(p) + Vec3::from(n) * COLLAR_LOFT;
-            p.with_y(p.y.min(collar_top(p.z))).to_array()
-        })
-        .collect();
-    let all: Vec<usize> = indices.iter().collect();
-    let kept: Vec<u32> = all
-        .chunks(3)
-        .filter(|t| {
-            t.iter()
-                .any(|&i| positions[i][1] < collar_top(positions[i][2]) - 0.001)
-        })
-        .flatten()
-        .map(|&i| i as u32)
-        .collect();
+    let rim = |i: usize| positions[i][1] >= collar_top(positions[i][2]) - 0.001;
+    let mut lifted = Vec::with_capacity(positions.len());
+    let mut lining = Vec::with_capacity(positions.len());
+    let mut colors = Vec::with_capacity(positions.len() * 2);
+    for (i, (&p, &n)) in positions.iter().zip(normals).enumerate() {
+        let p = Vec3::from(p);
+        let n = Vec3::from(n);
+        // Roll the binding over the top of the knit, then turn it
+        // down inside the neck. The inner edge shares the outer rim's
+        // skin weights so the return stays closed during a head turn.
+        let outer = p + n * (COLLAR_LOFT + if rim(i) { 0.004 } else { 0. });
+        let height = collar_top(outer.z);
+        let top = if rim(i) { height } else { outer.y.min(height) };
+        lifted.push(outer.with_y(top).to_array());
+        let inner = p - n * 0.001;
+        lining.push(inner.with_y(collar_top(inner.z) - 0.004).to_array());
+        let shade = if rim(i) { 1.18 } else { 0.76 };
+        colors.push([shade, shade, shade, 1.]);
+    }
+    let count = positions.len() as u32;
+    let mut kept = Vec::new();
+    let all: Vec<_> = indices.iter().collect();
+    for t in all.chunks_exact(3) {
+        if t.iter().all(|&i| rim(i)) {
+            continue;
+        }
+        kept.extend(t.iter().map(|&i| i as u32));
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            if rim(a) && rim(b) {
+                let (a, b) = (a as u32, b as u32);
+                kept.extend([b, a, a + count, a + count, b + count, b]);
+            }
+        }
+    }
     let mut collar = neck.clone();
+    collar.merge(neck).ok()?;
+    lifted.extend(lining);
+    colors.resize(lifted.len(), [0.55, 0.55, 0.55, 1.]);
     collar.insert_attribute(Mesh::ATTRIBUTE_POSITION, lifted);
+    collar.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     collar.insert_indices(Indices::U32(kept));
+    collar.compute_smooth_normals();
     Some(collar)
 }
 
@@ -2075,6 +2097,42 @@ mod face_tests {
     }
 
     #[test]
+    fn a_wince_keeps_the_closure_seam_in_front_of_the_cornea() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+        let part = node("Veteran head")
+            .mesh()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let reader = part.reader(|_| kit.blob.as_deref());
+        let mut points: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        for (positions, _, _) in reader.read_morph_targets() {
+            for (p, delta) in points.iter_mut().zip(positions.unwrap()) {
+                *p += Vec3::from(delta);
+            }
+        }
+        let index: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+        let skin: Vec<_> = index
+            .chunks_exact(3)
+            .map(|t| [0, 1, 2].map(|i| points[t[i] as usize]))
+            .collect();
+        for eye in ["Veteran eye L", "Veteran eye R"] {
+            let centre = Vec3::from(node(eye).transform().decomposed().0);
+            for x in [-0.005_f32, 0., 0.005] {
+                let seam = -0.0023 + 0.0021 * (x / 0.012).powi(2);
+                let depth = |y| 0.1 - hit(&skin, centre + vec3(x, y, -0.1), Vec3::Z).unwrap();
+                let groove = depth(seam);
+                let margin = depth(seam + 0.0016);
+                let radius = vec3(x, seam, groove).length();
+                assert!((0.0124..0.0145).contains(&radius), "{eye}: {radius}");
+                assert!(margin - groove > 0.00055, "{eye}: {margin} {groove}");
+            }
+        }
+    }
+
+    #[test]
     fn the_veterans_upper_lids_arch_over_his_irises_and_blink_without_his_brows() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let blob = kit.blob.as_deref();
@@ -2159,7 +2217,7 @@ mod face_tests {
         let squeeze = travel(0., 0.585) - travel(0., 0.599);
         let asymmetry = travel(0.024, 0.592) - travel(-0.024, 0.592);
         assert!(
-            squeeze > 0.002 && asymmetry > 0.002,
+            squeeze > 0.002 && asymmetry > 0.009,
             "{squeeze} {asymmetry}"
         );
     }
@@ -2296,7 +2354,13 @@ mod collar_tests {
         assert!(!used.is_empty());
         let mut lowest_skin_covered = false;
         for &i in &used {
-            let (s, k) = (Vec3::from(skin[i]), Vec3::from(knit[i]));
+            let k = Vec3::from(knit[i]);
+            if i >= skin.len() {
+                let outer = Vec3::from(knit[i - skin.len()]);
+                assert!(outer.xz().distance(k.xz()) > 0.009 && k.y < outer.y);
+                continue;
+            }
+            let s = Vec3::from(skin[i]);
             assert!(k.y <= collar_top(k.z) + 1e-5, "{k}");
             // The knit stands off the side of the neck.
             if s.y < collar_top(s.z) - 0.01 && normals[i][1].abs() < 0.5 {
@@ -2305,6 +2369,8 @@ mod collar_tests {
             lowest_skin_covered |= s.y < 1.37;
         }
         assert!(lowest_skin_covered);
+        let returns = used.iter().filter(|&&i| i >= skin.len()).count();
+        assert!(returns >= 24 * 3, "missing inside edge: {returns}");
         for sign in [-1., 1.] {
             let width = used
                 .iter()
@@ -2320,7 +2386,7 @@ mod collar_tests {
         // Nothing of the neck above the collar line is clad.
         assert!(
             used.iter()
-                .all(|&i| skin[i][1] < collar_top(skin[i][2]) + 0.03)
+                .all(|&i| skin[i % skin.len()][1] < collar_top(skin[i % skin.len()][2]) + 0.03)
         );
     }
 }

@@ -495,11 +495,23 @@ pub(super) fn face(
         } else {
             (0.75, 0.2)
         };
-        let w = weights.weights_mut();
-        if w.len() >= 2 && (w[0] != blink || w[1] != wince) {
-            w[0] = blink;
-            w[1] = wince;
+        let pose = expression(weights.weights().len(), blink, wince);
+        let n = pose.len().min(weights.weights().len());
+        if weights.weights()[..n] != pose[..n] {
+            weights.weights_mut()[..n].copy_from_slice(&pose[..n]);
         }
+    }
+}
+
+/// Only the veteran has a third target. His relaxed upper margin rests
+/// about 2 mm below full aperture. The residual belongs to the combined
+/// pose, so an ordinary blink never compresses the lower lid or brow.
+fn expression(targets: usize, blink: f32, wince: f32) -> [f32; 3] {
+    if targets == 3 {
+        let shut = 0.24 + 0.76 * blink;
+        [shut, wince, shut * wince]
+    } else {
+        [blink, wince, 0.]
     }
 }
 
@@ -563,18 +575,28 @@ pub(super) fn eyes(
 /// else straight ahead, glancing about every second or so.
 fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -> Vec2 {
     let (_, rotation, _) = head.to_scale_rotation_translation();
-    let eye = head.transform_point(at);
-    let to = viewer - eye;
-    let local = (rotation.inverse() * to).normalize_or(Vec3::NEG_Z);
+    // Make the contact decision and saccade once in the mid-eye
+    // frame. Independent cutoffs make one eye look away before the other.
+    let to = rotation.inverse() * (viewer - head.transform_point(at.with_x(0.)));
+    let local = to.normalize_or(Vec3::NEG_Z);
     let contact = to.length() < 12. && local.z < -(40f32.to_radians().cos());
     let (glance, size) = saccade(seconds, id);
-    let ahead = if contact {
-        vec2(local.x.atan2(-local.z), local.y.clamp(-1., 1.).asin())
+    let g = if contact {
+        // Focus through a very close camera to limit convergence. Clamp
+        // the shared target before solving either eye's horizontal angle.
+        let depth = (-to.z).max(1.45);
+        // The scan exposes more white on the viewer's right.
+        // Shift the common fixation toward that side up close, keeping
+        // both optical axes convergent even at the edge of the opening.
+        let centre = -0.053 * (2. - to.length()).clamp(0., 1.);
+        let yaw = (local.x.atan2(-local.z) + glance.x * size * 0.2).clamp(-0.26, 0.26) + centre;
+        vec2(
+            (depth * yaw.tan() - at.x).atan2(depth),
+            local.y.clamp(-1., 1.).asin() + glance.y * size * 0.2,
+        )
     } else {
-        Vec2::ZERO
+        glance * size
     };
-    let jitter = if contact { 0.2 } else { 1. };
-    let g = ahead + glance * size * jitter;
     // The lids do not follow the eye, so it turns only as far as the iris
     // stays in the opening. At rest the ball sits a little low, tucking
     // the iris under the upper lid with no white showing beneath it.
@@ -676,6 +698,60 @@ mod eye_tests {
         // The iris never turns out of the lid opening.
         let up = gaze(&head, left, vec3(0., 3., -0.5), 0., 7);
         assert!(up.y <= 0.04, "{up}");
+    }
+
+    #[test]
+    fn both_eyes_share_focus_across_the_edge_of_a_close_view() {
+        let head = GlobalTransform::IDENTITY;
+        for angle in [0_f32, 38., 42.] {
+            let viewer = Quat::from_rotation_y(angle.to_radians()) * Vec3::NEG_Z * 0.65;
+            let [l, r] = [-0.032, 0.032].map(|x| gaze(&head, Vec3::X * x, viewer, 1., 7).x);
+            assert!((l - r).abs() < 0.045, "{angle}: {l} {r}");
+            if angle == 0. {
+                // A close frontal camera used to steer the image-right
+                // pupil in towards the nose, past the globe centre.
+                assert!(l < -0.015 && l > -0.05, "{l}");
+            }
+            if angle < 40. {
+                let miss = (l.tan() - r.tan()) * 1.45 - 0.064;
+                assert!(miss.abs() < 0.0001, "{miss}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_resting_lid_shades_the_iris_without_a_half_blink() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+        let mesh = node("Veteran head").mesh().unwrap();
+        let part = mesh.primitives().next().unwrap();
+        let reader = part.reader(|_| kit.blob.as_deref());
+        let [blink, _, _] = expression(mesh.weights().unwrap().len(), 0., 0.);
+        for eye in ["Veteran eye L", "Veteran eye R"] {
+            let centre = Vec3::from(node(eye).transform().decomposed().0);
+            let (delta, _, _) = reader.read_morph_targets().next().unwrap();
+            let margin = reader
+                .read_positions()
+                .unwrap()
+                .zip(delta.unwrap())
+                .filter_map(|(p, d)| {
+                    let rel = Vec3::from(p) - centre;
+                    (rel.x.abs() < 0.001 && rel.z < -0.011 && (0.0038..0.005).contains(&rel.y))
+                        .then_some(-d[1] * blink)
+                })
+                .collect::<Vec<_>>();
+            let drop = margin.iter().sum::<f32>() / margin.len() as f32;
+            assert!((0.0015..0.002).contains(&drop), "{eye}: {drop}");
+        }
+    }
+
+    #[test]
+    fn the_combined_fold_only_engages_when_wincing() {
+        assert_eq!(expression(2, 0., 0.), [0.; 3]);
+        assert_eq!(expression(3, 1., 0.), [1., 0., 0.]);
+        assert_eq!(expression(3, 1., 1.), [1.; 3]);
+        let [lid, _, fold] = expression(3, 0.5, 0.5);
+        assert!(fold > 0. && fold < lid && (fold - lid * 0.5).abs() < 1e-6);
     }
 
     #[test]
