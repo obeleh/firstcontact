@@ -1742,6 +1742,11 @@ pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
 const NECK_BASE: Vec3 = vec3(0., 0.565, -0.019);
 /// How far a prone soldier's neck swings the head up from its base, radians.
 const NECK_EXTEND: f32 = 1.0;
+/// How far the head tips back from the chest at most, radians: 44 deg,
+/// inside the 45 deg the cervical spine extends (AAOS).
+const NECK_EXTENSION: f32 = 0.768;
+/// The aiming (right) eye in the head joint's frame.
+const AIMING_EYE: Vec3 = vec3(0.032, 0.65, -0.125);
 /// How far back over the neck an upright soldier carries the head off the
 /// stock and the eyecups, metres: the ear over the shoulder, the neck near
 /// upright.
@@ -2475,11 +2480,21 @@ impl Figure {
     /// The cheek settles onto a raised stock about the same pivot as a nod.
     pub fn head(&self) -> Transform {
         let weld = (self.raise.y / AIM_RAISE.y).clamp(0., 1.);
-        let rotation = self.chest.rotation
-            * Quat::from_rotation_y(self.glance)
-            * Quat::from_rotation_x(self.head_pitch())
-            * Quat::from_rotation_z(-0.13 * weld)
-            * Quat::from_rotation_x(-0.05 * weld);
+        let turn = |pitch: f32| {
+            self.chest.rotation
+                * Quat::from_rotation_y(self.glance)
+                * Quat::from_rotation_x(pitch)
+                * Quat::from_rotation_z(-0.13 * weld)
+                * Quat::from_rotation_x(-0.05 * weld)
+        };
+        // The neck extends no further than it bends back; looking further
+        // up, lying down over the rifle, the eyes turn up in the head, which
+        // pitches down about the aiming eye so the sight picture holds.
+        let free = self.head_pitch();
+        let pitch = free.min(NECK_EXTENSION + 0.05 * weld);
+        let rotation = turn(pitch);
+        let sighting =
+            turn(free) * (AIMING_EYE - HEAD_PIVOT) - rotation * (AIMING_EYE - HEAD_PIVOT);
         // Lying down, the neck extends from its base so the head rises
         // over the shoulders and sits 5 cm back, the cheek on the stock
         // comb behind the receiver with the eye behind the rear sight.
@@ -2491,7 +2506,8 @@ impl Figure {
         Transform::from_translation(
             self.chest.transform_point(pivot) - rotation * HEAD_PIVOT
                 + self.chest.rotation * Vec3::Z * tuck
-                + Vec3::Z * (0.052 * self.prone),
+                + Vec3::Z * (0.052 * self.prone)
+                + sighting,
         )
         .with_rotation(rotation)
     }
@@ -3644,7 +3660,11 @@ mod tests {
             gap.x.abs() < 0.01 && gap.y.abs() < 0.015 && (0.07..0.10).contains(&gap.z),
             "{gap}"
         );
-        assert!((f.head().rotation * Vec3::NEG_Z).y.abs() < 0.13);
+        // The neck extends only so far, and the eyes turn up in the head the
+        // rest of the way to the sights: 20 deg at most, inside the 25 deg
+        // people look up without lifting the head.
+        let nose = (f.head().rotation * Vec3::NEG_Z).y;
+        assert!((-0.34..0.13).contains(&nose), "{nose}");
         assert!(f.chest.transform_point(Vec3::Y * 0.36).y > 0.30);
         assert!(solve(&f.drivers())[SPINE03].translation.y < 0.20);
         let [left, right] = f.thighs;
