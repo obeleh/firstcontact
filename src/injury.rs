@@ -928,8 +928,9 @@ fn habit_draw(phase: f32, k: f32) -> f32 {
 }
 
 /// How long one foot takes to step round in a turn on the spot, fitted to
-/// Microsoft Rocketbox `turn_left_90` / `turn_right_90` (0.48–0.54 s per step).
-pub const TURN_STEP_SECONDS: f32 = 0.50;
+/// Microsoft Rocketbox `turn_left_90` / `turn_right_90`: each boot is off the
+/// ground 0.53-0.67 s, and the second lands 1.33-1.6 s into the turn.
+pub const TURN_STEP_SECONDS: f32 = 0.60;
 
 /// A standing soldier's feet through turns on the spot: they stay planted
 /// while the body turns, and once it has turned past a step's worth the
@@ -950,15 +951,26 @@ impl Footing {
     pub const STEP: f32 = 0.42;
     /// How far the feet trail the body at most; past it they are dragged.
     pub const LIMIT: f32 = 1.1;
+    /// The most one step turns a foot (92 deg): Rocketbox turns each foot
+    /// 89-92 deg in one step of a 90 deg turn.
+    pub const REACH: f32 = 1.6;
+    /// How far ahead a sustained turn is read when deciding to step, seconds.
+    const ANTICIPATE: f32 = 0.35;
+    /// How far ahead along its arc the outside foot is carried mid-swing, as
+    /// a share of its step.
+    const ARC: f32 = 0.2;
 
     /// Signed load on the supporting foot, right positive. Both feet
-    /// stay down as the weight crosses, then the free foot can lift.
+    /// stay down as the weight crosses, then the free foot can lift. It
+    /// peaks past 1 so that, added to [`Figure::rest_load`], a step still
+    /// puts the whole weight on the supporting boot whichever boot the
+    /// soldier was resting on; [`Figure::plant`] takes at most 1.
     pub fn load(&self) -> f32 {
         let Some((foot, progress, _)) = self.step else {
             return 0.;
         };
         let side = if foot == 0 { 1. } else { -1. };
-        side * smoothstep(progress / 0.2) * smoothstep((1. - progress) / 0.25)
+        side * 1.7 * smoothstep(progress / 0.2) * smoothstep((1. - progress) / 0.25)
     }
 
     /// Advances by `dt` for a soldier facing `yaw` and moving at `speed`
@@ -997,11 +1009,24 @@ impl Footing {
                 let yaw_u = (swing / 0.88).clamp(0., 1.);
                 let remaining = (1. - yaw_u) * 0.88 * 0.82 * TURN_STEP_SECONDS;
                 let landing = wrap(yaw + self.rate * remaining - from);
-                // Commit further ahead on sustained 90-deg turns (matching
-                // Rocketbox's leading step) while keeping short turns tight.
-                let commit = 0.10 + 0.13 * smoothstep((landing.abs() - 0.78) / 0.25);
-                let lead = self.rate * commit * (1. - smoothstep((landing.abs() - 1.15) / 0.30));
-                self.yaw[foot] = from + (landing + lead) * yaw_u;
+                // Commit further ahead on sustained turns: Rocketbox's feet
+                // each turn the whole 60 or 90 deg in one step, the inside
+                // foot landing 30 deg ahead of the chest, while short turns
+                // stay tight. No step turns past 92 deg.
+                // The outside foot closes up to the body rather than leading.
+                let outside = if landing > 0. { foot == 1 } else { foot == 0 };
+                let reach = if outside { 0.15 } else { 0.40 };
+                let commit = 0.10 + reach * smoothstep((landing.abs() - 0.5) / 0.45);
+                let total = (landing + self.rate * commit).clamp(-Self::REACH, Self::REACH);
+                // It comes round behind the planted leg: carry it ahead along
+                // its arc mid-swing (~5 cm at the ankle) so the knee and boot
+                // clear the near shin instead of hiding behind it.
+                let carry = if outside {
+                    Self::ARC * (yaw_u * std::f32::consts::PI).sin()
+                } else {
+                    0.
+                };
+                self.yaw[foot] = from + total * (yaw_u + carry);
             }
             // Up quickly and held clear most of the swing, so the step
             // reads as a lift and not a slide.
@@ -1017,7 +1042,15 @@ impl Footing {
         } else {
             let twist = [0, 1].map(|i| wrap(yaw - self.yaw[i]));
             let widest = twist[0].abs().max(twist[1].abs());
-            if widest > Self::STEP {
+            // Step on the heading the body is turning to, not only where it
+            // is: Rocketbox's inside heel rises once the pelvis has turned
+            // 5-10 deg of a sustained turn. A short glance turns no foot.
+            // Only at the start of a turn, with both feet behind the body.
+            let coming = twist.map(|t| t + self.rate * Self::ANTICIPATE);
+            let predicted = coming[0].abs().max(coming[1].abs());
+            let starting =
+                twist[0] * twist[1] > 0. && twist[0].abs().min(twist[1].abs()) > 0.3 * Self::STEP;
+            if widest > Self::STEP || (starting && predicted > Self::STEP) {
                 // Turning left the left foot leads.
                 let foot = if twist[0] + twist[1] > 0. { 0 } else { 1 };
                 self.step = Some((foot, 0., self.yaw[foot]));
@@ -1035,8 +1068,9 @@ impl Footing {
 /// to Rocketbox `turn_left_90` / `turn_right_90` peak ankle lifts (3.2–3.8 cm).
 pub const TURN_LIFT: f32 = 0.036;
 
-/// How much of the planted feet's lag the pelvis keeps in a turn on the spot.
-const PELVIS_LAG: f32 = 0.38;
+/// How much of the planted feet's lag the pelvis keeps in a turn on the spot:
+/// Rocketbox's pelvis stays within 3-5 deg of the chest through a 90 deg turn.
+const PELVIS_LAG: f32 = 0.25;
 
 /// The centre of the head capsule in the chest frame: the head turns about it.
 pub const HEAD_PIVOT: Vec3 = vec3(0., 0.6595, -0.0325);
@@ -1114,7 +1148,12 @@ impl Figure {
     /// slightly behind and the support clavicle protracts around the rib cage.
     /// `spin` is the turn rate, radians a second left positive. Drawn only.
     pub fn lead(&mut self, spin: f32) {
-        self.glance += (0.25 * spin).clamp(-0.27, 0.27);
+        // Rocketbox's head leads the pelvis by 17 deg turning 90 deg at up to
+        // 115 deg/s and by 29 deg at 145 deg/s: 2-3 deg as the turn sets
+        // off, then about a seventh of a second of the turn, up to 26 deg
+        // on a flick.
+        let lead = 0.05 * smoothstep(spin.abs() / 0.4) + 0.14 * spin.abs();
+        self.glance += spin.signum() * lead.min(0.45);
         if spin.abs() < 1e-4 || self.prone > 0.5 || self.hold.is_some() {
             return;
         }
@@ -1430,17 +1469,26 @@ impl Figure {
         // feet's lag, and the thighs twist in the hip joints for the rest.
         let pelvis_turn = (turn[0] + turn[1]) * 0.5 * PELVIS_LAG;
         let hips = Quat::from_rotation_y(pelvis_turn);
-        self.pelvis = hips * self.pelvis;
+        // The hip over the loaded boot rides up and the free one drops, the
+        // free knee bending (Rocketbox's idles roll the pelvis 2.5 deg).
+        let tilt = Quat::from_rotation_z(0.045 * load.clamp(-1., 1.));
+        self.pelvis = hips * tilt * self.pelvis;
         // Move the hips and carried load over the supporting boot without
-        // translating the pivot that keeps the planted soles in place.
-        // The idle weight shift reaches at most 70% of full load.
-        let stepping = smoothstep((load.abs() - 0.7) / 0.3);
-        let shift = hips * vec3((0.05 + 0.04 * stepping) * load, -0.015 * load.abs(), 0.);
+        // translating the pivot that keeps the planted soles in place:
+        // 5.5 cm under a full step (Rocketbox's turns move the pelvis 2-7 cm
+        // toward the support ankle), 2-4 cm resting at ease. The hips sink a
+        // little under the load, and 1.8 cm in all while a foot is up
+        // (Rocketbox's pelvis sits 1-2 cm low through its steps).
+        let load = load.clamp(-1., 1.);
+        let up = (lift[0].max(lift[1]) / TURN_LIFT).clamp(0., 1.);
+        let sink = 0.008 * load.abs() + 0.010 * up;
+        let shift = hips * vec3(0.055 * load, -sink, 0.);
         self.chest.translation += shift;
         self.arms.translation += shift;
         for i in 0..2 {
             let foot = Quat::from_rotation_y(turn[i]);
-            let hip = pivot + shift + hips * (self.thighs[i].at.translation - pivot);
+            let centre = pivot.with_y(self.chest.translation.y - shift.y);
+            let hip = centre + shift + hips * tilt * (self.thighs[i].at.translation - centre);
             // Clear the planted calf with a gentle heel lift (~7.5 deg, matching
             // Rocketbox 7.3–8.2 deg) and return to level before touchdown.
             let swing = (lift[i] / TURN_LIFT).clamp(0., 1.);
@@ -2726,7 +2774,9 @@ mod tests {
             let mut lift = [0.; 2];
             lift[i] = TURN_LIFT;
             step.plant([0.; 2], lift, -side);
-            assert!((step.chest.translation.x - rest.chest.translation.x) * side < -0.08);
+            // The hips move 5.5 cm over the planted boot (Rocketbox: 2-7 cm).
+            let over = (rest.chest.translation.x - step.chest.translation.x) * side;
+            assert!((0.045..0.065).contains(&over), "{over}");
             let wide = (step.shins[i].end().x - rest.shins[i].end().x) * side;
             assert!((0.04..0.075).contains(&wide), "{wide}");
             // 6-8 deg heel lift during mid-swing (matches Rocketbox 7.3-8.2 deg).
@@ -2792,8 +2842,180 @@ mod tests {
         }
     }
 
+    /// Turns a standing soldier the way a reference clip turns its chest, as
+    /// the client does, and returns per frame the head's lead over the
+    /// pelvis, the pelvis's yaw, each foot's heading and lift and the hips'
+    /// shift, all in the clip's frame (degrees and metres).
+    fn turn_like(clip: &crate::reference::Clip) -> Vec<(f32, f32, [f32; 2], [f32; 2], Vec3)> {
+        let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let mut feet = Footing::default();
+        let dt = 1. / clip.curve_fps;
+        let (mut last, mut spin) = (0., 0f32);
+        (0..((clip.duration_s + 0.5) / dt) as usize)
+            .map(|frame| {
+                let yaw = clip
+                    .sample("chest_yaw_deg", frame as f32 * dt)
+                    .unwrap()
+                    .to_radians();
+                // The client's smoothed turn rate.
+                let rate = (yaw - last) / dt;
+                let response = if rate.abs() > spin.abs() { 26. } else { 14. };
+                spin = spin.lerp(rate, 1. - (-dt * response).exp());
+                last = yaw;
+                let (turn, lift) = feet.follow(yaw, 0., dt);
+                let mut pose = rest;
+                pose.plant(turn, lift, feet.load());
+                pose.lead(spin);
+                let across = pose.pelvis * Vec3::X;
+                let pelvis = yaw - across.z.atan2(across.x);
+                (
+                    (yaw + pose.glance - pelvis).to_degrees(),
+                    pelvis.to_degrees(),
+                    turn.map(|t| (yaw + t).to_degrees()),
+                    lift,
+                    pose.chest.translation - rest.chest.translation,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_turn_in_place_follows_rocketbox_steps_lift_pelvis_and_head_lead() {
+        let reference = crate::reference::Reference::load().unwrap();
+        let near = |ours: f32, theirs: f32| (ours - theirs).abs() <= 0.2 * theirs.abs();
+        let mut shifts = Vec::new();
+        for name in [
+            "m_turn_left_60",
+            "m_turn_right_60",
+            "m_turn_left_90",
+            "m_turn_right_90",
+        ] {
+            let clip = reference.clip(name).unwrap();
+            let frames = turn_like(clip);
+            // Each foot steps once, the inside foot first, and lands on the
+            // heading the chest ends on.
+            let mut onsets = Vec::new();
+            let mut up = [false; 2];
+            for (_, _, _, lift, _) in &frames {
+                for i in 0..2 {
+                    if lift[i] > 1e-4 && !up[i] {
+                        onsets.push(i);
+                    }
+                    up[i] = lift[i] > 1e-4;
+                }
+            }
+            let sides: Vec<usize> = clip
+                .steps
+                .iter()
+                .map(|s| usize::from(s.side == crate::reference::Side::Right))
+                .collect();
+            assert_eq!(onsets, sides, "{name}: steps");
+            // On Rocketbox's beat: through 90 deg each boot lifts within
+            // 0.15 s of theirs and lands within 0.1 s, so the last is down
+            // when theirs is. Through 60 deg Rocketbox's steps overlap and
+            // ours follow one after the other, up to 0.3 s behind.
+            let dt = 1. / clip.curve_fps;
+            let slack = if name.ends_with("90") {
+                [0.15, 0.1]
+            } else {
+                [0.3; 2]
+            };
+            for step in &clip.steps {
+                let i = usize::from(step.side == crate::reference::Side::Right);
+                let up: Vec<f32> = (0..frames.len())
+                    .filter(|&f| frames[f].3[i] > 1e-4)
+                    .map(|f| f as f32 * dt)
+                    .collect();
+                let (lifts, lands) = (up[0], *up.last().unwrap() + dt);
+                assert!(
+                    (lifts - step.start_s).abs() < slack[0]
+                        && (lands - step.end_s).abs() < slack[1],
+                    "{name}: boot {i} up {lifts}-{lands} s for {}-{} s",
+                    step.start_s,
+                    step.end_s
+                );
+            }
+            let angle = clip.scalar("angle_deg").unwrap();
+            let landed = frames.last().unwrap().2;
+            assert!(
+                landed.iter().all(|&y| near(y, angle)),
+                "{name}: feet end at {landed:?} for {angle}"
+            );
+            // The pelvis keeps within a few degrees of Rocketbox's the
+            // whole turn.
+            for (frame, (_, pelvis, ..)) in frames.iter().enumerate() {
+                let theirs = clip
+                    .sample("pelvis_yaw_deg", frame as f32 / clip.curve_fps)
+                    .unwrap();
+                assert!(
+                    (pelvis - theirs).abs() < 6.,
+                    "{name}: pelvis {pelvis} for {theirs}"
+                );
+            }
+            if angle.abs() < 80. {
+                continue;
+            }
+            // The 90 deg turns: the highest lift, the head's lead over the
+            // pelvis and the hips' shift over the planted boot.
+            let peak_lift = frames.iter().map(|f| f.3[0].max(f.3[1])).fold(0., f32::max);
+            let their_lift = ["left_ankle_lift_m", "right_ankle_lift_m"]
+                .iter()
+                .flat_map(|key| clip.curve(key).unwrap().iter().copied())
+                .fold(0., f32::max);
+            assert!(
+                near(peak_lift, their_lift),
+                "{name}: lift {peak_lift} for {their_lift}"
+            );
+            let lead = frames
+                .iter()
+                .map(|f| f.0)
+                .fold(0f32, |a, b| if b.abs() > a.abs() { b } else { a });
+            let their_lead = clip.scalar("peak_head_lead_deg").unwrap();
+            assert!(
+                near(lead, their_lead),
+                "{name}: head leads {lead} for {their_lead}"
+            );
+            shifts.push((
+                frames.iter().map(|f| f.4.x.abs()).fold(0., f32::max),
+                clip.steps
+                    .iter()
+                    .map(|s| s.pelvis_shift_m)
+                    .fold(0., f32::max),
+            ));
+            let dip = frames.iter().map(|f| -f.4.y).fold(0., f32::max);
+            assert!((0.01..0.025).contains(&dip), "{name}: hips dip {dip}");
+        }
+        // The hips move over the planted boot as far as in Rocketbox's 90 deg
+        // turns' widest steps (4.4-6.5 cm).
+        let theirs = shifts.iter().map(|s| s.1);
+        let (least, most) = (theirs.clone().fold(1., f32::min), theirs.fold(0., f32::max));
+        for (ours, _) in &shifts {
+            assert!(
+                (least..=most).contains(ours),
+                "hips shift {ours} for {shifts:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_turn_on_the_spot_takes_a_few_long_steps_with_the_knee_over_the_boot() {
+        // No foot swivels faster than Rocketbox's do stepping round a 90 deg
+        // turn (30-34 deg in a tenth of a second), with a fifth to spare.
+        let reference = crate::reference::Reference::load().unwrap();
+        let fastest = ["m_turn_left_90", "m_turn_right_90"]
+            .iter()
+            .flat_map(|name| {
+                let clip = reference.clip(name).unwrap();
+                ["left_foot_yaw_deg", "right_foot_yaw_deg"].map(|key| {
+                    let curve = clip.curve(key).unwrap();
+                    let span = (0.1 * clip.curve_fps).round() as usize;
+                    curve
+                        .windows(span + 1)
+                        .map(|w| (w[span] - w[0]).abs())
+                        .fold(0f32, f32::max)
+                })
+            })
+            .fold(0f32, f32::max);
         for direction in [-1., 1.] {
             let mut feet = Footing::default();
             let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
@@ -2811,7 +3033,7 @@ mod tests {
                     let heading = yaw + turn[i];
                     let delta = (heading - headings[frame % 3][i]).abs().to_degrees();
                     assert!(
-                        delta < 25.,
+                        delta < 1.2 * fastest,
                         "foot {i} turned {delta} degrees at frame {frame}"
                     );
                     headings[frame % 3][i] = heading;
@@ -3676,7 +3898,7 @@ mod tests {
         // The pelvis has turned most of the way with the body; the thighs
         // twist in the hips towards the planted feet.
         let lag = figure.pelvis.angle_between(rest.pelvis);
-        assert!((0.1..0.18).contains(&lag), "pelvis lags {lag} rad");
+        assert!((0.08..0.12).contains(&lag), "pelvis lags {lag} rad");
     }
 
     #[test]
@@ -4700,7 +4922,7 @@ mod tests {
         // Turning left the head looks ahead into the turn, a few degrees on
         // a slow sweep and never far.
         let nose = |f: &Figure| f.head().rotation * Vec3::NEG_Z;
-        for (spin, least, most) in [(0.7, 0.15, 0.2), (6., 0.25, 0.28), (-0.7, -0.2, -0.15)] {
+        for (spin, least, most) in [(0.7, 0.13, 0.17), (6., 0.40, 0.46), (-0.7, -0.17, -0.13)] {
             let mut f = still;
             f.lead(spin);
             let turned = nose(&still).cross(nose(&f)).y.asin();
