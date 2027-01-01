@@ -2952,23 +2952,29 @@ mod face_tests {
     fn a_wince_keeps_the_closure_seam_in_front_of_the_cornea() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
-        let part = node("Veteran head")
-            .mesh()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap();
-        let reader = part.reader(|_| kit.blob.as_deref());
-        let mut points: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
-        for (positions, _, _) in reader.read_morph_targets().take(3) {
-            for (p, delta) in points.iter_mut().zip(positions.unwrap()) {
-                *p += Vec3::from(delta);
+        // The wince the game draws: `pain` at a full flinch, the lids shut
+        // so the other lid shapes have given way.
+        let head = super::super::skin::arkit_tests::Head::load("Veteran head");
+        let mut points = head.at.clone();
+        for (name, w) in [
+            ("eyeBlinkLeft", 1.),
+            ("eyeBlinkRight", 1.),
+            ("cheekSquintLeft", 0.5),
+            ("cheekSquintRight", 0.5),
+            ("browDownLeft", 0.8),
+            ("browDownRight", 0.8),
+            ("browInnerUp", 0.3),
+            ("noseSneerLeft", 0.5),
+            ("noseSneerRight", 0.5),
+        ] {
+            for (p, d) in points.iter_mut().zip(head.shape(name)) {
+                *p += w * *d;
             }
         }
-        let index: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
-        let skin: Vec<_> = index
+        let skin: Vec<_> = head
+            .index
             .chunks_exact(3)
-            .map(|t| [0, 1, 2].map(|i| points[t[i] as usize]))
+            .map(|t| [0, 1, 2].map(|i| points[t[i]]))
             .collect();
         for eye in ["Veteran eye L", "Veteran eye R"] {
             let centre = Vec3::from(node(eye).transform().decomposed().0);
@@ -2985,7 +2991,8 @@ mod face_tests {
                 let groove = depth(seam);
                 let margin = depth(seam + 0.0016);
                 let radius = vec3(x, seam, groove).length();
-                assert!((0.0124..0.0145).contains(&radius), "{eye}: {radius}");
+                // A shut lid stands 0.4 to 3.5 mm off the 12 mm ball.
+                assert!((0.0124..0.0155).contains(&radius), "{eye}: {radius}");
                 assert!(margin - groove > 0.00055, "{eye}: {margin} {groove}");
             }
         }

@@ -21,9 +21,10 @@ covers about 1.7 mm of the iris top, the lower lid meets the iris bottom.
   turn to the other's behind the ball between them, and fades past the
   corners over CORNER.
 - The measure and the turn repeat PASSES times.
-- The eye's `eyeBlinkLeft` (and the hand-fitted `blink` it was split
-  from) is moved by the difference between the lower and upper lid's turns, so the shut upper lid lands on the lower one where
-  it moved to, and then closed over any slit that still shows the eye, as
+- The eye's shut lids (`eyeBlinkLeft`, and the hand-fitted `blink` it was
+  split from) turn about the ball with them, the shut upper lid by the
+  lower lid's turn, so it lands on the lower one where it moved to, and
+  then close over any slit that still shows the eye, as
   scripts/close-blink-lids.py does.
 
     uv run -q --no-project --with numpy --with scipy python scripts/level-veteran-eyes.py
@@ -124,9 +125,11 @@ def filled(across, values):
     return np.interp(across, across[ok], values[ok])
 
 
-def level(points, tris, ref, fit, gap):
+def level(points, shut, tris, ref, fit):
     """One pass: turn the fitted eye's lids onto the mirrored reference
-    margins. Returns the largest turn at a margin, metres."""
+    margins, and the shut lids with them, the upper lid by the lower lid's
+    turn so it still lands on it. Returns the largest turn at a margin,
+    metres."""
     across, ref_top, ref_bottom = margins(points, tris, *ref)
     _, top, bottom = margins(points, tris, *fit)
     corner = np.where(np.isnan(ref_top), np.nan, (ref_top + ref_bottom) / 2)
@@ -174,14 +177,15 @@ def level(points, tris, ref, fit, gap):
     region = (1 - smooth(beyond / CORNER)) * (rel[:, 2] < 0) * (np.linalg.norm(rel, axis=1) < 0.02)
     lift = lift * region
     w_top = np.where(y >= m_top, 1 - smooth((y - m_top) / REACH), 1 - between)
-    rho = np.maximum(np.hypot(rel[:, 1], rel[:, 2]), 1e-6)
-    angle = lift / rho
-    c, s = np.cos(angle), np.sin(angle)
-    # Turning about +X lifts the front of the ball (-Z) up.
-    points[:, 1] = centre[1] + rel[:, 1] * c - rel[:, 2] * s
-    points[:, 2] = centre[2] + rel[:, 2] * c + rel[:, 1] * s
     # The shut upper lid follows the lower lid, not its own rest margin.
-    gap[:, 1] += (lift_down - lift_up) * w_top * region * (y > m_bottom)
+    shut_lift = lift + (lift_down - lift_up) * w_top * region * (y > m_bottom)
+    for q, turn in ((points, lift), (shut, shut_lift)):
+        r = q - centre
+        rho = np.maximum(np.hypot(r[:, 1], r[:, 2]), 1e-6)
+        c, s = np.cos(turn / rho), np.sin(turn / rho)
+        # Turning about +X lifts the front of the ball (-Z) up.
+        q[:, 1] = centre[1] + r[:, 1] * c - r[:, 2] * s
+        q[:, 2] = centre[2] + r[:, 2] * c + r[:, 1] * s
     return float(np.abs(np.concatenate([up, down])).max())
 
 
@@ -205,11 +209,8 @@ def main():
         centre, _, _, ball = close.ball(glb, nodes[name])
         eyes[name] = (centre, ball)
     points = rest.copy()
-    gap = np.zeros_like(rest)
-    turns = [level(points, tris, eyes[REFERENCE], eyes[FIT], gap) for _ in range(PASSES)]
-    blink += gap
+    turns = [level(points, shut, tris, eyes[REFERENCE], eyes[FIT]) for _ in range(PASSES)]
     # Close any slit the moved lids leave in the shut eye.
-    shut = points + blink
     centre, ball = eyes[FIT]
     met = 0
     for _ in range(3):
@@ -217,6 +218,7 @@ def main():
         if not found:
             break
         met += close.meet(points, shut, shut - points, found)
+    gap = shut - points - blink
     blink = shut - points
     # The lids' new shading, the same across the scan's UV seams.
     normals = normals + arkit.normals_delta(rest, tris, points - rest, normals)
