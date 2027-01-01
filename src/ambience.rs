@@ -135,6 +135,7 @@ fn update(
     time: Res<Time>,
     map: Res<Range>,
     player: Res<Player>,
+    controls: Res<super::Controls>,
     browser: Res<Browser>,
     sky: Res<super::atmosphere::Sky>,
     mut ambience: ResMut<Ambience>,
@@ -145,7 +146,8 @@ fn update(
     mut cues: Query<(Entity, &OutdoorCue, Option<&mut AudioSink>)>,
 ) {
     let dt = time.delta_secs();
-    let eye = player.eye();
+    let listener = controls.listener.as_ref().unwrap_or(&player);
+    let eye = listener.eye();
     if ambience.level != Some((map.3, map.4)) {
         ambience.level = Some((map.3, map.4));
         ambience.shelter = 0.;
@@ -249,7 +251,7 @@ fn update(
         if let Some(tree) = chosen {
             let position = tree + Vec3::Y * 4.5;
             let gain = 0.16;
-            let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+            let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
             commands.spawn((
                 AudioPlayer(voices.add(voice)),
                 PlaybackSettings::DESPAWN
@@ -286,7 +288,7 @@ fn update(
     if let Some(tree) = chosen {
         let position = tree + Vec3::Y * if index == 2 { 2. } else { 6. };
         let gain = if index == 2 { 0.28 } else { 0.20 };
-        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+        let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
         commands.spawn((
             AudioPlayer(voices.add(voice)),
             PlaybackSettings::DESPAWN
@@ -326,6 +328,7 @@ fn running_water(
     time: Res<Time>,
     map: Res<Range>,
     player: Res<Player>,
+    controls: Res<super::Controls>,
     browser: Res<Browser>,
     master: Res<volume::MasterVolume>,
     ambience: Res<Ambience>,
@@ -342,7 +345,8 @@ fn running_water(
         return;
     }
     *next = 0.14;
-    let eye = player.eye();
+    let listener = controls.listener.as_ref().unwrap_or(&player);
+    let eye = listener.eye();
     let Some(pos) = water_source(&map, eye).filter(|_| !browser.open) else {
         for (entity, _, _) in &mut playing {
             commands.entity(entity).despawn();
@@ -356,12 +360,13 @@ fn running_water(
             sink.set_volume(Volume::Linear(gain * master.audible()));
         }
     } else if let Some(clip) = clips.get(&ambience.water) {
-        let (voice, emitter) = directional::Voice::new(clip.clone(), pos, &player, 0.);
+        let (mut voice, emitter) = directional::Voice::new(clip.clone(), pos, listener, 0.);
+        voice.looped = true;
         commands.spawn((
             RunningWater,
             emitter,
             AudioPlayer(voices.add(voice)),
-            PlaybackSettings::LOOP.with_volume(Volume::Linear(gain)),
+            PlaybackSettings::ONCE.with_volume(Volume::Linear(gain)),
         ));
     }
 }
@@ -373,6 +378,7 @@ fn waterwheel_cues(
     mut commands: Commands,
     time: Res<Time>,
     player: Res<Player>,
+    controls: Res<super::Controls>,
     browser: Res<Browser>,
     master: Res<volume::MasterVolume>,
     ambience: Res<Ambience>,
@@ -381,6 +387,7 @@ fn waterwheel_cues(
     wheels: Query<(Entity, &Waterwheel)>,
     mut last: Local<Option<(Entity, u64)>>,
 ) {
+    let listener = controls.listener.as_ref().unwrap_or(&player);
     let Some((entity, wheel)) = wheels.iter().next() else {
         *last = None;
         return;
@@ -393,14 +400,14 @@ fn waterwheel_cues(
         return;
     }
     let mut play = |source: &Handle<AudioSource>, position, gain, speed| {
-        let volume = cue_volume(gain, player.eye().distance(position)) * master.audible();
+        let volume = cue_volume(gain, listener.eye().distance(position)) * master.audible();
         if volume <= 0. {
             return;
         }
         let Some(clip) = clips.get(source) else {
             return;
         };
-        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+        let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
         commands.entity(entity).with_child((
             AudioPlayer(voices.add(voice)),
             PlaybackSettings::DESPAWN
