@@ -583,7 +583,7 @@ pub(super) fn pose(
         {
             fall.release_hands(&mut d);
         }
-        let mut solved = skeleton::solve(&d);
+        let mut solved = kit::contact::solve_grip(&d);
         shape_sleeves(&mut solved);
         let shape = corrective_weights(&solved);
         for &(node, from) in &body.shapes {

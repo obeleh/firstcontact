@@ -1387,20 +1387,26 @@ impl AimSpring {
             f.shoulders[0].z = f.shoulders[0].z.lerp(shoulder(-1.).z, 0.85 * ready);
         }
         f.lead_held(self.rate.x, held);
-        if f.hold.is_some() || f.climbing || f.prone > 0.5 {
+        if f.hold.is_some() || f.climbing {
             return;
         }
         let pivot = f.arms.transform_point(f.shoulders[1]);
-        let lag = Quat::from_rotation_x((-0.09 * self.rate.y).clamp(-0.09, 0.09));
+        let lag = Quat::from_rotation_x((-0.09 * self.rate.y).clamp(-0.09, 0.09) * (1. - f.prone));
         f.arms.translation = pivot + lag * (f.arms.translation - pivot);
         f.arms.rotation = lag * f.arms.rotation;
         let socket = ArmJoint::Rifle.pose(f).transform_point(
             injury::RIFLE + injury::CARRY_SUPPORT.lerp(injury::PRONE_SUPPORT, f.prone),
         );
-        // Roll the support hand onto the rear edge of the fore-end.
-        // A palm turned fully up needs over 110 degrees of supination.
-        let turn = crate::skeleton::hand_turn(-1., vec3(-0.09, 0.30, 0.95), vec3(0.97, 0.24, 0.));
-        let pad = vec3(0.0035, -0.003, 0.001);
+        // Turn the palm into the lower quadrant of the handguard.
+        // As the butt rises and the elbow comes under the weapon, tip
+        // the knuckles up with the forearm instead of cocking the wrist.
+        use crate::skeleton::hand_turn;
+        let ready = hand_turn(-1., vec3(0.20, 0.76, 0.61), vec3(0.75, 0.32, -0.58));
+        let aim = hand_turn(-1., vec3(0.12, 0.60, 0.78), vec3(0.55, 0.65, -0.52));
+        let prone = hand_turn(-1., vec3(0.05, 0.56, 0.83), vec3(0.69, 0.58, -0.435));
+        let raise = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
+        let turn = ready.slerp(aim, raise).slerp(prone, f.prone);
+        let pad = vec3(0.001, -0.001, 0.004);
         if f.reload < 1. {
             actions::reload(f, turn, pad);
             let reach = injury::reload_phases(f.reload).0;
@@ -1424,26 +1430,30 @@ impl AimSpring {
 
     fn brace_support(f: &mut Figure, grip: f32) {
         let wrist = crate::skeleton::wrist(-1., f.hands[0], f.hand_rotations()[0]);
-        let ready = (1. - f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.) * grip;
+
         // Near extension the bend plane loses its normal. Supply chest
         // down as the elbow direction (Holden's two-joint pole rule).
         let down = f.arms.rotation.inverse() * (f.chest.rotation * Vec3::NEG_Y);
         let chest = Joint::Chest.pose(f);
         let lateral = f.arms.rotation.inverse() * (chest.rotation * Vec3::X);
-        // At low ready guide the elbow down and out, then take out
+        // Guide the elbow down and in, then take out
         // lateral drift towards the ribs. Reproject onto the bend circle
         // so neither the grip nor either bone length has to give.
-        let hint = f.shoulders[0] + down * crate::skeleton::UPPER_ARM - Vec3::X * 0.16;
-        let elbow = support_elbow(f.shoulders[0], wrist, f.elbows[0].lerp(hint, ready), down);
+        let hint = f.shoulders[0] + down * crate::skeleton::UPPER_ARM + Vec3::X * 0.10;
+        let elbow = support_elbow(f.shoulders[0], wrist, f.elbows[0].lerp(hint, grip), down);
         // Tuck inside the shoulder line, a palm width off the
         // sternum, measured in the jacket frame including its twist.
         let tuck =
             (chest.rotation * Vec3::X).dot(f.arms.transform_point(elbow) - chest.translation);
-        f.elbows[0] = crate::skeleton::elbow(
-            f.shoulders[0],
-            wrist,
-            elbow - lateral * (tuck + 0.130) * ready,
-        );
+        let shoulder = f.shoulders[0];
+        let tucked =
+            crate::skeleton::elbow(shoulder, wrist, elbow - lateral * (tuck + 0.086) * grip);
+        // Keep the planted elbow (and the crawl phase). Roll the bend
+        // plane slightly to compensate for the new wrist position.
+        let axis = (wrist - shoulder).normalize_or(Vec3::NEG_Z);
+        let prop = crate::skeleton::elbow(shoulder, wrist, f.elbows[0]);
+        let planted = shoulder + Quat::from_axis_angle(axis, 0.12 * grip) * (prop - shoulder);
+        f.elbows[0] = crate::skeleton::elbow(shoulder, wrist, tucked.lerp(planted, f.prone));
     }
 }
 
@@ -1833,6 +1843,35 @@ mod tests {
                 "{pace} m/s: {travel}, {jump}"
             );
             assert!(span(&wrist) <= 0.12);
+        }
+    }
+
+    #[test]
+    fn support_wrist_stays_in_line_while_shouldering_the_rifle() {
+        use crate::skeleton::{LOWERARM01_L, WRIST_L, forearm};
+        for height in [1.75, 1.25, 0.5] {
+            let rig = Rig::new(height, 0., 0.);
+            let mut max = 0f32;
+            for k in 0..=60 {
+                let t = k as f32 / 60.;
+                let mut f = Figure::with_aim(&rig, TAU * t, Vec3::ZERO, 0., t);
+                AimSpring::default().pose(&mut f, 0.);
+                let b = contact::solve_grip(&f.drivers());
+                let w = b[WRIST_L];
+                let arm = w.translation - b[LOWERARM01_L].translation;
+                max = max.max(arm.angle_between(w.rotation * forearm(-1.)).to_degrees());
+                let upper = (b[LOWERARM01_L].translation - f.arms.transform_point(f.shoulders[0]))
+                    .normalize();
+                let twist =
+                    collapse::limits::forearm_twist(-1., upper, arm.normalize(), w.rotation)
+                        .unwrap_or_default();
+                assert!(
+                    twist.abs() < 80f32.to_radians(),
+                    "height {height}, {twist} rad"
+                );
+            }
+            println!("height {height}: peak support wrist bend {max:.2} deg");
+            assert!(max < 30., "{height}: {max}");
         }
     }
 

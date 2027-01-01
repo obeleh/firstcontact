@@ -74,7 +74,7 @@ impl Capsule {
 
 // Fore-end, sloping pistol grip and stock throat behind the receiver,
 // measured on rifle-charcoal.glb. Leave the firing index on the receiver
-// and the extended support thumb on the rail as posed by skeleton::solve.
+// and the support thumb to the final pass in solve_grip.
 const GUARD: Capsule = Capsule(vec3(0., -0.076, -0.440), vec3(0., -0.068, -0.605), 0.043);
 const GRIP: Capsule = Capsule(vec3(0., -0.112, -0.292), vec3(0., -0.187, -0.271), 0.029);
 const THROAT: Capsule = Capsule(vec3(0., -0.074, -0.25), vec3(0., -0.074, -0.21), 0.036);
@@ -155,6 +155,73 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
     }
 }
 
+// Wrap each phalanx around the ribbed guard, preserving its bind length.
+// The thumb opposes the other digits and runs forward along the near side.
+pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
+    let mut b = solve(d);
+    let Some(rifle) = d.rifle else { return b };
+    // Keep the index outside the trigger guard. Share the curve
+    // between both hinges instead of lifting a straight finger at the base.
+    let index = FIRST[1][1];
+    let mut at = b[index].translation;
+    for (j, slope) in [vec2(0.17, 0.31), vec2(0.045, 0.13), vec2(-0.05, -0.05)]
+        .into_iter()
+        .enumerate()
+    {
+        let bone = index + j;
+        let rest = BONES[bone].tail - BONES[bone].head;
+        let along = rifle * slope.extend(-1.).normalize();
+        let rotation = Quat::from_rotation_arc(d.hands[1] * rest.normalize(), along) * d.hands[1];
+        b[bone] = Transform::from_translation(at).with_rotation(rotation);
+        at += rotation * rest;
+    }
+    let axis = rifle.inverse() * (d.held[1] - d.held[0]);
+    // A hand in transit to the magazine must be free to turn.
+    let reach = ((axis.z - 0.145) / 0.022).clamp(0., 1.);
+    let grip = reach * reach * (3. - 2. * reach);
+    if grip > 0. {
+        let origin = d.held[1] - rifle * (injury::PALM - Vec3::Z * 0.008);
+        let tilt = (GUARD.1 - GUARD.0).normalize();
+        let up = Vec3::X.cross(tilt);
+        let frame = rifle * Quat::from_mat3(&Mat3::from_cols(Vec3::X, up, -tilt));
+        for (finger, first) in FIRST[0].into_iter().enumerate() {
+            // The broad middle pad sits a little higher and farther
+            // around the guard. Leave space behind it for the pinky.
+            let z = [-0.467, -0.526, -0.503, -0.481, -0.459][finger];
+            let center = origin + rifle * (GUARD.0 + tilt * ((z - GUARD.0.z) / tilt.z));
+            let mut angle: f32 = [-1.11, 0.15, 0.22, 0.21, 0.19][finger];
+            let point = |theta: f32, along: f32| {
+                center + frame * vec3(GUARD.2 * theta.sin(), -GUARD.2 * theta.cos(), along)
+            };
+            let mut along = 0.;
+            let mut at = b[first].translation.lerp(point(angle, along), grip);
+            for j in 0..3 {
+                let bone = first + j;
+                let rest = BONES[bone].tail - BONES[bone].head;
+                let length = rest.length();
+                let forward = if finger == 0 {
+                    [0.76, 0.91, 0.985][j]
+                } else {
+                    [0., 0.08, -0.025, -0.075, -0.14][finger]
+                };
+                let step = length * forward;
+                let chord = (length * length - step * step).sqrt();
+                let next =
+                    angle + if finger == 0 { -2. } else { 2. } * (chord / (2. * GUARD.2)).asin();
+                let dir = (point(next, along - step) - point(angle, along)).normalize();
+                let old = b[bone].rotation;
+                let wrapped = Quat::from_rotation_arc(old * rest.normalize(), dir) * old;
+                let rot = old.slerp(wrapped, grip);
+                b[bone] = Transform::from_translation(at).with_rotation(rot);
+                at += rot * rest;
+                angle = next;
+                along -= step;
+            }
+        }
+    }
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,7 +299,7 @@ mod tests {
                 };
                 let mut d = f.drivers();
                 close(&mut d, at, glasses);
-                let b = solve(&d);
+                let b = solve_grip(&d);
                 for (i, side) in [-1., 1.].into_iter().enumerate() {
                     if glasses && !high && i == 0 {
                         continue;
@@ -253,11 +320,6 @@ mod tests {
                         if !glasses && (i, j) == (1, 1) {
                             // The trigger finger lies straight outside the receiver.
                             assert!(p.x > 0.035 && p.y > -0.105);
-                            continue;
-                        }
-                        if !glasses && (i, j) == (0, 0) {
-                            // The rig fixes the thumb parallel to the upper rail.
-                            assert!(shape.gap(local(b[base].translation)).abs() < 0.003);
                             continue;
                         }
                         let min_gap = clearance(&b, base, local, shape);
