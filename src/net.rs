@@ -5771,6 +5771,7 @@ fn serve_hosted(
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
             {
                 b.brain.hear(&map, &b.player, e.shooter, e.shot.muzzle);
+                b.brain.near_miss(&b.player, e.shot.muzzle, e.shot.end);
             }
         }
         let messages: Vec<_> = peers
