@@ -82,14 +82,17 @@ def thunder(seed):
     n = int(RATE * 5.5)
     noise = [rng.random() * 2 - 1 for _ in range(n)]
     rumble = lowpass(lowpass(noise, 140), 90)
-    # Slow swells make the rumble roll rather than decay smoothly.
+    # A quiet first roll crests and recedes before the main boom.
+    lead = lowpass(lowpass(noise, 165), 110)
     swells = [(rng.uniform(0.2, 3.5), rng.uniform(0.3, 1.0)) for _ in range(7)]
     out = []
     for i in range(n):
         t = i / RATE
         roll = sum(g * math.exp(-((t - at) / 0.45) ** 2) for at, g in swells)
-        body = (1 - math.exp(-t / 0.16)) ** 2 * math.exp(-t / 1.9)
-        out.append(rumble[i] * body * (0.5 + roll))
+        first = (1 - math.exp(-t / 0.055)) ** 2 * math.exp(-((t - 0.21) / 0.16) ** 2)
+        onset = max(0.0, t - 0.36)
+        body = (1 - math.exp(-onset / 0.19)) ** 2 * math.exp(-t / 1.9)
+        out.append(0.23 * lead[i] * first + rumble[i] * body * (0.5 + roll))
     fade = int(RATE * 0.4)
     for i in range(fade):
         out[n - fade + i] *= 1 - i / fade
