@@ -906,7 +906,7 @@ fn habit_draw(phase: f32, k: f32) -> f32 {
 }
 
 /// How long one foot takes to step round in a turn on the spot.
-pub const TURN_STEP_SECONDS: f32 = 0.3;
+pub const TURN_STEP_SECONDS: f32 = 0.35;
 
 /// A standing soldier's feet through turns on the spot: they stay planted
 /// while the body turns, and once it has turned past a step's worth the
@@ -922,8 +922,9 @@ pub struct Footing {
     rate: f32,
 }
 impl Footing {
-    /// How far the body turns before a foot steps.
-    pub const STEP: f32 = 0.27;
+    /// How far the body turns before a foot steps: a person turning on the
+    /// spot takes a few long steps, not a shuffle.
+    pub const STEP: f32 = 0.4;
     /// How far the feet trail the body at most; past it they are dragged.
     pub const LIMIT: f32 = 1.1;
 
@@ -971,7 +972,7 @@ impl Footing {
                 let landing = wrap(yaw + self.rate * remaining - from);
                 // Only lead a short step. A wide recovery needs the
                 // entire swing just to meet the current facing.
-                let lead = self.rate * 0.13 * (1. - smoothstep((landing.abs() - 0.70) / 0.27));
+                let lead = self.rate * 0.2 * (1. - smoothstep((landing.abs() - 0.70) / 0.27));
                 self.yaw[foot] = from + (landing + lead) * swing;
             }
             // Up quickly and held clear most of the swing, so the step
@@ -981,7 +982,7 @@ impl Footing {
             if progress >= 1. {
                 // The other foot closes up behind it.
                 let other = 1 - foot;
-                if wrap(yaw - self.yaw[other]).abs() > 0.1 {
+                if wrap(yaw - self.yaw[other]).abs() > 0.2 {
                     self.step = Some((other, 0., self.yaw[other]));
                 }
             }
@@ -1369,13 +1370,14 @@ impl Figure {
         let pivot = vec3(self.chest.translation.x, 0., self.chest.translation.z);
         // The pelvis leads the turn: it keeps only a third of the planted
         // feet's lag, and the thighs twist in the hip joints for the rest.
-        let hips = Quat::from_rotation_y((turn[0] + turn[1]) * 0.5 * PELVIS_LAG);
+        let pelvis_turn = (turn[0] + turn[1]) * 0.5 * PELVIS_LAG;
+        let hips = Quat::from_rotation_y(pelvis_turn);
         self.pelvis = hips * self.pelvis;
         // Move the hips and carried load over the supporting boot without
         // translating the pivot that keeps the planted soles in place.
         // The idle weight shift reaches at most 70% of full load.
         let stepping = smoothstep((load.abs() - 0.7) / 0.3);
-        let shift = hips * vec3((0.05 + 0.04 * stepping) * load, -0.03 * load.abs(), 0.);
+        let shift = hips * vec3((0.05 + 0.04 * stepping) * load, -0.015 * load.abs(), 0.);
         self.chest.translation += shift;
         self.arms.translation += shift;
         for i in 0..2 {
@@ -1384,19 +1386,21 @@ impl Figure {
             // Clear the planted calf and lead with the heel. At zero lift
             // neither the contact point nor the planted heading changes.
             let swing = (lift[i] / 0.075).clamp(0., 1.);
-            // Open in the pelvis frame even when the trailing boot is
-            // still pointing across the turn.
-            let out = hips * Vec3::X * [-0.14, 0.14][i] * swing;
+            // Only enough sideways to pass the planted boot; the step itself
+            // is the arc round the pivot.
+            let out = hips * Vec3::X * [-0.04, 0.04][i] * swing;
             self.boots[i] -= 0.21 * swing;
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + out + Vec3::Y * lift[i];
-            // The knee keeps the way it points, open in a crouch.
+            // A planted knee tracks its toes; a lifted one swings with the
+            // pelvis, open in a crouch.
+            let aim = Quat::from_rotation_y(turn[i] + (pelvis_turn - turn[i]) * swing);
             let (from, to) = (self.thighs[i].at.translation, self.shins[i].end());
             let open = self.shins[i].at.translation - from.lerp(to, 0.5);
             let knee = knee(
                 hip,
                 ankle,
                 self.thighs[i].length,
-                foot * (open + Vec3::NEG_Z * 1e-3) + out * 0.45,
+                aim * (open + Vec3::NEG_Z * 1e-3) + out * 0.45,
             );
             self.thighs[i] = Limb::between(hip, knee);
             self.shins[i] = Limb::between(knee, ankle);
@@ -2580,24 +2584,28 @@ mod tests {
             lift[i] = 0.075;
             step.plant([0.; 2], lift, -side);
             assert!((step.chest.translation.x - rest.chest.translation.x) * side < -0.08);
-            assert!((step.shins[i].end().x - rest.shins[i].end().x) * side > 0.07);
+            let wide = (step.shins[i].end().x - rest.shins[i].end().x) * side;
+            assert!((0.02..0.06).contains(&wide), "{wide}");
             assert!((step.boot(side) * Vec3::NEG_Z).y > 0.14);
             assert!(step.shins[1 - i].end().distance(rest.shins[1 - i].end()) < 1e-4);
         }
     }
 
     #[test]
-    fn sustained_pivot_recovers_outside_the_support_knee_without_snapping_heading() {
+    fn a_turn_on_the_spot_takes_a_few_long_steps_with_the_knee_over_the_boot() {
         for direction in [-1., 1.] {
             let mut feet = Footing::default();
             let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
             let mut headings = [[0.; 2]; 3];
-            let mut peaks = [0; 2];
+            let mut onsets = [0; 2];
+            let mut lifted = [false; 2];
+            let mut lowest = f32::MAX;
             for frame in 0..60 {
                 let yaw = direction * 70f32.to_radians() * frame as f32 / 30.;
                 let (turn, lift) = feet.follow(yaw, 0., 1. / 30.);
                 let mut pose = rest;
                 pose.plant(turn, lift, feet.load());
+                lowest = lowest.min(pose.chest.translation.y);
                 for i in 0..2 {
                     let heading = yaw + turn[i];
                     let delta = (heading - headings[frame % 3][i]).abs().to_degrees();
@@ -2606,20 +2614,34 @@ mod tests {
                         "foot {i} turned {delta} degrees at frame {frame}"
                     );
                     headings[frame % 3][i] = heading;
-                    if lift[i] > 0.071 {
-                        peaks[i] += 1;
+                    let up = lift[i] > 0.;
+                    onsets[i] += usize::from(up && !lifted[i]);
+                    lifted[i] = up;
+                    if lift[i] > 0.05 {
+                        // The stepping boot swings round the pivot near its
+                        // own line instead of flicking out to the side.
                         let side = [-1., 1.][i];
-                        let knee = pose.shins[i].at.translation;
+                        let (knee, ankle) = (pose.shins[i].at.translation, pose.shins[i].end());
                         assert!(
-                            knee.x * side > 0.17 && pose.shins[i].end().x * side > 0.245,
-                            "knee {knee}, boot {}",
-                            pose.shins[i].end()
+                            (0.1..0.24).contains(&(ankle.x * side)),
+                            "foot {i} flicked to {ankle} at frame {frame}"
                         );
-                        assert!((pose.boot(side) * Vec3::NEG_Z).y > 0.18);
+                        // The knee stays over the line from hip to boot.
+                        let hip = pose.thighs[i].at.translation;
+                        let lateral = pose.pelvis * Vec3::X;
+                        let bow = (knee - hip.lerp(ankle, 0.5)).dot(lateral);
+                        assert!(bow.abs() < 0.07, "knee {bow} off the leg at frame {frame}");
+                        let other = pose.shins[1 - i].end();
+                        assert!(ankle.xz().distance(other.xz()) > 0.12);
                     }
                 }
             }
-            assert!(peaks.into_iter().all(|count| count >= 2));
+            // About a step a foot each second, not a shuffle.
+            assert!(onsets.iter().all(|&n| (1..=3).contains(&n)), "{onsets:?}");
+            assert!(
+                rest.chest.translation.y - lowest < 0.02,
+                "bobbed to {lowest}"
+            );
         }
     }
 
@@ -3414,7 +3436,7 @@ mod tests {
         let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
         for direction in [-1., 1.] {
             let mut footing = Footing::default();
-            let yaw = direction * 0.5;
+            let yaw = direction * 0.6;
             let dt = TURN_STEP_SECONDS * 0.1;
             footing.follow(0., 0., dt);
             footing.follow(yaw, 0., dt);
@@ -3428,7 +3450,7 @@ mod tests {
                 pose.plant(turn, lift, footing.load());
                 let shift = pose.chest.translation - rest.chest.translation;
                 if frame == 1 {
-                    assert_eq!(lift, [0.; 2]);
+                    assert!(lift.iter().all(|&l| l < 1e-3), "{lift:?}");
                     assert!(direction * shift.x > 0.008 && shift.y < 0.);
                 }
                 if frame == 5 {
