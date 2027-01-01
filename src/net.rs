@@ -6103,6 +6103,9 @@ fn serve_hosted(
             false
         });
         let landed: Vec<Shot> = events.iter().filter(|e| e.landed).map(|e| e.shot).collect();
+        for shot in &landed {
+            puncture(&mut combat.smokes, Puncture::shot(shot), 0.);
+        }
         for event in cues {
             let sound = transport::Reply::Grenade(event);
             for peer in &mut peers {
@@ -6115,6 +6118,9 @@ fn serve_hosted(
             .filter(|&&(_, at, _)| at == tick)
             .map(|&(_, _, pos)| pos)
             .collect();
+        for &at in &fresh {
+            puncture(&mut combat.smokes, Puncture::Blast(at), 0.);
+        }
         combat.sensors.retain_mut(|sensor| {
             sensor.age += DT;
             let struck = sensor.struck(&landed, &fresh);
@@ -7247,6 +7253,8 @@ mod prediction {
                 cmd.yaw = p.yaw;
             }
             let mut events = vec![];
+            // What tore into smoke, and when.
+            let mut torn = vec![];
             self.blasts.clear();
             self.shift = Vec3::ZERO;
             self.correction = 0.;
@@ -7307,6 +7315,7 @@ mod prediction {
                     if id > self.last_blast {
                         self.last_blast = id;
                         self.blasts.push(pos);
+                        torn.push((state.tick, Puncture::Blast(pos)));
                     }
                 }
                 for mut event in state.events.drain(..) {
@@ -7333,6 +7342,9 @@ mod prediction {
                         self.fire_times.retain(|(seq, _)| *seq > event.seq);
                     }
                     self.recording.event(event);
+                    if event.landed {
+                        torn.push((event.tick, Puncture::shot(&event.shot)));
+                    }
                     events.push(event);
                 }
                 if state.tick <= self.authoritative_tick {
@@ -7359,9 +7371,14 @@ mod prediction {
                 }
                 self.others = state.others;
                 (self.grenades, self.smoking) = state.grenades.into_iter().unzip();
-                self.smokes = state.smokes;
+                let mut before = std::mem::replace(&mut self.smokes, state.smokes);
                 for cloud in &mut self.smokes {
                     cloud.tune(&self.channel.tuning);
+                    cloud.inherit(&mut before);
+                }
+                for (tick, by) in torn {
+                    let ago = state.tick.saturating_sub(tick) as f32 * DT;
+                    puncture(&mut self.smokes, by, ago);
                 }
                 self.own_sensors = (state.sensors.iter().enumerate())
                     .filter(|(i, _)| state.ours & 1 << i != 0)
@@ -14262,7 +14279,7 @@ mod tests {
                 slots.push(player.slot);
             }
             if let Some(cloud) = watcher.smokes.first() {
-                clouds.push(*cloud);
+                clouds.push(cloud.clone());
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
@@ -14285,6 +14302,29 @@ mod tests {
         assert!(last.pos.distance(player.feet) < 15., "{last:?}");
         let at = |c: &Client| c.smokes.iter().map(|s| s.pos).collect::<Vec<_>>();
         assert_eq!(at(&client), vec![last.pos], "both clients see one cloud");
+        // A shot into it opens the same tunnel for both, without a word
+        // about it on the wire.
+        assert_eq!(last.openings().count(), 0);
+        let aim = (last.center() - player.eye()).normalize();
+        let (mut mine, mut theirs) = (0, 0);
+        for tick in 0..64 {
+            let cmd = Input {
+                fire: tick == 8,
+                yaw: f32::atan2(-aim.x, -aim.z),
+                pitch: aim.y.asin(),
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            let idle = Input {
+                yaw: other.yaw,
+                ..default()
+            };
+            watcher.update(idle, &mut other, &mut other_map).unwrap();
+            mine = mine.max(client.smokes[0].openings().count());
+            theirs = theirs.max(watcher.smokes[0].openings().count());
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!((mine, theirs), (1, 1));
     }
 
     #[cfg(feature = "client")]
