@@ -1281,8 +1281,13 @@ fn hood_strips() -> Vec<Strip> {
                 * if row == 0 { 2. * PI } else { 4.3 };
             // Lay the highest folded bands closer together across the
             // exposed back of the hood. The brow has its own tufts.
-            let crown = row >= 3;
-            let a = if crown { a * 0.65 } else { a };
+            let crown = row >= 2;
+            let a = match row {
+                2 => a * 0.75,
+                3 => a * 0.61 + 0.08,
+                4 => a * 0.55 - 0.08,
+                _ => a,
+            };
             let y = height + rng.range(-0.014, 0.014);
             let bias = if (row + j) % 2 == 0 { 1. } else { -1. };
             strips.push(Strip {
@@ -1290,11 +1295,16 @@ fn hood_strips() -> Vec<Strip> {
                 out: vec3(a.sin(), 0., a.cos()),
                 reach: rng.range(0.013, 0.025),
                 lift: 0.,
-                fall: rng.range(0.061, 0.151) + if row == 0 && j % 2 == 0 { 0.032 } else { 0. },
+                fall: if crown {
+                    // Lay the folds over the join below, clear of the collar.
+                    rng.range(0.099, 0.148)
+                } else {
+                    rng.range(0.061, 0.151) + if row == 0 && j % 2 == 0 { 0.032 } else { 0. }
+                },
                 drift: bias * rng.range(0.041, 0.075),
                 bend: rng.range(0.004, 0.012),
                 width: if crown {
-                    rng.range(0.006, 0.010)
+                    rng.range(0.007, 0.010)
                 } else {
                     rng.range(0.004, 0.007)
                 },
@@ -1302,7 +1312,11 @@ fn hood_strips() -> Vec<Strip> {
                 flat: false,
                 lie: Lie::Pleat,
                 jute: rng.weighted(&JUTE_SHARE[..6]),
-                value: rng.range(0.68, 0.96),
+                value: if crown {
+                    rng.range(0.88, 1.14)
+                } else {
+                    rng.range(0.68, 0.96)
+                },
             });
         }
     }
