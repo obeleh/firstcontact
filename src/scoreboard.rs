@@ -828,7 +828,7 @@ mod tests {
                 use crate::sim::RifleVariant::{SniperBolt, SniperHeavy, Suppressed};
                 let icon = if matches!(rifle, SniperBolt | SniperHeavy) {
                     Icon::Sniper
-                } else if rifle == Suppressed {
+                } else if *rifle == Suppressed {
                     Icon::Suppressed
                 } else {
                     Icon::Rifle
