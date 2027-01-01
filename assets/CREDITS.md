@@ -89,7 +89,7 @@ The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the sam
 
 The suppressed M4A1's and the M18's reports shot-sopmod.ogg and shot-m18.ogg are made from the same shot.ogg by `scripts/make-sopmod-and-pistol-sounds.py`: the first filtered to a short, dull thump with the credited reload bolt cue under it, the second higher and shorter.
 
-The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
+The street, room, woodland wind, desert, running water, bird, rustle, rain and alternate thunder effects were generated with OpenAI Sound for First Contact. The loops are crossfaded and filtered, including indoor variants of traffic and rain. The original tree creak and first thunder take are synthesized effects.
 
 The three `hit-body*.ogg` confirmations combine a shortened, pitch-lowered and filtered `wound.ogg` with a soft layer from `stand.ogg` and short, accelerated excerpts of `crouch.ogg` from the clothing recordings credited above.
 

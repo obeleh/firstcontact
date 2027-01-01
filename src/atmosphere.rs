@@ -23,7 +23,7 @@ pub struct Sky {
     next_flash: f32,
     thunder_in: Option<f32>,
     seed: u32,
-    thunder: Handle<AudioSource>,
+    thunder: [Handle<AudioSource>; 2],
 }
 
 impl Sky {
@@ -45,7 +45,7 @@ impl Default for Sky {
             next_flash: 6.,
             thunder_in: None,
             seed: 4910,
-            thunder: Handle::default(),
+            thunder: default(),
         }
     }
 }
@@ -325,7 +325,7 @@ fn setup(
 ) {
     commands.insert_resource(Sky {
         seed: getrandom::u32().unwrap_or(4910),
-        thunder: assets.load("thunder.ogg"),
+        thunder: [assets.load("thunder.ogg"), assets.load("thunder-alt.ogg")],
         ..default()
     });
     commands.insert_resource(PrecipitationArt {
@@ -733,7 +733,8 @@ fn lightning(
         *left -= dt;
         if *left <= 0. {
             sky.thunder_in = None;
-            if let Some(clip) = clips.get(&sky.thunder) {
+            let take = usize::from(sky.random() < 0.5);
+            if let Some(clip) = clips.get(&sky.thunder[take]) {
                 // Far off, above and to one side of the listener.
                 let side = if sky.random() < 0.5 { -1. } else { 1. };
                 let at = player.eye() + vec3(side * 60., 40., -30. * sky.random());
