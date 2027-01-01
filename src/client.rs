@@ -614,6 +614,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "amb-range-wind.ogg",
         "glass.ogg",
         "glass-alt.ogg",
+        "glass-chip.ogg",
         "door-open.ogg",
         "door-close.ogg",
         "gate-open.ogg",
@@ -1107,6 +1108,7 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     // Only projectile contacts use these variants. A hop on a wooden
     // platform, for example, still gets the original low landing thud.
     let path = match (path, h.name) {
+        ("glass.ogg", _) => "glass-chip.ogg",
         ("stone.ogg", _) => MASONRY_IMPACT,
         ("metal.ogg", "rail" | "rail support" | "shutter") => "impact-rail.ogg",
         ("wood.ogg", "trunk" | "post") => "impact-trunk.ogg",
@@ -3497,6 +3499,7 @@ fn panes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut glass: Query<(&scene::WindowPane, &mut Visibility, &mut glazing::Glazing)>,
     mut last: Local<Vec<sim::glass::State>>,
+    mut alternate: Local<bool>,
     mut looks: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
 ) {
     use sim::glass::State;
@@ -3545,7 +3548,8 @@ fn panes(
         );
         // The marks left on the glass go with it.
         c.marks.retain(|m| m.hit.surface != pane.solid);
-        let path = ["glass.ogg", "glass-alt.ogg"][i % 2];
+        let path = ["glass.ogg", "glass-alt.ogg"][usize::from(*alternate)];
+        *alternate = !*alternate;
         let mut sound = Sound::distant(path, elapsed, p.eye().distance(centre), 1.);
         sound.source = Some(centre);
         c.sounds.push(sound);
@@ -4235,8 +4239,8 @@ mod tests {
         let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
         let hit = shot.hit.unwrap();
         for (name, x, path) in [
-            ("glass", 2., "glass.ogg"),
-            (sim::glass::NAME, 2., "glass.ogg"),
+            ("glass", 2., "glass-chip.ogg"),
+            (sim::glass::NAME, 2., "glass-chip.ogg"),
             ("metal", 2., "metal.ogg"),
             ("wood", 2., "wood.ogg"),
             ("stone", 2., MASONRY_IMPACT),
