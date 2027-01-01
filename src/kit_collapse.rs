@@ -654,11 +654,15 @@ impl Collapse {
     pub(super) fn weapon_rotation(&self, figure: &Figure) -> Quat {
         let flight = self.weapon_timing().0;
         let side = self.rest_roll.signum();
-        // Once the hands open, let the rifle turn about its own centre.
-        // Level the barrel before it meets the floor.
-        let pitch = -(0.15 + 0.64 * self.run)
+        // Once the hands open, the barrel's weight ahead of the grip tips
+        // the muzzle down. The muzzle meets the floor first, which levels
+        // the rifle as the butt comes down after it.
+        let butt = figure.arms.transform_point(RIFLE + figure.raise).y;
+        let room = ((butt - 0.06) / 0.9).clamp(0., 1.).asin();
+        let pitch = -((0.45 + 0.34 * self.run).lerp(0.15, self.prone_share())
             * (std::f32::consts::PI * flight).sin()
-            * (1. - ease((flight - 0.47) / 0.45));
+            * (1. - ease((flight - 0.47) / 0.45)))
+        .min(room);
         let yaw = (0.72 + 0.22 * (1. - self.upright())) * side * flight
             - self.rest_yaw_twist * self.progress();
         // An already prone soldier releases the stock almost vertically.
@@ -1372,6 +1376,44 @@ mod tests {
         let along =
             ((helmet - butt).dot(muzzle - butt) / butt.distance_squared(muzzle)).clamp(0., 1.);
         helmet.distance(butt.lerp(muzzle, along)) - 0.14
+    }
+
+    #[test]
+    fn a_dropped_rifle_tips_in_flight_without_its_muzzle_entering_the_ground() {
+        for region in [
+            None,
+            Some(Region::Head),
+            Some(Region::Chest),
+            Some(Region::Thigh),
+        ] {
+            for height in [PRONE_HEIGHT, KNEEL_HEIGHT, STAND_HEIGHT] {
+                for seed in 1..5 {
+                    let mut c = Collapse::with_impact(region, None, Vec3::ZERO, 0., seed)
+                        .with_stance(height);
+                    let mut tip: f32 = 0.;
+                    for _ in 0..120 {
+                        c.step(1. / 60.);
+                        let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                        c.limp(&mut f, 1. / 60.);
+                        let pivot = RIFLE + f.raise;
+                        let spin = c.weapon_rotation(&f);
+                        let butt = f.arms.transform_point(pivot);
+                        let muzzle = f.arms.transform_point(pivot + spin * vec3(0., 0., -0.9));
+                        assert!(
+                            muzzle.y > 0.02,
+                            "{region:?} {height} seed {seed}: muzzle at {muzzle} t {}",
+                            c.elapsed
+                        );
+                        if c.weapon_timing().0 < 1. {
+                            tip = tip.max(((butt.y - muzzle.y) / 0.9).asin().to_degrees());
+                        }
+                    }
+                    if height > PRONE_HEIGHT {
+                        assert!(tip > 20., "{region:?} {height} seed {seed}: tips {tip}°");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
