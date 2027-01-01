@@ -9,7 +9,28 @@ fn ease(t: f32) -> f32 {
 }
 
 /// The well is clear when the old magazine leaves the support hand.
-const DROP: f32 = 0.36;
+const DROP: f32 = 0.34;
+const TAKE: f32 = 0.45;
+const CLEAR: f32 = 0.565;
+const SEAT: f32 = 0.77;
+
+fn pouch(f: &Figure) -> Transform {
+    let relative = f.arms.rotation.inverse();
+    let chest = Transform::from_translation(relative * (f.chest.translation - f.arms.translation))
+        .with_rotation(relative * f.chest.rotation);
+    // Keep the new magazine behind the canvas until the hand has
+    // reached the left pouch. Lift the base over the lip before turning.
+    let up = ease((f.reload - TAKE) / (CLEAR - TAKE));
+    chest
+        * Transform::from_xyz(-0.078, 0.239 + 0.192 * up, -0.16 - 0.128 * up)
+            .with_rotation(Quat::from_rotation_x(-0.55 * up))
+}
+
+// Come under the receiver before pushing straight into the well.
+// Carry the glove and the magazine through the same arc.
+fn insertion(t: f32) -> Vec3 {
+    vec3(0., -0.070, -0.041) * (4. * t * (1. - t))
+}
 
 pub(super) fn magazine(f: &Figure, spare: bool) -> Transform {
     let at = |t: f32| {
@@ -30,15 +51,13 @@ pub(super) fn magazine(f: &Figure, spare: bool) -> Transform {
         return old;
     }
     let mag = at(f.reload);
-    if f.reload < DROP || f.reload >= 0.60 || f.prone > 0.5 {
+    if f.reload < DROP || f.reload >= SEAT || f.prone > 0.5 {
         return mag;
     }
-    // Draw the replacement from the carrier as the hand comes back in.
-    let pocket = f.arms.rotation.inverse()
-        * (f.chest.transform_point(vec3(0., 0.235, -0.272)) - f.arms.translation);
-    let pull = ease((f.reload - 0.47) / 0.13);
-    Transform::from_translation(pocket.lerp(mag.translation, pull))
-        .with_rotation(Quat::from_rotation_x(0.61).slerp(mag.rotation, pull))
+    let fresh = pouch(f);
+    let pull = ease((f.reload - CLEAR) / (SEAT - CLEAR));
+    Transform::from_translation(fresh.translation.lerp(mag.translation, pull) + insertion(pull))
+        .with_rotation(fresh.rotation.slerp(mag.rotation, pull))
 }
 
 /// Keep both wrists on their grips through the cant. The support palm
@@ -51,11 +70,14 @@ pub(super) fn reload(f: &mut Figure, support: Quat, pad: Vec3) {
     let adjusted = grip.slerp(original, reach);
     f.rolls[0] = adjusted * original.inverse() * f.rolls[0];
     f.hands[0] += turn * pad * (1. - reach);
-    if (DROP..0.60).contains(&f.reload) && f.prone <= 0.5 {
-        let fresh = magazine(f, false);
-        let held = fresh.transform_point(Vec3::NEG_Y * 0.078);
-        let take = ease((f.reload - DROP) / 0.11) * (1. - ease((f.reload - 0.47) / 0.13));
-        f.hands[0] += (held - f.hands[0]).clamp_length_max(0.055) * take;
+    if (DROP..SEAT).contains(&f.reload) && f.prone <= 0.5 {
+        let fresh = pouch(f);
+        let held = fresh.transform_point(Vec3::NEG_Y * 0.055);
+        let meet = ease((f.reload - DROP) / (TAKE - DROP));
+        let out = ease((f.reload - TAKE) / (CLEAR - TAKE));
+        let join = ease((f.reload - CLEAR) / (SEAT - CLEAR));
+        let lip = fresh.transform_point(vec3(-0.006, 0.013, -0.09));
+        f.hands[0] = f.hands[0].lerp(lip.lerp(held, out), meet * (1. - join)) + insertion(join);
     }
     f.hands[1] += turn * Vec3::NEG_Z * 0.008;
     for (i, side) in [-1., 1.].into_iter().enumerate() {
@@ -124,6 +146,10 @@ mod tests {
     fn spent_magazine_falls_clear_while_the_replacement_comes_up() {
         let mut previous = f32::INFINITY;
         let mut apart = 0;
+        let mut last: Option<Vec3> = None;
+        let mut reach = f32::INFINITY;
+        let mut drawn = false;
+        let mut under_well = false;
         for frame in 0..=90 {
             let time = frame as f32 / 60.;
             let mut f = Figure::new(
@@ -135,7 +161,36 @@ mod tests {
             let before = f.hands[0];
             super::super::AimSpring::default().pose(&mut f, 0.);
             let active = magazine(&f, false);
-            assert!(before.distance(f.hands[0]) < 0.056);
+            let palm = f.hands[0];
+            if let Some(prev) = last {
+                assert!(
+                    palm.distance(prev) < 0.04,
+                    "frame {frame}: jumped from {prev} to {palm}"
+                );
+            }
+            last = Some(palm);
+            // The simulation's hand tracks the well. Only leave that
+            // path for the trip to the carrier and back.
+            if !(DROP..SEAT).contains(&f.reload) {
+                assert!(before.distance(palm) < 0.056);
+            }
+            let chest = |point| {
+                f.chest.rotation.inverse() * (f.arms.transform_point(point) - f.chest.translation)
+            };
+            if (DROP..TAKE).contains(&f.reload) {
+                let lip = vec3(-0.078, 0.26, -0.225);
+                reach = reach.min(chest(palm).distance(lip));
+                assert!(chest(active.translation).z > lip.z);
+            }
+            if (TAKE..SEAT).contains(&f.reload) {
+                let base = active.transform_point(Vec3::NEG_Y * 0.17);
+                drawn |= chest(base).y > 0.27;
+                if drawn {
+                    let well = injury::RIFLE + f.raise + injury::MAG;
+                    let delta = active.translation - well;
+                    under_well |= delta.z.abs() < 0.035 && delta.y < -0.07;
+                }
+            }
             if falling(&f) {
                 let discarded = magazine(&f, true);
                 let y = f.arms.transform_point(discarded.translation).y;
@@ -145,8 +200,11 @@ mod tests {
                     apart += 1;
                 }
             }
-            if (0.46..0.71).contains(&f.reload) {
-                let grasp = active.transform_point(Vec3::NEG_Y * 0.07);
+            if (TAKE..SEAT).contains(&f.reload) {
+                // Start on the top front edge, then cup the exposed body.
+                let rim = vec3(0., 0., -0.035);
+                let grip = rim.lerp(Vec3::NEG_Y * 0.07, ease((f.reload - TAKE) / (CLEAR - TAKE)));
+                let grasp = active.transform_point(grip);
                 assert!(
                     grasp.distance(f.hands[0]) < 0.06,
                     "frame {frame}: {grasp} {:?}",
@@ -164,5 +222,13 @@ mod tests {
             }
         }
         assert!(apart >= 8);
+        assert!(
+            under_well,
+            "the fresh magazine must clear the receiver before insertion"
+        );
+        assert!(
+            reach < 0.035 && drawn,
+            "pouch lip {reach} m, cleared {drawn}"
+        );
     }
 }
