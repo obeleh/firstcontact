@@ -4,6 +4,9 @@
 //! reads them and solves the skeleton in `crate::skeleton`, which keeps the
 //! bone lengths fixed.
 use super::*;
+
+#[path = "face_speech.rs"]
+mod face_speech;
 use crate::skeleton::{self, BONES, Drivers};
 
 const MODEL: &str = "kit/soldier.glb";
@@ -506,11 +509,240 @@ pub(super) const ARKIT: [&str; 52] = [
     "tongueOut",
 ];
 
-/// A scanned face whose `blink` and `wince` shapes (from
-/// `scripts/add-face-shapes.py`) follow its soldier.
+/// The index of an ARKit shape in `ARKIT`, checked when compiled.
+const fn arkit(name: &str) -> usize {
+    let name = name.as_bytes();
+    let mut k = 0;
+    while k < ARKIT.len() {
+        let shape = ARKIT[k].as_bytes();
+        if shape.len() == name.len() {
+            let mut i = 0;
+            while i < name.len() && shape[i] == name[i] {
+                i += 1;
+            }
+            if i == name.len() {
+                return k;
+            }
+        }
+        k += 1;
+    }
+    panic!("no such ARKit shape");
+}
+
+/// A left and right pair of ARKit shapes, subject's left first.
+const fn pair(left: &str, right: &str) -> [usize; 2] {
+    [arkit(left), arkit(right)]
+}
+
+const BLINK: [usize; 2] = pair("eyeBlinkLeft", "eyeBlinkRight");
+const SQUINT: [usize; 2] = pair("eyeSquintLeft", "eyeSquintRight");
+const CHEEK: [usize; 2] = pair("cheekSquintLeft", "cheekSquintRight");
+const BROW_DOWN: [usize; 2] = pair("browDownLeft", "browDownRight");
+const BROW_OUTER: [usize; 2] = pair("browOuterUpLeft", "browOuterUpRight");
+const SNEER: [usize; 2] = pair("noseSneerLeft", "noseSneerRight");
+const STRETCH: [usize; 2] = pair("mouthStretchLeft", "mouthStretchRight");
+const LOWER_DOWN: [usize; 2] = pair("mouthLowerDownLeft", "mouthLowerDownRight");
+const UPPER_UP: [usize; 2] = pair("mouthUpperUpLeft", "mouthUpperUpRight");
+const PRESS: [usize; 2] = pair("mouthPressLeft", "mouthPressRight");
+const JAW_OPEN: usize = arkit("jawOpen");
+
+/// The 52 ARKit weights of one face for one frame. The drivers below add
+/// to it; `face` writes it to the face's morph weights.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct FaceRig([f32; ARKIT.len()]);
+
+impl Default for FaceRig {
+    fn default() -> Self {
+        Self([0.; ARKIT.len()])
+    }
+}
+
+impl FaceRig {
+    #[cfg(test)]
+    fn get(&self, name: &str) -> f32 {
+        self.0[ARKIT.iter().position(|n| *n == name).unwrap()]
+    }
+    fn add(&mut self, k: usize, w: f32) {
+        self.0[k] += w;
+    }
+    fn both(&mut self, [l, r]: [usize; 2], w: f32) {
+        self.0[l] += w;
+        self.0[r] += w;
+    }
+}
+
+/// What a face reacts to on one frame.
+#[derive(Clone, Copy, Default)]
+struct Cue<'a> {
+    seconds: f32,
+    id: u64,
+    alive: bool,
+    /// A hit's flinch, 0 to 1.
+    flinch: f32,
+    /// A shot's report and recoil, 0 to 1.
+    shot: f32,
+    /// How far the sights are up, 0 to 1.
+    ads: f32,
+    /// Ground speed, metres a second.
+    speed: f32,
+    /// How far the relaxed upper lids rest below full aperture, as
+    /// `eyeBlink`: the veteran's rest about 2 mm low.
+    rest_lid: f32,
+    /// Each eye's yaw right and pitch up, subject's left eye first.
+    gaze: [Vec2; 2],
+    /// Time into a callout, in TalkingHead's relative units, and its line.
+    speech: Option<(f32, &'a [Spoken])>,
+}
+
+/// Every driver in turn: a soldier's face for one frame.
+fn drive(cue: &Cue<'_>) -> FaceRig {
+    let mut rig = FaceRig::default();
+    if !cue.alive {
+        // Lids most of the way shut and the jaw slack.
+        rig.both(BLINK, 0.75);
+        rig.add(JAW_OPEN, 0.12);
+        return rig;
+    }
+    idle(&mut rig, cue.seconds, cue.id);
+    let blink = blink(cue.seconds, cue.id).max(0.8 * cue.shot);
+    let shut = blink.max(cue.flinch);
+    let lid = cue.rest_lid + 0.1 * lid_drift(cue.seconds, cue.id);
+    rig.both(BLINK, lid + (1. - lid) * shut);
+    // The lids follow the eyes up and down, less so as they shut.
+    for (eye, right) in [(cue.gaze[0], false), (cue.gaze[1], true)] {
+        for (name, w) in lids(eye, right) {
+            rig.add(arkit_index(name), w * (1. - shut));
+        }
+    }
+    pain(&mut rig, cue.flinch.max(0.4 * cue.shot));
+    aim(&mut rig, cue.ads);
+    breathe(&mut rig, cue.seconds, cue.id, cue.speed);
+    if let Some((t, line)) = cue.speech {
+        for (viseme, w) in face_speech::weights(line, t) {
+            for &(name, mix) in viseme.mix() {
+                rig.add(arkit_index(name), w * mix);
+            }
+        }
+    }
+    for w in &mut rig.0 {
+        *w = w.clamp(0., 1.);
+    }
+    rig
+}
+
+fn arkit_index(name: &str) -> usize {
+    ARKIT.iter().position(|n| *n == name).unwrap()
+}
+
+/// Pain, from a hit's flinch: the eyes screwed shut under lowered brows,
+/// the nose wrinkled and the mouth pulled wide and open. The jaw drops
+/// 6-7 mm and the lips part about 6 mm at the centre, both corners pulled
+/// out and down alike.
+fn pain(rig: &mut FaceRig, flinch: f32) {
+    if flinch <= 0. {
+        return;
+    }
+    rig.both(SQUINT, 0.9 * flinch);
+    rig.both(CHEEK, 0.5 * flinch);
+    rig.both(BROW_DOWN, 0.8 * flinch);
+    rig.add(arkit("browInnerUp"), 0.3 * flinch);
+    rig.both(SNEER, 0.5 * flinch);
+    rig.add(JAW_OPEN, 0.2 * flinch);
+    rig.both(STRETCH, 0.4 * flinch);
+    rig.both(LOWER_DOWN, 0.2 * flinch);
+    rig.both(UPPER_UP, 0.3 * flinch);
+}
+
+/// Aiming: the right eye, behind the sights, narrows and its cheek rises;
+/// the left one a little.
+fn aim(rig: &mut FaceRig, ads: f32) {
+    let [left, right] = SQUINT;
+    rig.add(right, 0.6 * ads);
+    rig.add(left, 0.15 * ads);
+    rig.add(CHEEK[1], 0.4 * ads);
+    rig.add(BROW_DOWN[1], 0.2 * ads);
+}
+
+/// Breath through a mouth that opens a little on each breath in, in step
+/// with the chest (`injury::Figure::breathe`), further when running; and a
+/// running soldier's effort: the mouth pulled wide and the brows down.
+fn breathe(rig: &mut FaceRig, seconds: f32, id: u64, speed: f32) {
+    use std::f32::consts::TAU;
+    let effort = (speed / 6.).clamp(0., 1.);
+    let phase = (id % 97) as f32 * 0.618;
+    let breath = (TAU * (0.26 + 0.3 * effort) * seconds + phase).sin();
+    let run = ((speed - 2.) / 1.5).clamp(0., 1.);
+    rig.add(JAW_OPEN, (0.015 + 0.065 * run) * (0.5 + 0.5 * breath));
+    rig.both(STRETCH, 0.35 * run);
+    rig.both(BROW_DOWN, 0.3 * run);
+    rig.both(SNEER, 0.15 * run);
+    rig.both(SQUINT, 0.2 * run);
+}
+
+/// Small, slow, lopsided changes round the eyes, brows and mouth, each
+/// channel on its own beat, so a face never holds a fixed stare:
+/// TalkingHead's idle `mouth` and `misc` animations, scaled down to 1-2 mm
+/// of brow and about 1 mm of lid and cheek.
+fn idle(rig: &mut FaceRig, seconds: f32, id: u64) {
+    let channels: [(usize, f32); 12] = [
+        (BROW_OUTER[0], 0.4),
+        (BROW_OUTER[1], 0.4),
+        (arkit("browInnerUp"), 0.35),
+        (BROW_DOWN[0], 0.2),
+        (BROW_DOWN[1], 0.2),
+        (SQUINT[0], 0.3),
+        (SQUINT[1], 0.3),
+        (CHEEK[0], 0.15),
+        (CHEEK[1], 0.15),
+        (arkit("mouthRollLower"), 0.2),
+        (PRESS[0], 0.15),
+        (PRESS[1], 0.15),
+    ];
+    for (k, (shape, most)) in channels.into_iter().enumerate() {
+        let seed = id.wrapping_mul(31).wrapping_add(k as u64 * 0x9E37);
+        rig.add(shape, most * wander(seconds, seed, 2.5, 0.4));
+    }
+}
+
+/// A value from 0 to 1 that holds for about `period` seconds (0.7 to
+/// 1.3 times it) and then eases to a new one over `ease` seconds, drawn
+/// from `seed`.
+fn wander(seconds: f32, seed: u64, period: f32, ease: f32) -> f32 {
+    let draw = |i: i64, salt: u64| {
+        let n = (i as u64 ^ seed.wrapping_mul(0xA24B_AED4_963E_E407))
+            .wrapping_add(salt)
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let n = (n ^ (n >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        (n >> 40) as f32 / (1u64 << 24) as f32
+    };
+    // The change into value `i` starts at `switch(i)`, in the first 30% of
+    // the `i`th period.
+    let switch = |i: i64| period * (i as f32 + 0.3 * draw(i, 1));
+    let k = (seconds / period).floor() as i64;
+    let i = if seconds < switch(k) { k - 1 } else { k };
+    let t = ((seconds - switch(i)) / ease).clamp(0., 1.);
+    let (from, to) = (draw(i - 1, 0), draw(i, 0));
+    from + (to - from) * t * t * (3. - 2. * t)
+}
+
+/// How far the resting lids drift shut, 0 to 1: a new openness about
+/// every 0.4 to 0.7 seconds, as Overgrowth's `UpdateBlink` does.
+fn lid_drift(seconds: f32, id: u64) -> f32 {
+    wander(seconds, id ^ 0x5851_F42D_4C95_7F2D, 0.55, 0.25)
+}
+
+/// A scanned face (`face1`, `Veteran head`) and the soldier it belongs to.
+/// `face` drives its 52 ARKit shapes through a `FaceRig`; the older
+/// `blink`, `wince` and `squeeze` targets stay in the file (the ARKit
+/// `eyeBlink*` pair is `blink` split in two) at weight 0.
 #[derive(Component)]
 pub(super) struct Face {
     soldier: Option<Entity>,
+    rest_lid: f32,
+    /// Each eye's gaze, subject's left eye first, set by `eyes`.
+    gaze: [Vec2; 2],
+    pub(super) rig: FaceRig,
 }
 
 /// The teeth, tongue and mouth bag behind a scanned face's lips
@@ -525,18 +757,65 @@ type NewFace = (
     Without<Mouth>,
 );
 
-/// Blink every few seconds, each soldier on its own beat; wince with a
-/// hit's flinch; lids half shut once dead.
-#[allow(clippy::too_many_arguments)]
+/// Callouts being spoken: each soldier's line and when it started. Whatever
+/// raises a soldier's voice calls `say`; `FC_SAY` makes every soldier
+/// repeat a line every 3 seconds, for pictures.
+#[derive(Resource, Default)]
+pub(super) struct Speech(std::collections::HashMap<u64, (f32, Vec<Spoken>)>);
+
+/// A viseme, its start and its length, in TalkingHead's relative units.
+type Spoken = (face_speech::Viseme, f32, f32);
+
+/// Seconds per TalkingHead relative unit: about 13 visemes a second, a
+/// callout's brisk pace.
+const SPEECH_UNIT: f32 = 0.075;
+
+impl Speech {
+    /// Start soldier `id` saying `text` at `seconds`.
+    #[allow(dead_code)]
+    pub(super) fn say(&mut self, id: u64, text: &str, seconds: f32) {
+        self.0.insert(id, (seconds, face_speech::visemes(text)));
+    }
+
+    /// How far into a line soldier `id` is, in relative units, and the line.
+    fn at(speech: Option<&Self>, id: u64, seconds: f32) -> Option<(f32, &[Spoken])> {
+        if let Some(line) = held_speech() {
+            let t = (seconds - 1.).rem_euclid(3.);
+            return Some((t / SPEECH_UNIT, line));
+        }
+        let (start, line) = speech?.0.get(&id)?;
+        let t = (seconds - start) / SPEECH_UNIT;
+        let end = line.last().map_or(0., |v| v.1 + v.2 + 0.5);
+        (t < end).then_some((t, line.as_slice()))
+    }
+}
+
+/// `FC_SAY`, as in `Contact front`, has every soldier call it out every 3
+/// seconds from 1 second in.
+fn held_speech() -> Option<&'static [Spoken]> {
+    static HELD: std::sync::OnceLock<Option<Vec<Spoken>>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        std::env::var("FC_SAY")
+            .ok()
+            .map(|s| face_speech::visemes(&s))
+    })
+    .as_deref()
+}
+
+/// Drive every face from its soldier: blinks and resting lids, the lids
+/// following the eyes, pain, aiming, breathing and effort, callouts, and
+/// small idle movement; lids most of the way shut once dead.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn face(
     mut commands: Commands,
     time: Res<Time>,
     wounds: Res<super::wounds::WoundQueue>,
     flashes: Res<muzzle_flash::MuzzleFlashes>,
+    speech: Option<Res<Speech>>,
     new: Query<(Entity, &Name), NewFace>,
     parents: Query<&ChildOf>,
     remotes: Query<&kit::Remote>,
-    mut faces: Query<(&Face, &ChildOf, &mut bevy::mesh::morph::MorphWeights)>,
+    mut faces: Query<(&mut Face, &ChildOf, &mut bevy::mesh::morph::MorphWeights)>,
     mut mouths: Query<
         (&ChildOf, &mut bevy::mesh::morph::MorphWeights),
         (With<Mouth>, Without<Face>),
@@ -548,7 +827,16 @@ pub(super) fn face(
                 let soldier = parents
                     .iter_ancestors(entity)
                     .find(|e| remotes.contains(*e));
-                commands.entity(entity).insert(Face { soldier });
+                commands.entity(entity).insert(Face {
+                    soldier,
+                    rest_lid: if name.as_str() == "Veteran head" {
+                        VETERAN_REST_LID
+                    } else {
+                        0.
+                    },
+                    gaze: [Vec2::ZERO; 2],
+                    rig: FaceRig::default(),
+                });
             }
             "face1 mouth" | "Veteran head mouth" => {
                 commands.entity(entity).insert(Mouth);
@@ -557,38 +845,40 @@ pub(super) fn face(
         }
     }
     let now = time.elapsed_secs();
-    let jaw = ARKIT.iter().position(|n| *n == "jawOpen").unwrap();
-    for (face, head, mut weights) in &mut faces {
+    for (mut face, head, mut weights) in &mut faces {
         let Some(remote) = face.soldier.and_then(|e| remotes.get(e).ok()) else {
             continue;
         };
         let id = remote.id();
-        let (blink, wince) = if remote.alive() {
-            let flinch = wounds.flinches.get(&id).map_or(0., |f| f.angle());
-            // Each shot's report and recoil shut the eyes for a moment.
-            let shot = flashes.remotes.get(&id).map_or(0., |f| f.intensity());
-            (
-                blink(now, id).max(flinch).max(0.8 * shot),
-                flinch.max(0.4 * shot),
-            )
-        } else {
-            (0.75, 0.2)
+        let cue = Cue {
+            seconds: now,
+            id,
+            alive: remote.alive(),
+            flinch: wounds.flinches.get(&id).map_or(0., |f| f.angle()),
+            shot: flashes.remotes.get(&id).map_or(0., |f| f.intensity()),
+            ads: remote.ads(),
+            speed: remote.speed(),
+            rest_lid: face.rest_lid,
+            gaze: face.gaze,
+            speech: Speech::at(speech.as_deref(), id, now),
         };
-        let pose = expression(weights.weights().len(), blink, wince);
-        let n = pose.len().min(weights.weights().len());
-        if weights.weights()[..n] != pose[..n] {
-            weights.weights_mut()[..n].copy_from_slice(&pose[..n]);
+        let mut rig = drive(&held_cue(cue));
+        for &(k, w) in held_shapes() {
+            rig.0[k] = w;
         }
+        face.rig = rig;
         let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
             continue;
         };
-        for &(k, w) in held_shapes() {
-            if weights.weights()[first + k] != w {
-                weights.weights_mut()[first + k] = w;
-            }
+        let out = weights.weights_mut();
+        if out[..first].iter().any(|w| *w != 0.) {
+            out[..first].fill(0.);
+        }
+        if out[first..] != rig.0 {
+            out[first..].copy_from_slice(&rig.0);
         }
         // The mouth shares the face's parent: the head's scene.
-        let open = weights.weights()[first + jaw];
+        let open = rig.0[JAW_OPEN];
         for (mouth, mut inside) in &mut mouths {
             if mouth.parent() == head.parent() && inside.weights()[0] != open {
                 inside.weights_mut()[0] = open;
@@ -596,6 +886,10 @@ pub(super) fn face(
         }
     }
 }
+
+/// How far the veteran's relaxed upper lids rest below full aperture, as
+/// `eyeBlink`: about 2 mm, shading the top of the iris.
+const VETERAN_REST_LID: f32 = 0.24;
 
 /// `FC_GAZE`, as in `0.2,-0.3`, holds every eye turned that far right and
 /// up from rest (radians), for pictures of the lids following it.
@@ -633,18 +927,34 @@ fn held_shapes() -> &'static [(usize, f32)] {
     })
 }
 
-/// Only the veteran has a third target. His relaxed upper margin rests
-/// about 2 mm below full aperture. The residual belongs to the combined
-/// pose, so an ordinary blink never compresses the lower lid or brow.
-fn expression(targets: usize, blink: f32, wince: f32) -> [f32; 3] {
-    // The 52 ARKit shapes follow these (`scripts/add-arkit-shapes.py`).
-    let legacy = targets.checked_sub(ARKIT.len()).unwrap_or(targets);
-    if legacy == 3 {
-        let shut = 0.24 + 0.76 * blink;
-        [shut, wince, shut * wince]
-    } else {
-        [blink, wince, 0.]
+/// `FC_CUE`, as in `flinch=1` or `ads=1,speed=3.5`, holds what the face
+/// reacts to (`flinch`, `shot`, `ads`, `speed`) so a picture shows the
+/// drivers themselves.
+fn held_cue(mut cue: Cue) -> Cue {
+    static HELD: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+    let held = HELD.get_or_init(|| {
+        let spec = std::env::var("FC_CUE").unwrap_or_default();
+        spec.split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let (name, w) = s.split_once('=').unwrap_or((s, "1"));
+                let w = w
+                    .parse()
+                    .unwrap_or_else(|_| panic!("FC_CUE: not a number {w:?}"));
+                (name.to_owned(), w)
+            })
+            .collect()
+    });
+    for (name, w) in held {
+        match name.as_str() {
+            "flinch" => cue.flinch = *w,
+            "shot" => cue.shot = *w,
+            "ads" => cue.ads = *w,
+            "speed" => cue.speed = *w,
+            _ => panic!("FC_CUE: no cue {name:?}"),
+        }
     }
+    cue
 }
 
 /// One of a scanned face's eyeballs (`scripts/give-veteran-eyeballs.py`,
@@ -671,7 +981,7 @@ pub(super) fn eyes(
     camera: Single<&GlobalTransform, With<Camera3d>>,
     globals: Query<&GlobalTransform>,
     mut balls: Query<(&mut Eye, &mut Transform, &ChildOf)>,
-    mut faces: Query<(&ChildOf, &mut bevy::mesh::morph::MorphWeights), With<Face>>,
+    mut faces: Query<(&ChildOf, &mut Face)>,
 ) {
     for (entity, name) in &new {
         if name.as_str().starts_with("Veteran eye ") || name.as_str().starts_with("face1 eye ") {
@@ -703,19 +1013,11 @@ pub(super) fn eyes(
         };
         eye.gaze = eye.gaze.lerp(aim, ease);
         transform.rotation = look(eye.gaze);
-        // The face's eyes share its parent: the head's scene.
-        for (face, mut weights) in &mut faces {
-            if face.parent() != parent.parent() {
-                continue;
-            }
-            let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
-                continue;
-            };
-            for (name, w) in lids(eye.gaze, transform.translation.x > 0.) {
-                let k = first + ARKIT.iter().position(|n| *n == name).unwrap();
-                if weights.weights()[k] != w {
-                    weights.weights_mut()[k] = w;
-                }
+        // The face's eyes share its parent: the head's scene. Its lids
+        // follow the gaze (see `lids`).
+        for (face_parent, mut face) in &mut faces {
+            if face_parent.parent() == parent.parent() {
+                face.gaze[usize::from(transform.translation.x > 0.)] = eye.gaze;
             }
         }
     }
@@ -947,37 +1249,20 @@ mod eye_tests {
     fn the_resting_lid_shades_the_iris_without_a_half_blink() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
-        let mesh = node("Veteran head").mesh().unwrap();
-        let part = mesh.primitives().next().unwrap();
-        let reader = part.reader(|_| kit.blob.as_deref());
-        let [blink, _, _] = expression(mesh.weights().unwrap().len(), 0., 0.);
+        let head = super::arkit_tests::Head::load("Veteran head");
+        let (left, right) = (head.shape("eyeBlinkLeft"), head.shape("eyeBlinkRight"));
         for eye in ["Veteran eye L", "Veteran eye R"] {
             let centre = Vec3::from(node(eye).transform().decomposed().0);
-            let (delta, _, _) = reader.read_morph_targets().next().unwrap();
-            let margin = reader
-                .read_positions()
-                .unwrap()
-                .zip(delta.unwrap())
-                .filter_map(|(p, d)| {
-                    let rel = Vec3::from(p) - centre;
+            let margin = (0..head.at.len())
+                .filter_map(|i| {
+                    let rel = head.at[i] - centre;
                     (rel.x.abs() < 0.001 && rel.z < -0.011 && (0.0038..0.005).contains(&rel.y))
-                        .then_some(-d[1] * blink)
+                        .then_some(-(left[i] + right[i]).y * VETERAN_REST_LID)
                 })
                 .collect::<Vec<_>>();
             let drop = margin.iter().sum::<f32>() / margin.len() as f32;
             assert!((0.0015..0.002).contains(&drop), "{eye}: {drop}");
         }
-    }
-
-    #[test]
-    fn the_combined_fold_only_engages_when_wincing() {
-        assert_eq!(expression(2, 0., 0.), [0.; 3]);
-        assert_eq!(expression(3, 1., 0.), [1., 0., 0.]);
-        assert_eq!(expression(3, 1., 1.), [1.; 3]);
-        assert_eq!(expression(55, 1., 1.), [1.; 3]);
-        assert_eq!(expression(54, 1., 1.), [1., 1., 0.]);
-        let [lid, _, fold] = expression(3, 0.5, 0.5);
-        assert!(fold > 0. && fold < lid && (fold - lid * 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -990,6 +1275,260 @@ mod eye_tests {
             .count();
         // Over a minute.
         assert!((30..=150).contains(&glances), "{glances}");
+    }
+}
+
+#[cfg(test)]
+mod rig_tests {
+    use super::arkit_tests::Head;
+    use super::*;
+
+    fn cue(seconds: f32) -> Cue<'static> {
+        Cue {
+            seconds,
+            id: 7,
+            alive: true,
+            gaze: [vec2(0., REST_PITCH); 2],
+            ..default()
+        }
+    }
+
+    fn sides(rig: &FaceRig, stem: &str) -> (f32, f32) {
+        (
+            rig.get(&format!("{stem}Left")),
+            rig.get(&format!("{stem}Right")),
+        )
+    }
+
+    #[test]
+    fn a_blink_shuts_both_lids_and_the_lids_otherwise_drift_a_little() {
+        let peak = (0..2000)
+            .map(|i| i as f32 * 0.01)
+            .find(|t| blink(*t, 7) == 1.)
+            .unwrap();
+        assert_eq!(sides(&drive(&cue(peak)), "eyeBlink"), (1., 1.));
+        let open: Vec<f32> = (0..100)
+            .map(|i| i as f32 * 0.05)
+            .filter(|t| blink(*t, 7) == 0.)
+            .map(|t| drive(&cue(t)).get("eyeBlinkLeft"))
+            .collect();
+        let (low, high) = open
+            .iter()
+            .fold((1f32, 0f32), |(l, h), w| (l.min(*w), h.max(*w)));
+        assert!(high <= 0.1 && high - low > 0.03, "{low}..{high}");
+        // The veteran's lids rest lower.
+        let veteran = Cue {
+            rest_lid: VETERAN_REST_LID,
+            ..cue(0.3)
+        };
+        assert!(drive(&veteran).get("eyeBlinkLeft") >= VETERAN_REST_LID);
+    }
+
+    #[test]
+    fn the_lids_let_go_of_the_gaze_as_they_shut() {
+        let up = Cue {
+            gaze: [vec2(0., REST_PITCH + 0.3); 2],
+            ..cue(0.3)
+        };
+        assert!(drive(&up).get("eyeLookUpLeft") > 0.6);
+        let hit = Cue { flinch: 1., ..up };
+        assert_eq!(drive(&hit).get("eyeLookUpLeft"), 0.);
+    }
+
+    #[test]
+    fn pain_screws_up_both_eyes_and_pulls_the_mouth_open_evenly() {
+        let rig = drive(&Cue {
+            flinch: 1.,
+            ..cue(0.3)
+        });
+        for stem in [
+            "eyeSquint",
+            "browDown",
+            "noseSneer",
+            "mouthStretch",
+            "eyeBlink",
+        ] {
+            let (l, r) = sides(&rig, stem);
+            assert!(l > 0.3 && (l - r).abs() < 0.05, "{stem}: {l} {r}");
+        }
+        assert!((0.15..0.25).contains(&rig.get("jawOpen")));
+        assert_eq!(rig.get("mouthSmileLeft") + rig.get("mouthSmileRight"), 0.);
+    }
+
+    #[test]
+    fn the_veterans_pain_parts_the_lips_without_a_smirk() {
+        let rig = drive(&Cue {
+            flinch: 1.,
+            ..cue(0.3)
+        });
+        let head = Head::load("Veteran head");
+        let moved: Vec<Vec3> = (0..head.at.len())
+            .map(|i| {
+                let mut p = head.at[i];
+                for (k, name) in ARKIT.iter().enumerate() {
+                    p += head.shape(name)[i] * rig.0[k];
+                }
+                p
+            })
+            .collect();
+        // The lips' fronts on the centre line.
+        let centre: Vec<usize> = (0..head.at.len())
+            .filter(|&i| head.at[i].x.abs() < 0.002 && (0.58..0.6).contains(&head.at[i].y))
+            .collect();
+        let front = centre
+            .iter()
+            .map(|&i| head.at[i].z)
+            .fold(f32::MAX, f32::min)
+            + 0.0045;
+        let lip = |upper: bool, at: &[Vec3]| {
+            let ys = centre
+                .iter()
+                .filter(|&&i| head.at[i].z < front && (head.at[i].y > 0.5905) == upper)
+                .map(|&i| at[i].y);
+            if upper {
+                ys.fold(f32::MAX, f32::min)
+            } else {
+                ys.fold(f32::MIN, f32::max)
+            }
+        };
+        let parted =
+            (lip(true, &moved) - lip(false, &moved)) - (lip(true, &head.at) - lip(false, &head.at));
+        assert!((0.004..0.0065).contains(&parted), "lips part {parted}");
+        let chin: Vec<usize> = (0..head.at.len())
+            .filter(|&i| head.at[i].x.abs() < 0.005 && (0.55..0.56).contains(&head.at[i].y))
+            .collect();
+        let chin_front = chin.iter().map(|&i| head.at[i].z).fold(f32::MAX, f32::min) + 0.004;
+        let drop: Vec<f32> = chin
+            .iter()
+            .filter(|&&i| head.at[i].z < chin_front)
+            .map(|&i| head.at[i].y - moved[i].y)
+            .collect();
+        let drop = drop.iter().sum::<f32>() / drop.len() as f32;
+        assert!((0.006..0.008).contains(&drop), "jaw drops {drop}");
+        // Both corners go out and down, within a millimetre of each other.
+        let corner = |side: f32| {
+            (0..head.at.len())
+                .filter(|&i| {
+                    (head.at[i].y - 0.589).abs() < 0.004
+                        && head.at[i].z < -0.11
+                        && head.at[i].x.abs() < 0.024
+                })
+                .max_by(|&a, &b| (side * head.at[a].x).total_cmp(&(side * head.at[b].x)))
+                .map(|i| moved[i] - head.at[i])
+                .unwrap()
+        };
+        let (left, right) = (corner(-1.), corner(1.));
+        assert!(left.y < 0. && right.y < 0., "{left} {right}");
+        assert!((left.y - right.y).abs() < 0.001, "{left} {right}");
+    }
+
+    #[test]
+    fn the_aiming_eye_narrows() {
+        let rig = drive(&Cue {
+            ads: 1.,
+            ..cue(0.3)
+        });
+        let (left, right) = sides(&rig, "eyeSquint");
+        assert!(right > 0.5 && left < right / 2., "{left} {right}");
+        assert!(rig.get("cheekSquintRight") > 0.3);
+    }
+
+    #[test]
+    fn the_mouth_breathes_a_little_and_more_when_running() {
+        let jaw = |speed: f32| {
+            (0..200)
+                .map(|i| {
+                    drive(&Cue {
+                        speed,
+                        ..cue(i as f32 * 0.05)
+                    })
+                    .get("jawOpen")
+                })
+                .fold((1f32, 0f32), |(l, h), w| (l.min(w), h.max(w)))
+        };
+        let (low, high) = jaw(0.);
+        assert!(low < 0.002 && (0.01..0.03).contains(&high), "{low}..{high}");
+        let (_, high) = jaw(3.5);
+        assert!((0.07..0.09).contains(&high), "{high}");
+        let run = drive(&Cue {
+            speed: 3.5,
+            ..cue(1.)
+        });
+        assert!(run.get("mouthStretchLeft") > 0.3 && run.get("browDownRight") > 0.3);
+    }
+
+    #[test]
+    fn a_callout_moves_the_mouth_syllable_by_syllable() {
+        let mut speech = Speech::default();
+        speech.say(7, "Contact front", 1.);
+        let at = |t: f32| {
+            drive(&Cue {
+                speech: Speech::at(Some(&speech), 7, t),
+                ..cue(t)
+            })
+        };
+        // The `aa` of "con", then the lips together for the `f`... of
+        // "front" rolled in.
+        let open = (0..20)
+            .map(|i| at(1. + i as f32 * 0.02).get("jawOpen"))
+            .fold(0f32, f32::max);
+        assert!(open > 0.25, "{open}");
+        let roll = (0..30)
+            .map(|i| at(1.5 + i as f32 * 0.02).get("mouthRollLower"))
+            .fold(0f32, f32::max);
+        assert!(roll > 0.4, "{roll}");
+        // Over after the line.
+        assert!(Speech::at(Some(&speech), 7, 3.).is_none());
+        assert!(at(3.).get("mouthRollLower") < 0.25);
+    }
+
+    #[test]
+    fn an_idle_face_never_holds_a_fixed_stare() {
+        // Every 3 s window sees a brow or cheek move by over a millimetre's
+        // worth, and the two sides differ.
+        for start in [0., 3., 7.5, 20., 61.] {
+            let at = |t: f32| drive(&cue(start + t));
+            let a = at(0.);
+            let change = (1..=30)
+                .flat_map(|i| {
+                    let b = at(i as f32 * 0.1);
+                    [
+                        "browOuterUpLeft",
+                        "browOuterUpRight",
+                        "browInnerUp",
+                        "cheekSquintLeft",
+                    ]
+                    .map(|n| (a.get(n) - b.get(n)).abs())
+                })
+                .fold(0f32, f32::max);
+            assert!(change > 0.08, "{start}: {change}");
+            let (l, r) = sides(&at(1.), "browOuterUp");
+            assert!((l - r).abs() > 1e-3, "{start}: {l} {r}");
+        }
+        // And nothing jumps: no more than a small step in a frame.
+        for i in 0..3000 {
+            let (a, b) = (
+                drive(&cue(i as f32 / 60.)),
+                drive(&cue((i + 1) as f32 / 60.)),
+            );
+            let step =
+                a.0.iter()
+                    .zip(b.0)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0f32, f32::max);
+            let blinking = (blink(i as f32 / 60., 7) + blink((i + 1) as f32 / 60., 7)) > 0.;
+            assert!(blinking || step < 0.05, "{i}: {step}");
+        }
+    }
+
+    #[test]
+    fn a_dead_face_is_slack() {
+        let rig = drive(&Cue {
+            alive: false,
+            ..cue(1.)
+        });
+        assert_eq!(sides(&rig, "eyeBlink"), (0.75, 0.75));
+        assert!(rig.get("jawOpen") > 0.1);
     }
 }
 
