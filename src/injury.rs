@@ -1522,6 +1522,9 @@ struct Pin {
     at: Vec3,
     yaw: f32,
     ball: bool,
+    /// Where the boot's ball was drawn in the world last frame: the heel
+    /// rises about it, so the boot stays held there.
+    toe: Vec3,
 }
 
 /// A released boot's ankle and yaw from the gait's, in the soldier frame.
@@ -1660,11 +1663,15 @@ impl FootLock {
                         self.waited = 0.;
                     }
                 } else if pin.ball == heel {
-                    // The heel rising, the boot is held on its ball; coming
-                    // down, on its ankle.
-                    let ankle = drawn(figure);
-                    let at =
-                        root.transform_point(if heel { ankle } else { ankle + ball(figure, i) });
+                    // The heel rising, the boot is held on its ball where
+                    // it stood, at the gait's height; coming down, on its
+                    // ankle.
+                    let at = if heel {
+                        root.transform_point(drawn(figure))
+                    } else {
+                        let sole = root.transform_point(gait[i] + ball(figure, i));
+                        pin.toe.with_y(sole.y)
+                    };
                     self.pins[i] = Some(Pin {
                         at,
                         ball: !heel,
@@ -1687,6 +1694,7 @@ impl FootLock {
                         at,
                         yaw: turned + ease.twist,
                         ball: false,
+                        toe: at,
                     });
                     *ease = Ease::default();
                 }
@@ -1700,6 +1708,8 @@ impl FootLock {
                         } else {
                             Vec3::ZERO
                         };
+                    let toe = root.transform_point(ankles[i] + ball(figure, i));
+                    self.pins[i] = Some(Pin { toe, ..pin });
                 }
                 None => {
                     let Ease { from, twist, step } = self.ease[i];
@@ -7509,6 +7519,8 @@ mod foot_lock {
         slide: f32,
         /// The most a drawn ankle stood from the hit volumes' ankle, m.
         off: f32,
+        /// The deepest a heel or ball went into the ground, m.
+        sunk: f32,
         /// The most a drawn leg reached, as a share of its length.
         reach: f32,
         /// How long a drawn ankle stood over 5 cm from the hit volumes', s.
@@ -7525,7 +7537,12 @@ mod foot_lock {
     /// them, and draws them as the client does, held by the foot lock or
     /// not.
     fn drive(plan: &[(f32, f32, f32, bool, bool)], held: bool) -> Drive {
-        let dt = 1. / 60.;
+        drive_at(plan, held, 60.)
+    }
+
+    /// [`drive`] at `fps` frames a second.
+    fn drive_at(plan: &[(f32, f32, f32, bool, bool)], held: bool, fps: f32) -> Drive {
+        let dt = 1. / fps;
         let mut map = Range::default();
         map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
         let mut p = Player {
@@ -7573,6 +7590,7 @@ mod foot_lock {
                     out.reach = out.reach.max(hip.distance(ankle) / 0.8);
                     for (k, sole) in SOLE.iter().enumerate() {
                         let at = root.transform_point(ankle + boot * *sole);
+                        out.sunk = out.sunk.max(p.feet.y - at.y);
                         grounded[i][k] = (at.y - p.feet.y < 0.003).then(|| {
                             let (was, slid) = grounded[i][k].unwrap_or((at, 0.));
                             let slid = slid + at.with_y(0.).distance(was.with_y(0.));
@@ -7642,6 +7660,10 @@ mod foot_lock {
                 ],
             ),
             (
+                "jog 30 fps",
+                vec![(1.5, 3.0, 0., false, false), (2., 3.0, 0., false, true)],
+            ),
+            (
                 "jog turn 90",
                 vec![
                     (1.5, 3.0, 0., false, false),
@@ -7650,7 +7672,11 @@ mod foot_lock {
                 ],
             ),
         ] {
-            let (gait, held) = (drive(&plan, false), drive(&plan, true));
+            // A recording draws a frame every 1/30 s: a boot's heel comes
+            // up further between two frames, and the boot stays held on
+            // the ball it stood on.
+            let fps = if name == "jog 30 fps" { 30. } else { 60. };
+            let (gait, held) = (drive_at(&plan, false, fps), drive_at(&plan, true, fps));
             eprintln!(
                 "{name}: gait slide {} off {}; held slide {} off {} for {} s, end {}",
                 gait.slide, gait.off, held.slide, held.off, held.long, held.end
@@ -7659,6 +7685,12 @@ mod foot_lock {
                 held.slide < 0.006,
                 "{name}: a held boot slides {} m",
                 held.slide
+            );
+            assert!(
+                held.sunk < gait.sunk + 0.003,
+                "{name}: a held boot goes {} m into the ground, the gait's {} m",
+                held.sunk,
+                gait.sunk
             );
             assert!(
                 held.reach <= gait.reach.max(PIN_REACH) + 1e-4,
