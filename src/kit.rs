@@ -1509,7 +1509,7 @@ mod tests {
         let mut spin = scan_rate(scan_rate(0., rate, dt), rate, dt);
         let rest_shoulder = f.arms.transform_point(f.shoulders[0]);
         let rest_receiver = f.arms.rotation * Vec3::NEG_Z;
-        f.lead(spin);
+        f.lead_held(spin, 0.);
         let turn = at_rest
             .angle_between(f.head().rotation * Vec3::NEG_Z)
             .to_degrees();
@@ -1536,7 +1536,7 @@ mod tests {
             spin = scan_rate(spin, 0., dt);
         }
         let mut settled = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
-        settled.lead(spin);
+        settled.lead_held(spin, 0.);
         assert!(
             at_rest
                 .angle_between(settled.head().rotation * Vec3::NEG_Z)

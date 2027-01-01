@@ -1382,12 +1382,8 @@ impl Figure {
     /// Turn the head ahead of the body into a turn while the rifle lags
     /// slightly behind and the support clavicle protracts around the rib cage.
     /// `spin` is the turn rate, radians a second left positive. Drawn only.
-    pub fn lead(&mut self, spin: f32) {
-        self.lead_held(spin, 0.);
-    }
-
-    /// [`Self::lead`] a turn that has kept going for `held` seconds
-    /// ([`Footing::turning`]). Aimed, the cheek stays on the stock: once the
+    /// `held` is the duration of the turn in seconds ([`Footing::turning`]).
+    /// When aiming, the cheek stays on the stock. Once the
     /// sight picture has settled, 0.25-0.7 s into the sweep, the face eases
     /// back from 10-15 deg ahead of the receiver to 3 deg.
     pub fn lead_held(&mut self, spin: f32, held: f32) {
@@ -3359,7 +3355,7 @@ mod tests {
                 let (turn, lift) = feet.follow(yaw, 0., dt);
                 let mut pose = rest;
                 pose.plant(turn, lift, feet.load());
-                pose.lead(spin);
+                pose.lead_held(spin, 0.);
                 let across = pose.pelvis * Vec3::X;
                 let pelvis = yaw - across.z.atan2(across.x);
                 (
@@ -5763,7 +5759,7 @@ mod tests {
         let nose = |f: &Figure| f.head().rotation * Vec3::NEG_Z;
         for (spin, least, most) in [(0.7, 0.13, 0.17), (6., 0.40, 0.46), (-0.7, -0.17, -0.13)] {
             let mut f = still;
-            f.lead(spin);
+            f.lead_held(spin, 0.);
             let turned = nose(&still).cross(nose(&f)).y.asin();
             assert!((least..most).contains(&turned), "{turned} at {spin}");
         }

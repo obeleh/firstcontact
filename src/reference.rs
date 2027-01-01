@@ -142,12 +142,6 @@ impl Clip {
         let j = (i + 1).min(last);
         Some(curve[i] + (curve[j] - curve[i]) * (at - i as f32))
     }
-
-    /// What lengths measured on this clip's body are worth on `body`, by
-    /// leg length.
-    pub fn scale_to(&self, body: &Body) -> f32 {
-        body.leg_length_m / self.body.leg_length_m
-    }
 }
 
 /// The measured clips, `reference.json`.
@@ -185,10 +179,6 @@ pub struct Paths {
 impl Paths {
     pub fn load() -> Result<Self, String> {
         load("paths.json")
-    }
-
-    pub fn clip(&self, name: &str) -> Option<&Path> {
-        self.clips.iter().find(|c| c.clip == name)
     }
 
     pub fn joint(&self, name: &str) -> Option<usize> {
