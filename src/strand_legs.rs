@@ -20,32 +20,40 @@ pub(super) fn burlap() -> Image {
         image::RgbaImage::from_fn(SIZE, SIZE, |x, y| *field.get_pixel(x % TILE, y % TILE));
     let mut rng = Lcg(640);
     for side in [-1., 1.] {
-        // The leg islands tilt inward towards the seat. Two broken rows
-        // above the knee and a sparser, shorter band over the calf.
+        // A repeat spans roughly 35–45 cm on the thighs and calves.
+        // Cut broad swatches from two contrasting cape dyes. Stagger
+        // their edges across the front seam and leave the knees bare.
         for (u, v, span, count, height) in [
-            (3.15, 3.50, 0.51, 35, 101),
-            (3.24, 3.86, 0.45, 29, 86),
-            (3.50, 4.59, 0.31, 18, 54),
+            (3.13, 3.43, 0.53, 5, 147),
+            (3.24, 3.79, 0.48, 5, 112),
+            (3.43, 4.60, 0.37, 4, 78),
         ] {
             for i in 0..count {
-                let t = (i as f32 + rng.next()) / count as f32;
+                let t = (i as f32 + rng.range(0.25, 0.75)) / count as f32;
                 let x = 2.36 + side * (u - 2.36 + span * (2. * t - 1.));
-                let y = v + rng.range(-0.08, 0.08);
-                let colour = JUTE[rng.weighted(&JUTE_SHARE)].map(|c| 265. * c.powf(1. / 2.2));
-                let width = rng.range(8., 28.) as u32;
-                let length = (height as f32 * rng.range(0.58, 1.12)) as u32;
-                let slant = rng.range(-0.29, 0.29) + side * 0.17;
+                let y = v + rng.range(-0.035, 0.035);
+                let straw = (i % 2 == 0) ^ (side < 0.) ^ (v < 3.6);
+                let dye = if straw { 7 } else { 1 };
+                let colour = JUTE[dye].map(|c| 265. * c.powf(1. / 2.2));
+                let width = rng.range(57., 94.) as u32;
+                let length = (height as f32 * rng.range(0.85, 1.12)) as u32;
+                let slant = rng.range(-0.32, 0.32) + side * 0.15;
+                let skew = rng.range(-0.26, 0.26);
+                let phase = rng.range(0., std::f32::consts::TAU);
                 for warp in 0..width {
-                    let fray = rng.range(0., 0.26) * length as f32;
+                    let across = warp as f32 / width as f32;
+                    let ridge = (across * 9. + phase).sin();
+                    let top = skew * (across - 0.5) + 0.05 * ridge;
+                    let fray = (rng.range(0., 0.15) + 0.13 * (1. + ridge)) * length as f32;
                     let fibre = rng.range(0.73, 1.19);
                     for row in 0..length - fray as u32 {
                         let dx = warp as f32 - width as f32 * 0.5 + slant * row as f32;
                         let px = (x * TILE as f32 + dx) as u32;
-                        let py = (y * TILE as f32) as u32 + row;
+                        let py = (y * TILE as f32 + top * length as f32) as u32 + row;
                         let pixel = atlas.get_pixel_mut(px % SIZE, py % SIZE);
                         let weave = if (warp + row / 2) % 3 == 0 { 0.77 } else { 1. };
                         // Tucked top seam, lit ridge and weathered edge.
-                        let fold = (warp as f32 * std::f32::consts::PI / width as f32).sin();
+                        let fold = (across * 6. + phase + row as f32 * 0.01).sin();
                         let seam = if row < 3 {
                             0.49
                         } else if row == 4 {
@@ -54,9 +62,9 @@ pub(super) fn burlap() -> Image {
                             1.
                         };
                         let shade =
-                            fibre * weave * seam * (0.62 + 0.49 * fold) * rng.range(0.88, 1.1);
+                            fibre * weave * seam * (1.04 + 0.13 * fold) * rng.range(0.88, 1.1);
                         for (dst, dye) in pixel.0.iter_mut().zip(colour) {
-                            *dst = (0.18 * *dst as f32 + 0.82 * dye * shade) as u8;
+                            *dst = (0.05 * *dst as f32 + 0.95 * dye * shade) as u8;
                         }
                     }
                 }
@@ -98,6 +106,7 @@ pub(super) fn strips() -> Vec<Strip> {
         let knots: &[(f32, f32, f32, f32, usize)] = if thigh {
             &[
                 (0.14, 0.682, -0.117, -1.14, 3),
+                (0.16, 0.653, -0.108, -0.95, 2),
                 (0.18, 0.655, -0.091, -0.70, 3),
                 (0.159, 0.617, -0.115, -1.02, 2),
                 (0.194, 0.681, -0.046, -0.1, 3),
@@ -105,9 +114,12 @@ pub(super) fn strips() -> Vec<Strip> {
             ]
         } else {
             &[
+                (0.187, 0.34, -0.070, -1.23, 3),
+                (0.208, 0.304, -0.057, -0.84, 2),
                 (0.219, 0.353, -0.043, -0.48, 2),
                 (0.236, 0.322, 0.002, 0.03, 3),
-                (0.223, 0.36, 0.028, 0.45, 3),
+                (0.223, 0.36, 0.028, 0.45, 1),
+                (0.174, 0.310, -0.072, -1.45, 2),
             ]
         };
         for &(x, y, z, angle, n) in knots {
@@ -122,20 +134,29 @@ pub(super) fn strips() -> Vec<Strip> {
                         + vec3(s, 0., -side * c) * spread * 0.009
                         + Vec3::Y * rng.range(-0.012, 0.009),
                     out,
-                    reach: rng.range(0.022, 0.034),
+                    reach: rng.range(0.031, 0.044),
                     lift: 0.,
                     fall: if thigh {
-                        rng.range(0.041, 0.085)
+                        rng.range(0.057, 0.092)
                     } else {
-                        rng.range(0.035, 0.066)
+                        rng.range(0.044, 0.072)
                     },
                     drift: spread * 0.020 + rng.range(-0.022, 0.022),
                     bend: rng.range(0.002, 0.007),
-                    width: rng.range(0.005, 0.012),
+                    width: rng.range(0.008, 0.016),
                     twist: rng.range(-0.43, 0.43),
                     flat: false,
                     lie: Lie::Leg(bone),
-                    jute: rng.weighted(&JUTE_SHARE),
+                    // Include dry straw in every forward-facing shin
+                    // bundle so neither leg loses its fringe in shadow.
+                    jute: {
+                        let dye = rng.weighted(&[1., 3., 1., 1., 1., 1., 2., 4.]);
+                        if !thigh && angle < -0.4 && k == 0 {
+                            7
+                        } else {
+                            dye
+                        }
+                    },
                     value: rng.range(0.87, 1.14),
                 });
             }

@@ -1474,7 +1474,7 @@ fn cape_strips() -> Vec<Strip> {
         }
     }
     // Burlap patches sewn onto the lower cape.
-    for _ in 0..8 {
+    for _ in 0..4 {
         let angle = rng.range(-1.2, 1.2);
         let y = rng.range(-0.16, 0.14);
         let (s, c) = angle.sin_cos();
@@ -1493,29 +1493,6 @@ fn cape_strips() -> Vec<Strip> {
             jute: rng.weighted(&JUTE_SHARE),
             value: rng.range(0.68, 1.0),
         });
-    }
-    // Wide burlap patches sewn flat to the net under the strips.
-    for _ in 0..12 {
-        let angle = rng.range(-1.8, 1.8);
-        let (root, normal) = knot(angle, rng.next() * 0.8 * hem(angle));
-        let patch = Strip {
-            root,
-            out: normal,
-            reach: rng.range(0.004, 0.012),
-            lift: 0.003,
-            fall: rng.range(0.035, 0.07),
-            drift: rng.range(-0.02, 0.02),
-            bend: 0.,
-            width: rng.range(0.01, 0.018),
-            twist: rng.range(-0.04, 0.15),
-            flat: false,
-            lie: Lie::Pack,
-            jute: rng.weighted(&JUTE_SHARE),
-            value: rng.range(0.7, 1.05),
-        };
-        if !on_dome(root) {
-            strips.push(patch);
-        }
     }
     // Over the middle and lower pack, irregular groups of folded strips
     // 8 to 15 cm long, tied in staggered rows so each overlaps the row
