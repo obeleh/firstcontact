@@ -1,4 +1,4 @@
-use crate::character_profile::{Gait, Turn, standard};
+use crate::character_profile::{Gait, Idle, Turn, standard};
 use crate::sim::{Hit, Player, Range, Shot};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
@@ -1070,16 +1070,20 @@ pub struct IdleProfile {
 }
 impl IdleProfile {
     pub fn of(phase: f32) -> Self {
+        Self::draw(phase, standard().idle)
+    }
+
+    pub fn draw(phase: f32, ranges: Idle) -> Self {
         let n = (phase / PHASE_STEP).round();
         let draw = |k: f32| (n * k).rem_euclid(1.);
         let side = if n.rem_euclid(2.) == 1. { 1. } else { -1. };
         Self {
-            load: side * (0.4 + 0.35 * draw(0.618_034)),
-            sink: 0.02 * (2. * draw(0.236_068) - 1.),
-            yaw: 0.14 * (2. * draw(0.449_489_7) - 1.),
-            shift_period: 6. + 8. * draw(0.732_050_8),
-            shift_depth: 0.005 + 0.005 * draw(0.618_034),
-            breath_hz: 0.22 + 0.08 * draw(0.645_751_3),
+            load: side * ranges.load.sample(draw(0.618_034)),
+            sink: ranges.sink_m * (2. * draw(0.236_068) - 1.),
+            yaw: ranges.yaw_rad * (2. * draw(0.449_489_7) - 1.),
+            shift_period: ranges.shift_period_s.sample(draw(0.732_050_8)),
+            shift_depth: ranges.shift_depth_m.sample(draw(0.618_034)),
+            breath_hz: ranges.breath_hz.sample(draw(0.645_751_3)),
         }
     }
 }
@@ -1361,13 +1365,16 @@ impl Figure {
     /// hips over the loaded boot and back by their [`IdleProfile`]'s reach.
     /// `calm` fades both out as they aim or move.
     pub fn look_around(&mut self, seconds: f32, phase: f32, calm: f32) {
+        self.look_around_with(seconds, phase, calm, IdleProfile::of(phase))
+    }
+
+    pub fn look_around_with(&mut self, seconds: f32, phase: f32, calm: f32, profile: IdleProfile) {
         let calm = calm.clamp(0., 1.);
         let slow = (seconds * 0.23 + phase).sin() + 0.5 * (seconds * 0.61 + 1.7 * phase).sin();
         self.glance += 0.16 * (slow / 1.5).clamp(-1., 1.) * calm;
         if self.climbing {
             return;
         }
-        let profile = IdleProfile::of(phase);
         let still = smoothstep((calm - 0.75) / 0.25) * (1. - self.prone);
         let rock = (std::f32::consts::TAU * seconds / profile.shift_period + 3.9 * phase).sin();
         self.move_hips(Vec3::X * (profile.shift_depth * rock * still));
@@ -1442,10 +1449,14 @@ impl Figure {
     }
 
     pub fn breathe(&mut self, seconds: f32, phase: f32, effort: f32) {
+        self.breathe_with(seconds, phase, effort, IdleProfile::of(phase))
+    }
+
+    pub fn breathe_with(&mut self, seconds: f32, phase: f32, effort: f32, profile: IdleProfile) {
         use std::f32::consts::TAU;
         let effort = effort.clamp(0., 1.);
         let still = 1. - 0.6 * self.prone;
-        let rate = IdleProfile::of(phase).breath_hz;
+        let rate = profile.breath_hz;
         let breath = (TAU * (rate + 0.3 * effort) * seconds + phase).sin();
         let sway = (TAU * 0.09 * seconds + 2.3 * phase).sin();
         let q = Quat::from_rotation_y(0.012 * sway * still)
@@ -1463,8 +1474,11 @@ impl Figure {
     /// [`IdleProfile`]. `phase` is the soldier's own; `idle` fades it out as
     /// they aim or move.
     pub fn habit(&mut self, phase: f32, idle: f32) {
+        self.habit_with(phase, idle, IdleProfile::of(phase))
+    }
+
+    pub fn habit_with(&mut self, phase: f32, idle: f32, profile: IdleProfile) {
         let idle = idle.clamp(0., 1.) * (1. - self.prone);
-        let profile = IdleProfile::of(phase);
         // Soldiers numbered in turn stand side by side. `phase` steps by the
         // golden ratio, so its fraction puts neighbours' muzzles far apart
         // where a hash can bunch them.

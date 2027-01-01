@@ -985,22 +985,28 @@ pub fn remotes(
             } else {
                 (1. - actor.ads) * (1. - actor.speed.length() / 1.5)
             };
-            let rest = Figure::rest_load(phase, at_ease);
+            let idle = injury::IdleProfile::draw(phase, profile.idle);
+            let rest = idle.load * at_ease.clamp(0., 1.);
             figure.plant_with(
                 turn,
                 lift,
                 (actor.footing.load() + rest).clamp(-1., 1.),
                 profile.turn,
             );
-            figure.breathe(time.elapsed_secs(), phase, actor.speed.length() / 6.);
+            figure.breathe_with(time.elapsed_secs(), phase, actor.speed.length() / 6., idle);
             if !pose.glasses {
-                figure.habit(phase, (1. - actor.ads) * (1. - actor.speed.length() / 2.));
+                figure.habit_with(
+                    phase,
+                    (1. - actor.ads) * (1. - actor.speed.length() / 2.),
+                    idle,
+                );
             }
             figure.lean_into(actor.surge.follow(root.rotation.inverse() * pose.speed, dt));
-            figure.look_around(
+            figure.look_around_with(
                 time.elapsed_secs(),
                 phase,
                 (1. - actor.ads) * (1. - actor.speed.length() / 3.) * (1. - figure.prone),
+                idle,
             );
             if pose.rocket {
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
