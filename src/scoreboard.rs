@@ -825,9 +825,11 @@ mod tests {
         for role in crate::sim::UnitRole::ALL {
             for rifle in role.rifles() {
                 let label = rifle.specs().label;
-                use crate::sim::RifleVariant::{SniperBolt, SniperHeavy};
+                use crate::sim::RifleVariant::{SniperBolt, SniperHeavy, Suppressed};
                 let icon = if matches!(rifle, SniperBolt | SniperHeavy) {
                     Icon::Sniper
+                } else if rifle == Suppressed {
+                    Icon::Suppressed
                 } else {
                     Icon::Rifle
                 };
