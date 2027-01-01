@@ -89,12 +89,18 @@ def flexion(pose):
 
 
 def contacts(row):
-    # The parade stands on a level plane at the input foot height.
+    # Older recordings only know the input foot plane.
+    ground = row["contacts"].get("ground")
     result = {}
     for side, points in zip("LR", row["contacts"]["feet"], strict=True):
         if points:
             for name, point in zip(("heel", "ball", "toe"), points, strict=True):
-                gap = 1000 * (point[1] - row["input"]["feet"][1])
+                floor = row["input"]["feet"][1]
+                if ground:
+                    floor = ground["LR".index(side)][("heel", "ball", "toe").index(name)]
+                    if floor is None:
+                        continue
+                gap = 1000 * (point[1] - floor)
                 result[f"{name}.{side}"] = (point, gap, gap <= 5)
     res = row["contacts"]["residuals"]
     if res:

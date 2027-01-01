@@ -1345,7 +1345,7 @@ pub(super) fn eyes(
             continue;
         };
         let driver = &profiles.all[remote.profile].face_driver;
-        let aim = if let Some(held) = held_gaze() {
+        let aim = if let Some(held) = held_gaze().or_else(trace::sequence::gaze) {
             vec2(held.x, held.y + driver.rest_pitch_rad)
         } else if remote.alive() {
             gaze_with(

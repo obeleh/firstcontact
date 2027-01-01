@@ -94,3 +94,50 @@ For two already recorded 1440p parades, keep their raw directories until the fol
 uv run -q tools/animation-audit/review.py tmp/before tmp/after tmp/events --actor 1 --shot 0
 uv run -q --no-project --with pillow python -B tools/animation-audit/test_review.py
 ```
+
+## Unbroken judge take (0.9)
+
+Run from the evidence worktree on the capture Mac. Keep `volume = 0` in
+settings.cfg. Give each run a fresh directory under tmp. The wrapper builds
+with tracing enabled and uses the shared four-slot helper for game runs only.
+
+```bash
+scripts/animation-audit/sequence.sh tmp/seq
+scripts/animation-audit/sequence.sh tmp/close-check --actor veteran --view close
+```
+
+The default records rifleman, veteran and ghillie, each at gameplay distance,
+in profile and from a close three-quarter angle. The gameplay observer stands
+still. The other cameras track the advance along the range bank. Each folder
+has one continuous silent 2560×1440 30 fps take.mp4, an events.jpg with seven
+adjacent frames per event (clipped at the ends), an enriched v1 trace.jsonl,
+measurements.json and game.log. The run manifest records inputs and the binary
+hash. worst.json links per-step maxima across views to their take, zero-based
+video index and game frame number. Decode time is index / 30 seconds.
+
+The motion plan uses the existing parade movement legs, ground ray, ADS easing,
+fatal hit and ragdoll. The extra `FC_PARADE_SEQUENCE` JSON is for one traced
+soldier. Intervals are zero-based, end exclusive. Head and eye keyframes are
+degree offsets toward the soldier's left. The eye driver still smooths the
+target. Outside each track the game supplies the idle motion. These are staged
+attention inputs. The pause after lowering shows the normal breathing loop.
+The service rifle fires through Player::tick with the remote muzzle flash and
+normal aim climb. Recoil in the trace is the simulation magnitude, in radians,
+not a measurement of visible barrel rotation. A reload interrupted by the fatal
+hit hands the last drawn pose to physics.
+
+Ground-aware samples include contacts.ground in the same order as the sole
+probes. Each height comes from a vertical map ray. A missing hit is excluded.
+A probe below the terrain also counts as down, so inspect slip alongside sink.
+Step, spike, slip, sink, stock, cheek and handoff are millimetres. Handoff
+compares the final live pose with the projected pose before timed simulation.
+Bend and gaze error are degrees, bend_rate is degrees per second, and the
+summary converts recoil to degrees. A large step during a fall includes world
+travel. A peak identifies a frame to inspect, not a quality score.
+
+For round 24, score the unbroken action separately. Compare the braking plant,
+weight transfer and turn with the local GASP pivot reference. Judge military
+posture and intent separately from smoothness. Watch for an upright chest,
+deliberate low-ready footfalls, a decisive brake and turn, then a loss of
+support on impact. Record obscured details as unseen and keep the weakest
+view in the review.

@@ -297,7 +297,7 @@ impl Shots {
 
     /// With `FC_PARADE_TRACK` the camera travels with the walking soldiers.
     pub(super) fn tracking(&self) -> Vec3 {
-        let (Some([_, _, heading, _]), Some(view)) =
+        let (Some([_, height, heading, _]), Some(view)) =
             (self.gait, self.poses.get(self.shot).or(self.poses.last()))
         else {
             return Vec3::ZERO;
@@ -313,6 +313,9 @@ impl Shots {
                     .and_then(|v| v.trim().parse::<f32>().ok())
             })
             .unwrap_or(90.);
+        if let Some(p) = self.planned(view.yaw + turn.to_radians(), height) {
+            return p.feet.with_y(0.);
+        }
         Quat::from_rotation_y(view.yaw + (turn + heading).to_radians())
             * Vec3::NEG_Z
             * self.walked()
@@ -354,6 +357,11 @@ impl Shots {
         })
     }
 
+    /// Index on the recording clock, held at zero during warm-up.
+    pub(super) fn recorded_frame(&self) -> Option<u32> {
+        (self.frames > 0).then(|| (self.frame + self.frames).saturating_sub(self.settle + 1))
+    }
+
     /// Where `FC_PARADE_PLAN` has moved a soldier who stood at the origin
     /// facing `yaw` by this frame, through [`Player::walk`] on open ground.
     fn planned(&self, yaw: f32, height: f32) -> Option<Player> {
@@ -368,12 +376,7 @@ impl Shots {
                 (v.len() == 3).then(|| [v[0], v[1], v[2]])
             })
             .collect();
-        let seconds = if self.frames > 0 {
-            let recorded = self.frame as f32 + self.frames as f32 - self.settle as f32 - 1.;
-            (recorded / RECORDING_RATE).max(0.)
-        } else {
-            0.
-        };
+        let seconds = self.recorded_frame().unwrap_or(0) as f32 / RECORDING_RATE;
         let mut map = crate::sim::Range::default();
         map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
         let duck = height < crate::sim::STAND_HEIGHT - 0.1;

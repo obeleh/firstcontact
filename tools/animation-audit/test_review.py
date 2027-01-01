@@ -1,6 +1,7 @@
 """Numerical alignment checks for event-centred exports."""
 
 import copy
+import math
 import subprocess as sp
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from metrics import analyze
 from PIL import Image
-from review import compare, synchronized
+from review import compare, project, synchronized
 from test_audit import row
 
 
@@ -21,6 +22,19 @@ def take():
 
 
 class Review(unittest.TestCase):
+    def test_side_camera_projection_includes_translation_and_fov(self):
+        h = math.sqrt(0.5)
+        r = {
+            "camera": {"pose": [[2, 1, 0], [0, h, 0, h]], "fov": math.pi / 2},
+            "frame": 1,
+        }
+        x, y, k = project(r, [0, 2, -1])
+        self.assertAlmostEqual(x, 1640)
+        self.assertAlmostEqual(y, 360)
+        self.assertAlmostEqual(k, 360)
+        with self.assertRaises(ValueError):
+            project(r, [3, 0, 0])
+
     def test_refuse_shifted_clock_camera_or_speed(self):
         a = take()
         for key in ["image", "pose_frame", "tick", "camera", "input"]:

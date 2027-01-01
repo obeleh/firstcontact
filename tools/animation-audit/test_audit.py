@@ -57,6 +57,16 @@ class Trace(unittest.TestCase):
         self.assertEqual(rows[1]["metrics"]["bend_rate"]["elbow.L"], 0)
         self.assertEqual(rows[2]["metrics"]["bend_rate"]["elbow.L"], 90 * 30)
 
+    def test_bank_probes_follow_surface_and_skip_missing_ground(self):
+        rows = [row(i, x=i / 100, heel=0.2) for i in range(3)]
+        for r in rows:
+            r["contacts"]["ground"] = [[0.2, 0.8, None], None]
+        rows[2]["contacts"]["ground"][0][0] = 0.19
+        analyze(rows)
+        self.assertAlmostEqual(rows[1]["metrics"]["slip"]["heel.L"], 10)
+        self.assertNotIn("toe.L", rows[0]["metrics"]["contacts"])
+        self.assertFalse(rows[2]["metrics"]["slip"])
+
     def test_isolated_step_and_foot_release(self):
         rows = [row(), row(1, 0.02), row(2, 0, 0.03)]
         analyze(rows)

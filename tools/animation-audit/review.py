@@ -6,6 +6,7 @@
 
 import argparse
 import json
+import math
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -99,6 +100,68 @@ def encode(path, frames, fps):
             raise RuntimeError(f"ffmpeg failed for {path}")
 
 
+def project(row, point):
+    """Project a world-space sample through the recorded 1440p camera."""
+    origin, (x, y, z, w) = row["camera"]["pose"]
+    dx, dy, dz = (p - o for p, o in zip(point, origin, strict=True))
+    # Inverse camera quaternion, applied to the displacement.
+    tx, ty, tz = 2 * (z * dy - y * dz), 2 * (x * dz - z * dx), 2 * (y * dx - x * dy)
+    depth = -(dz + w * tz + y * tx - x * ty)
+    if depth <= 0:
+        raise ValueError(f"Subject behind camera at frame {row['frame']}")
+    factor = 720 / (depth * math.tan(row["camera"]["fov"] / 2))
+    return (
+        1280 + factor * (dx + w * tx + z * ty - y * tz),
+        720 - factor * (dy + w * ty + x * tz - z * tx),
+        factor,
+    )
+
+
+def window(center, count):
+    return range(max(0, center - 3), min(count, center + 4))
+
+
+def contact_sheet(directory, rows, marks, path):
+    """Seven consecutive samples per event with a common crop per row."""
+    size = 300
+    sheet = Image.new("RGB", (7 * size, len(marks) * (size + 36)), "#10161d")
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=17)
+    for n, (name, center) in enumerate(marks.items()):
+        row = rows[center]
+        focus = "neck" if name in ("notice", "gaze") else "chest"
+        x, y, scale = project(row, row["post"][focus][0])
+        span = 0.68 if focus == "neck" else 2.8
+        if name in ("raise", "lower", "reload", "fire", "breath", "recoil"):
+            span = 1.65
+        elif row["alive"] and focus != "neck":
+            y += 0.32 * scale
+        side = min(1440, round(span * scale))
+        x0 = max(0, min(2560 - side, round(x - side / 2)))
+        y0 = max(0, min(1440 - side, round(y - side / 2)))
+        for i in window(center, len(rows)):
+            x, y = (3 + i - center) * size, n * (size + 36)
+            with Image.open(directory / rows[i]["image"]) as im:
+                if im.size != (2560, 1440):
+                    raise ValueError("Expected a 1440p recording")
+                tile = im.crop((x0, y0, x0 + side, y0 + side)).resize(
+                    (size, size), Image.Resampling.LANCZOS
+                )
+                sheet.paste(tile, (x, y + 36))
+            color = "#68e0bc" if i == center else "#c1cbd2"
+            draw.text(
+                (x + 8, y + 7),
+                f"{name}   #{rows[i]['frame']}   {i / row['fps']:.3f}s",
+                fill=color,
+                font=font,
+            )
+            if i == center:
+                draw.rectangle(
+                    (x, y, x + size - 1, y + size + 35), outline=color, width=3
+                )
+    sheet.save(path, quality=94, subsampling=0)
+
+
 def strip(path, pairs, indices, center, rows, labels):
     # Use a fixed crop for the whole window so a sliding foot stays legible.
     # The camera looks along -Z in the built-in parade recordings.
@@ -164,7 +227,7 @@ def compare(folder: Path, directories, hashes, tracks):
             )
             for i in range(start, stop)
         ]
-        indices = range(max(0, center - 3), min(len(rows), center + 4))
+        indices = window(center, len(rows))
         strip(
             folder / f"{name}.png",
             [frames[i - start] for i in indices],

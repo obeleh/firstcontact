@@ -15,6 +15,9 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+#[path = "trace_sequence.rs"]
+pub(super) mod sequence;
+
 pub(super) type Pose = BTreeMap<&'static str, (Vec3, Option<Quat>)>;
 pub(super) fn point(t: Transform) -> (Vec3, Option<Quat>) {
     (t.translation, Some(t.rotation))
@@ -30,6 +33,7 @@ struct Skin {
 struct Frame {
     parade: Vec<net::Pose>,
     clock: u32,
+    cue: sequence::Cue,
     solved: HashMap<Entity, Skin>,
     eyes: HashMap<u64, [Value; 2]>,
     eye_children: Vec<(u64, Entity, Quat)>,
@@ -132,12 +136,16 @@ pub(super) fn install(app: &mut App) {
     std::fs::create_dir_all(&dir).expect("create animation trace directory");
     let file = File::create(dir.join("trace.jsonl")).expect("create animation trace");
     assert!(SAMPLE.set(Mutex::default()).is_ok());
+    sequence::install();
     app.insert_resource(Output {
         file: BufWriter::new(file),
         frames,
         intent: [
             "FC_SHOT_GAIT",
             "FC_PARADE_PLAN",
+            "FC_PARADE_SEQUENCE",
+            "FC_PARADE_LIMP",
+            "FC_PARADE_GROUND",
             "FC_PARADE_SPIN",
             "FC_PARADE_TURN",
             "FC_PARADE_ADS",
@@ -238,6 +246,7 @@ fn contacts(
     arms: &Arms,
     p: &net::Pose,
     skin: Option<&Skin>,
+    map: Option<&crate::sim::Range>,
 ) -> Value {
     let mut feet = [None; 2];
     let mut prop = None;
@@ -293,7 +302,17 @@ fn contacts(
         json!({"hands": hands, "grip": [hands[0].distance(support), hands[1].distance(injury::PALM)],
                "stock": pocket.distance(prop.translation), "cheek": eye.distance(sight)})
     });
-    json!({"feet":feet,"prop":prop.map(|t| point(root*t)), "residuals":residuals})
+    let ground = map.map(|map| {
+        feet.map(|foot| {
+            foot.map(|points| {
+                points.map(|p| {
+                    map.ray(p + Vec3::Y * 2., Vec3::NEG_Y, 5.)
+                        .map(|hit| hit.point.y)
+                })
+            })
+        })
+    });
+    json!({"feet":feet,"ground":ground,"prop":prop.map(|t| point(root*t)), "residuals":residuals})
 }
 
 fn image(shot: usize, frame: u32, settle: u32, frames: u32) -> Option<String> {
@@ -310,6 +329,7 @@ fn image(shot: usize, frame: u32, settle: u32, frames: u32) -> Option<String> {
 fn write_frame(
     shots: Res<Shots>,
     mut out: ResMut<Output>,
+    map: Res<crate::sim::Range>,
     fixed: Res<Time<Fixed>>,
     camera: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     actors: Query<(Entity, &kit::Remote, &Transform, &Children)>,
@@ -360,16 +380,18 @@ fn write_frame(
             d.feet = [-1., 1.].map(|s| f.boot(s) * Quat::from_rotation_y(s * 0.08));
             drivers(base, &d)
         });
+        let ground = out.intent.get("FC_PARADE_GROUND").is_some_and(|v| v == "1");
         let row = json!({
             "version":1,"actor":id,"shot":shot,"frame":frame,"image":path,"fps":RECORDING_RATE,
             "index":out.frames - (settle-frame) - 1,"frames":out.frames,"pose_frame":s.clock,
             "tick":fixed.elapsed().as_nanos()/fixed.timestep().as_nanos(),"camera":camera,
             "intent":out.intent,"root":point(*root),"alive":actor.alive(),"ads":actor.ads(),
             "input":{"feet":p.feet,"yaw":p.yaw,"pitch":p.pitch,"speed":p.speed,"stride":p.stride,
+                     "ammo":p.ammo,"recoil":p.recoil,"shot":s.cue.shot,
                      "height":p.height,"aim":p.aiming,"glasses":p.glasses,"reload":p.reload},
             "solved":updated,"veteran":skin.map(|v| v.veteran),
             "pre":skin.map(|v|drivers(*root,&v.drivers)), "post":skin.map(|v|solved(*root,&v.bones)),
-            "rewind":rewind,"physics":physics,"contacts":contacts(*root,children,&parts,&arms,p,skin),
+            "rewind":rewind,"physics":physics,"contacts":contacts(*root,children,&parts,&arms,p,skin,ground.then_some(&map)),
             "eyes":s.eyes.get(&id),"weights":s.weights.get(&id)
         });
         writeln!(out.file, "{row}").expect("write animation trace");

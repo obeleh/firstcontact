@@ -893,7 +893,9 @@ pub fn remotes(
         Res<Profiles>,
     ),
 ) {
-    let parade = shots.as_deref().and_then(|shots| shots.parade());
+    let parade = shots
+        .as_deref()
+        .and_then(|shots| trace::sequence::parade(shots, &map));
     trace::parade(shots.as_deref(), parade.as_deref());
     let preview = parade.is_some() && link.is_none() && watch.shown().is_none();
     // A recording being watched shows everyone as recorded, except the
@@ -1042,6 +1044,7 @@ pub fn remotes(
             actor
                 .breath()
                 .apply(&mut figure, time.elapsed_secs(), phase);
+            trace::sequence::action(actor.id, &mut figure, &mut flashes);
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
                 collapse::stagger(flinch, &root, &mut figure);

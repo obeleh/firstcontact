@@ -59,7 +59,10 @@ def settings():
 
 def capture(directory, tree, binary, cfg, inputs):
     directory.mkdir()
-    (tree / "settings.cfg").write_text(cfg)
+    if tree != ROOT:
+        (tree / "settings.cfg").write_text(cfg)
+    elif settings() != cfg:
+        raise ValueError("Settings changed before capture")
     # Pass no inherited game controls (including FC_FACE or FC_SHOT_F5).
     env = {k: v for k, v in os.environ.items() if not k.startswith("FC_")}
     env.update(inputs, FC_SHOT_DIR=str(directory), GPU_SLOTS="4")
