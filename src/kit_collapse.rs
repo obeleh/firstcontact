@@ -69,10 +69,18 @@ const FLOORS: [[f32; 2]; 2] = [[0.055, 0.065], [0.05, 0.04]];
 /// bent in the floor plane, in radians.
 const LEG_OPEN: f32 = 0.38;
 const LEG_FOLD: f32 = 0.44;
+/// The same for the other leg of a body face down, which followed the line
+/// of the body and lay parallel to it.
+const FAR_LEG_OPEN: f32 = 0.24;
+const FAR_LEG_FOLD: f32 = 0.5;
 /// How long the lower palm of a body going over onto its side braces, and
 /// how long it takes to let go.
 const PALM_HOLD: f32 = 0.15;
 const PALM_LET_GO: f32 = 0.15;
+/// How high the released palm lifts before it turns, and how long after it
+/// starts up it turns onto its outer edge.
+const PALM_LIFT: f32 = 0.025;
+const PALM_EDGE_LAG: f32 = 0.12;
 /// How long after the near palm lands the far one follows it down, in
 /// seconds.
 const FAR_HAND_LAG: f32 = 0.12;
@@ -791,6 +799,15 @@ impl Collapse {
         ease((self.elapsed - 0.85) / 0.6)
     }
 
+    /// The other leg of a body lying face down opens too, a tenth of a
+    /// second after the loaded one, so the legs never lie parallel.
+    fn far_leg_roll(&self) -> f32 {
+        if self.buckles() || self.supine || self.broadside {
+            return 0.;
+        }
+        ease((self.elapsed - 0.95) / 0.6)
+    }
+
     fn reaction(&self) -> f32 {
         ease(self.elapsed / 0.16) * (1. - ease((self.elapsed - 0.16) / 0.32))
     }
@@ -905,15 +922,22 @@ impl Collapse {
             let floor = 0.068 + if near { 0.04 } else { 0.14 } * (1. - drop);
             let pole = shoulder + vec3(side * 0.28, 0., if near { 0.3 } else { -0.04 });
             let ground = ease((0.115 - d.held[i].y) / 0.045) * free;
-            // A palm that lets go as the body goes over onto it comes to
-            // rest on the outer edge of the hand, palm towards the body.
-            let edge = match self.limp.palms[i] {
+            // A palm that lets go as the body goes over onto it lifts off
+            // the ground first, so the fingers don't pivot on one spot as
+            // the elbow folds, and a beat later comes to rest on the outer
+            // edge of the hand, palm towards the body.
+            let (lift, edge) = match self.limp.palms[i] {
                 Some((_, planted)) if self.broadside && near => {
-                    ease((self.elapsed - planted - PALM_HOLD) / (PALM_LET_GO + 0.15))
+                    let t = self.elapsed - planted - PALM_HOLD;
+                    (
+                        ease(t / 0.1),
+                        ease((t - PALM_EDGE_LAG) / (PALM_LET_GO + 0.15)),
+                    )
                 }
-                _ => 0.,
+                _ => (0., 0.),
             };
-            let held = d.held[i].lerp(d.held[i].with_y(0.049 + 0.03 * edge), ground);
+            let height = 0.049 + PALM_LIFT * lift * (1. - edge) + 0.03 * edge;
+            let held = d.held[i].lerp(d.held[i].with_y(height), ground);
             let mut hint = d.elbows[i].lerp(pole, contact);
             let mut turn = released;
             let inward = (d.chest.rotation * Vec3::X * -side)
@@ -1186,19 +1210,24 @@ impl Collapse {
             // Let the loaded leg fall open at the hip and fold in the floor
             // plane, so the boots lie apart. Turning about the hip and the
             // knee preserves the contact heights and the leg's lengths.
-            let roll = self.leg_roll(sides[i]);
+            let loaded = sides[i] == self.rest_roll.signum();
+            let (roll, open_to, fold_to) = if loaded {
+                (self.leg_roll(sides[i]), LEG_OPEN, LEG_FOLD)
+            } else {
+                (self.far_leg_roll(), FAR_LEG_OPEN, FAR_LEG_FOLD)
+            };
             if roll > 0. {
                 let outward = Vec3::Y.cross(down);
                 let outward = outward * (hips[i] - mid).dot(outward).signum();
                 let thigh = (knee - hips[i]).with_y(0.);
                 let open = thigh.dot(outward).atan2(thigh.dot(down));
-                let turn = (LEG_OPEN - open).max(0.) * roll * down.cross(outward).y.signum();
+                let turn = (open_to - open).max(0.) * roll * down.cross(outward).y.signum();
                 let swing = Quat::from_rotation_y(turn);
                 knee = hips[i] + swing * (knee - hips[i]);
                 ankle = hips[i] + swing * (ankle - hips[i]);
                 let thigh = (knee - hips[i]).with_y(0.);
                 let shin = ankle - knee;
-                let fold = LEG_FOLD * down.cross(outward).y.signum();
+                let fold = fold_to * down.cross(outward).y.signum();
                 let target = Quat::from_rotation_y(-fold) * thigh;
                 let angle = shin.cross(target).y.atan2(shin.dot(target));
                 ankle = knee + Quat::from_rotation_y(angle * roll) * shin;
@@ -1554,8 +1583,8 @@ impl Collapse {
 impl Collapse {
     /// As the hips drop from the knees to the floor the lower legs trail
     /// them rather than both knees snapping straight as the thighs go down:
-    /// one knee opens over half a second, the loaded one 0.12 s later and
-    /// over 0.4 s, and stays a little bent. A knee held bent lifts its heel
+    /// one knee opens over 0.6 s, the loaded one 0.12 s later and over
+    /// 0.65 s, and both stay a little bent. A knee held bent lifts its heel
     /// behind the body.
     fn trail(
         &self,
@@ -1572,9 +1601,9 @@ impl Collapse {
             return ankle;
         }
         let (knelt, delay, spread, rest) = if near {
-            (1.9, 0.12, 0.4, LEG_FOLD)
+            (1.9, 0.12, 0.65, LEG_FOLD)
         } else {
-            (1.9, 0., 0.5, 0.1)
+            (1.9, 0., 0.6, FAR_LEG_FOLD)
         };
         let opened = ease((self.elapsed - down - HIPS_FALL - delay) / spread);
         let hold = f32::lerp(knelt, rest, opened) * (1. - self.run);
@@ -3122,7 +3151,7 @@ mod tests {
 
     #[test]
     fn a_fall_forward_opens_its_knees_one_after_the_other_and_rests_with_the_boots_apart() {
-        // Judge round 18/19: both knees snapped from kneeling to straight in
+        // Judge rounds 18-20: both knees snapped from kneeling to straight in
         // 0.2 s as the hips fell, and the legs settled parallel.
         for seed in 0..4 {
             let mut c =
@@ -3145,24 +3174,33 @@ mod tests {
                 (deepest..bends.len()).find(|&k| bends[k][i] < deg).unwrap() as f32 / 60.
             };
             let far = 1 - near;
-            // From leaving the kneel to within 10 degrees of rest.
+            // From leaving the kneel to within 10 degrees of rest. Judge
+            // round 20: the near shin still dropped flat within 0.4 s, so it
+            // now stays up until about 1.4 s.
             let spread = |i: usize| opens(i, rest[i] + 10.) - opens(i, 100.);
             assert!(
-                spread(far) > 0.22 && spread(near) > 0.28,
+                spread(far) > 0.28 && spread(near) > 0.55,
                 "seed {seed}: the knees open in {} and {} s",
                 spread(far),
                 spread(near)
             );
-            let lag = opens(near, 60.) - opens(far, 60.);
-            assert!((0.07..0.2).contains(&lag), "seed {seed}: {lag} s");
+            let lag = opens(near, 100.) - opens(far, 100.);
+            assert!((0.08..0.2).contains(&lag), "seed {seed}: {lag} s");
             assert!(
-                (20. ..32.).contains(&rest[near]) && rest[far] < rest[near] - 6.,
+                opens(near, rest[near] + 10.) >= 1.35,
+                "seed {seed}: the near shin is down by {} s",
+                opens(near, rest[near] + 10.)
+            );
+            // Both knees stay bent 20-34 degrees: the far leg no longer lies
+            // straight beside the other.
+            assert!(
+                rest.iter().all(|r| (20. ..34.).contains(r)),
                 "seed {seed}: {rest:?}"
             );
             let root = root_adjust(&c, Transform::IDENTITY);
             let ankles = f.shins.map(|s| root.transform_point(s.end()).with_y(0.));
             let apart = ankles[0].distance(ankles[1]);
-            assert!((0.28..0.45).contains(&apart), "seed {seed}: {apart}");
+            assert!((0.3..0.5).contains(&apart), "seed {seed}: {apart}");
         }
     }
 
@@ -3258,7 +3296,7 @@ mod tests {
                 c.limp(&mut f, 1. / 60.);
             }
             let (_, planted) = c.limp.palms[i].expect("the near hand braces");
-            assert!(c.elapsed > planted + PALM_HOLD + PALM_LET_GO + 0.15);
+            assert!(c.elapsed > planted + PALM_HOLD + PALM_EDGE_LAG + PALM_LET_GO + 0.15);
             let mut d = f.drivers();
             c.release_hands(&mut d);
             let b = solve(&d);
