@@ -442,8 +442,9 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
         let through = smoothstep((s - 0.26) / 0.16) * smoothstep((0.76 - s) / 0.2);
         let up = up.lerp(up.min(foot_roll(pitch.max(0.)).1 + 0.066), walk * through);
         // Toes down, the ankle rides at least high enough to clear the ball.
-        // The swinging boot bows out round the planted one as it passes.
-        let clear = 0.015 * (PI * s).sin().powi(2) * forward;
+        // The swinging boot bows out round the planted one as it passes,
+        // keeping inner knees 4-6 cm apart without moving planted boots.
+        let clear = 0.028 * (PI * s).sin().powi(2) * forward;
         (
             from.lerp(to, ease) + follow - 0.104 * push_off,
             (up - 0.072 * push_off).max(foot_roll(pitch.max(0.)).1),
@@ -656,7 +657,10 @@ impl Rig {
         let longest = 0.798 + 0.032 * sideways;
         foot_stand = start + (foot_stand - start).clamp_length_max(longest);
         let line = foot_stand - start;
-        let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone) + Vec3::X * side * 0.30 * kneel)
+        let walk_open =
+            smoothstep(speed.xz().length() / 0.4) * (1. - self.prone) * (1. - self.crouch);
+        let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone)
+            + Vec3::X * side * (0.30 * kneel + 0.18 * walk_open))
             .reject_from_normalized(line.normalize())
             .normalize_or_zero();
         let knee_stand = start.lerp(foot_stand, 0.5)
@@ -1218,15 +1222,21 @@ impl Figure {
             // Delay peak compression until just past mid-stance. Recover
             // higher in flight without lowering the chest seam at impact.
             let spring = 0.005 + 0.0629 * (stride - 0.08).cos().powi(4);
+            let walk_only = (1. - run) * (1. - rig.crouch);
+            let c = stride.cos();
+            let mid_stance = c.abs().powf(1.6).copysign(c);
             let shift = vec3(
-                -0.042 * stride.cos() * (1. - 0.5 * run),
-                // A walk carries the hips nearly as high as standing, so the
-                // planted knee is almost straight; a run sinks lower.
-                -vault.lerp(spring, run),
+                -(0.042 * c + 0.025 * mid_stance * walk_only) * (1. - 0.5 * run),
+                // A walk vaults over the planted leg with gentle hip compliance
+                // for the loaded-side pelvic lift; a run sinks lower.
+                -vault.lerp(spring, run) - 0.009 * mid_stance * mid_stance * walk_only,
                 0.035 * drive + 0.012 * run,
             ) * weight;
             rig.hips = shift.z;
-            rig.pelvis *= pelvis_swing(stride, speed, rig.crouch, rig.prone);
+            // Add 4+ deg of alternating pelvic roll peaking at walk mid-stance
+            // (support hip higher, swing hip dips) and neutral at double support.
+            let mid_roll = Quat::from_rotation_z(-0.084 * mid_stance * weight * walk_only);
+            rig.pelvis *= mid_roll * pelvis_swing(stride, speed, rig.crouch, rig.prone);
             rig.chest.translation += shift;
             rig.arms.translation += shift;
             // The hips swing out over the loaded leg and the shoulders lean
@@ -2845,6 +2855,50 @@ mod tests {
                 })
                 .fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
             assert!((0.05..0.065).contains(&(travel.1 - travel.0)), "{travel:?}");
+        }
+    }
+
+    #[test]
+    fn walking_rolls_the_pelvis_shifts_over_the_support_boot_and_keeps_inner_knees_clear() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let walk = Vec3::NEG_Z * 1.4;
+        let rig = Rig::new(1.75, 0., 0.);
+        let at = |stride| Figure::with_aim(&rig, stride, walk, 0., 0.);
+        let left_mid = at(0.);
+        let right_mid = at(PI);
+        let double_a = at(FRAC_PI_2);
+        let double_b = at(-FRAC_PI_2);
+        // Belt slopes in opposite directions at left vs right mid-stance (~4+ deg)
+        // and passes through neutral lateral shift at double support.
+        let belt_roll = |f: &Figure| {
+            let axis = (f.thighs[1].at.translation - f.thighs[0].at.translation).normalize();
+            axis.y.asin().to_degrees()
+        };
+        let (r_l, r_r) = (belt_roll(&left_mid), belt_roll(&right_mid));
+        assert!(
+            r_l < -3.5 && r_r > 3.5,
+            "mid-stance pelvic roll too flat: left={r_l} deg, right={r_r} deg"
+        );
+        // Lateral weight transfer of ~67 mm (+25 mm over prior 42 mm) toward
+        // the supporting foot at mid-stance, returning to ~0 at double support.
+        assert!(
+            left_mid.chest.translation.x < -0.062 && right_mid.chest.translation.x > 0.062,
+            "lateral shift: left={}, right={}",
+            left_mid.chest.translation.x,
+            right_mid.chest.translation.x
+        );
+        assert!(
+            double_a.chest.translation.x.abs() < 0.005
+                && double_b.chest.translation.x.abs() < 0.005
+        );
+        // Planted boots remain at their exact walking track (-0.06 / +0.06 m).
+        assert!((left_mid.shins[0].end().x + 0.06).abs() < 0.005);
+        assert!((right_mid.shins[1].end().x - 0.06).abs() < 0.005);
+        // Inner knees keep >= 18 cm centre-to-centre separation (~4-6 cm visible
+        // clearance between trouser contours) throughout passing.
+        for f in [left_mid, right_mid] {
+            let sep = (f.shins[1].at.translation.x - f.shins[0].at.translation.x).abs();
+            assert!(sep > 0.18, "passing knee centre separation {sep} m");
         }
     }
 
