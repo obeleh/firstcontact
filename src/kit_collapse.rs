@@ -36,12 +36,16 @@ const SETTLE_HIPS: f32 = 1.55;
 const SETTLE_TIME: f32 = 0.85;
 /// How high the middle joint and the end of a leg, then an arm, rest.
 const FLOORS: [[f32; 2]; 2] = [[0.055, 0.065], [0.05, 0.04]];
+/// A hand this low has its palm on the ground.
+const PALM_DOWN: f32 = 0.07;
 
 #[derive(Default, Clone, Copy)]
 struct Limp {
     last: Option<Chain>,
     chain: Option<(Chain, Chain)>,
     weight: f32,
+    /// Where each palm met the ground, in the frame the body falls in.
+    palms: [Option<Vec3>; 2],
 }
 
 // A collapsing figure. The parameterised fall ranges 0..1; angular motion uses a
@@ -567,6 +571,21 @@ fn rest_on_floor(start: Vec3, toward: Vec3, length: f32, floor: f32) -> Vec3 {
     start + flat * (length * length - rise * rise).sqrt() + Vec3::Y * rise
 }
 
+/// A two-link chain from `root` reaching for `target` with the middle joint
+/// bent towards `pole`; an out-of-reach target is pulled in along the line.
+fn reach(root: Vec3, target: Vec3, [upper, lower]: [f32; 2], pole: Vec3) -> (Vec3, Vec3) {
+    let dir = (target - root).normalize_or(Vec3::NEG_Y);
+    let span = root
+        .distance(target)
+        .clamp((upper - lower).abs() + 1e-3, upper + lower - 1e-4);
+    let along = (upper * upper - lower * lower + span * span) / (2. * span);
+    let out = (pole - root).reject_from(dir).normalize_or(Vec3::Y);
+    (
+        root + dir * along + out * (upper * upper - along * along).max(0.).sqrt(),
+        root + dir * span,
+    )
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -696,6 +715,39 @@ impl Collapse {
     /// its lengths and rests on the floor with friction; knees bend forward
     /// only. The authored pose blends into it over a third of a second.
     pub(crate) fn limp(&mut self, f: &mut Figure, dt: f32) {
+        self.hang_limbs(f, dt);
+        self.plant_palms(f);
+    }
+
+    /// A palm that meets the ground grips it: it stays where it landed
+    /// while the body still turns and slides, unless the arm is pulled
+    /// straight, and the elbow bends to reach it.
+    fn plant_palms(&mut self, f: &mut Figure) {
+        let root = root_adjust(self, Transform::IDENTITY);
+        let local = root.compute_affine().inverse();
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let socket = f.arms.transform_point(shoulder(side));
+            let elbow = f.arms.transform_point(f.elbows[i]);
+            let hand = f.arms.transform_point(f.hands[i]);
+            let anchor = match self.limp.palms[i] {
+                Some(anchor) => anchor,
+                None if hand.y < PALM_DOWN => {
+                    *self.limp.palms[i].insert(root.transform_point(hand))
+                }
+                None => continue,
+            };
+            let (elbow, hand) = reach(
+                socket,
+                local.transform_point3(anchor),
+                [socket.distance(elbow), elbow.distance(hand)],
+                beside_torso(f.chest, side, elbow) + f.chest.rotation * Vec3::X * side * 0.1,
+            );
+            f.elbows[i] = f.arms.rotation.inverse() * (elbow - f.arms.translation);
+            f.hands[i] = f.arms.rotation.inverse() * (hand - f.arms.translation);
+        }
+    }
+
+    fn hang_limbs(&mut self, f: &mut Figure, dt: f32) {
         let arms = f.arms;
         let sides = [-1., 1.];
         let legs = [0, 1].map(|i| [f.shins[i].at.translation, f.shins[i].end()]);
@@ -1559,26 +1611,26 @@ mod tests {
         for seed in 1..5 {
             let mut c =
                 Collapse::with_impact(None, None, Vec3::ZERO, 0., seed).with_stance(STAND_HEIGHT);
-            let mut planted: Option<[Vec3; 2]> = None;
+            let mut planted: [Option<Vec3>; 2] = [None; 2];
             let mut least = [f32::INFINITY; 2];
-            let mut back = [0f32; 2];
-            for _ in 0..90 {
+            let mut slid = [0f32; 2];
+            for _ in 0..150 {
                 c.step(1. / 60.);
                 let mut f = c.figure(&collapsed_rig(Health::default(), &c));
                 c.limp(&mut f, 1. / 60.);
-                if c.elapsed < 0.95 {
-                    continue;
-                }
-                let hands = [0, 1].map(|i| f.arms.transform_point(f.hands[i]));
-                let at = *planted.get_or_insert(hands);
+                let root = root_adjust(&c, Transform::IDENTITY);
+                let world = |p: Vec3| root.transform_point(f.arms.transform_point(p));
                 for (i, side) in [-1., 1.].into_iter().enumerate() {
-                    let socket = f.arms.transform_point(shoulder(side));
-                    let elbow = f.arms.transform_point(f.elbows[i]);
-                    let bend = (socket - elbow)
-                        .angle_between(hands[i] - elbow)
-                        .to_degrees();
-                    least[i] = least[i].min(bend);
-                    back[i] = back[i].max(hands[i].z - at[i].z);
+                    let (socket, elbow, hand) =
+                        (world(shoulder(side)), world(f.elbows[i]), world(f.hands[i]));
+                    if c.elapsed > 0.95 {
+                        let bend = (socket - elbow).angle_between(hand - elbow).to_degrees();
+                        least[i] = least[i].min(bend);
+                    }
+                    if hand.y < PALM_DOWN || planted[i].is_some() {
+                        let at = *planted[i].get_or_insert(hand);
+                        slid[i] = slid[i].max(hand.distance(at));
+                    }
                 }
             }
             let near = usize::from(c.rest_roll > 0.);
@@ -1587,11 +1639,12 @@ mod tests {
                 "seed {seed}: elbow folds to {}°",
                 least[near]
             );
-            assert!(
-                back[near] < 0.03,
-                "seed {seed}: palm slides back {} m",
-                back[near]
-            );
+            for (i, slid) in slid.into_iter().enumerate() {
+                assert!(
+                    slid < 0.03,
+                    "seed {seed}: palm {i} slides {slid} m on the ground"
+                );
+            }
         }
     }
 
@@ -1736,7 +1789,9 @@ mod tests {
                         let (a, b) = (bone(&authored), bone(&f));
                         assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3);
                     }
-                    let hands = [0, 1].map(|i| f.arms.transform_point(f.hands[i]));
+                    let root = root_adjust(&c, Transform::IDENTITY);
+                    let hands =
+                        [0, 1].map(|i| root.transform_point(f.arms.transform_point(f.hands[i])));
                     moving = hands
                         .iter()
                         .zip(last)
