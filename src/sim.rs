@@ -389,9 +389,9 @@ impl Opening {
 /// Radius of the tunnel a bullet leaves in smoke: Smokescreen's 0.38 m, 30%
 /// wider.
 const BULLET_HOLE: f32 = 0.494;
-/// Radius an explosion clears of smoke: one in the middle of a cloud opens
-/// it from side to side.
-const BLAST_HOLE: f32 = SMOKE_RADIUS;
+/// Radius an explosion clears of smoke, 10% more than a cloud's own: one in
+/// the middle of a cloud opens it from side to side.
+const BLAST_HOLE: f32 = SMOKE_RADIUS * 1.1;
 /// No hole lasts longer than this.
 pub const HOLE_SECONDS: f32 = 5.;
 /// Holes in one cloud at most; the oldest closes for the newest.
