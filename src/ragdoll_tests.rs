@@ -669,3 +669,34 @@ fn the_near_elbow_of_a_side_fall_goes_one_way_out_from_the_ribs() {
         }
     }
 }
+
+#[test]
+fn falling_carrier_stays_in_front_of_the_jacket() {
+    use kit::{carrier_turns, carrier_weights};
+    let map = floor();
+    use crate::skeleton::{SPINE03, SPINE05, waist};
+    // Centre of the middle pouch and the seam underneath it, from
+    // torso.glb and soldier.glb. The seam blends two lumbar bones.
+    let face = vec3(0., 0.227, -0.225);
+    let seam = vec3(0., 0.227, -0.154);
+    let shape = carrier_turns(&[face.to_array()], &[Vec3::NEG_Z.to_array()]);
+    let mut closest = f32::INFINITY;
+    let mut rigid = f32::INFINITY;
+    for seed in 0..5 {
+        let mut c =
+            Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed);
+        for _ in 0..90 {
+            c.advance(&map, Transform::IDENTITY, 1. / 30.);
+            let d = c.pose();
+            let chest = d.chest.rotation;
+            let follow = |bone| chest.inverse() * (waist(d.pelvis, bone) * (chest * seam));
+            let shirt = follow(SPINE03).lerp(follow(SPINE05), 0.23);
+            let [a, b] = carrier_weights(chest, d.pelvis);
+            let pouch = face + shape[0].position * a + shape[1].position * b;
+            closest = closest.min(shirt.z - pouch.z);
+            rigid = rigid.min(shirt.z - face.z);
+        }
+    }
+    println!("Centre seam clearance {rigid:.4} -> {closest:.4} m");
+    assert!(closest > 0.045);
+}
