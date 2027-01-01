@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: &[u8] = b"FC82";
+pub(super) const VERSION: &[u8] = b"FC83";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -81,6 +81,9 @@ pub(super) enum Request {
     /// Proof of knowing a private game's password or join code.
     Unlock([u8; 32]),
     MapAck,
+    /// The client has built the map and is ready to enter the world. Until
+    /// then the server keeps it out of the simulation (#183).
+    Spawn,
 }
 
 #[derive(Serialize, Deserialize)]

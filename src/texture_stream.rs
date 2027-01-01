@@ -123,6 +123,10 @@ impl Default for Stream {
 }
 
 impl Stream {
+    /// Whether any texture is still being prepared.
+    pub fn busy(&self) -> bool {
+        self.entries.values().any(|e| e.task.is_some())
+    }
     pub fn pending(&self, id: Id) -> bool {
         self.entries.get(&id).is_some_and(|e| e.task.is_some())
     }

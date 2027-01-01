@@ -50,6 +50,8 @@ mod iff;
 mod kill_feed;
 #[path = "lettering.rs"]
 mod lettering;
+#[path = "loading_screen.rs"]
+mod loading_screen;
 #[path = "minimap.rs"]
 mod minimap;
 #[path = "mural.rs"]
@@ -1187,6 +1189,8 @@ fn launch(
         ..default()
     });
     let shots = dev_shot::Shots::from_env();
+    // Scripted shots keep their own warm-up and see the world at once.
+    let loader = shots.is_none();
     let fixed_view =
         practice && shots.is_some() && std::env::var("FC_SHOT_FIXED_VIEW").is_ok_and(|v| v == "1");
     if fixed_view {
@@ -1312,6 +1316,7 @@ fn launch(
         cull: prefs.occlusion_culling(),
     };
     let window_mode = fullscreen::mode(!reference_size && prefs.fullscreen());
+    let hidden_start = loader && !offscreen && cfg!(target_os = "macos");
     // Request physical pixels at creation, independent of the monitor's DPI.
     let resolution = if reference_size {
         bevy::window::WindowResolution::new(2560, 1440).with_scale_factor_override(2.)
@@ -1398,13 +1403,19 @@ fn launch(
                     primary_window: Some(Window {
                         // Offscreen shots still use the window for sizing. Keep it
                         // hidden from creation so winit never requests focus.
-                        visible: !offscreen,
-                        focused: !offscreen,
+                        // A macOS window opens hidden and windowed: the
+                        // loading screen paints and shows it.
+                        visible: !offscreen && !hidden_start,
+                        focused: !offscreen && !hidden_start,
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
-                        mode: window_mode,
+                        mode: if hidden_start {
+                            bevy::window::WindowMode::Windowed
+                        } else {
+                            window_mode
+                        },
                         resolution,
-                        decorations: !reference_size,
+                        decorations: !reference_size && !hidden_start,
                         position: if reference_size {
                             bevy::window::WindowPosition::Centered(
                                 bevy::window::MonitorSelection::Primary,
@@ -1471,7 +1482,7 @@ fn launch(
                 main_menu::update,
                 host::update,
                 input,
-                scene::scenery,
+                scene::scenery.run_if(loading_screen::may_build),
             )
                 .chain()
                 .after(bevy::input::InputSystems)
@@ -1664,6 +1675,9 @@ fn launch(
     watch::configure(&mut app);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
+    if loader {
+        loading_screen::install(&mut app, hidden_start.then_some(window_mode));
+    }
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);
@@ -2520,8 +2534,9 @@ fn simulate(
             return;
         }
         match link.update(input, &mut p, &mut map) {
-            Ok(_) if link.map_switching().is_some() => {
-                // Freeze the old world while the network worker loads the new one.
+            Ok(_) if link.map_switching().is_some() || link.loading() => {
+                // Freeze the old world while the network worker loads the new one,
+                // and the new one while it is built behind the loading screen.
                 // Replaying the last predicted shot here would fire every tick.
                 c.marks.clear();
                 c.predictions.clear();
