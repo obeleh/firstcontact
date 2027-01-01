@@ -598,8 +598,10 @@ impl Rig {
         let (ahead, up) = foot_roll(heel_up);
         let mut pitch = heel_up;
         // Open a fore-aft base under the pack instead of splaying both
-        // knees sideways. The rear knee stays off the ground.
-        rest += vec3(side * 0.045, 0., 0.05 + side * 0.31) * kneel + vec3(0., up, -ahead);
+        // knees sideways. The rear boot tucks in under the hip, so the rear
+        // knee folds well clear of the ground rather than hanging just above it.
+        let back = if side < 0. { -0.26 } else { 0.13 };
+        rest += vec3(side * 0.045, 0., back) * kneel + vec3(0., up, -ahead);
         let mut foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
             let lift = (stride.cos() * side).max(0.) * movement.length();
             let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
@@ -3269,10 +3271,12 @@ mod tests {
             assert!((limb.length - 0.4).abs() < 1e-3);
         }
         assert!(knee.iter().all(|k| k.y > 0.11), "knees {knee:?}");
-        assert!((0.15..0.21).contains(&knee[1].y), "rear knee {:?}", knee[1]);
-        assert!(ankle[1].z > 0.26 && ankle[0].z < -0.24);
-        // The support boot leads the firing boot by a stride's width.
-        assert!(ankle[1].z - ankle[0].z > 0.35, "boots {ankle:?}");
+        // The rear knee folds well clear of the ground, not hanging just
+        // above it as a kneel that never lands.
+        assert!((0.26..0.36).contains(&knee[1].y), "rear knee {:?}", knee[1]);
+        // The firing boot tucks in under the hip; the support boot leads.
+        assert!((-0.05..0.15).contains(&ankle[1].z) && ankle[0].z < -0.24);
+        assert!(ankle[1].z - ankle[0].z > 0.28, "boots {ankle:?}");
         // The boots stand wider than the hips and the knees open wider still.
         let width = |p: [Vec3; 2]| p[1].x - p[0].x;
         assert!(width(ankle) > width(hip) + 0.15, "boots {ankle:?}");
