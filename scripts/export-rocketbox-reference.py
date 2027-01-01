@@ -234,41 +234,21 @@ def supported(clip, taken):
     return taken
 
 
-def t_at(curve, share):
-    total = curve[-1] - curve[0]
-    for i, v in enumerate(curve):
-        if abs(v - curve[0]) >= abs(total) * share:
-            return i / FPS
-    return None
-
-
 def turn(name, clip):
     pelvis = clip.facing("left_hip", "right_hip")
     chest = clip.facing("left_shoulder", "right_shoulder")
-    head = clip.yaw("head", "nose")
-    head = [h - head[0] + pelvis[0] for h in head]
-    feet = {s: clip.yaw(f"{s}_ankle", f"{s}_ball") for s in ("left", "right")}
-    pel = [clip.at(i, "pelvis") for i in range(clip.n)]
-    taken = supported(clip, steps(clip))
-    lead = [(h - h0) - (p - p0) for h, h0, p, p0 in zip(head, [head[0]] * clip.n, pelvis, [pelvis[0]] * clip.n)]
-    peak = max(lead, key=abs)
-    t50 = (("head", head), ("chest", chest), ("pelvis", pelvis), ("left_foot", feet["left"]), ("right_foot", feet["right"]))
-    return record(name, "turn", clip, FPS, {
-        "angle_deg": r1(pelvis[-1] - pelvis[0]),
-        "peak_head_lead_deg": r1(peak),
-        **{f"{k}_t50_s": r3(t_at(v, 0.5)) for k, v in t50},
-    }, {
-        "pelvis_yaw_deg": rel(pelvis),
-        "chest_yaw_deg": rel(chest),
-        "head_yaw_deg": rel(head),
-        "left_foot_yaw_deg": rel(feet["left"]),
-        "right_foot_yaw_deg": rel(feet["right"]),
-        "left_ankle_lift_m": lift(clip, "left_ankle"),
-        "right_ankle_lift_m": lift(clip, "right_ankle"),
-        "pelvis_height_m": [r3(p[1] - pel[0][1]) for p in pel],
-        "pelvis_x_m": [r3(p[0] - pel[0][0]) for p in pel],
-        "pelvis_z_m": [r3(p[2] - pel[0][2]) for p in pel],
-    }, steps=taken)
+    scalars = {"angle_deg": r1(pelvis[-1] - pelvis[0])}
+    curves = {"pelvis_yaw_deg": rel(pelvis), "chest_yaw_deg": rel(chest)}
+    if name.endswith("_90"):
+        head = clip.yaw("head", "nose")
+        head = [h - head[0] + pelvis[0] for h in head]
+        lead = [(h - head[0]) - (p - pelvis[0]) for h, p in zip(head, pelvis)]
+        scalars["peak_head_lead_deg"] = r1(max(lead, key=abs))
+        for side in ("left", "right"):
+            curves[f"{side}_foot_yaw_deg"] = rel(clip.yaw(f"{side}_ankle", f"{side}_ball"))
+        for side in ("left", "right"):
+            curves[f"{side}_ankle_lift_m"] = lift(clip, f"{side}_ankle")
+    return record(name, "turn", clip, FPS, scalars, curves, steps=supported(clip, steps(clip)))
 
 
 def record(name, kind, clip, fps, scalars, curves, style=None, steps=(), glances=()):
@@ -294,25 +274,16 @@ def walk(name, clip):
     pel = [clip.at(i, "pelvis") for i in range(clip.n)]
     dx, dz = pel[-1][0] - pel[0][0], pel[-1][2] - pel[0][2]
     dist = math.hypot(dx, dz)
-    fwd = (dx / dist, dz / dist)
-    roll, shift = [], []
+    roll = []
     for i in range(clip.n):
         d = _sub(clip.at(i, "left_hip"), clip.at(i, "right_hip"))
         roll.append(math.degrees(math.atan2(d[1], math.hypot(d[0], d[2]))))
-        # Offset from the straight line of travel, toward the walker's left (fz, -fx).
-        off = (pel[i][0] - pel[0][0], pel[i][2] - pel[0][2])
-        shift.append(off[0] * fwd[1] - off[1] * fwd[0])
     return record(name, "walk", clip, FPS, {
         "speed_m_s": r3(dist / clip.duration()),
         "pelvis_roll_range_deg": r1(max(roll) - min(roll)),
-        "pelvis_shift_range_m": r3(max(shift) - min(shift)),
         "pelvis_bob_m": r3(max(p[1] for p in pel) - min(p[1] for p in pel)),
     }, {
         "pelvis_roll_deg": [r1(r) for r in roll],
-        "pelvis_shift_m": [r3(x - shift[0]) for x in shift],
-        "pelvis_height_m": [r3(p[1]) for p in pel],
-        "left_ankle_lift_m": lift(clip, "left_ankle"),
-        "right_ankle_lift_m": lift(clip, "right_ankle"),
     })
 
 
@@ -322,54 +293,25 @@ def transition(name, kind, clip):
     dx, dz = pel[-1][0] - pel[0][0], pel[-1][2] - pel[0][2]
     dist = math.hypot(dx, dz)
     fwd = (dx / dist, dz / dist)
-    along = [(p[0] - pel[0][0]) * fwd[0] + (p[2] - pel[0][2]) * fwd[1] for p in pel]
-    speed = [0.0] + [(along[i + 1] - along[i - 1]) * FPS / 2 for i in range(1, clip.n - 1)] + [0.0]
-    speed[0], speed[-1] = speed[1], speed[-2]
     lean = []
     for i in range(clip.n):
         t = _sub(clip.at(i, "neck"), pel[i])
         lean.append(math.degrees(math.atan2(t[0] * fwd[0] + t[2] * fwd[1], t[1])))
-    height = [p[1] for p in pel]
-    taken = supported(clip, steps(clip))
     if kind == "start":
-        peak = max(range(clip.n), key=lambda i: lean[i])
-        reach = next((i for i in range(clip.n) if speed[i] >= 1.2), None)
-        scalars = {
-            "lean_start_deg": r1(lean[0]),
-            "lean_peak_deg": r1(lean[peak]),
-            "lean_peak_s": r3(peak / FPS),
-            "first_step_m": taken[0]["travel_m"],
-            "reach_1_2_m_s_s": r3(reach / FPS) if reach is not None else None,
-            "pelvis_dip_m": r3(height[0] - min(height)),
-            "pelvis_dip_s": r3(min(range(clip.n), key=lambda i: height[i]) / FPS),
-        }
+        scalars = {"lean_peak_deg": r1(max(lean))}
     else:
-        braking = int(round(taken[-2]["end_s"] * FPS))
-        closing = int(round(taken[-1]["end_s"] * FPS))
-        still = next(i for i in range(braking, clip.n) if abs(speed[i]) < 0.05)
-        low = min(range(clip.n), key=lambda i: height[i])
+        braking = int(round(steps(clip)[-2]["end_s"] * FPS))
         settle = lean[-1]
         settled = next(i for i in range(braking, clip.n) if all(abs(v - settle) < 0.5 for v in lean[i:]))
         scalars = {
-            "lean_peak_deg": r1(max(lean[:braking])),
-            "braking_plant_s": r3(braking / FPS),
-            "closing_plant_s": r3(closing / FPS),
             "lean_low_deg": r1(min(lean)),
             "lean_low_s": r3(min(range(clip.n), key=lambda i: lean[i]) / FPS),
             "lean_settled_deg": r1(settle),
             "lean_settled_s": r3(settled / FPS),
-            "still_s": r3(still / FPS),
-            "pelvis_dip_m": r3(height[-1] - height[low]),
-            "pelvis_dip_s": r3(low / FPS),
         }
     return record(name, kind, clip, FPS, scalars, {
         "trunk_lean_deg": [r1(v) for v in lean],
-        "pelvis_forward_m": [r3(v) for v in along],
-        "pelvis_speed_m_s": [r3(v) for v in speed],
-        "pelvis_height_m": [r3(v) for v in height],
-        "left_ankle_lift_m": lift(clip, "left_ankle"),
-        "right_ankle_lift_m": lift(clip, "right_ankle"),
-    }, steps=taken)
+    })
 
 
 def glances(head, rate=FPS):
@@ -404,15 +346,8 @@ def idle(name, kind, clip):
     shift = [pel[0][0] - p[0] for p in pel]
     events = glances(head)
     keep = range(0, clip.n, 3)
-    return record(name, "idle", clip, 10, {
-        "weight_shift_range_m": r3(max(shift) - min(shift)),
-        "head_yaw_range_deg": r1(max(head) - min(head)),
-        "pelvis_yaw_range_deg": r1(max(pelvis) - min(pelvis)),
-    }, {
+    return record(name, "idle", clip, 10, {}, {
         "pelvis_shift_m": [r3(shift[i]) for i in keep],
-        "pelvis_height_m": [r3(pel[i][1]) for i in keep],
-        "pelvis_yaw_deg": [r1(pelvis[i] - pelvis[0]) for i in keep],
-        "head_yaw_deg": [r1(head[i] - head[0]) for i in keep],
     }, style=kind, glances=events)
 
 
@@ -489,17 +424,12 @@ def main():
         "ankle_lift_m, ball_lift_m": "highest point in the swing above where the swing started",
         "pelvis_shift_m": "furthest the pelvis moves toward the support ankle during the swing",
         "pelvis_dip_m": "lowest the pelvis drops during the swing, from where it was at the swing start",
-        "*_t50_s": "time the segment reaches half its total yaw",
         "yaw": "head: head joint to nose; chest: across the shoulders; pelvis: across the hips; foot: ankle to ball",
         "peak_head_lead_deg": "largest head yaw ahead of the pelvis yaw, both from the start",
         "walk": "each clip is one gait cycle; Rocketbox's root-motion export stripped most sideways pelvis sway",
         "start, stop": "a walk from standing, or to standing, along the line from the first to the last pelvis",
         "trunk_lean_deg": "the pelvis-to-neck line's tilt from vertical along the line of travel, forward positive",
-        "pelvis_speed_m_s": "the pelvis' speed along the line of travel",
-        "reach_1_2_m_s_s": "first time the pelvis moves at 1.2 m/s",
-        "braking_plant_s, closing_plant_s": "a stop's last two steps land: the braking step, then the one closing up",
         "lean_settled_s": "from when the lean stays within 0.5 deg of its last value",
-        "pelvis_dip_m (start, stop)": "the pelvis' lowest below its standing height, at the start or the end",
         "glances": "head-yaw events: start above 15 deg/s, last while over 5 deg/s, at least 4 deg",
         "style": "idle class from tmp/rocketbox-techniques.md: calm, scanning, fidget or restless",
         "body": "height is the top of the head; leg length the hip joints' height, standing",
