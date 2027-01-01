@@ -22,6 +22,9 @@ use std::time::Duration;
 
 #[derive(Asset, TypePath)]
 pub struct Voice {
+    /// Repeat dry audio before panning. PlaybackSettings::LOOP caches the
+    /// rendered stereo, freezing the first pass's listener movements.
+    pub(super) looped: bool,
     pub(super) damp_metal: bool,
     pub(super) masonry_distance: f32,
     clip: AudioSource,
@@ -263,6 +266,7 @@ impl Voice {
         (
             Self {
                 clip,
+                looped: false,
                 damp_metal: false,
                 masonry_distance: 0.,
                 mix: mix.clone(),
@@ -385,7 +389,7 @@ impl Path {
 pub struct Stereo {
     steel: Option<Steel>,
     air: f32,
-    input: <AudioSource as Decodable>::Decoder,
+    input: Box<dyn Source + Send + Sync>,
     mix: Arc<Mix>,
     history: Vec<f32>,
     cursor: usize,
@@ -409,7 +413,11 @@ impl Decodable for Voice {
                 .then(|| Steel::new(input.sample_rate().get())),
             paths: self.mix.0.each_ref().map(|lane| Path::new(lane.load())),
             mix: self.mix.clone(),
-            input,
+            input: if self.looped {
+                Box::new(input.repeat_infinite())
+            } else {
+                Box::new(input)
+            },
             history: vec![0.; size],
             cursor: 0,
             blend: 1. - (-1. / (BLEND_SECS * rate)).exp(),
@@ -834,4 +842,29 @@ fn a_sound_on_the_floor_above_stays_overhead_and_muffled() {
     let lanes = SHUT.lanes(above, p.eye(), p.yaw);
     assert_eq!(lanes[0][1], 0.);
     assert_eq!(lanes[1][1], BLOCKED_GAIN);
+}
+
+#[test]
+fn repeating_audio_tracks_a_listener_turn() {
+    let clip = AudioSource {
+        bytes: Arc::from(&include_bytes!("../assets/hit.ogg")[..]),
+    };
+    let p = crate::sim::Player::default();
+    let (mut voice, emitter) = Voice::new(clip, p.eye() + Vec3::X, &p, 0.);
+    let samples = voice.decoder().count();
+    voice.looped = true;
+    let mut stereo = voice.decoder();
+    let energy = |stereo: &mut Stereo| {
+        let mut ears = [0.; 2];
+        for (i, sample) in stereo.take(samples).enumerate() {
+            ears[i % 2] += sample * sample;
+        }
+        ears
+    };
+    emitter.mix.0[0].store([std::f32::consts::FRAC_PI_2, 1., 0.]);
+    let first = energy(&mut stereo);
+    emitter.mix.0[0].store([-std::f32::consts::FRAC_PI_2, 1., 0.]);
+    let _ = energy(&mut stereo);
+    let turned = energy(&mut stereo);
+    assert!(first[1] > first[0] && turned[0] > turned[1]);
 }
