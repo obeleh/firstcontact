@@ -422,7 +422,11 @@ fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> 
             .powi(2);
         // A walking ankle peaks early and recovers over the following
         // fifth of a second. A runner holds the heel up for a later kick.
-        let early = (PI * (s / 0.49).min(1.)).sin().powi(2);
+        // A runner's recovering boot comes up under the shin instead once
+        // the toes are off: 15-20 deg less pointed by the time the knee
+        // passes the hip.
+        let early =
+            (PI * (s / 0.49).min(1.)).sin().powi(2) * (1. - run * smoothstep((s - 0.1) / 0.12));
         let kick = push.lerp(strike, smoothstep(s / 0.79))
             + early * (0.65 - 0.08 * pace).max(0.) * (1. - crouch) * forward;
         let walk = (1. - smoothstep(run)) * forward * (1. - crouch);
@@ -4910,6 +4914,34 @@ mod tests {
         }
         assert!((0.08..0.11).contains(&widest), "shoulders turn {widest}");
         assert!(aimed_widest < 0.01, "aimed shoulders turn {aimed_widest}");
+    }
+
+    #[test]
+    fn a_running_boot_comes_up_under_the_shin_before_the_knee_passes_the_hip() {
+        let rig = Rig::new(1.75, 0., 0.);
+        let mut checked = 0;
+        for k in 0..64 {
+            let f = Figure::new(
+                &rig,
+                k as f32 / 64. * std::f32::consts::TAU,
+                Vec3::NEG_Z * 3.5,
+                0.,
+            );
+            let (hip, knee, ankle) = (
+                f.thighs[1].at.translation,
+                f.shins[1].at.translation,
+                f.shins[1].end(),
+            );
+            let shin = (ankle - knee).normalize();
+            // The shin within 18 deg of level behind the knee, the knee
+            // still behind the hip.
+            if shin.z > 0.95 && knee.z > hip.z {
+                let pitch = f.boots[1].to_degrees();
+                assert!((15. ..42.).contains(&pitch), "boot down {pitch} deg");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3, "{checked}");
     }
 
     #[test]
