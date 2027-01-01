@@ -1809,23 +1809,32 @@ mod tests {
     }
 
     #[test]
-    fn the_rigid_jacket_shell_ends_at_the_belt_so_no_seat_swings_out_behind() {
+    fn the_rigid_jacket_shell_is_only_a_collar_so_nothing_stands_off_the_moving_body() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let blob = kit.blob.as_deref();
         for name in ["torso_camo0", "Veteran 0"] {
             let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
             for part in node.mesh().unwrap().primitives() {
                 let reader = part.reader(|_| blob);
-                let at: Vec<[f32; 3]> = reader.read_positions().unwrap().collect();
-                let lowest = reader
+                let at: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+                let drawn: Vec<Vec3> = reader
                     .read_indices()
                     .unwrap()
                     .into_u32()
-                    .map(|i| at[i as usize][1])
-                    .fold(f32::INFINITY, f32::min);
-                // The chest joint rides the trunk; anything it carries below
-                // the belt swings out behind the skinned hips on a lean.
+                    .map(|i| at[i as usize])
+                    .collect();
+                assert!(!drawn.is_empty(), "{name} has no collar");
+                // The chest joint rides the trunk, not the hips or arms:
+                // anything it carries below the belt swung out behind the
+                // skinned hips on a lean, and its shoulder caps stood off
+                // the raised upper arms as a second lobe.
+                let lowest = drawn.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
                 assert!(lowest > 0.05, "{name} draws down to {lowest} m");
+                let reach = drawn
+                    .iter()
+                    .map(|p| vec2(p.x, p.z + 0.02).length())
+                    .fold(0., f32::max);
+                assert!(reach < 0.17, "{name} reaches {reach} m from the neck");
             }
         }
     }

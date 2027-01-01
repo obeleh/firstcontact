@@ -110,6 +110,8 @@ redistribution without attribution. The cloth shaping, folds and fit to First
 Contact's proportions are original.
 `scripts/trim-jacket-skirt.py` cut the rigid jacket shell in `kit/torso.glb`'s
 chest scenes off below the belt, so the skinned trousers show there.
+`scripts/trim-jacket-shoulders.py` then cut it down to its collar, so the
+skinned jacket alone draws the shoulders and back.
 
 The heel strike and toe-off of the walking and running soldiers are tuned
 against measurements of the CMU Graphics Lab Motion Capture Database
