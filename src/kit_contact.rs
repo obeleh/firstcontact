@@ -121,11 +121,12 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
             // Uncurl before passing the objective bell. Waiting for the
             // palm to touch first carries the hooked index through it.
             let gap = pair.gap(held);
-            let open = ((0.165 - gap) / 0.095).clamp(0., 1.);
+            let open = ((0.22 - gap) / 0.08).clamp(0., 1.);
+            d.fingers[i][0] = d.fingers[i][0].lerp(0.20, open);
             for curl in &mut d.fingers[i][1..] {
                 *curl = curl.lerp(0.09, open);
             }
-            grasp = ((0.026 - gap) / 0.020).clamp(0., 1.);
+            grasp = ((0.038 - gap) / 0.021).clamp(0., 1.);
             if grasp == 0. {
                 continue;
             }
@@ -136,11 +137,10 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
         let turn = inverse * d.hands[i];
         for (finger, base) in FIRST[i].into_iter().enumerate() {
             let surface = match (glassing, i, finger) {
-                // The middle pad takes the load between the raised
-                // grip ribs. The little finger rests on the wider bell.
+                // Stagger the pads along the taper. The middle finger
+                // reaches around farther than the ring and little fingers.
                 (true, ..) => {
-                    let seat = if i == 0 { -0.0018 } else { -0.0004 };
-                    let ridge = [0., 0.001, seat, 0.0016, 0.002][finger];
+                    let ridge = [-0.002, -0.0005, 0.0013, 0.0028, 0.0028][finger];
                     Capsule(pair.0, pair.1, pair.2 + ridge)
                 }
                 (_, 0, 0) | (_, 1, 1) => continue,
@@ -218,7 +218,13 @@ mod tests {
                 let mut f =
                     Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., f32::from(high));
                 let at = if glasses {
-                    injury::hold_glasses(&mut f, high);
+                    f = crate::client::binoculars::local(
+                        &crate::sim::Player {
+                            slot: crate::sim::WeaponSlot::Binoculars,
+                            ..default()
+                        },
+                        f32::from(high),
+                    );
                     f.arms * f.hold.unwrap().pair
                 } else {
                     super::super::AimSpring::default().pose(&mut f, 0.);
@@ -271,6 +277,73 @@ mod tests {
             }
         }
         println!("Maximum fingertip gap {:.3} mm", 1000. * worst);
+    }
+
+    // Match the tapered armour, raised grip ring and hood in binoculars::parts.
+    // The opening extends forward from the recessed glass along -Z. A finger
+    // can block it without touching the circular rim.
+    fn optics_clearance(p: Vec3, side: f32) -> (f32, f32) {
+        let r = p.xy().distance(vec2(side * 34., 0.));
+        let z = -p.z;
+        let cylinder = |start: f32, end: f32, radius: f32| (r - radius).max(start - z).max(z - end);
+        let taper = 22.5 + 5. * ((z - 24.) / 98.).clamp(0., 1.);
+        let barrel = cylinder(0., 24., 21.)
+            .min(cylinder(24., 122., taper))
+            .min(vec2(r - 26., z - 92.).length() - 2.8)
+            .min(cylinder(120., 146., 30.5))
+            .min(vec2(r - 28.5, z - 146.).length() - 3.);
+        (barrel, (r - 23.6).max(130. - z))
+    }
+
+    #[test]
+    fn moving_gloves_keep_the_pads_out_of_both_objectives() {
+        // Bone tails miss the fabric on the inside of a curled knuckle.
+        // Skin both gloves with the same weights as the rendered soldier.
+        let model = gltf::Gltf::from_slice(include_bytes!("../assets/kit/soldier.glb")).unwrap();
+        let glove = model.meshes().find(|m| m.name() == Some("glove")).unwrap();
+        let part = glove.primitives().next().unwrap();
+        let read = part.reader(|_| model.blob.as_deref());
+        let vertices: Vec<_> = read
+            .read_positions()
+            .unwrap()
+            .zip(read.read_joints(0).unwrap().into_u16())
+            .zip(read.read_weights(0).unwrap().into_f32())
+            .collect();
+        assert!(!vertices.is_empty());
+        for height in [1.75, 1.25, 0.5] {
+            let player = crate::sim::Player {
+                height,
+                slot: crate::sim::WeaponSlot::Binoculars,
+                ..default()
+            };
+            let mut barrel = f32::INFINITY;
+            let mut opening = f32::INFINITY;
+            for step in 0..=200 {
+                let f = crate::client::binoculars::local(&player, step as f32 / 200.);
+                let pair = f.arms * f.hold.unwrap().pair;
+                let mut d = f.drivers();
+                close(&mut d, pair, true);
+                let bones = solve(&d);
+                for &((p, joints), weights) in &vertices {
+                    let mut v = Vec3::ZERO;
+                    for (joint, weight) in joints.into_iter().zip(weights) {
+                        let j = usize::from(joint);
+                        v += bones[j].transform_point(Vec3::from(p) - BONES[j].head) * weight;
+                    }
+                    let mm = pair.rotation.inverse() * (v - pair.translation) * 1000.;
+                    for side in [-1., 1.] {
+                        let (body, lens) = optics_clearance(mm, side);
+                        barrel = barrel.min(body);
+                        opening = opening.min(lens);
+                    }
+                }
+            }
+            println!("height {height}: glove to barrel {barrel:.2} mm, opening {opening:.2} mm");
+            assert!(
+                opening > 0. && barrel > 0.,
+                "height {height}: {opening}, {barrel} mm"
+            );
+        }
     }
 
     #[test]

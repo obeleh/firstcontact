@@ -296,28 +296,61 @@ pub(super) fn remote(p: &crate::net::Pose, raise: f32) -> crate::injury::Figure 
 fn pose(rig: crate::injury::Rig, stride: f32, speed: Vec3, raise: f32) -> crate::injury::Figure {
     let mut f = crate::injury::Figure::with_aim(&rig, stride, speed, 0., raise);
     lift(&mut f, raise);
-    // Roll the carrying glove around the near barrel as the cups rise.
-    // Aim the back of the hand down the sleeve without moving the glass
-    // or drawing the elbow in across the pouches.
-    let pair = f.hold.unwrap().pair.rotation;
-    let low = vec3(-0.018, -0.068, 0.050);
-    let high = vec3(0., 0.020, 0.040);
-    let tilt = Quat::from_scaled_axis(low.lerp(high, raise));
-    f.rolls[1] = pair * tilt * pair.inverse() * f.rolls[1];
-    let wrist = crate::skeleton::wrist(1., f.hands[1], f.hand_rotations()[1]);
-    f.elbows[1] = crate::skeleton::elbow(f.shoulders[1], wrist, f.elbows[1]);
     f
 }
 
+// Seat each glove behind the hood, with the padded knuckles outside
+// the tapered body. Roll the entire grasp about its own optical axis.
+fn grip(f: &mut crate::injury::Figure, raised: bool) {
+    use crate::skeleton;
+    crate::injury::hold_glasses(f, raised);
+    let pair = f.hold.unwrap().pair;
+    let turns = f.hand_rotations();
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        if i == 0 && !raised {
+            // A planted prone elbow would take the free hand across the
+            // glass. Start its reach with the hinge behind the wrist.
+            // Looking down shortens the reach to the eyes. Keep some
+            // flex in the hanging arm so it can join without whipping up.
+            f.hands[i].y += (-f.look).max(0.) * 0.05;
+            let wrist = skeleton::wrist(side, f.hands[i], turns[i]);
+            let hint = f.shoulders[i] + vec3(-0.02, -0.28, 0.08);
+            f.elbows[i] = skeleton::elbow(f.shoulders[i], wrist, f.elbows[i].lerp(hint, f.prone));
+            continue;
+        }
+        let roll = Quat::from_rotation_z(if !raised {
+            0.30
+        } else if side > 0. {
+            // Let the carrying wrist roll with an upward look.
+            -0.15 + 0.10 * f.look.max(0.)
+        } else {
+            -0.15
+        });
+        let axis = vec3(side * 0.034, 0., 0.);
+        let offset = vec3(side * 0.046, -0.022, -0.093);
+        let turn = pair.rotation
+            * roll
+            * skeleton::hand_turn(
+                side,
+                vec3(-side * 0.967, -0.219, 0.128),
+                vec3(-side * 0.235, 0.899, 0.369),
+            );
+        f.hands[i] = pair.transform_point(axis + roll * offset);
+        f.rolls[i] = turn * turns[i].inverse();
+        let wrist = skeleton::wrist(side, f.hands[i], turn);
+        f.elbows[i] = skeleton::elbow(f.shoulders[i], wrist, f.elbows[i]);
+    }
+}
+
 fn lift(f: &mut crate::injury::Figure, ads: f32) {
-    use crate::{injury::hold_glasses, skeleton};
+    use crate::skeleton;
     if ads <= 0. || ads >= 1. {
-        hold_glasses(f, ads >= 1.);
+        grip(f, ads >= 1.);
         return;
     }
     let (mut low, mut high) = (*f, *f);
-    hold_glasses(&mut low, false);
-    hold_glasses(&mut high, true);
+    grip(&mut low, false);
+    grip(&mut high, true);
     *f = if ads > sim::SCOPE_ADS { high } else { low };
     let a = low.hold.unwrap().pair;
     let b = high.hold.unwrap().pair;
@@ -328,6 +361,7 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     )
     .with_rotation(a.rotation.slerp(b.rotation, t));
     f.hold.as_mut().unwrap().pair = pair;
+    f.rolls = [Quat::IDENTITY; 2];
     let turns = f.hand_rotations();
     let start = low.hand_rotations();
     let end = high.hand_rotations();
@@ -340,7 +374,8 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     let radial = x.with_z(0.).slerp(y.with_z(0.), t);
     f.hands[1] = pair.transform_point(axis + radial.with_z(x.z.lerp(y.z, t)));
     f.shoulders[1] = low.shoulders[1].lerp(high.shoulders[1], t);
-    let turn = start[1].slerp(end[1], t);
+    let turn =
+        pair.rotation * (a.rotation.inverse() * start[1]).slerp(b.rotation.inverse() * end[1], t);
     let wrist = skeleton::wrist(1., f.hands[1], turn);
     f.elbows[1] = skeleton::elbow(f.shoulders[1], wrist, low.elbows[1].lerp(high.elbows[1], t));
     f.rolls[1] = turn * turns[1].inverse();
@@ -362,7 +397,8 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     };
     let (a, flex, hand) = arm(&low, start[0]);
     let (b, bend, grip) = arm(&high, end[0]);
-    let v = ads;
+    // Ease the free arm at both ends without delaying the eyecups.
+    let v = ads.lerp(ads * ads * (3. - 2. * ads), 0.1);
     let upper = a.slerp(b, v);
     let lower = upper * Quat::from_rotation_z(flex.lerp(bend, v));
     let turn = lower * hand.slerp(grip, v);
@@ -370,6 +406,18 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     f.elbows[0] = f.shoulders[0] + upper * Vec3::X * skeleton::UPPER_ARM;
     let wrist = f.elbows[0] + lower * Vec3::X * skeleton::FOREARM;
     f.hands[0] = wrist - skeleton::wrist(-1., Vec3::ZERO, turn);
+
+    // Reach around the outside of the objective. Bow the hand path
+    // out by about 9 cm midway, rotating both arm segments together so the
+    // elbow keeps its bend and the fingers keep their approach angle.
+    let left = low.hands[0].x.lerp(high.hands[0].x, v) - 0.35 * v * (1. - v);
+    let reach = wrist - f.shoulders[0];
+    let x = reach.x + left - f.hands[0].x;
+    let radius = (reach.length_squared() - x * x).max(0.).sqrt();
+    let target = reach.with_x(0.).normalize_or_zero() * radius + Vec3::X * x;
+    let swing = Quat::from_rotation_arc(reach.normalize(), target.normalize());
+    f.elbows[0] = f.shoulders[0] + swing * (f.elbows[0] - f.shoulders[0]);
+    f.hands[0] += swing * reach - reach;
     f.rolls[0] = turn * turns[0].inverse();
 }
 
