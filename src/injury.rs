@@ -368,6 +368,12 @@ fn foot_roll(pitch: f32) -> (f32, f32) {
     )
 }
 
+/// How far a shin leans over the boot standing on the ground, radians: 19
+/// deg, inside the 20 deg an ankle bends towards the shin. Standing at the
+/// ready or walking, the heel rises before the shin leans further, as it
+/// does at heel-off in terminal stance (Perry 1992: 10 deg walking).
+const STANCE_DORSI: f32 = 0.332;
+
 /// How far a boot off the ground points its toes down past square to the
 /// shin, and up towards it, radians: 30 and 20 deg. People push off a
 /// walk with the ankle 15-20 deg extended and a jog 20-30 deg, and bring
@@ -820,19 +826,43 @@ impl Rig {
         let sideways = speed.x.abs() / speed.xz().length().max(0.01);
         let longest = 0.798 + 0.032 * sideways;
         foot_stand = start + (foot_stand - start).clamp_length_max(longest);
-        let line = foot_stand - start;
         let walk_open =
             smoothstep(speed.xz().length() / 0.4) * (1. - self.prone) * (1. - self.crouch);
-        let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone)
-            + Vec3::X * side * (0.30 * kneel + 0.18 * walk_open))
-            .reject_from_normalized(line.normalize())
-            .normalize_or_zero();
-        let knee_stand = start.lerp(foot_stand, 0.5)
-            + bend
-                * (0.4f32.powi(2) - line.length_squared() * 0.25)
-                    .max(0.)
-                    .sqrt();
+        let knee_over = |foot: Vec3| {
+            let line = foot - start;
+            let bend = (Vec3::NEG_Z.lerp(Vec3::NEG_Y, self.prone)
+                + Vec3::X * side * (0.30 * kneel + 0.18 * walk_open))
+                .reject_from_normalized(line.normalize())
+                .normalize_or_zero();
+            start.lerp(foot, 0.5)
+                + bend
+                    * (0.4f32.powi(2) - line.length_squared() * 0.25)
+                        .max(0.)
+                        .sqrt()
+        };
+        let mut knee_stand = knee_over(foot_stand);
         if self.prone <= 0. {
+            // A boot on the ground lets its shin lean no further over it
+            // than the ankle bends; past that the heel rises and the boot
+            // rolls onto its ball, which stays where it stood.
+            let upright = 1. - self.crouch;
+            for _ in 0..3 {
+                let shin = foot_stand - knee_stand;
+                let lean = shin.z.atan2(-shin.y);
+                let low = SOLE
+                    .map(|s| foot_stand.y + (Quat::from_rotation_x(-pitch) * s).y)
+                    .into_iter()
+                    .fold(f32::MAX, f32::min);
+                let grounded = 1. - smoothstep((low - 0.001) / 0.01);
+                let rolled = pitch.lerp((lean - STANCE_DORSI).max(pitch), grounded * upright);
+                if rolled <= pitch + 1e-5 {
+                    break;
+                }
+                let [(a0, u0), (a1, u1)] = [foot_roll(pitch), foot_roll(rolled)];
+                foot_stand += vec3(0., u1 - u0, a0 - a1);
+                pitch = rolled;
+                knee_stand = knee_over(foot_stand);
+            }
             let pitch = swinging_ankle(pitch, knee_stand, foot_stand, 1. - self.crouch);
             return ([start, knee_stand, foot_stand], pitch);
         }
@@ -2514,7 +2544,7 @@ impl Figure {
             // Step ~4.4 cm outside the pelvis line during transfer so knees and
             // boots keep Rocketbox-like separation without flicking sideways.
             let out = hips * Vec3::X * [-0.044, 0.044][i] * swing;
-            self.boots[i] += 0.13 * swing;
+            self.boots[i] = self.boots[i].lerp(self.boots[i].max(0.13), swing);
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + out + Vec3::Y * lift[i];
             // A planted knee tracks its toes; a lifted one swings with the
             // pelvis and stays open enough to keep both leg silhouettes distinct.
