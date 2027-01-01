@@ -10,9 +10,8 @@
 //! C changes the camera: through the eyes, chasing the player (right drag
 //! orbits, the wheel zooms) or flying free (the mouse looks, WASD moves,
 //! Q/E go down and up, Shift is faster). H hides the HUD and X the crosshair for clean
-//! footage. I cycles teammate names for recordings. O shows each soldier's
-//! name, health and weapon over their head, and the soldier in their team's
-//! colour through walls, with a line towards where they look.
+//! footage. I cycles teammate names for recordings. O shows every
+//! player's name and health over their head, also through walls.
 //! Space plays or pauses, Up and Down change the speed, Left and
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
@@ -52,7 +51,7 @@ impl Hide {
     /// The help line for the keys that show and hide things.
     pub(super) fn keys(self, killcam: bool, overlay: bool) -> String {
         format!(
-            "K {} killcam  H {} HUD  X {} crosshair  O {} players",
+            "K {} killcam  H {} HUD  X {} crosshair  O {} names",
             verb(killcam),
             verb(!self.hud),
             verb(!self.crosshair),
@@ -771,8 +770,6 @@ impl Watch {
 pub struct Tag {
     pub pose: Pose,
     pub name: String,
-    pub weapon: String,
-    pub team: Option<Team>,
 }
 
 /// The kill feed of a recording under the playhead.
@@ -790,39 +787,17 @@ impl Tag {
         Self {
             pose: *pose,
             name: score.map_or_else(|| format!("Soldier {}", pose.id), |s| s.name.clone()),
-            weapon: score.map(|s| s.weapon.clone()).unwrap_or_default(),
-            team: score.and_then(|s| s.team),
         }
     }
 
-    /// Health left, from 0 to 1.
-    pub fn health(&self) -> f32 {
-        (f32::from(self.pose.hp) / 100.).min(1.)
+    /// What the label says: `Player (33hp)`.
+    pub fn line(&self) -> String {
+        format!("{} ({}hp)", self.name, self.pose.hp)
     }
 
     /// Just above their head, where the label goes.
     pub fn head(&self) -> Vec3 {
         self.pose.feet + Vec3::Y * (self.pose.height + 0.35)
-    }
-
-    /// A short line from their eyes to where they look.
-    pub fn gaze(&self) -> (Vec3, Vec3) {
-        let pose = &self.pose;
-        let eye = Player {
-            feet: pose.feet,
-            height: pose.height,
-            yaw: pose.yaw,
-            lean: pose.lean,
-            ..default()
-        }
-        .eye();
-        let look = Quat::from_euler(EulerRot::YXZ, pose.yaw, pose.pitch, 0.) * Vec3::NEG_Z;
-        (eye, eye + look * GAZE)
-    }
-
-    pub fn color(&self) -> Color {
-        self.team
-            .map_or_else(|| scene::color(0xffae53), super::match_hud::team_color)
     }
 }
 
@@ -838,21 +813,6 @@ pub fn screen(clip_from_world: Mat4, point: Vec3, size: Vec2) -> Option<Vec2> {
         .then(|| vec2((ndc.x + 1.) / 2. * size.x, (1. - ndc.y) / 2. * size.y))
 }
 
-/// How long the overlay's lines of sight are, in metres.
-const GAZE: f32 = 1.5;
-
-/// The overlay's lines of sight, drawn over walls.
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct Xray;
-
-pub fn configure(app: &mut App) {
-    app.init_gizmo_group::<Xray>();
-    let mut store = app.world_mut().resource_mut::<GizmoConfigStore>();
-    let (xray, _) = store.config_mut::<Xray>();
-    xray.depth_bias = -1.;
-    xray.line.width = 2.;
-}
-
 /// Labels over the soldiers, kept when the panels are hidden.
 #[derive(Component)]
 pub struct Labels;
@@ -861,13 +821,11 @@ pub struct Labels;
 pub struct Label(usize);
 #[derive(Component)]
 pub struct LabelText(usize);
-#[derive(Component)]
-pub struct LabelFill(usize);
 
 /// Labels on screen at once.
-const LABELS: usize = 16;
+const LABELS: usize = net::MAX_PLAYERS;
 /// A label's width and height in pixels.
-const LABEL: Vec2 = vec2(140., 44.);
+const LABEL: Vec2 = vec2(280., 18.);
 
 #[derive(Component)]
 pub struct Panel;
@@ -1002,36 +960,15 @@ pub fn setup(mut commands: Commands) {
                             flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::End,
-                            row_gap: px(3),
                             ..default()
                         },
                     ))
-                    .with_children(|label| {
-                        label.spawn((
-                            LabelText(n),
-                            text(12., hud_style::TEXT_PRIMARY),
-                            TextLayout::justify(Justify::Center),
-                            TextShadow::default(),
-                        ));
-                        label
-                            .spawn((
-                                Node {
-                                    width: px(60),
-                                    height: px(5),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0., 0., 0., 0.6)),
-                            ))
-                            .with_child((
-                                LabelFill(n),
-                                Node {
-                                    width: percent(100.),
-                                    height: percent(100.),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::WHITE),
-                            ));
-                    });
+                    .with_child((
+                        LabelText(n),
+                        text(12., super::match_hud::BLUE),
+                        TextLayout::justify(Justify::Center),
+                        TextShadow::default(),
+                    ));
             }
         });
 }
@@ -1397,7 +1334,7 @@ pub fn hud(
 ) {
     let keys = if watch.view == View::Free {
         format!(
-            "{FLY_KEYS}\nSPACE pause  C camera  H {} HUD  O {} players  ESC leave",
+            "{FLY_KEYS}\nSPACE pause  C camera  H {} HUD  O {} names  ESC leave",
             verb(!watch.hide.hud),
             verb(watch.overlay)
         )
@@ -1476,21 +1413,17 @@ pub fn hud(
     caption.1.0 = scene::color(hud_style::TEXT_PRIMARY);
 }
 
-/// Draws the overlay of a replay or demo: every soldier in their team's
-/// colour through walls, where they look, and a label. Runs after the camera
-/// has moved and the soldiers are posed.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Draws the overlay of a replay or demo: every player's name and health,
+/// also through walls. Runs after the camera has moved and the soldiers are
+/// posed.
 pub fn overlay(
     mut watch: ResMut<Watch>,
     (demo, link): (Res<super::demo_view::DemoView>, Option<Res<net::Client>>),
     soldiers: Query<(&super::kit::Remote, &Visibility)>,
-    mut silhouettes: ResMut<super::silhouettes::Silhouettes>,
     camera: Single<(&Camera, &Transform), With<Camera3d>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mut xray: Gizmos<Xray>,
-    mut labels: Query<(&Label, &mut Node), Without<LabelFill>>,
-    mut texts: Query<(&LabelText, &mut Text, &mut TextColor)>,
-    mut fills: Query<(&LabelFill, &mut Node, &mut BackgroundColor), Without<Label>>,
+    mut labels: Query<(&Label, &mut Node)>,
+    mut texts: Query<(&LabelText, &mut Text)>,
 ) {
     let tags = match link.filter(|_| demo.overlay()) {
         Some(link) => soldiers
@@ -1501,15 +1434,11 @@ pub fn overlay(
             .collect(),
         None => watch.tags(),
     };
-    silhouettes.0.clear();
     let (lens, at) = *camera;
     let clip_from_world = lens.clip_from_view() * at.to_matrix().inverse();
     let size = vec2(window.width(), window.height());
     let mut placed = vec![None; LABELS];
     for (n, tag) in tags.iter().enumerate() {
-        silhouettes.0.insert(tag.pose.id, tag.color());
-        let (eye, end) = tag.gaze();
-        xray.line(eye, end, Color::WHITE);
         if let Some(slot) = placed.get_mut(n) {
             *slot = screen(clip_from_world, tag.head(), size).map(|p| (p, tag));
         }
@@ -1524,24 +1453,12 @@ pub fn overlay(
             None => node.display = Display::None,
         }
     }
-    for (label, mut text, mut color) in &mut texts {
+    for (label, mut text) in &mut texts {
         if let Some((_, tag)) = placed[label.0] {
-            let line = if tag.weapon.is_empty() {
-                tag.name.clone()
-            } else {
-                format!("{}\n{}", tag.name, tag.weapon)
-            };
+            let line = tag.line();
             if text.0 != line {
                 text.0 = line;
             }
-            color.0 = tag.color();
-        }
-    }
-    for (fill, mut node, mut color) in &mut fills {
-        if let Some((_, tag)) = placed[fill.0] {
-            let health = tag.health();
-            node.width = percent(100. * health);
-            color.0 = Color::srgb(1. - health, 0.35 + 0.5 * health, 0.3);
         }
     }
 }
@@ -2044,15 +1961,10 @@ mod tests {
         assert_eq!(tags.iter().map(|t| t.pose.id).collect::<Vec<_>>(), [ME, 9]);
         assert_eq!(tags[0].name, "Sjuul");
         assert_eq!(tags[1].name, "Soldier 9", "a soldier the scores lack");
-        assert_eq!(tags[0].health(), 1.);
         assert!(tags[0].head().y > tags[0].pose.feet.y + tags[0].pose.height);
-        let mut turned = tags[0].clone();
-        (turned.pose.yaw, turned.pose.pitch) = (std::f32::consts::FRAC_PI_2, 0.);
-        let (eye, end) = turned.gaze();
-        assert!(
-            (end - eye).abs_diff_eq(Vec3::NEG_X * GAZE, 1e-5),
-            "left is -x"
-        );
+        let mut hurt = tags[0].clone();
+        hurt.pose.hp = 33;
+        assert_eq!(hurt.line(), "Sjuul (33hp)");
         // The fallen get no tag.
         watch.advance(1.5);
         assert_eq!(ids(&mut watch), [9]);

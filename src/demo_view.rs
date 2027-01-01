@@ -89,7 +89,7 @@ impl DemoView {
         !self.open || self.killcam && !self.free
     }
 
-    /// Whether every soldier shows through walls. Never in live play.
+    /// Whether every player's name and health show. Never in live play.
     pub fn overlay(&self) -> bool {
         self.open && self.overlay
     }
@@ -637,7 +637,7 @@ pub fn hud(
     );
     let help = if view.free {
         format!(
-            "{}\nSPACE pause  C back  H {} HUD  O {} players  ESC leave",
+            "{}\nSPACE pause  C back  H {} HUD  O {} names  ESC leave",
             watch::FLY_KEYS,
             watch::verb(!view.hide.hud),
             watch::verb(view.overlay)

@@ -573,10 +573,6 @@ impl Remote {
             ads: 0.,
         }
     }
-    #[cfg(test)]
-    pub fn standing(id: u64) -> Self {
-        Self::new(&net::Pose::of(id, &Player::default()))
-    }
     pub fn id(&self) -> u64 {
         self.id
     }
