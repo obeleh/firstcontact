@@ -76,6 +76,8 @@ pub struct Collapse {
     pub flinch_left: f32,
     /// Initial directional snap pitch (positive = snap back, negative = pitch forward).
     pub impact_pitch: f32,
+    /// Signed lateral component of the impact in the live stance.
+    lateral: f32,
     elapsed: f32,
     run: f32,
     stride: f32,
@@ -187,6 +189,7 @@ impl Collapse {
             rest_lean,
             flinch_left,
             impact_pitch,
+            lateral: local_hit.x,
             elapsed: 0.,
             stride: 0.,
             gait: local_motion.with_y(0.),
@@ -684,11 +687,18 @@ impl Collapse {
         for (i, side) in [-1., 1.].into_iter().enumerate() {
             let near = side == self.rest_roll.signum();
             let shoulder = d.shoulders[i];
-            let contact = ease((0.2 - d.held[i].y) / 0.13) * free;
+            let contact = ease((0.32 - d.held[i].y) / 0.24) * free;
             let loose = [0.05, 0.105, 0.095, 0.12, 0.17];
             for (finger, curl) in d.fingers[i].iter_mut().enumerate() {
                 *curl = curl.lerp(loose[finger], free);
             }
+            // After release lead with the fingers. Leaving the weapon
+            // grip in the falling chest frame turns the fingers back
+            // towards the elbow just before the palm meets the floor.
+            let ahead = vec3(side * 0.32, 0., -1.).normalize();
+            let hanging = hand_turn(side, -ahead, ahead - Vec3::Y * 2.);
+            let released = d.hands[i].slerp(hanging, free);
+            d.hands[i] = released;
             if contact == 0. {
                 continue;
             }
@@ -697,8 +707,8 @@ impl Collapse {
             let drop = ease((self.elapsed - if near { 0.72 } else { 1.12 }) / 0.49);
             let floor = 0.068 + if near { 0.04 } else { 0.14 } * (1. - drop);
             let pole = shoulder + vec3(side * 0.28, 0., if near { 0.3 } else { -0.04 });
-            let held = d.held[i].lerp(d.held[i].with_y(0.049), contact);
-            let released = d.hands[i];
+            let ground = ease((0.115 - d.held[i].y) / 0.045) * free;
+            let held = d.held[i].lerp(d.held[i].with_y(0.049), ground);
             let mut hint = d.elbows[i].lerp(pole, contact);
             let mut turn = released;
             // Turning the hand moves the wrist. Feed its offset back
@@ -787,8 +797,18 @@ impl Collapse {
             let hand = f.arms.transform_point(f.hands[i]);
             let anchor = match self.limp.palms[i] {
                 Some(anchor) => anchor,
-                None if hand.y < PALM_DOWN => {
-                    *self.limp.palms[i].insert(root.transform_point(hand))
+                None if hand.y < PALM_DOWN
+                    || (hand.y < 0.13 && side == self.rest_roll.signum() && socket.y < 0.60) =>
+                {
+                    // Catch the first reachable brace. Don't chase the
+                    // descending elbow forward for one more frame.
+                    let brace = if side == self.rest_roll.signum() {
+                        side * 0.038 * self.upright()
+                    } else {
+                        0.
+                    };
+                    let at = hand.with_y(0.055) + Vec3::X * brace;
+                    *self.limp.palms[i].insert(root.transform_point(at))
                 }
                 None => continue,
             };
@@ -951,11 +971,18 @@ impl Collapse {
             + side * (0.045 * jolt + 0.35 * tip * (1. - contact) - 0.37 * give)
             // A body already lying on its side has no further to roll.
             + if buckle { 0. } else { side * 0.12 * self.compress(SETTLE_SHOULDERS) };
+        // A broadside hit takes out the loaded leg first. Carry the
+        // shoulders over that knee, yielding to the grounded pose as
+        // the hips land. A prone body has no standing weight to transfer.
+        let sideways = self.lateral
+            * self.upright()
+            * ease(self.elapsed / 0.32)
+            * (1. - ease((self.elapsed - 0.36) / 0.42));
         // Where the live stride's pelvis turn left each hip.
         let hips = [0, 1].map(|i| f.thighs[i].at.translation - f.chest.translation);
         let hip = &mut f.chest.translation;
         hip.x *= 1. - contact;
-        hip.x += side * (0.025 * jolt + 0.025 * sink);
+        hip.x += side * (0.025 * jolt + 0.025 * sink) + 0.075 * sideways;
         if buckle {
             hip.x += side * (0.31 * tip + 0.17 * give);
             hip.y -= 0.08 * tip * (1. - contact) + 0.072 * give;
@@ -998,6 +1025,7 @@ impl Collapse {
             let axis = spine.cross(Vec3::Y).normalize_or(Vec3::X);
             f.chest.rotation = Quat::from_axis_angle(axis, lift) * f.chest.rotation;
         }
+        f.chest.rotation = Quat::from_rotation_z(-0.57 * sideways) * f.chest.rotation;
         let release = ease(
             (self.elapsed - 0.08 + 0.08 * self.run - low * 0.005)
                 / (0.42 - low * 0.03 - self.run * 0.15 + if buckle { 0.16 } else { 0. }),
@@ -1134,6 +1162,8 @@ impl Collapse {
                 moving_knee.y += 0.22 * give;
                 moving_knee.z -= 0.23 * give;
             }
+            let load = (sign * sideways).max(0.);
+            moving_knee += vec3(sign * 0.12, -0.15, -0.075) * load;
             moving_knee.z += sign * 0.23 * self.run * stumble;
             let knee = moving_knee.lerp(knee, leg);
             let mut moving_ankle = f.shins[i].end();
@@ -1701,6 +1731,70 @@ mod tests {
                     "seed {seed}: palm {i} slides {slid} m on the ground"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_bracing_glove_turns_before_contact_and_stays_put_under_load() {
+        use crate::skeleton::*;
+        for seed in 1..=4 {
+            for hz in [30, 60, 120] {
+                let mut c = Collapse::with_impact(None, None, Vec3::ZERO, 0., seed);
+                let side = c.rest_roll.signum();
+                let i = usize::from(side > 0.);
+                let mut landed = None;
+                for _ in 0..hz * 2 {
+                    let dt = 1. / hz as f32;
+                    c.step(dt);
+                    let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                    c.limp(&mut f, dt);
+                    if c.elapsed < 0.4 {
+                        continue;
+                    }
+                    let mut d = f.drivers();
+                    c.release_hands(&mut d);
+                    let b = solve(&d);
+                    let wrist = b[[WRIST_L, WRIST_R][i]];
+                    let elbow = b[[LOWERARM01_L, LOWERARM01_R][i]].translation;
+                    let bend = (wrist.translation - elbow)
+                        .angle_between(wrist.rotation * forearm(side))
+                        .to_degrees();
+                    assert!(bend < 70., "{seed} at {hz} Hz, {} s: {bend}°", c.elapsed);
+                    // Track the drawn knuckle, not just Figure's grasp pin.
+                    let knuckle = b[[FINGER2_1_L, FINGER2_1_R][i]].translation;
+                    let at = root_adjust(&c, Transform::IDENTITY).transform_point(knuckle);
+                    if at.y < 0.085 || landed.is_some() {
+                        let shift = at.xz().distance(*landed.get_or_insert(at.xz()));
+                        assert!(
+                            shift < 0.04,
+                            "{seed} at {hz} Hz, {} s: slid {shift}",
+                            c.elapsed
+                        );
+                    }
+                }
+                assert!(landed.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_broadside_hit_drops_the_loaded_knee_and_tips_the_spine_over_it() {
+        for side in [-1., 1.] {
+            let at = |direction| {
+                let mut c =
+                    Collapse::with_impact(Some(Region::Chest), Some(direction), Vec3::ZERO, 0., 0);
+                for _ in 0..21 {
+                    c.step(1. / 60.);
+                }
+                c.figure(&collapsed_rig(Health::default(), &c))
+            };
+            let front = at(Vec3::Z);
+            let hit = at(Vec3::X * side);
+            let lean = |f: Figure| (f.chest.rotation * Vec3::Y).x.asin().to_degrees();
+            let tilt = (lean(hit) - lean(front)) * side;
+            assert!((24. ..40.).contains(&tilt), "{side}: {tilt} degrees");
+            let [left, right] = hit.shins.map(|leg| leg.at.translation.y);
+            assert!((left - right) * side > 0.065, "{left} {right}");
         }
     }
 
