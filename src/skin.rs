@@ -836,9 +836,6 @@ struct Cue<'a> {
     ads: f32,
     /// Ground speed, metres a second.
     speed: f32,
-    /// How far the relaxed upper lids rest below full aperture, as
-    /// `eyeBlink`: the veteran's rest about 2 mm low.
-    rest_lid: f32,
     /// Each eye's yaw right and pitch up, subject's left eye first.
     gaze: [Vec2; 2],
     /// Time into a callout, in TalkingHead's relative units, and its line.
@@ -858,7 +855,7 @@ fn drive(cue: &Cue<'_>) -> FaceRig {
     idle(&mut rig, cue.seconds, cue.id, calm);
     let blink = blink(cue.seconds, cue.id).max(0.8 * cue.shot);
     let shut = blink.max(cue.flinch);
-    let lid = cue.rest_lid + 0.1 * lid_drift(cue.seconds, cue.id);
+    let lid = 0.1 * lid_drift(cue.seconds, cue.id);
     rig.both(BLINK, lid + (1. - lid) * shut);
     // The lids follow the eyes up and down, less so as they shut.
     for (eye, right) in [(cue.gaze[0], false), (cue.gaze[1], true)] {
@@ -1005,7 +1002,6 @@ fn lid_drift(seconds: f32, id: u64) -> f32 {
 #[derive(Component)]
 pub(super) struct Face {
     soldier: Option<Entity>,
-    rest_lid: f32,
     /// Each eye's gaze, subject's left eye first, set by `eyes`.
     gaze: [Vec2; 2],
     /// Its last weights before `FaceRig::shut_lids`: what a face beyond
@@ -1150,11 +1146,6 @@ pub(super) fn face(
                     .find(|e| remotes.contains(*e));
                 commands.entity(entity).insert(Face {
                     soldier,
-                    rest_lid: if name.as_str() == "Veteran head" {
-                        VETERAN_REST_LID
-                    } else {
-                        0.
-                    },
                     gaze: [Vec2::ZERO; 2],
                     rig: FaceRig::default(),
                 });
@@ -1185,7 +1176,6 @@ pub(super) fn face(
             shot: flashes.remotes.get(&id).map_or(0., |f| f.intensity()),
             ads: remote.ads(),
             speed: remote.speed(),
-            rest_lid: face.rest_lid,
             gaze: face.gaze,
             speech: Speech::at(speech.as_deref(), id, now),
         };
@@ -1216,10 +1206,6 @@ pub(super) fn face(
         }
     }
 }
-
-/// How far the veteran's relaxed upper lids rest below full aperture, as
-/// `eyeBlink`: about 2 mm, shading the top of the iris.
-const VETERAN_REST_LID: f32 = 0.24;
 
 /// `FC_GAZE`, as in `0.2,-0.3`, holds every eye turned that far right and
 /// up from rest (radians), for pictures of the lids following it.
@@ -1353,12 +1339,16 @@ pub(super) fn eyes(
     }
 }
 
+/// The pitch, up or down from rest, at which the lids' `eyeLook*` shapes
+/// reach their full 2.7 mm (Rocketbox's 2.4 to 3.0 mm): as far as the iris
+/// top moves on a 12 mm ball, so the upper lid keeps to it as the eye turns.
+const LID_PITCH: f32 = 0.23;
+
 /// How far the lids follow a gaze, as the face's `eyeLook*` weights for
-/// the eye on the subject's right (+X) or left: fully at 0.45 rad up or
-/// down from the resting pitch (2.7 mm of lid, Rocketbox's 2.4 to 3.0 mm)
-/// and at 0.6 rad across.
+/// the eye on the subject's right (+X) or left: fully at `LID_PITCH` up or
+/// down from the resting pitch and at 0.6 rad across.
 fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
-    let up = (gaze.y - REST_PITCH) / 0.45;
+    let up = (gaze.y - REST_PITCH) / LID_PITCH;
     let across = gaze.x / 0.6;
     // Yaw right turns the subject's right eye out, his left eye in.
     let (out, inward) = if right {
@@ -1381,9 +1371,10 @@ fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
     ]
 }
 
-/// The pitch at which an eye rests: a little low, tucking the iris under
-/// the upper lid with no white showing beneath it.
-const REST_PITCH: f32 = -0.215;
+/// The pitch at which an eye rests: level. The veteran's lids rest where a
+/// relaxed eye's do (scripts/level-veteran-eyes.py), the upper lid over the
+/// top of the iris and the lower lid at its bottom.
+const REST_PITCH: f32 = 0.;
 
 /// Where an eye at `at` in a head placed by `head` looks, as yaw right and
 /// pitch up: at the viewer when the viewer is close and in front of him,
@@ -1400,11 +1391,7 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
         // Focus through a very close camera to limit convergence. Clamp
         // the shared target before solving either eye's horizontal angle.
         let depth = (-to.z).max(0.9);
-        // The scan exposes more white on the viewer's right.
-        // Shift the common fixation toward that side up close, keeping
-        // both optical axes convergent even at the edge of the opening.
-        let centre = -0.066 * (2. - to.length()).clamp(0., 1.);
-        let yaw = (local.x.atan2(-local.z) + glance.x * size * 0.2).clamp(-0.26, 0.26) + centre;
+        let yaw = (local.x.atan2(-local.z) + glance.x * size * 0.2).clamp(-0.26, 0.26);
         vec2(
             (depth * yaw.tan() - at.x).atan2(depth),
             local.y.clamp(-1., 1.).asin() + glance.y * size * 0.2,
@@ -1414,7 +1401,7 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
     };
     // The lids follow the eye up and down (see `lids`), so it may turn a
     // little further than the opening alone would allow.
-    vec2(g.x.clamp(-0.4, 0.4), (g.y + REST_PITCH).clamp(-0.42, -0.02))
+    vec2(g.x.clamp(-0.4, 0.4), (g.y + REST_PITCH).clamp(-0.4, 0.3))
 }
 
 /// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.
@@ -1498,20 +1485,19 @@ mod eye_tests {
             gaze(&head, right, viewer, 0., 7),
         );
         assert!(l.x > 0.1 && r.x > 0.05 && l.x > r.x, "{l} {r}");
-        // Centre the iris low enough to meet the lower lid in the
-        // close parade view (12 mm eyeball radius).
+        // At his eye height: level, not under his chin.
         for gaze in [l, r] {
-            let centre = look(gaze) * Vec3::NEG_Z * 0.012;
-            assert!((-0.0029..-0.0023).contains(&centre.y), "{centre}");
+            assert!(gaze.y.abs() < 0.02, "{gaze}");
         }
         // Behind him, or far off: ahead, give or take a glance.
         for viewer in [vec3(0., 1.6, 3.), vec3(2., 1.6, -30.)] {
             let g = gaze(&head, left, viewer, 0., 7);
             assert!(g.x.abs() < 0.07, "{g}");
         }
-        // The iris never turns out of the lid opening.
+        // The iris never turns out of the lid opening: the lids follow it
+        // up to 2.7 mm at `LID_PITCH`.
         let up = gaze(&head, left, vec3(0., 3., -0.5), 0., 7);
-        assert!(up.y <= 0.04, "{up}");
+        assert!(up.y <= 0.3, "{up}");
     }
 
     #[test]
@@ -1548,7 +1534,7 @@ mod eye_tests {
         let rest = vec2(0., REST_PITCH);
         assert!(lids(rest, true).iter().all(|(_, w)| *w == 0.));
         let up = lids(rest + vec2(0., 0.2), false);
-        assert!(up[0] == ("eyeLookUpLeft", 0.2 / 0.45) && up[1].1 == 0.);
+        assert!(up[0] == ("eyeLookUpLeft", 0.2 / LID_PITCH) && up[1].1 == 0.);
         let down = lids(rest - vec2(0., 0.6), true);
         assert!(down[1] == ("eyeLookDownRight", 1.) && down[0].1 == 0.);
         // Looking right turns the right eye out and the left eye in.
@@ -1564,8 +1550,9 @@ mod eye_tests {
             let [l, r] = [-0.032, 0.032].map(|x| gaze(&head, Vec3::X * x, viewer, 1., 7).x);
             assert!((l - r).abs() < 0.08, "{angle}: {l} {r}");
             if angle == 0. {
-                // Up close, the image-right pupil must not cross globe centre towards the nose.
-                assert!(l < -0.015 && l > -0.05, "{l}");
+                // Both turn in towards the nose, 64 mm apart 0.9 m ahead,
+                // give or take a shared glance.
+                assert!(l > 0. && r < 0., "{l} {r}");
             }
             if angle < 40. {
                 let miss = (l.tan() - r.tan()) * 0.9 - 0.064;
@@ -1575,23 +1562,64 @@ mod eye_tests {
     }
 
     #[test]
-    fn the_resting_lid_shades_the_iris_without_a_half_blink() {
+    fn both_resting_eyes_show_the_iris_under_the_upper_lid_down_to_the_lower_lid() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
         let head = super::arkit_tests::Head::load("Veteran head");
-        let (left, right) = (head.shape("eyeBlinkLeft"), head.shape("eyeBlinkRight"));
+        // The iris: 27 degrees round the 12 mm ball's front, level at rest.
+        let iris = 0.012 * 27f32.to_radians().sin();
+        let mut open = vec![];
         for eye in ["Veteran eye L", "Veteran eye R"] {
             let centre = Vec3::from(node(eye).transform().decomposed().0);
-            let margin = (0..head.at.len())
-                .filter_map(|i| {
-                    let rel = head.at[i] - centre;
-                    (rel.x.abs() < 0.001 && rel.z < -0.011 && (0.0038..0.005).contains(&rel.y))
-                        .then_some(-(left[i] + right[i]).y * VETERAN_REST_LID)
-                })
-                .collect::<Vec<_>>();
-            let drop = margin.iter().sum::<f32>() / margin.len() as f32;
-            assert!((0.0015..0.002).contains(&drop), "{eye}: {drop}");
+            // Lid skin, outside the ball, within a millimetre of the
+            // iris's column: the lowest above and highest below.
+            let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+            for at in &head.at {
+                let rel = *at - centre;
+                if rel.x.abs() < 0.001 && rel.z < 0. && (0.0121..0.016).contains(&rel.length()) {
+                    if rel.y > -0.001 {
+                        top = top.min(rel.y);
+                    }
+                    if rel.y < 0.001 {
+                        bottom = bottom.max(rel.y);
+                    }
+                }
+            }
+            // The upper lid over 1 to 2 mm of the iris; the lower lid at
+            // its bottom, within 0.8 mm.
+            assert!((0.001..0.0025).contains(&(iris - top)), "{eye}: top {top}");
+            assert!((bottom + iris).abs() < 0.0008, "{eye}: bottom {bottom}");
+            open.push(top - bottom);
         }
+        assert!((open[0] - open[1]).abs() < 0.0006, "{open:?}");
+    }
+
+    #[test]
+    fn no_expression_but_the_blink_draws_the_sunk_eye_opening_out_of_the_ball() {
+        // Squinting or looking about, the skin sunk inside an eyeball stays
+        // inside it, or it stands across the iris as a flap
+        // (scripts/bury-veteran-eye-sheet.py).
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let node = |name: &str| kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+        let head = super::arkit_tests::Head::load("Veteran head");
+        let mut sunk = 0;
+        for eye in ["Veteran eye L", "Veteran eye R"] {
+            let centre = Vec3::from(node(eye).transform().decomposed().0);
+            for (name, delta) in &head.targets {
+                if name.starts_with("eyeBlink") || !ARKIT.contains(&name.as_str()) {
+                    continue;
+                }
+                for (at, d) in head.at.iter().zip(delta) {
+                    let depth = at.distance(centre);
+                    if depth < 0.0119 {
+                        sunk += 1;
+                        let moved = (*at + *d).distance(centre);
+                        assert!(moved < depth + 2e-5, "{eye} {name}: {depth} -> {moved}");
+                    }
+                }
+            }
+        }
+        assert!(sunk > 1000, "{sunk}");
     }
 
     #[test]
@@ -1671,12 +1699,6 @@ mod rig_tests {
             .iter()
             .fold((1f32, 0f32), |(l, h), w| (l.min(*w), h.max(*w)));
         assert!(high <= 0.1 && high - low > 0.03, "{low}..{high}");
-        // The veteran's lids rest lower.
-        let veteran = Cue {
-            rest_lid: VETERAN_REST_LID,
-            ..cue(0.3)
-        };
-        assert!(drive(&veteran).get("eyeBlinkLeft") >= VETERAN_REST_LID);
     }
 
     #[test]

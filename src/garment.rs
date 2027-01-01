@@ -2971,8 +2971,15 @@ mod face_tests {
         for eye in ["Veteran eye L", "Veteran eye R"] {
             let centre = Vec3::from(node(eye).transform().decomposed().0);
             for x in [-0.005_f32, 0., 0.005] {
-                let seam = -0.0023 + 0.0021 * (x / 0.012).powi(2);
                 let depth = |y| 0.1 - hit(&skin, centre + vec3(x, y, -0.1), Vec3::Z).unwrap();
+                // The seam: the deepest point of the groove, within 1.5 mm
+                // of where the lids meet (scripts/level-veteran-eyes.py
+                // moved the subject's left eye's up to 1 mm).
+                let expected = -0.0023 + 0.0021 * (x / 0.012).powi(2);
+                let seam = (-15..=15)
+                    .map(|i| expected + i as f32 * 0.0001)
+                    .min_by(|a, b| depth(*a).total_cmp(&depth(*b)))
+                    .unwrap();
                 let groove = depth(seam);
                 let margin = depth(seam + 0.0016);
                 let radius = vec3(x, seam, groove).length();
