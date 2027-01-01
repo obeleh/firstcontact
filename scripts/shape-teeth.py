@@ -18,7 +18,7 @@ ends as pale fragments 5-8 mm from the incisors. They go back, in and
 towards the gum, behind the mouth corners, and the veteran's upper incisors
 come down 1.5 mm below his low upper lip. His wider mouth still showed the
 side teeth as grey wedges beside the tongue, so his go 3-4 mm further, the
-lower ones down behind his lower lip.
+lower ones down behind his lower lip; the rifleman's lower ones 2 mm.
 
     uv run -q --no-project --with numpy --with scipy python scripts/shape-teeth.py
 
@@ -53,9 +53,10 @@ MOST = 2.2
 # The side teeth go this far back, in towards the centre line and towards
 # the gum, metres, in full from SIDE out and ramped in over the 1 mm before.
 RECESS = np.array([0.0015, 0.001, 0.0035])
-# And the veteran's this much more, upper and lower rows.
+# And this much more: the veteran's wide mouth showed both rows, the
+# rifleman's open jaw his lower row.
 MORE = {
-    "face1 mouth": {"upper": np.zeros(3), "lower": np.zeros(3)},
+    "face1 mouth": {"upper": np.zeros(3), "lower": np.array([0.0005, 0.002, 0.002])},
     "Veteran head mouth": {
         "upper": np.array([0.001, 0.001, 0.003]),
         "lower": np.array([0.001, 0.003, 0.004]),
