@@ -1620,12 +1620,11 @@ mod tests {
                 let right = side > 0.;
                 let (shoulder, elbow) = drawn_ends(ArmJoint::Upper(side).pose(&figure));
                 let upper = volume(Region::UpperArm, right);
-                // The left sleeve's capsule starts 2 cm outside the shoulder.
-                let shoulder_fit = if !right {
-                    world.rotation * Joint::Arms.pose(&figure).rotation * Vec3::NEG_X * 0.02
-                } else {
-                    Vec3::ZERO
-                };
+                // Each sleeve's capsule starts 2 cm outside its shoulder.
+                let shoulder_fit = world.rotation
+                    * Joint::Arms.pose(&figure).rotation
+                    * Vec3::X
+                    * if right { 0.02 } else { -0.02 };
                 near(arms(shoulder) + shoulder_fit, upper.a, "shoulder");
                 let elbow_fit = if !right {
                     -Vec3::Y * (0.025 * crouch_only)
