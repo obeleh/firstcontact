@@ -1127,14 +1127,18 @@ fn fit_belts<'a, F: bevy::ecs::query::QueryFilter>(
             }
         }
         if let Some((vest, chest)) = vest {
-            turns.push((vest, belt_weights(chest, pelvis)));
+            turns.push((
+                vest,
+                belt_weights(chest, pelvis),
+                carrier_weights(chest, pelvis),
+            ));
         }
     }
     for (belt, mut weights) in belts {
-        if let Some((_, turn)) = turns.iter().find(|(vest, _)| *vest == belt.0)
+        if let Some((_, turn, arch)) = turns.iter().find(|(vest, ..)| *vest == belt.vest)
             && let MeshMorphWeights::Value { weights } = &mut *weights
         {
-            weights.copy_from_slice(turn);
+            weights.copy_from_slice(if belt.carrier { arch } else { turn });
         }
     }
 }
@@ -1146,11 +1150,14 @@ const BELT: [&str; 3] = ["torso_625f400", "torso_34362c0", "torso_2325280"];
 /// Top of the belt ring above the hip centre, in the chest frame, metres.
 const BELT_TOP: f32 = 0.15;
 
-/// A belt-ring mesh of a vest scene, with the vest (the chest joint) it
+/// A belt-ring or carrier mesh of a vest scene, with the vest (the chest joint) it
 /// hangs from. Its own morph weights, not the vest's: other systems read any
 /// kit joint or entity with `MorphWeights` as a boot or a face.
 #[derive(Component)]
-pub(super) struct Belt(Entity);
+pub(super) struct Belt {
+    vest: Entity,
+    carrier: bool,
+}
 
 /// Give the belt ring of a vest scene the morphs of [`belt_turns`], so it
 /// rolls with the pelvis as the skin of the seat under it does rather than
@@ -1165,7 +1172,9 @@ fn bind_belt(
 ) {
     use bevy::mesh::VertexAttributeValues::Float32x3;
     for node in children.iter_descendants(ready.entity) {
-        if !names.get(node).is_ok_and(|n| BELT.contains(&n.as_str())) {
+        let Ok(name) = names.get(node) else { continue };
+        let carrier = matches!(name.as_str(), "carrier" | "Veteran 20");
+        if !carrier && !BELT.contains(&name.as_str()) {
             continue;
         }
         for part in children.iter_descendants(node) {
@@ -1180,17 +1189,62 @@ fn bind_belt(
                 ) else {
                     continue;
                 };
-                let targets = belt_turns(positions, normals);
-                meshes.get_mut(mesh.id()).unwrap().set_morph_targets(targets);
+                let targets = if carrier {
+                    carrier_turns(positions, normals)
+                } else {
+                    belt_turns(positions, normals)
+                };
+                meshes
+                    .get_mut(mesh.id())
+                    .unwrap()
+                    .set_morph_targets(targets);
             }
             commands.entity(part).insert((
                 MeshMorphWeights::Value {
-                    weights: vec![0.; 9],
+                    weights: vec![0.; if carrier { 2 } else { 9 }],
                 },
-                Belt(ready.entity),
+                Belt {
+                    vest: ready.entity,
+                    carrier,
+                },
             ));
         }
     }
+}
+
+/// The jacket under the pouches follows mostly SPINE03 (67–88% at
+/// the centre seam). Rotate the row as one rigid piece with the lumbar
+/// arch, easing the straps back onto the fixed chest at the shoulders.
+/// Only pitch needs to give. Its two terms are sin(a) and 1 - cos(a).
+fn carrier_turns(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+) -> Vec<bevy::mesh::morph::MorphAttributes> {
+    use bevy::mesh::morph::MorphAttributes;
+    let mut targets = Vec::with_capacity(2 * positions.len());
+    for cosine in [false, true] {
+        targets.extend(positions.iter().zip(normals).map(|(&p, &n)| {
+            let p = Vec3::from(p);
+            let weight = ((0.49 - p.y) / 0.18).clamp(0., 1.) * (-p.z / 0.15).clamp(0., 1.);
+            let delta = |v| {
+                let sine = Vec3::X.cross(v);
+                if cosine {
+                    Vec3::X.cross(sine) * weight
+                } else {
+                    sine * weight
+                }
+            };
+            MorphAttributes::new(delta(p), delta(Vec3::from(n)), Vec3::ZERO)
+        }));
+    }
+    targets
+}
+
+fn carrier_weights(chest: Quat, pelvis: Quat) -> [f32; 2] {
+    let spine = crate::skeleton::waist(pelvis, crate::skeleton::SPINE03);
+    let forward = chest.inverse() * (spine * (chest * Vec3::Y));
+    let (sin, cos) = forward.z.atan2(forward.y).min(0.).sin_cos();
+    [sin, 1. - cos]
 }
 
 /// Nine linear morphs that turn the belt ring about the hip centre (the
