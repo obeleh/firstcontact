@@ -132,6 +132,8 @@ continuous curve.
 noughts-and-crosses axles and hubs, and `scripts/round-carousel-bars.py`
 bends the carousel's grab bars round. `scripts/remove-playground-wheels.py`
 takes the play steering wheels off the climbing frame.
+`scripts/move-embassy-gate-posts.py` stands the garden gate's posts at the
+gate.
 `scripts/smooth-fire-engine-collars.py` rounds the fire engine's pump
 outlet collars, and `scripts/neutralise-fire-engine-glass.py` gives its cab
 glass a neutral tint and silvers its mirrors. `scripts/close-bread-pinholes.py` irons out the crumpled
