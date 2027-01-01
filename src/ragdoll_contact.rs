@@ -114,7 +114,7 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
     let mut shapes = Vec::with_capacity(TRUNK.len() + 26);
     shapes.extend_from_slice(&TRUNK);
     let mut add = |link, a, z, radius| shapes.push(Shape::new(link, a, z, radius));
-    let bones = sk::solve(&drivers(b, 1.));
+    let bones = sk::solve(&drivers(b));
     for (i, s) in SIDES.into_iter().enumerate() {
         let j = THIGH[i];
         let knee = b[j + 1].socket;
@@ -209,6 +209,24 @@ pub(super) fn collide(a: usize, z: usize, b: &RigBodies) -> bool {
 const SKIN: f32 = 0.003;
 const PREDICT: f32 = 0.065;
 
+pub(super) fn sling(out: &mut Vec<Contact>, b: &RigBodies) {
+    let point = b[GUN].centre();
+    let delta = b[CHEST].centre() - point;
+    // Reserve one centimetre for curvature over the finite step.
+    let gap = SLING - 0.01 - delta.length();
+    if gap < 0.15 {
+        out.push(Contact {
+            a: GUN,
+            b: CHEST,
+            point,
+            normal: delta.normalize(),
+            gap,
+            friction: 0.,
+            plant: None,
+        });
+    }
+}
+
 pub(super) fn contacts(
     b: &RigBodies,
     shapes: &[Shape],
@@ -236,12 +254,25 @@ pub(super) fn contacts(
             }
             // A firing grip initially overlaps the stock. Allow the
             // fingers to open before enabling rifle/sleeve contact.
-            if a == GUN && (released & (1 << z.link)) == 0 {
+            let tucked = a == GUN && (released & (1 << z.link)) == 0;
+            if tucked && (released == 0 || !matches!(z.link, SKULL | CHEST)) {
                 continue;
             }
             // Query the medial segments directly. Support-mapped capsule
             // contacts can give discontinuous depths at parallel axes.
-            let (point, normal, gap) = separation(s, z, b);
+            let (point, mut normal, mut gap) = separation(s, z, b);
+            if a == GUN && z.link == SKULL {
+                gap -= 0.02;
+            }
+            if tucked && gap < 0. {
+                // In the live pose the stock nests inside the carrier
+                // proxy. Ease it off the outside of the shoulder instead
+                // of letting opposing pouch normals trap it there.
+                if z.link == CHEST {
+                    normal = b[CHEST].at.rotation * vec3(0.8, 0., -0.6);
+                }
+                gap = gap.max(-0.006);
+            }
             // The open glove must also clear the outer cargo pocket
             // and the cuff. Account for the webbing outside the thigh
             // capsule before the forearm drops past it.
@@ -274,7 +305,7 @@ pub(super) fn contacts(
                 normal,
                 point,
                 gap: gap - SKIN,
-                friction: 0.20,
+                friction: if a == GUN { 0.06 } else { 0.20 },
                 plant: None,
             });
         }
@@ -293,7 +324,9 @@ pub(super) fn contacts(
             _ => 0.82,
         };
         let mut world = |point: Vec3, normal: Vec3, gap: f32| {
-            if gap > 0.012
+            // A hand can accelerate the muzzle into a surface during this step.
+            let margin = if a == GUN { PREDICT } else { 0.012 };
+            if gap > margin
                 && b[a]
                     .body
                     .velocity_at_point(inv * (point - base.translation) - b[a].centre())

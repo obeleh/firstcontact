@@ -41,7 +41,65 @@ impl History {
     }
 }
 
+// The sling runs from the carrier to the receiver. Its endpoints are
+// approximated by the mass centres. It can pull, never push.
+const SLING: f32 = 0.67;
+
+struct Grip {
+    socket: Vec3,
+    fingers: [f32; 5],
+    duration: f32,
+    broken: bool,
+}
+
+impl Grip {
+    fn new(b: &RigBodies, f: &Figure, seed: u64, i: usize) -> Self {
+        let gun = b[GUN].at;
+        let hand = b[ARM[i] + 2].centre();
+        let phase = (((seed % 101) * 37 + i as u64 * 29) % 101) as f32 / 100.;
+        Self {
+            socket: gun.rotation.inverse() * (hand - gun.translation),
+            fingers: f.drivers().fingers[i],
+            duration: 0.37 + 0.19 * phase,
+            broken: f.hold.is_some() || f.climbing,
+        }
+    }
+
+    fn curl(&self, t: f32) -> [f32; 5] {
+        std::array::from_fn(|i| self.fingers[i].lerp(SLACK[i], super::ease(t / self.duration)))
+    }
+
+    fn pull(&mut self, b: &mut RigBodies, i: usize, contacts: &[Contact], t: f32) {
+        if self.broken || t >= self.duration {
+            return;
+        }
+        let j = ARM[i] + 2;
+        let gun = &b[GUN];
+        let socket = gun.at.transform_point(self.socket);
+        let lever = socket - gun.centre();
+        let error = b[j].centre() - socket;
+        let slip = b[j].body.linear_velocity - gun.body.velocity_at_point(lever);
+        let load = error * 1650. + slip * 44.;
+        if contacts
+            .iter()
+            .any(|c| c.a == j && c.b == COUNT && c.gap <= 0.001)
+            || error.length() > 0.18
+            || load.length() > 330.
+        {
+            self.broken = true;
+            return;
+        }
+        // Equal and opposite, limited to a weakening grasp. The two
+        // sockets can slip independently as the forearms part.
+        let limit = if i == 0 { 90. } else { 120. };
+        let impulse = load.clamp_length_max(limit) * (H * (1. - super::ease(t / self.duration)));
+        b[j].body.linear_velocity -= impulse / b[j].mass;
+        b[GUN].apply_linear_impulse_at_point(impulse, socket);
+    }
+}
+
 struct Island {
+    grips: [Grip; 2],
     links: RigBodies,
     shapes: Vec<Shape>,
     quiet: f32,
@@ -157,7 +215,7 @@ impl Collapse {
         };
         let variant = ((self.seed % 5) as f32 - 2.) * 0.06;
         // Transfer momentum to the loaded trunk as well as the struck
-        // link. No linear or angular attachment to the rifle survives.
+        // link. The weapon retains only the momentum sampled above.
         let forward = (-dir.z).max(0.);
         let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
         // In the staggered ready stance the leading knee has room
@@ -182,13 +240,11 @@ impl Collapse {
         b[SEAT].body.linear_velocity += push * follow;
         b[CHEST].body.angular_velocity += Vec3::Y.cross(push) * 1.5;
 
-        b[GUN].body.linear_velocity += vec3(1.42 + 0.83 * forward, -0.38, -1.18);
-        // Roll clear of the supporting wrist as the muzzle dips. A
-        // pure forward tumble can wedge the stock against the helmet.
-        // From a low hold there is less time to turn before contact.
-        let release = dir.x.max(low);
-        b[GUN].body.angular_velocity += vec3(-2.6 + 1.25 * release, 2.4 - 3.6 * release, -4.);
-
+        // A nearly straight support arm needs room to fold outside
+        // the carrier on a forward catch. Already bent elbows yield
+        // under the shoulders instead.
+        let extension = ((1. - b[ARM[0] + 1].q.x) / 0.2).clamp(0., 1.);
+        let folded = forward * (1. - extension);
         // Drive only relative angles. Nothing prescribes the trajectory
         // or the support points. Catch forward, guard going backwards,
         // reach with the lower arm on a lateral fall.
@@ -197,14 +253,18 @@ impl Collapse {
         for (i, s) in SIDES.into_iter().enumerate() {
             let reach = (-dir.z).max(dir.x * s).clamp(0., 1.);
             let j = ARM[i];
-            b[j].target = vec3(0.18 + 0.98 * reach, 0.49 + variant * s, -0.18);
-            // On a broadside hit reach ahead of the ribs before the
-            // trunk rolls over it. The firing and support hands start
+            b[j].target = vec3(
+                0.18 + 0.98 * reach,
+                0.49 + 0.46 * extension * load + variant * s,
+                -0.18,
+            );
+            // Let the elbows part on the forward catch. Keep the lower
+            // arm low on a broadside hit. The hands start
             // on different sides of the stock. Keep the elbow moving
             // out as the palm loads, without pinning either to a path.
             let catch = (s * dir.x).max(0.).powi(4);
-            b[j].target = b[j].target.lerp(vec3(0.85, 0., -0.36), catch);
-            b[j + 1].target.x = 0.59 - 0.29 * reach + 0.55 * forward;
+            b[j].target = b[j].target.lerp(vec3(0.15, 0., -0.36), catch);
+            b[j + 1].target.x = 0.59 - 0.29 * reach + 0.55 * forward - 0.20 * folded;
             b[j + 2].target = Vec3::ZERO;
             let j = THIGH[i];
             // Leave room between the knees as the elbows yield.
@@ -213,11 +273,11 @@ impl Collapse {
             let lateral = dir.x.abs();
             b[j].target = vec3(
                 0.34 + dir.z.max(0.) * 0.34 - forward * 0.20 + s * dir.x * 0.18,
-                0.28 + 0.22 * forward + s * variant * (1. - 0.42 * forward),
+                0.28 + 0.24 * forward + s * variant * (1. - 0.65 * forward),
                 -0.34,
             );
             b[j + 1].target.x =
-                0.78 - 0.18 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * brace;
+                0.78 - 0.14 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * brace;
             // Keep the loaded knee under the firing shoulder on a
             // rightward fall, as the stock clears that side.
             b[j + 1].target.x += (0.08 + 0.18 * s) * catch;
@@ -228,7 +288,7 @@ impl Collapse {
         }
         for link in &mut b {
             if matches!(link.joint, Joint::Shoulder(_)) {
-                link.target = link.target.lerp(vec3(2., 0.9, link.q.z), f.prone);
+                link.target = link.target.lerp(vec3(2.35, 0.42, link.q.z), f.prone);
             } else if matches!(link.joint, Joint::Elbow(_)) {
                 link.target.x = link.target.x.lerp(0.33, f.prone);
             } else if link.joint != Joint::Neck {
@@ -236,6 +296,7 @@ impl Collapse {
             }
         }
         self.island = Some(Box::new(Island {
+            grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes: collision::shapes(&b),
             links: b,
             quiet: 0.,
@@ -283,6 +344,10 @@ impl Collapse {
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
             let mut c = contacts(b, &island.shapes, map, base, island.released);
+            for (i, grip) in island.grips.iter_mut().enumerate() {
+                grip.pull(b, i, &c, self.elapsed);
+            }
+            collision::sling(&mut c, b);
             island.plants.update(&mut c, b);
             let speed = b[..GUN]
                 .iter()
@@ -293,13 +358,23 @@ impl Collapse {
             self.elapsed += H;
             // Dissipate rolling and rocking once the trunk is supported.
             // After a prolonged landing, damp the smaller rebounds too.
-            // Free flight and the independent rifle retain gravity.
+            // Free flight and the rifle retain gravity.
             let supported = |i| {
                 c.iter()
                     .any(|p| p.a == i && p.b == COUNT && p.normal.y > 0.4 && p.gap < 0.005)
             };
             let landed = supported(CHEST) || supported(SKULL);
-            let settling = self.elapsed > 2.25 && (landed || supported(SEAT));
+            // The carrier can come down across a grounded sleeve or
+            // the stock. Those contacts also carry the trunk's weight.
+            let braced = c.iter().any(|p| {
+                p.b == CHEST
+                    && p.friction > 0.
+                    && p.normal.y < -0.35
+                    && p.gap < 0.005
+                    && supported(p.a)
+            });
+            let settling = self.elapsed > 2. && (landed || supported(SEAT) || braced);
+            let landed = landed || (braced && self.elapsed > 1.4);
             if landed || settling {
                 for l in &mut b[..GUN] {
                     let drag = if settling && speed < 0.85 {
@@ -315,11 +390,22 @@ impl Collapse {
                     l.body.linear_velocity *= drag;
                 }
             }
+            if supported(GUN) {
+                // A sling and cloth dissipate the last roll on the stock.
+                let gun = &mut b[GUN].body;
+                gun.angular_velocity *= if settling { 0.68 } else { 0.94 };
+                if settling {
+                    gun.linear_velocity *= 0.83;
+                }
+            }
             let resting = b.iter().all(|l| {
                 l.body.linear_velocity.length() < 0.15 && l.body.angular_velocity.length() < 1.15
             });
             if resting
-                && self.elapsed > POWERED
+                && island
+                    .grips
+                    .iter()
+                    .all(|g| self.elapsed > g.duration.max(POWERED))
                 && (0..GUN).any(supported)
                 && (supported(GUN) || c.iter().any(|p| p.a == GUN && p.gap < 0.005))
             {
@@ -344,7 +430,9 @@ impl Collapse {
     }
 
     fn pose(&self) -> Drivers {
-        let mut d = drivers(&self.island.as_ref().unwrap().links, self.elapsed);
+        let island = self.island.as_ref().unwrap();
+        let mut d = drivers(&island.links);
+        d.fingers = island.grips.each_ref().map(|g| g.curl(self.elapsed));
         d.chest.translation -= self.shift;
         d.head.translation -= self.shift;
         d.arms.translation -= self.shift;

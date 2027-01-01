@@ -158,6 +158,15 @@ impl Link {
         self.at.transform_point(self.com)
     }
 
+    // Avian's Forces::apply_linear_impulse_at_point for a standalone
+    // SolverBody. Inertia here is in the link frame.
+    pub fn apply_linear_impulse_at_point(&mut self, impulse: Vec3, point: Vec3) {
+        let r = self.at.rotation;
+        let angular = (point - self.centre()).cross(impulse);
+        self.body.linear_velocity += impulse / self.mass;
+        self.body.angular_velocity += r * (self.inertia.inverse() * (r.inverse() * angular));
+    }
+
     pub fn place(&mut self, parent: Transform) {
         self.at = Transform::from_translation(parent.transform_point(self.socket))
             .with_rotation((parent.rotation * self.joint.rotation(self.q)).normalize());
@@ -343,7 +352,9 @@ pub(super) fn spawn(f: &Figure) -> RigBodies {
     bodies.try_into().ok().unwrap()
 }
 
-pub(super) fn drivers(b: &RigBodies, t: f32) -> Drivers {
+pub(super) const SLACK: [f32; 5] = [0.35, 0.18, 0.22, 0.25, 0.28];
+
+pub(super) fn drivers(b: &RigBodies) -> Drivers {
     let mut d = sk::rest_drivers();
     d.chest = b[CHEST].at;
     d.arms = d.chest;
@@ -361,7 +372,7 @@ pub(super) fn drivers(b: &RigBodies, t: f32) -> Drivers {
         d.elbows[i] = b[j + 1].at.translation;
         d.hands[i] = b[j + 2].at.rotation;
         d.held[i] = b[j + 2].at.translation - sk::wrist(s, Vec3::ZERO, d.hands[i]);
-        d.fingers[i] = sk::RIFLE_FINGERS[i].map(|x| x.lerp(0.13, (t / 0.085).min(1.)));
+        d.fingers[i] = SLACK;
     }
     d
 }

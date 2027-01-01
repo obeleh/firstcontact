@@ -107,6 +107,9 @@ fn sweep(h: f32, speed: f32) {
     let m = floor();
     let mut peaks: [Peak; 9] = std::array::from_fn(|_| Peak::default());
     let mut tips = f32::INFINITY;
+    let mut hands = Vec::new();
+    let mut chests = Vec::new();
+    let mut release = Vec::new();
     let mut count = 0;
     for n in 0..8 {
         let dir = Quat::from_rotation_y(n as f32 * std::f32::consts::FRAC_PI_4) * Vec3::Z;
@@ -117,6 +120,7 @@ fn sweep(h: f32, speed: f32) {
                     Collapse::with_impact(Some(region), Some(dir), Vec3::NEG_Z * speed, 0., seed)
                         .with_stance(h)
                         .with_stride(seed as f32 * 1.17);
+                let mut last_grip = 0.;
                 let mut last = [Quat::IDENTITY; COUNT];
                 let mut plants = [None; COUNT];
                 for frame in 0..=360 {
@@ -126,6 +130,16 @@ fn sweep(h: f32, speed: f32) {
                     let at = |i: usize| {
                         format!("{region:?}, hit {n}, seed {seed}, tick {frame}, link {i}")
                     };
+                    let gun = b[GUN].centre();
+                    let distance = gun.distance(b[CHEST].centre());
+                    assert!(distance <= SLING, "{} sling {distance}", at(GUN));
+                    if island
+                        .grips
+                        .iter()
+                        .any(|g| !g.broken && c.elapsed < g.duration)
+                    {
+                        last_grip = c.elapsed;
+                    }
                     let mut bottom = [(f32::INFINITY, Vec3::ZERO); COUNT];
                     for shape in &island.shapes {
                         let j = shape.link;
@@ -236,6 +250,17 @@ fn sweep(h: f32, speed: f32) {
                         }
                     }
                     if island.quiet >= SLEEP || frame == 360 {
+                        let [a, z] = ARM.map(|j| gun.distance(b[j + 2].centre()));
+                        hands.push(a.min(z));
+                        chests.push(distance);
+                        release.push(last_grip + H);
+                        assert!((0.2..=0.6).contains(&(last_grip + H)), "{}", at(GUN));
+                        for rifle in island.shapes.iter().filter(|s| s.link == GUN) {
+                            for helmet in island.shapes.iter().filter(|s| s.link == SKULL) {
+                                let gap = collision::separation(rifle, helmet, b).2;
+                                assert!(gap >= 0., "{} helmet {gap}", at(GUN));
+                            }
+                        }
                         if h == STAND_HEIGHT && speed == 0. && n == 4 {
                             // A folded body balancing on its helmet and toe
                             // caps can pass the angle and sleep checks.
@@ -271,6 +296,17 @@ fn sweep(h: f32, speed: f32) {
         println!("h{h} v{speed} {count} {} {:.6} {}", names[j], p.value, p.at);
     }
     println!("h{h} v{speed} lowest gloved fingertip centre {tips:.5} m");
+    for (name, mut values) in [("hand", hands), ("chest", chests), ("release", release)] {
+        values.sort_by(f32::total_cmp);
+        let n = values.len();
+        println!(
+            "h{h} v{speed} {name} min/median/p95/max {:.4} {:.4} {:.4} {:.4}",
+            values[0],
+            (values[n / 2 - 1] + values[n / 2]) * 0.5,
+            values[n * 95 / 100 - 1],
+            values[n - 1]
+        );
+    }
     assert!(tips >= 0.008);
     assert!(peaks.iter().zip(caps).all(|(p, limit)| p.value <= limit));
 }
@@ -1015,4 +1051,56 @@ fn the_staggered_rifleman_lands_on_the_carrier_instead_of_balancing_on_his_helme
     );
     assert!(highest < 0.33);
     assert!(longest as f32 * dt <= 0.2);
+}
+
+#[test]
+fn the_rifle_keeps_its_live_momentum_and_both_grips_fade() {
+    let v = Vec3::NEG_Z * 3.5;
+    let rig = Rig::new(STAND_HEIGHT, 0., 0.);
+    let old = Figure::new(&rig, 0.6, v, 0.);
+    let f = Figure::new(&rig, 0.7, v, 0.);
+    let mut c = Collapse::new(Some(Region::Chest), v, 0.);
+    c.start(&f, Some((old, 0., 2. * H)));
+    let island = c.island.as_ref().unwrap();
+    let gun = &island.links[GUN];
+    let prev = &spawn(&old)[GUN];
+    let linear = v + (gun.centre() - prev.centre()) / (2. * H);
+    let spin = (gun.at.rotation * prev.at.rotation.inverse()).to_scaled_axis() / (2. * H);
+    assert!(gun.body.linear_velocity.distance(linear) < 0.001);
+    assert!(gun.body.angular_velocity.distance(spin) < 0.001);
+    assert_ne!(island.grips[0].duration, island.grips[1].duration);
+    for grip in &island.grips {
+        assert!((0.2..=0.6).contains(&grip.duration));
+        assert_eq!(grip.curl(0.), grip.fingers);
+        let halfway = grip.curl(grip.duration * 0.5);
+        let slack = grip.curl(0.6);
+        for i in 0..5 {
+            assert!((halfway[i] - (grip.fingers[i] + slack[i]) * 0.5).abs() < 1e-5);
+        }
+        assert!(slack[4] > slack[1] && slack[4] < grip.fingers[4]);
+    }
+}
+
+#[test]
+fn the_two_hands_let_go_independently_on_contact_or_overload() {
+    let f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+    let mut b = spawn(&f);
+    let mut grips = [0, 1].map(|i| Grip::new(&b, &f, 4, i));
+    let contact = Contact {
+        a: ARM[0] + 2,
+        b: COUNT,
+        normal: Vec3::Y,
+        point: b[ARM[0] + 2].centre(),
+        gap: 0.,
+        friction: 0.34,
+        plant: None,
+    };
+    for (i, grip) in grips.iter_mut().enumerate() {
+        grip.pull(&mut b, i, std::slice::from_ref(&contact), H);
+    }
+    assert!(grips[0].broken && !grips[1].broken);
+    b[GUN].at.translation += Vec3::Y * 0.22;
+    grips[1].pull(&mut b, 1, &[], H * 2.);
+    assert!(grips[1].broken);
+    assert!(b[GUN].body.linear_velocity.length() < 0.001);
 }
