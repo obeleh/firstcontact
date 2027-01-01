@@ -615,6 +615,20 @@ impl FaceRig {
         }
     }
 
+    /// This frame's rig at a level of detail: all of it, the blink on the
+    /// `held` expression, or the blink alone.
+    fn level(self, held: &FaceRig, lod: FaceLod) -> FaceRig {
+        let mut out = match lod {
+            FaceLod::Full => return self,
+            FaceLod::Frozen => *held,
+            FaceLod::BlinkOnly => FaceRig::default(),
+        };
+        for k in BLINK {
+            out.0[k] = self.0[k];
+        }
+        out
+    }
+
     /// As a lid shuts past half way the other lid shapes give way to the
     /// blink, so the margins meet in one seam: added on a closed lid they
     /// pull it back open over the eye or fold it into a mound.
@@ -815,7 +829,34 @@ pub(super) struct Face {
     rest_lid: f32,
     /// Each eye's gaze, subject's left eye first, set by `eyes`.
     gaze: [Vec2; 2],
+    /// Its last weights before `FaceRig::shut_lids`: what a face beyond
+    /// `FACE_FREEZE` keeps.
     pub(super) rig: FaceRig,
+}
+
+/// Beyond this many metres from the nearest camera a face keeps the
+/// expression it had and only blinks (plan 1.7): at 15 m it is about 25
+/// pixels tall on a 1440p screen, too small to read a new expression.
+const FACE_FREEZE: f32 = 15.;
+/// Beyond this a face rests with only the blink left.
+const FACE_BLINK_ONLY: f32 = 30.;
+
+/// How much of a face's rig runs at its distance.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FaceLod {
+    Full,
+    Frozen,
+    BlinkOnly,
+}
+
+fn face_lod(distance: f32) -> FaceLod {
+    if distance > FACE_BLINK_ONLY {
+        FaceLod::BlinkOnly
+    } else if distance > FACE_FREEZE {
+        FaceLod::Frozen
+    } else {
+        FaceLod::Full
+    }
 }
 
 /// The teeth, tongue and mouth bag behind a scanned face's lips
@@ -917,6 +958,10 @@ pub(super) fn face(
         (&ChildOf, &mut bevy::mesh::morph::MorphWeights),
         (With<Mouth>, Without<Face>),
     >,
+    (cameras, globals): (
+        Query<&GlobalTransform, With<Camera3d>>,
+        Query<&GlobalTransform>,
+    ),
 ) {
     for (entity, name) in &new {
         match name.as_str() {
@@ -942,10 +987,16 @@ pub(super) fn face(
         }
     }
     let now = time.elapsed_secs();
+    let eyes: Vec<Vec3> = cameras.iter().map(GlobalTransform::translation).collect();
     for (mut face, head, mut weights) in &mut faces {
         let Some(remote) = face.soldier.and_then(|e| remotes.get(e).ok()) else {
             continue;
         };
+        let distance = globals.get(head.parent()).map_or(0., |at| {
+            eyes.iter()
+                .map(|eye| eye.distance(at.translation()))
+                .fold(f32::INFINITY, f32::min)
+        });
         let id = remote.id();
         let cue = Cue {
             seconds: now,
@@ -964,8 +1015,9 @@ pub(super) fn face(
             rig.0[k] = w;
         }
         rig.lift_cheeks();
-        rig.shut_lids();
+        let mut rig = rig.level(&face.rig, face_lod(distance));
         face.rig = rig;
+        rig.shut_lids();
         let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
             continue;
         };
@@ -1381,6 +1433,32 @@ mod eye_tests {
 mod rig_tests {
     use super::arkit_tests::Head;
     use super::*;
+
+    #[test]
+    fn a_face_freezes_beyond_15_m_and_only_blinks_beyond_30_m() {
+        assert_eq!(face_lod(0.), FaceLod::Full);
+        assert_eq!(face_lod(14.9), FaceLod::Full);
+        assert_eq!(face_lod(15.1), FaceLod::Frozen);
+        assert_eq!(face_lod(29.9), FaceLod::Frozen);
+        assert_eq!(face_lod(30.1), FaceLod::BlinkOnly);
+        // A smiling face that turns to speak and blinks.
+        let mut held = FaceRig::default();
+        held.both(SMILE, 0.6);
+        let mut now = FaceRig::default();
+        now.add(JAW_OPEN, 0.4);
+        now.both(BLINK, 0.9);
+        assert_eq!(now.level(&held, FaceLod::Full), now);
+        // Frozen: the held smile, no speech, the blink.
+        let frozen = now.level(&held, FaceLod::Frozen);
+        assert_eq!(frozen.get("mouthSmileLeft"), 0.6);
+        assert_eq!(frozen.get("jawOpen"), 0.);
+        assert_eq!(sides(&frozen, "eyeBlink"), (0.9, 0.9));
+        // Far off: only the blink.
+        let far = now.level(&held, FaceLod::BlinkOnly);
+        assert_eq!(sides(&far, "eyeBlink"), (0.9, 0.9));
+        let others = far.0.iter().enumerate().filter(|(k, _)| !BLINK.contains(k));
+        assert!(others.clone().all(|(_, w)| *w == 0.), "{far:?}");
+    }
 
     fn cue(seconds: f32) -> Cue<'static> {
         Cue {
