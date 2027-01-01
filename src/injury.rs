@@ -615,8 +615,11 @@ fn ready_stance(speed: Vec3, prone: f32) -> f32 {
 pub const LOW_READY: f32 = 0.2;
 const WALK_DIP: f32 = 0.045;
 
-/// How far the rear boot of a crouch tips onto its ball, toes down, radians.
-const CROUCH_HEEL: f32 = 0.40;
+/// How far the rear boot of a crouch tips onto the toe cap, toes down, radians.
+const CROUCH_HEEL: f32 = 0.86;
+const CROUCH_TOE: f32 = 0.228;
+/// Keep the instep fade for the walking boot independent of the static pose.
+const INSTEP_FADE: f32 = 0.40;
 
 /// How far the low ready straightens the trunk back from the standing
 /// chest's forward tilt, radians: it stands within 3 deg of upright.
@@ -799,11 +802,16 @@ impl Rig {
         let mut rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone)
             + vec3(side * 0.03, 0., side * 0.085) * ready;
         // Crouched on the spot, the support boot plants ahead under an
-        // upright shin and the firing boot sits back on its ball, heel up
+        // upright shin and the firing boot sits back on the toe, heel up
         // and knee low, both wider so the knees open over the boots.
         let kneel = ready_stance(speed, self.prone) * self.crouch;
         let heel_up = CROUCH_HEEL * kneel * side.max(0.);
+        // Match the scaled tread at the toe cap. Tipping on the ball
+        // puts the toe below ground and bends the ankle past its stop.
         let (ahead, up) = foot_roll(heel_up);
+        let toe = CROUCH_TOE - BALL;
+        let ahead = ahead + toe * (1. - heel_up.cos());
+        let up = up + toe * heel_up.sin();
         let mut pitch = heel_up;
         // Open a fore-aft base under the pack instead of splaying both
         // knees sideways. The rear boot tucks in under the hip, so the rear
@@ -3175,7 +3183,7 @@ impl Body {
             // The flat supporting boot in a crouch has a higher instep
             // and more toe visible. Fade the extension out as the heel
             // lifts and the leather folds over the ball.
-            let flat = fold * (1. - smoothstep(self.figure.boots[i].abs() / CROUCH_HEEL));
+            let flat = fold * (1. - smoothstep(self.figure.boots[i].abs() / INSTEP_FADE));
             let sole =
                 |z, rise| ankle + boot * vec3(0., FOOT_RADIUS + 0.01 - ANKLE + flat * rise, z);
             test(
@@ -4001,7 +4009,7 @@ mod tests {
         use std::f32::consts::{PI, TAU};
         let crouch = Figure::new(&Rig::new(1.25, 0., 0.), 0., Vec3::ZERO, 0.);
         let heel = crouch.shins[1].end() + crouch.boot(1.) * vec3(0., -ANKLE, HEEL);
-        assert!((0.07..0.08).contains(&heel.y), "{heel}");
+        assert!((0.20..0.23).contains(&heel.y), "{heel}");
         let walk = Vec3::NEG_Z * 1.4;
         let duty = stance(walk).2;
         let passing = PI * (1. + duty) + TAU * (1. - duty) * 0.42;
@@ -5957,10 +5965,10 @@ mod tests {
         assert!(knee.iter().all(|k| k.y > 0.11), "knees {knee:?}");
         // The rear knee folds well clear of the ground, not hanging just
         // above it as a kneel that never lands.
-        assert!((0.26..0.36).contains(&knee[1].y), "rear knee {:?}", knee[1]);
+        assert!((0.37..0.41).contains(&knee[1].y), "rear knee {:?}", knee[1]);
         // The firing boot tucks in under the hip; the support boot leads.
         assert!((-0.05..0.15).contains(&ankle[1].z) && ankle[0].z < -0.24);
-        assert!(ankle[1].z - ankle[0].z > 0.28, "boots {ankle:?}");
+        assert!(ankle[1].z - ankle[0].z > 0.26, "boots {ankle:?}");
         // The boots stand wider than the hips and the knees open wider still.
         let width = |p: [Vec3; 2]| p[1].x - p[0].x;
         assert!(width(ankle) > width(hip) + 0.15, "boots {ankle:?}");
@@ -5973,18 +5981,20 @@ mod tests {
             "support boot {}",
             figure.boots[0]
         );
-        // The firing heel is up on the ball of the boot, and its knee lower.
+        // The firing heel is up on the toe cap and its knee is lower.
         assert!(
-            (0.38..0.43).contains(&figure.boots[1]),
+            (0.84..0.88).contains(&figure.boots[1]),
             "firing boot {}",
             figure.boots[1]
         );
         let tip = Quat::from_rotation_x(-figure.boots[1]);
-        let ball = ankle[1] + tip * vec3(0., -ANKLE, -BALL);
+        let slope = (knee[1] - ankle[1]).angle_between(Vec3::Y);
+        assert!(slope - figure.boots[1] < 20f32.to_radians(), "shin {slope}");
+        let toe = ankle[1] + tip * vec3(0., -ANKLE, -CROUCH_TOE);
         let heel = ankle[1] + tip * vec3(0., -ANKLE, HEEL);
-        assert!(ball.y.abs() < 0.01, "ball {ball}");
-        assert!((0.07..0.08).contains(&heel.y), "heel {heel}");
-        assert!(knee[0].y - knee[1].y > 0.1, "knees {knee:?}");
+        assert!(toe.y.abs() < 0.005, "toe {toe}");
+        assert!((0.20..0.23).contains(&heel.y), "heel {heel}");
+        assert!(knee[0].y - knee[1].y > 0.045, "knees {knee:?}");
     }
 
     #[test]
