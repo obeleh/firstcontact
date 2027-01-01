@@ -1303,6 +1303,9 @@ pub fn remotes(
                 .carry(&mut figure, time.elapsed_secs(), phase, pose, neutral);
             let free = !pose.aiming && actor.ads == 0. && !pose.glasses && figure.hold.is_none();
             actor.attention.pose(&mut figure, &root, dt, free);
+            // The boots stand on the slope or stair under them, as the
+            // server's hit volumes do (2.8).
+            figure.stand_on(map.footing(&root, figure.soles()));
             trace::sequence::action(actor.id, &mut figure, &mut flashes);
             let hit = wound_queue.flinches.get(&actor.id);
             actor.motion.arm_support(&mut figure, pose, hit, None, dt);
