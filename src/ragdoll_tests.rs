@@ -306,7 +306,7 @@ fn land(map: &Range, base: Transform, speed: Vec3) -> (Vec3, Vec3, Vec<(usize, V
         let mut support = Vec::new();
         for a in cs.iter().filter(|a| a.b == COUNT) {
             assert!(
-                a.gap >= -0.013,
+                a.gap >= -0.01,
                 "tick {tick}, link {}, depth {}",
                 a.a,
                 -a.gap
@@ -626,4 +626,46 @@ fn the_dropped_rifle_tips_clear_of_the_floor_and_helmet() {
         shallowest.asin().to_degrees()
     );
     assert!(lowest > 0.02 && closest > 0.04 && shallowest > 20f32.to_radians().sin());
+}
+
+#[test]
+fn the_near_elbow_of_a_side_fall_goes_one_way_out_from_the_ribs() {
+    // The original review sheet starts 0.30 s before impact. Measure
+    // 0.9-1.6 s on that clock in the horizontal plane of the fall.
+    use skeleton::*;
+    let m = floor();
+    for (dir, elbow, wrist) in [
+        (Vec3::X, LOWERARM01_R, WRIST_R),
+        (Vec3::NEG_X, LOWERARM01_L, WRIST_L),
+    ] {
+        for seed in 0..5 {
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed);
+            let mut outer = 0f32;
+            for frame in 1..=156 {
+                c.advance(&m, Transform::IDENTITY, H);
+                if frame < 72 {
+                    continue;
+                }
+                let b = solve(&c.pose());
+                let low = b[SPINE01].translation;
+                let axis = (b[NECK01].translation - low)
+                    .with_y(0.)
+                    .normalize_or(Vec3::Z);
+                let at = b[elbow].translation;
+                let distance = (at - low).with_y(0.).reject_from_normalized(axis).length();
+                outer = outer.max(distance);
+                assert!(
+                    outer - distance < 0.01,
+                    "{dir} seed {seed} tick {frame} from {outer} to {distance}"
+                );
+                if frame >= 108 {
+                    let reach = at.xz().distance(b[wrist].translation.xz());
+                    assert!(
+                        reach >= 0.15,
+                        "{dir} seed {seed} tick {frame} forearm {reach}"
+                    );
+                }
+            }
+        }
+    }
 }

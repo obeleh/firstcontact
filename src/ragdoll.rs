@@ -176,6 +176,14 @@ impl Collapse {
             let reach = (-dir.z).max(dir.x * s).clamp(0., 1.);
             let j = ARM[i];
             b[j].target = vec3(0.18 + 0.98 * reach, 0.49 + variant * s, -0.18);
+            // On a broadside hit reach past the shoulder before the
+            // trunk rolls over it. The firing and support hands start
+            // on different sides of the stock. Keep the elbow moving
+            // out as the palm loads, without pinning either to a path.
+            let catch = (s * dir.x).max(0.).powi(4);
+            b[j].target = b[j]
+                .target
+                .lerp(vec3(1.7 - 0.15 * s, 0.04 - 0.04 * s, -0.36), catch);
             b[j + 1].target.x = 0.59 - 0.29 * reach;
             b[j + 2].target = Vec3::ZERO;
             let j = THIGH[i];
@@ -188,7 +196,12 @@ impl Collapse {
                 -0.34,
             );
             b[j + 1].target.x =
-                0.78 + 0.62 * forward + 0.18 * lateral + (0.22 - 0.02 * forward) * s * side;
+                0.78 + 0.62 * forward + 0.24 * lateral + (0.22 - 0.02 * forward) * s * side;
+            // Keep the loaded knee under the firing shoulder on a
+            // rightward fall, as the stock clears that side.
+            if s > 0. {
+                b[j + 1].target.x -= 0.04 * catch;
+            }
             b[j + 2].target = vec3(-s * 0.05, -0.24 - 0.34 * forward, 0.);
             let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
             for leg in &mut b[j..j + 3] {
