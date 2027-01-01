@@ -551,6 +551,19 @@ pub const LOW_READY: f32 = 0.2;
 /// How far the rear boot of a crouch tips onto its ball, toes down, radians.
 const CROUCH_HEEL: f32 = 0.40;
 
+/// How far the low ready straightens the trunk back from the standing
+/// chest's forward tilt, radians: it stands within 3 deg of upright.
+const READY_UPRIGHT: f32 = 0.065;
+
+/// How far the head pitches down from level with the rifle shouldered or
+/// prone, radians. At rest the eyes look level (Frankfort
+/// plane within 5 deg of horizontal).
+const HEAD_DIP: f32 = 0.08;
+
+/// The rest head's Frankfort plane (ear canal to lower orbit rim) tilts
+/// this far nose-down in the scanned faces, radians; level at rest.
+const FRANKFORT_REST: f32 = 0.038;
+
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
 
@@ -1577,11 +1590,14 @@ impl Figure {
             rig.arms.translation = hub + chest * (rig.arms.translation - hub);
             rig.arms.rotation = chest * rig.arms.rotation;
             pelvis = chest.inverse() * pelvis;
-            // At the ready the knees give and the chest leans over the toes,
-            // the hips back to balance it.
+            // At the ready the knees give and the hips sit back. At the low
+            // ready the trunk stands near upright, the neck over the
+            // shoulders (Rocketbox's idles lean -2 to +1 deg); shouldering
+            // the rifle the chest leans over the toes.
             let ready = ready_stance(speed, rig.prone) * (1. - rig.crouch) * standing;
             let shoulder = rig.chest.rotation * pivot;
-            rig.chest.rotation *= Quat::from_rotation_x(-0.09 * ready);
+            let over = READY_UPRIGHT.lerp(-0.09, smoothstep(aim));
+            rig.chest.rotation *= Quat::from_rotation_x(over * ready);
             let sink = vec3(0., -0.035, 0.01) * ready;
             rig.chest.translation += sink;
             rig.arms.translation += sink + rig.chest.rotation * pivot - shoulder;
@@ -1757,12 +1773,15 @@ impl Figure {
 
     /// How far the head pitches up from the chest about [`HEAD_PIVOT`]:
     /// it keeps the eyes forward as the chest tips into crouch and prone,
-    /// then turns most of the way to where the rifle aims.
+    /// level at rest and a little down on the stock, then turns most of the
+    /// way to where the rifle aims.
     pub fn head_pitch(&self) -> f32 {
         let down = -(self.chest.rotation * Vec3::NEG_Z).y;
         // In prone the neck cannot fully undo the trunk's pitch. Keep
         // some forward inclination even when looking straight ahead.
-        (down.clamp(-1., 1.).asin() - 0.08 - 0.015 * self.prone + 0.9 * self.look).clamp(-0.7, 1.3)
+        let weld = (self.raise.y / AIM_RAISE.y).clamp(0., 1.);
+        let dip = FRANKFORT_REST.lerp(-HEAD_DIP, weld.max(self.prone));
+        (down.clamp(-1., 1.).asin() + dip - 0.015 * self.prone + 0.9 * self.look).clamp(-0.7, 1.3)
     }
 
     /// The head joint used by the face, skeleton and damage capsule.
@@ -4613,11 +4632,11 @@ mod tests {
             let head = head.unwrap();
             let up = (head.b - head.a).normalize();
             let chest_up = body.root.rotation * body.figure.chest.rotation * Vec3::Y;
-            // The level-eyed head stands within 15 degrees of vertical even
-            // where the chest leans further over.
+            // The level-eyed head stands within 15 degrees of vertical and
+            // never hangs further forward than the chest leans.
             assert!(up.y > 15f32.to_radians().cos(), "{height}: head axis {up}");
             assert!(
-                up.y >= chest_up.y - 1e-4,
+                up.z >= chest_up.z - 1e-4,
                 "{height}: {up} vs chest {chest_up}"
             );
         }
@@ -4996,7 +5015,11 @@ mod tests {
             assert!(reach < 0.79, "knees give: {reach}");
         }
         let shoulder = still.arms.transform_point(shoulder(-1.));
-        assert!(shoulder.z < -0.08 && still.chest.translation.y <= 0.821);
+        // At the low ready the trunk stands near upright: the shoulders
+        // stack 0-4 cm ahead of the hips rather than hanging over the toes.
+        let ahead = still.chest.translation.z - shoulder.z;
+        assert!((0. ..0.04).contains(&ahead), "shoulder {ahead} m ahead");
+        assert!(still.chest.translation.y <= 0.821);
         assert!(still.hands[0].z > (RIFLE + SUPPORT).z + 0.035);
         // The support elbow hangs well under the guard; its clavicle lifts
         // the shoulder a centimetre with the rifle held up.
@@ -6024,6 +6047,54 @@ mod gait_bounds {
         }
     }
 
+    /// A soldier at ease, every idle profile at a dozen moments, the way the
+    /// client draws them: their loaded boot, breath, habit and glances.
+    fn at_ease(mut check: impl FnMut(&str, &Figure)) {
+        let rig = Rig::new(1.75, 0., 0.);
+        for id in 0u64..97 {
+            let phase = id as f32 * PHASE_STEP;
+            for k in 0..12 {
+                let seconds = k as f32 * 1.37;
+                let mut f = Figure::with_aim(&rig, 0., Vec3::ZERO, 0., 0.);
+                f.plant([0.; 2], [0.; 2], Figure::rest_load(phase, 1.));
+                f.breathe(seconds, phase, 0.);
+                f.habit(phase, 1.);
+                f.look_around(seconds, phase, 1.);
+                check(&format!("soldier {id} at {seconds:.2} s"), &f);
+            }
+        }
+    }
+
+    /// At ease the head is level and stacked over the shoulders. The
+    /// Frankfort plane, ear canal (porion) to lower orbit rim (orbitale) in
+    /// the scanned faces, lies within 5 deg of horizontal looking at eye
+    /// height; the craniovertebral angle, C7 to the ear canal above
+    /// horizontal, stays over the 50 deg forward-head threshold (Yip et al.
+    /// 2008); and the hip-to-neck line stands within Rocketbox's idles
+    /// (m_idle_neutral_01 and _06: -1.8 to +6.2 deg).
+    #[test]
+    fn at_ease_the_head_is_level_and_stacked_over_the_shoulders() {
+        let porion = vec3(0., 0.637, -0.038);
+        // face1 and the veteran's orbit rims differ by 4 mm in depth.
+        let orbitales = [vec3(0., 0.634, -0.111), vec3(0., 0.634, -0.115)];
+        at_ease(|at, f| {
+            let head = f.head();
+            let ear = head.transform_point(porion);
+            for orbitale in orbitales.map(|o| head.transform_point(o)) {
+                let run = (ear - orbitale).with_y(0.).length();
+                let pitch = (orbitale.y - ear.y).atan2(run).to_degrees();
+                within("frankfort pitch deg", at, pitch, -5.0..=5.0);
+            }
+            let c7 = f.chest.transform_point(NECK_BASE);
+            let ahead = c7.z - ear.z;
+            let cva = (ear.y - c7.y).atan2(ahead).to_degrees();
+            within("craniovertebral angle deg", at, cva, 50.0..=90.0);
+            let hips = f.chest.translation;
+            let lean = (hips.z - c7.z).atan2(c7.y - hips.y).to_degrees();
+            within("trunk lean deg", at, lean, -2.0..=6.0);
+        });
+    }
+
     fn within(what: &str, at: &str, value: f32, range: std::ops::RangeInclusive<f32>) {
         assert!(
             range.contains(&value),
@@ -6249,3 +6320,4 @@ mod gait_bounds {
         }
     }
 }
+
