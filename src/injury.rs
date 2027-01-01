@@ -1060,18 +1060,37 @@ impl Figure {
 
     /// A drawn-only way of standing that differs from soldier to soldier:
     /// the hips cocked to one side, the trunk turned a little and the muzzle
-    /// carried higher or lower. `phase` is the soldier's own; `idle` fades it
-    /// out as they aim or move.
+    /// carried higher or lower, the knees more or less bent. `phase` is the
+    /// soldier's own; `idle` fades it out as they aim or move.
     pub fn habit(&mut self, phase: f32, idle: f32) {
         let idle = idle.clamp(0., 1.) * (1. - self.prone);
         let draw = |k: f32| habit_draw(phase, k);
+        // Soldiers numbered in turn stand side by side. `phase` steps by the
+        // golden ratio, so its fraction puts neighbours' muzzles and knees
+        // far apart where a hash can bunch them.
+        let spread = |k: f32| (phase * k).fract() * 2. - 1.;
         let q = Quat::from_rotation_z(0.055 * draw(1.3) * idle)
             * Quat::from_rotation_y(0.07 * draw(2.1) * idle);
         let pelvis = self.chest.translation;
         self.chest.rotation = q * self.chest.rotation;
         self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
         self.arms.rotation =
-            q * self.arms.rotation * Quat::from_rotation_x(-0.12 * (draw(3.7) + 0.3) * idle);
+            q * self.arms.rotation * Quat::from_rotation_x(-0.15 * (spread(1.) + 0.3) * idle);
+        // Some stand taller, some sink into their knees.
+        let sink = Vec3::Y * (0.0125 * spread(2.) * idle);
+        if sink == Vec3::ZERO {
+            return;
+        }
+        self.chest.translation -= sink;
+        self.arms.translation -= sink;
+        for i in 0..2 {
+            let (hip, ankle) = (self.thighs[i].at.translation - sink, self.shins[i].end());
+            let open =
+                self.shins[i].at.translation - self.thighs[i].at.translation.lerp(ankle, 0.5);
+            let knee = knee(hip, ankle, self.thighs[i].length, open + Vec3::NEG_Z * 1e-3);
+            self.thighs[i] = Limb::between(hip, knee);
+            self.shins[i] = Limb::between(knee, ankle);
+        }
     }
 
     /// How far a soldier standing at ease rests on one boot, for
@@ -2323,6 +2342,40 @@ mod tests {
         assert!(drop > 0.2, "firing elbow {drop} m under the shoulder");
     }
     use super::*;
+
+    #[test]
+    fn neighbours_in_a_rank_carry_their_muzzles_and_bend_their_knees_differently() {
+        let stance = |id: u64| {
+            let phase = (id % 97) as f32 * 0.618;
+            let mut f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+            f.plant([0.; 2], [0.; 2], Figure::rest_load(phase, 1.));
+            f.habit(phase, 1.);
+            let muzzle = f
+                .arms
+                .transform_point(RIFLE + f.raise + vec3(0., 0., -0.9))
+                .y;
+            let bend = |i: usize| {
+                let thigh = f.thighs[i].end() - f.thighs[i].at.translation;
+                thigh.angle_between(f.shins[i].end() - f.shins[i].at.translation)
+            };
+            for i in 0..2 {
+                assert!((f.thighs[i].end() - f.shins[i].at.translation).length() < 1e-4);
+            }
+            (muzzle, bend(0).max(bend(1)).to_degrees())
+        };
+        let rank: Vec<_> = (0..16).map(stance).collect();
+        for pair in rank.windows(2) {
+            let gap = (pair[0].0 - pair[1].0).abs();
+            assert!(gap > 0.08, "neighbours' muzzles only {gap} m apart");
+        }
+        let knees = rank.iter().map(|r| r.1);
+        let range = knees.clone().fold(0., f32::max) - knees.fold(180., f32::min);
+        assert!(
+            range > 8.,
+            "knees bend within {range} degrees of each other"
+        );
+    }
+
     use crate::sim::MUZZLE;
 
     fn shoot(map: &mut Range, origin: Vec3, point: Vec3) -> Shot {
