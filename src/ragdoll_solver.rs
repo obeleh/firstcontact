@@ -182,7 +182,30 @@ impl Stop {
     }
 }
 
-struct Constraint {
+// Match in the fixed island frame. Two points of the same sole on
+// the same floor share a normal, so require nearby positions as well.
+// Only reuse a feature once and only across consecutive physics steps.
+struct Feature {
+    pair: (usize, usize),
+    point: Vec3,
+    normal: Vec3,
+    impulse: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    features: Vec<Feature>,
+    #[cfg(test)]
+    pub iterations: usize,
+    #[cfg(test)]
+    pub ratio: f32,
+    #[cfg(test)]
+    pub warm: usize,
+}
+
+struct Constraint<'a> {
+    contact: &'a Contact,
+    slipped: bool,
     row: [Row; 3],
     response: [Row; 3],
     normal: ContactNormalPart,
@@ -193,8 +216,8 @@ struct Constraint {
     anchor: Option<Vec2>,
 }
 
-impl Constraint {
-    fn new(c: &Contact, tree: &Tree, m: &Mass, fit: bool) -> Option<Self> {
+impl<'a> Constraint<'a> {
+    fn new(c: &'a Contact, tree: &Tree, m: &Mass, fit: bool) -> Option<Self> {
         let (u, w) = c.normal.any_orthonormal_pair();
         let at = c.plant.map_or(c.point, |p| p.0);
         // The fit has no friction. Skip two articulated mass solves
@@ -218,6 +241,8 @@ impl Constraint {
             vec2(k(2, 1), k(2, 2) + 0.0001),
         );
         Some(Self {
+            contact: c,
+            slipped: false,
             normal: ContactNormalPart {
                 effective_mass: k(0, 0).recip(),
                 impulse: 0.,
@@ -238,6 +263,37 @@ impl Constraint {
         })
     }
 
+    fn warm_start(&mut self, cache: &mut Cache, v: &mut Row) {
+        let c = self.contact;
+        if c.friction == 0. || self.gap > 0.001 {
+            return;
+        }
+        let vn = dot(&self.row[0], v);
+        if !(-0.3..0.).contains(&vn) {
+            return;
+        }
+        let Some(old) = cache.features.iter_mut().find(|f| {
+            f.impulse > 0.
+                && f.pair == (c.a, c.b)
+                && f.normal.dot(c.normal) > 0.995
+                && f.point.distance_squared(c.point) < 0.004 * 0.004
+        }) else {
+            return;
+        };
+        // Never reverse the approaching velocity. Seed the accumulator
+        // too, so the solver can retract the entire impulse if needed.
+        let kick = (0.5 * old.impulse)
+            .min(0.5)
+            .min(-vn * self.normal.effective_mass);
+        self.normal.impulse = kick;
+        apply(v, &self.response[0], kick);
+        old.impulse = 0.;
+        #[cfg(test)]
+        {
+            cache.warm += 1;
+        }
+    }
+
     fn solve(&mut self, v: &mut Row, fit: bool) {
         // Contact coordinates: X is the normal. Avian also handles
         // speculative contacts before fast toes and muzzles hit a wall.
@@ -254,18 +310,33 @@ impl Constraint {
             return;
         }
         let slip = vec2(dot(&self.row[1], v), dot(&self.row[2], v));
-        let next = match self.anchor {
-            Some(target) => self.shear - self.tangent_mass * (slip - target),
-            None => (self.shear - self.tangent_mass * slip)
-                .clamp_length_max(self.friction * self.normal.impulse),
+        let target = self.anchor.unwrap_or_default();
+        let wanted = self.shear - self.tangent_mass * (slip - target);
+        // The pad's material point can lie between the supporting
+        // rails. Model the compressed sole/knee pad inside the 3 mm
+        // contact skin as a finite spring in parallel with hard contact.
+        // Its shear allowance vanishes at lift-off. A saturated anchor
+        // must not pull back to its old position on the following step.
+        let compression = if self.anchor.is_some() {
+            (collision::SKIN - self.gap).clamp(0., collision::SKIN)
+        } else {
+            0.
         };
+        let limit = self.friction * (self.normal.impulse + compression * (1_600_000. * H));
+        self.slipped = self.anchor.is_some() && wanted.length_squared() > limit * limit;
+        let next = wanted.clamp_length_max(limit);
         apply(v, &self.response[1], next.x - self.shear.x);
         apply(v, &self.response[2], next.y - self.shear.y);
         self.shear = next;
     }
 }
 
-pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) {
+pub(super) fn step(
+    b: &mut RigBodies,
+    contacts: &[Contact],
+    motor: Option<f32>,
+    cache: &mut Cache,
+) -> u32 {
     let project = motor.is_none();
     let strength = motor.unwrap_or_default();
     let tree = Tree::new(b);
@@ -362,7 +433,23 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
         .iter()
         .filter_map(|c| Constraint::new(c, &tree, &mass, project))
         .collect();
+    #[cfg(test)]
+    {
+        cache.warm = 0;
+        let masses = constraints.iter().map(|c| c.normal.effective_mass);
+        let smallest = masses.clone().fold(f32::INFINITY, f32::min);
+        cache.ratio = masses.fold(0., f32::max) / smallest;
+    }
+    if !project {
+        for c in &mut constraints {
+            c.warm_start(cache, &mut v);
+        }
+    }
     for iteration in 0..90 {
+        #[cfg(test)]
+        {
+            cache.iterations = iteration + 1;
+        }
         let old = v;
         for c in &mut constraints {
             c.solve(&mut v, project);
@@ -416,7 +503,23 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
         l.body.angular_velocity = (l.at.rotation * at.rotation.inverse()).to_scaled_axis() / H;
     }
     if project {
-        return;
+        return 0;
+    }
+    let mut slipped = 0;
+    cache.features.clear();
+    for c in &constraints {
+        let p = c.contact;
+        if c.slipped {
+            slipped |= 1 << p.a;
+        }
+        if p.friction > 0. && p.gap <= 0.001 && c.normal.impulse > 0. {
+            cache.features.push(Feature {
+                pair: (p.a, p.b),
+                point: p.point,
+                normal: p.normal,
+                impulse: c.normal.impulse,
+            });
+        }
     }
     let mut correction = [Vec3::ZERO; 2];
     for c in contacts.iter().filter(|c| c.b == COUNT) {
@@ -433,4 +536,5 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
     for (i, l) in b.iter_mut().enumerate() {
         l.at.translation += correction[usize::from(i == GUN)];
     }
+    slipped
 }

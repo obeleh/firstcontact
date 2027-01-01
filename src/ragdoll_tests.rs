@@ -1233,3 +1233,133 @@ fn only_a_nearby_moving_door_disturbs_a_sleeping_body() {
     );
     settle(&mut c, &m, base);
 }
+
+#[test]
+fn an_overloaded_pad_loses_its_anchor_instead_of_snapping_back() {
+    let f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+    let mut b = spawn(&f);
+    let ankle = THIGH[0] + 2;
+    let mut pad = Contact {
+        a: ankle,
+        b: COUNT,
+        point: b[ankle].centre() - Vec3::Y * 0.06,
+        normal: Vec3::Y,
+        gap: 0.,
+        friction: 0.05,
+        plant: None,
+    };
+    let mut plants = collision::Plants::default();
+    plants.update(std::slice::from_mut(&mut pad), &b);
+    assert!(pad.plant.is_some());
+    for l in &mut b {
+        l.body.linear_velocity = Vec3::X * 5.;
+    }
+    let slipped = solver::step(
+        &mut b,
+        std::slice::from_ref(&pad),
+        Some(0.),
+        &mut solver::Cache::default(),
+    );
+    assert_eq!(slipped, 1 << ankle);
+    plants.release(slipped);
+    pad.point = b[ankle].centre() - Vec3::Y * 0.06;
+    pad.plant = None;
+    plants.update(std::slice::from_mut(&mut pad), &b);
+    assert_eq!(pad.plant, Some((pad.point, Vec3::ZERO)));
+}
+
+fn energy(b: &RigBodies) -> f32 {
+    b.iter()
+        .map(|l| {
+            let w = l.at.rotation.inverse() * l.body.angular_velocity;
+            l.mass * (l.centre().y * 9.81 + 0.5 * l.body.linear_velocity.length_squared())
+                + 0.5 * w.dot(l.inertia * w)
+        })
+        .sum()
+}
+
+#[test]
+fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
+    for case in ["wrist", "wall", "stair"] {
+        let mut m = floor();
+        let mut base = Transform::IDENTITY;
+        let edge = -0.12;
+        let dir = match case {
+            "wall" => {
+                m.block("wall", vec3(0., 1., 0.77), vec3(6., 2., 0.1), 0);
+                Vec3::Z
+            }
+            "stair" => {
+                m.block("stair", vec3(0., 0.08, edge + 1.), vec3(6., 0.16, 2.), 0);
+                base.translation.y = 0.16;
+                Vec3::NEG_Z
+            }
+            _ => Vec3::NEG_Z,
+        };
+        let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., 0);
+        let mut last = 0.;
+        let mut touched = false;
+        let (mut depth, mut gain, mut ratio) = (0f32, 0f32, 0f32);
+        let (mut warm, mut iterations) = (0, 0);
+        for tick in 1..=360 {
+            c.advance(&m, base, H);
+            let island = c.island.as_ref().unwrap();
+            let b = &island.links;
+            let cs = contacts(b, &island.shapes, &m, base, island.released);
+            let ground = |i| {
+                cs.iter()
+                    .any(|p| p.a == i && p.b == COUNT && p.gap < 0.003 && p.normal.y > 0.5)
+            };
+            // Require the difficult contact itself, not just a body
+            // that happened to come to rest near the fixture.
+            touched |= match case {
+                "wrist" => ARM.iter().any(|j| {
+                    ground(j + 2)
+                        && cs
+                            .iter()
+                            .any(|p| p.a == j + 2 && p.b == CHEST && p.gap < 0.006)
+                }),
+                "wall" => cs
+                    .iter()
+                    .any(|p| p.a == CHEST && p.b == COUNT && p.gap < 0.004 && p.normal.z < -0.6),
+                _ => THIGH.iter().any(|j| {
+                    ground(j + 2) && {
+                        let boot = &b[j + 2];
+                        boot.at.transform_point(Vec3::NEG_Z * 0.2).z < edge
+                            && boot.at.transform_point(Vec3::Z * 0.05).z > edge
+                    }
+                }),
+            };
+            for p in &cs {
+                if p.b == COUNT || p.a != GUN {
+                    depth = depth.max(-p.gap);
+                }
+            }
+            let e = energy(b);
+            assert!(e.is_finite());
+            // Compare total mechanical energy once both grips and
+            // all powered joint drives have faded.
+            if tick > 72 {
+                gain = gain.max(e - last);
+            }
+            last = e;
+            ratio = ratio.max(island.cache.ratio);
+            iterations = iterations.max(island.cache.iterations);
+            warm += island.cache.warm;
+            if island.sleep.is_some() {
+                break;
+            }
+        }
+        println!(
+            "{case} residual {depth:.5} m, peak gain {gain:.5} J, mass ratio {ratio:.1}, max iterations {iterations}, reused {warm}, sleep {:.3} s",
+            c.elapsed
+        );
+        assert!(touched && warm > 0 && ratio.is_finite() && iterations <= 90);
+        assert!(depth < 0.01 && gain < 0.25);
+        let island = c.island.as_ref().unwrap();
+        assert!(island.sleep.is_some());
+        let pose = island.links.each_ref().map(|l| l.at);
+        c.advance(&m, base, 0.2);
+        assert_eq!(pose, c.island.unwrap().links.map(|l| l.at));
+    }
+}

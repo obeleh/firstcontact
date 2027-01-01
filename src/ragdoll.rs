@@ -105,6 +105,7 @@ struct Island {
     quiet: f32,
     sleep: Option<collision::Sleep>,
     plants: collision::Plants,
+    cache: solver::Cache,
     initialized: bool,
     released: u32,
 }
@@ -395,6 +396,7 @@ impl Collapse {
             quiet: 0.,
             sleep: None,
             plants: Default::default(),
+            cache: Default::default(),
             initialized: false,
             released: 0,
         }));
@@ -420,7 +422,7 @@ impl Collapse {
                 if !c.iter().any(|c| c.gap < -0.003) {
                     break;
                 }
-                solver::step(b, &c, None);
+                solver::step(b, &c, None, &mut island.cache);
             }
             trace::projection(b, base, true);
         }
@@ -439,6 +441,7 @@ impl Collapse {
                 island.sleep = None;
                 island.quiet = 0.;
                 island.plants = Default::default();
+                island.cache = Default::default();
             }
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
@@ -453,7 +456,13 @@ impl Collapse {
                 .map(|l| l.body.linear_velocity.length())
                 .fold(0., f32::max);
             let fade = ((POWERED - self.elapsed) / 0.15).clamp(0., 1.);
-            solver::step(b, &c, Some((speed * 0.1).min(0.8) * fade));
+            let slipped = solver::step(
+                b,
+                &c,
+                Some((speed * 0.1).min(0.8) * fade),
+                &mut island.cache,
+            );
+            island.plants.release(slipped);
             self.elapsed += H;
             // Dissipate rolling and rocking once the trunk is supported.
             // After a prolonged landing, damp the smaller rebounds too.

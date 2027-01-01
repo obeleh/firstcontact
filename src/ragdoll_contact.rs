@@ -206,7 +206,7 @@ pub(super) fn collide(a: usize, z: usize, b: &RigBodies) -> bool {
     true
 }
 
-const SKIN: f32 = 0.003;
+pub(super) const SKIN: f32 = 0.003;
 const PREDICT: f32 = 0.065;
 
 pub(super) fn sling(out: &mut Vec<Contact>, b: &RigBodies) {
@@ -491,6 +491,14 @@ impl Sleep {
 pub(super) struct Plants([Option<(Vec3, Vec3)>; COUNT]);
 
 impl Plants {
+    pub fn release(&mut self, slipped: u32) {
+        for (i, anchor) in self.0.iter_mut().enumerate() {
+            if slipped & (1 << i) != 0 {
+                *anchor = None;
+            }
+        }
+    }
+
     pub fn update(&mut self, contacts: &mut [Contact], b: &RigBodies) {
         for j in THIGH {
             for i in [j + 1, j + 2] {
