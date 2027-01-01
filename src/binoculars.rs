@@ -29,6 +29,10 @@ pub struct ViewGlasses;
 #[derive(Component)]
 pub struct ViewHand;
 
+/// Which side (`-1.` left, `1.` right) a first-person binocular glove belongs to.
+#[derive(Component)]
+pub struct ViewBinoHand(pub f32);
+
 /// One sleeve segment of a [`ViewHand`]'s arm, -1 left, 1 right: the
 /// forearm from wrist to elbow, or the upper arm from elbow to shoulder.
 #[derive(Component)]
@@ -195,7 +199,12 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
     if view {
         let glove = assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVE));
         for side in [-1., 1.] {
-            parent.spawn((WorldAssetRoot(glove.clone()), ViewHand, hand_pose(side)));
+            parent.spawn((
+                WorldAssetRoot(glove.clone()),
+                ViewHand,
+                ViewBinoHand(side),
+                hand_pose(side),
+            ));
             for upper in [false, true] {
                 parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side, upper)));
             }
@@ -230,15 +239,33 @@ pub fn in_hand(p: Res<Player>, held: Res<Held>, mut glasses: Query<(&InHand, &mu
 /// up, `raise` 0 to 1 towards the eyes, and `equip` 1 while still coming out.
 fn view_pose(raise: f32, equip: f32) -> Transform {
     let t = raise * raise * (3. - 2. * raise);
-    // Held low and well out, so the gloves round the eyepieces take no more
-    // of the view than the pair itself (#854).
-    let low = vec3(0.03, -0.19, -0.46) + vec3(0.02, -0.18, 0.05) * equip * equip;
+    // Carried in the right hand when lowered, shifted slightly right of centre
+    // so the free left side stays open until the pair rises to the eyes (#854).
+    let low = vec3(0.07, -0.19, -0.46) + vec3(0.02, -0.18, 0.05) * equip * equip;
     // Lowered, the barrels lie about level and turn a little across the
     // body, so the eye sees the bridge, focus wheel and barrels side-on
     // rather than looking straight into the eyecups (#774).
-    let tipped = Quat::from_euler(EulerRot::YXZ, 0.32, 0.12, -0.1);
+    let tipped = Quat::from_euler(EulerRot::YXZ, 0.36, 0.12, -0.12);
     Transform::from_translation(low.lerp(vec3(0., -0.004, -0.05), t))
         .with_rotation(tipped.slerp(Quat::IDENTITY, t))
+}
+
+/// First-person binocular glove pose and visibility for `side` (`-1.` left,
+/// `1.` right) at `raise` (0 lowered, 1 at the eyes). Lowered, only the right
+/// hand carries the pair; the left hand rises to meet its barrel when glassing.
+fn view_hand_state(side: f32, raise: f32) -> (Transform, bool) {
+    let base = hand_pose(side);
+    if side > 0. {
+        return (base, true);
+    }
+    if raise <= 0.05 {
+        return (base, false);
+    }
+    let u = ((raise - 0.05) / 0.65).clamp(0., 1.);
+    let s = u * u * (3. - 2. * u);
+    let mut pose = base;
+    pose.translation += vec3(-0.08, -0.24, 0.06) * (1. - s);
+    (pose, true)
 }
 
 /// Holds the first-person binoculars below the view, then lifts them to the
@@ -251,7 +278,14 @@ pub fn view(
     watch: Res<super::watch::Watch>,
     killcam: Res<super::killcam::Killcam>,
     mut glasses: Single<(&mut Transform, &mut Visibility), With<ViewGlasses>>,
-    mut sleeves: Query<(&ViewSleeve, &mut Transform), Without<ViewGlasses>>,
+    mut hands: Query<
+        (&ViewBinoHand, &mut Transform, &mut Visibility),
+        (Without<ViewGlasses>, Without<ViewSleeve>),
+    >,
+    mut sleeves: Query<
+        (&ViewSleeve, &mut Transform, &mut Visibility),
+        (Without<ViewGlasses>, Without<ViewBinoHand>),
+    >,
 ) {
     let replaying = watch.open || killcam.replay.is_some();
     let ads = c.previous_ads.lerp(p.ads, fixed.overstep_fraction());
@@ -263,14 +297,29 @@ pub fn view(
         Visibility::Hidden
     });
     if shown {
+        let raise = (ads / sim::SCOPE_ADS).clamp(0., 1.);
         let equip = (p.equip / sim::EQUIP_SECONDS).clamp(0., 1.);
-        *glasses.0 = view_pose(ads / sim::SCOPE_ADS, equip);
+        *glasses.0 = view_pose(raise, equip);
+        for (hand, mut pose, mut vis) in &mut hands {
+            let (target, visible) = view_hand_state(hand.0, raise);
+            *pose = target;
+            vis.set_if_neq(if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
         // Shoulders and elbows stay put in the camera's frame. The forearms
         // follow the gloves, which move with the binoculars.
         let to_glasses = glasses.0.to_matrix().inverse();
-        for (sleeve, mut pose) in &mut sleeves {
-            let hand =
-                Transform::from_matrix(glasses.0.to_matrix() * hand_pose(sleeve.0).to_matrix());
+        for (sleeve, mut pose, mut vis) in &mut sleeves {
+            let (hand_local, visible) = view_hand_state(sleeve.0, raise);
+            vis.set_if_neq(if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+            let hand = Transform::from_matrix(glasses.0.to_matrix() * hand_local.to_matrix());
             let arm = if sleeve.1 {
                 kit::segment(shoulder(sleeve.0), elbow(sleeve.0))
             } else {
@@ -603,11 +652,22 @@ mod tests {
                     let index = local(posed[FINGER2_1_L].translation);
                     let ring = local(posed[FINGER4_1_L].translation);
                     assert!(
-                        index.z < -0.084 && ring.y < 0.021,
-                        "eyecup clearance {index} {ring}"
+                        index.z < -0.055 && ring.z > -0.118 && ring.y < 0.021,
+                        "eyecup/objective clearance {index} {ring}"
                     );
-                    assert!(bend.to_degrees() < 27., "support wrist {bend} rad");
-                    assert!(elbow.z < -0.159, "elbow behind the objective {elbow}");
+                    assert!(
+                        bend.to_degrees() < 15.,
+                        "support wrist bends {} deg",
+                        bend.to_degrees()
+                    );
+                    assert!(elbow.z < -0.15, "elbow behind the objective {elbow}");
+                }
+                if raised && i == 1 {
+                    assert!(
+                        bend.to_degrees() < 32.,
+                        "right wrist bends {} deg",
+                        bend.to_degrees()
+                    );
                 }
                 let barrel = vec2(side * 0.034, 0.);
                 for (finger, &bone) in tips[i].iter().enumerate() {
@@ -633,7 +693,7 @@ mod tests {
                         let b = t.rotation * (BONES[bone].tail - BONES[bone].head);
                         let curl = a.angle_between(b).to_degrees();
                         assert!(
-                            curl > [0., 78., 84., 90., 105.][finger],
+                            curl > [0., 78., 84., 90., 114.][finger],
                             "carry finger {finger} bends {curl} degrees"
                         );
                         if finger == 4 {
@@ -799,6 +859,27 @@ mod tests {
             }
             assert!(over_barrel, "fingers must curl over the barrel");
         }
+    }
+
+    #[test]
+    fn the_first_person_binoculars_are_carried_in_one_hand_when_lowered_and_two_when_raised() {
+        // Lowered: only the right hand holds the binoculars.
+        let (_, left_low) = view_hand_state(-1., 0.);
+        let (_, right_low) = view_hand_state(1., 0.);
+        assert!(!left_low && right_low, "lowered carry uses one hand");
+        // Raising: the left hand comes up from below onto the left barrel.
+        let (mid_pose, left_mid) = view_hand_state(-1., 0.35);
+        let (high_pose, left_high) = view_hand_state(-1., 1.);
+        let (_, right_high) = view_hand_state(1., 1.);
+        assert!(left_mid && left_high && right_high);
+        assert!(
+            mid_pose.translation.y < high_pose.translation.y - 0.05,
+            "left hand rises into place: {mid_pose:?} vs {high_pose:?}"
+        );
+        assert!(
+            high_pose.translation.distance(hand_pose(-1.).translation) < 1e-5,
+            "raised left hand settles on the barrel"
+        );
     }
 
     #[test]

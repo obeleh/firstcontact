@@ -803,15 +803,16 @@ pub struct OpticsHold {
 pub fn glasses_fingers(raised: bool) -> [[f32; 5]; 2] {
     if raised {
         [
-            [0.643, 0.233, 0.377, 0.416, 0.361],
+            [0.54, 0.25, 0.40, 0.395, 0.27],
             [0.546, 0.323, 0.455, 0.410, 0.232],
         ]
     } else {
-        // Curl the last two fingers around the hanging barrel. The
-        // opposing thumb takes the load on its underside.
+        // Stagger index through little finger around the hanging barrel so
+        // the middle and ring step down in curl and the little finger tucks
+        // further underneath. The opposing thumb takes the load below.
         [
             [0.18, 0.14, 0.2, 0.24, 0.28],
-            [0.428, 0.441, 0.527, 0.556, 0.738],
+            [0.428, 0.441, 0.515, 0.560, 0.78],
         ]
     }
 }
@@ -835,22 +836,23 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
     if raised {
         figure.shoulders[0].z -= 0.038;
     }
-    // Fit the left knuckles forward and below the rim, keeping
-    // fingertip contact on the rubber rather than the objective hood.
+    // Fit the left hand behind the objective bell so both front lenses stay
+    // unobstructed, and bring the raised elbows closer under the wrists so
+    // each forearm runs nearly straight into the back of its hand.
     let support = (
-        vec3(-0.0513, -0.030, -0.115),
-        vec3(0.798, -0.268, 0.541),
-        vec3(0.109, 0.945, 0.308),
-        0.225,
+        vec3(-0.0605, -0.0298, -0.102),
+        vec3(0.93, -0.22, 0.28).normalize(),
+        vec3(0.24, 0.945, 0.22).normalize(),
+        0.048,
     );
     let right = if raised {
-        // Tuck the right elbow by taking more of the weight under
-        // the barrel, leaving the forward wrist free to turn.
+        // Tuck the right elbow by taking more of the weight under the barrel,
+        // leaving the forward wrist free to align with its forearm.
         (
-            vec3(0.0469, -0.0366, -0.0862),
+            vec3(0.0469, -0.0376, -0.0862),
             vec3(-0.990, 0.115, 0.116),
             vec3(0.126, 0.987, 0.102),
-            0.148,
+            0.31,
         )
     } else {
         (
@@ -865,7 +867,14 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
         let (grasp, palm, knuckles, spread) = [support, right][i];
         figure.hands[i] = pair.transform_point(grasp);
         turns[i] = pair.rotation * crate::skeleton::hand_turn(side, palm, knuckles);
-        figure.elbows[i] = figure.shoulders[i] + vec3(side * spread, -0.4, 0.05);
+        let (drop, z) = if raised && i == 0 {
+            (-0.14, -0.07)
+        } else if raised {
+            (-0.82, 0.20)
+        } else {
+            (-0.4, 0.05)
+        };
+        figure.elbows[i] = figure.shoulders[i] + vec3(side * spread, drop, z);
     }
     if !raised {
         turns[0] = hanging_hand();
@@ -3366,7 +3375,10 @@ mod tests {
             assert!((0.028..0.04).contains(&grip.xy().distance(axis)), "{grip}");
             assert!((-0.122..-0.024).contains(&grip.z), "{grip}");
             if i == 0 {
-                assert!(grip.z < -0.11 && grip.y < -0.02, "{grip}");
+                assert!(
+                    (-0.107..-0.082).contains(&grip.z) && grip.y < -0.02,
+                    "{grip}"
+                );
             }
             assert!(g.elbows[i].y < g.hands[i].y - 0.15);
             // Not the aimed rifle's forearms.
