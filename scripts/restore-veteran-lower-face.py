@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bring the veteran's lower face forward again, where the scan had it.
 
-scripts/recess-veteran-jaw.py pulled his cheeks, upper lip, mouth, chin
+scripts/recess-veteran-jaw.py (archived, see scripts/ARCHIVED.md) pulled his cheeks, upper lip, mouth, chin
 and front jaw 10.5 to 13.3 mm back to flatten his profile. Seen from the
 front that narrowed and hollowed the lower face: the cheeks under the
 eyes fell back into shade and the face read as pinched. Players see him
@@ -41,7 +41,6 @@ def load(name, path):
 
 arkit = load("arkit", "scripts/add-arkit-shapes.py")
 teeth = load("teeth", "scripts/shape-teeth.py")
-recess = load("recess", "scripts/recess-veteran-jaw.py")
 
 MODEL = ROOT / "assets" / "kit" / "torso.glb"
 FACE = "Veteran head"
@@ -50,10 +49,26 @@ MARK = "restoredLowerFace"
 RESTORE = 1.0
 
 
+def smooth(x):
+    t = np.clip(x, 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def welded_normals(points, triangles, groups):
+    """Area-weighted vertex normals, shared by points at the same place."""
+    a, b, c = points[triangles].transpose(1, 0, 2)
+    face = np.cross(b - a, c - a)
+    total = np.zeros_like(points)
+    for indices in triangles.T:
+        np.add.at(total, groups[indices], face)
+    n = total[groups]
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+
 def pulled(x, y, z):
     """The recess's backward pull (metres, +Z) of a point that stood at
     (x, y, z) before it (scripts/recess-veteran-jaw.py)."""
-    s = recess.smooth
+    s = smooth
     weight = (
         s((0.621 - y) / 0.023)
         * s((y - 0.508) / 0.032)
@@ -92,8 +107,8 @@ def main():
     groups = np.unique(np.round(old / 0.00002), axis=0, return_inverse=True)[1].ravel()
     # The rest normals follow the surface where it moved, as the recess
     # blended them, so the lids' sculpted normals above stay as they are.
-    blend = recess.smooth(weight / 0.05)[:, None]
-    mixed = normal * (1.0 - blend) + recess.normals(new, tris, groups) * blend
+    blend = smooth(weight / 0.05)[:, None]
+    mixed = normal * (1.0 - blend) + welded_normals(new, tris, groups) * blend
     rest_normals = mixed / np.maximum(np.linalg.norm(mixed, axis=1, keepdims=True), 1e-12)
     # A shape's normal offsets change wherever the surface's normals do.
     turned = (
