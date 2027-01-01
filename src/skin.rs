@@ -166,6 +166,88 @@ fn toe_shapes(
     })
 }
 
+/// Terms of the power series of the shaft's pitch on the shin, and of its
+/// roll, which stays under about 15 degrees.
+const SHAFT_TERMS: usize = 6;
+const ROLL_TERMS: usize = 2;
+/// Every boot morph: the toe's terms, then the shaft's pitch and roll.
+const BOOT_TERMS: usize = TOE_TERMS + SHAFT_TERMS + ROLL_TERMS;
+/// The top of the boot's collar, metres above the ankle in boot space.
+const COLLAR: f32 = 0.126;
+
+/// How much of the shin's turn off the boot a point of the boot takes: the
+/// top 8 cm of the shaft 100% at the collar to 90% (round 22: 85-100%),
+/// blending out over the next 5 cm through the ankle and instep. The toe
+/// box, the forward 9 cm, stays rigid.
+fn shaft_share(offset: Vec3) -> f32 {
+    let smooth = |t: f32| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let below = COLLAR - offset.y;
+    if below < 0.08 {
+        return 1. - 0.1 * below.max(0.) / 0.08;
+    }
+    0.9 * smooth(1. - (below - 0.08) / 0.05) * smooth((offset.z + 0.14) / 0.04)
+}
+
+/// The boot's shaft turned about the ankle, the boot's origin, through its
+/// share of the shin's turn: pitch about X as a power series like the toe's,
+/// then roll about Z to second order. Mesh-local deltas, as `toe_shapes`.
+fn shaft_shapes(
+    position: Vec3,
+    normal: Vec3,
+    node: &Transform,
+) -> [bevy::mesh::morph::MorphAttributes; SHAFT_TERMS + ROLL_TERMS] {
+    use bevy::mesh::morph::MorphAttributes;
+    let offset = node.transform_point(position);
+    let share = shaft_share(offset);
+    let n = normal / node.scale;
+    let mut factorial = 1.;
+    std::array::from_fn(|k| {
+        let (axis, term) = if k < SHAFT_TERMS {
+            (Vec3::X, k)
+        } else {
+            (Vec3::Z, k - SHAFT_TERMS)
+        };
+        if term == 0 {
+            factorial = 1.;
+        }
+        let power = term as i32 + 1;
+        factorial *= power as f32;
+        let sign = if (term / 2) % 2 == 0 { 1. } else { -1. };
+        let c = sign * share.powi(power) / factorial;
+        let shape = |v: Vec3| {
+            if term % 2 == 0 {
+                axis.cross(v) * c
+            } else {
+                -(v - axis * v.dot(axis)) * c
+            }
+        };
+        MorphAttributes::new(
+            shape(offset) / node.scale,
+            shape(n) * node.scale,
+            Vec3::ZERO,
+        )
+    })
+}
+
+/// The shaft's weights for a boot whose shin runs up `shin` (a unit
+/// vector in the soldier's frame): the shin's pitch and roll off the
+/// boot's up, each term a power of it.
+fn shaft_weights(boot: &Transform, shin: Vec3) -> [f32; SHAFT_TERMS + ROLL_TERMS] {
+    let d = boot.rotation.inverse() * shin;
+    let pitch = d.z.atan2(d.y).clamp(-1.6, 1.6);
+    let roll = (-d.x).atan2(d.y.hypot(d.z)).clamp(-0.5, 0.5);
+    std::array::from_fn(|k| {
+        if k < SHAFT_TERMS {
+            pitch.powi(k as i32 + 1)
+        } else {
+            roll.powi((k - SHAFT_TERMS) as i32 + 1)
+        }
+    })
+}
+
 /// Build the shared shapes once per boot mesh. Each boot supplies
 /// its own weights to the leather upper and the outsole.
 pub(super) fn bind_boot(
@@ -199,12 +281,17 @@ pub(super) fn bind_boot(
                 ) else {
                     continue;
                 };
-                let shapes: Vec<_> = positions
+                let shapes: Vec<Vec<_>> = positions
                     .iter()
                     .zip(normals)
-                    .map(|(&p, &n)| toe_shapes(p.into(), n.into(), node))
+                    .map(|(&p, &n)| {
+                        let (p, n) = (p.into(), n.into());
+                        let mut all = toe_shapes(p, n, node).to_vec();
+                        all.extend(shaft_shapes(p, n, node));
+                        all
+                    })
                     .collect();
-                let targets = (0..TOE_TERMS)
+                let targets = (0..BOOT_TERMS)
                     .flat_map(|k| shapes.iter().map(move |s| s[k].clone()))
                     .collect();
                 meshes
@@ -219,7 +306,7 @@ pub(super) fn bind_boot(
     }
     commands
         .entity(ready.entity)
-        .insert(MorphWeights::new(vec![0.; TOE_TERMS], None).unwrap());
+        .insert(MorphWeights::new(vec![0.; BOOT_TERMS], None).unwrap());
 }
 
 /// How far the toe box reaches past the ball of the boot, metres.
@@ -237,11 +324,37 @@ fn toe_weights(boot: &Transform) -> [f32; TOE_TERMS] {
     std::array::from_fn(|k| pitch.powi(k as i32 + 1))
 }
 
-pub(super) fn flex_boots(
-    mut boots: Query<(&Transform, &mut bevy::mesh::morph::MorphWeights), With<kit::Joint>>,
-) {
-    for (boot, mut weights) in &mut boots {
-        let next = toe_weights(boot);
+type Boots<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static kit::Joint,
+        &'static Transform,
+        &'static ChildOf,
+        Option<&'static mut bevy::mesh::morph::MorphWeights>,
+    ),
+>;
+
+/// Bend each boot's toe box at the ball and turn its shaft with the shin.
+pub(super) fn flex_boots(mut joints: Boots) {
+    let shins: Vec<_> = joints
+        .iter()
+        .filter_map(|(joint, at, parent, _)| match *joint {
+            kit::Joint::Shin(side) => Some((parent.parent(), side, at.rotation * Vec3::Y)),
+            _ => None,
+        })
+        .collect();
+    for (joint, boot, parent, weights) in &mut joints {
+        let (&kit::Joint::Boot(side), Some(mut weights)) = (joint, weights) else {
+            continue;
+        };
+        let shin = shins
+            .iter()
+            .find(|(p, s, _)| *p == parent.parent() && *s == side)
+            .map_or(boot.rotation * Vec3::Y, |(_, _, up)| *up);
+        let mut next = [0.; BOOT_TERMS];
+        next[..TOE_TERMS].copy_from_slice(&toe_weights(boot));
+        next[TOE_TERMS..].copy_from_slice(&shaft_weights(boot, shin));
         if weights.weights() != next {
             weights.weights_mut().copy_from_slice(&next);
         }
@@ -2399,6 +2512,72 @@ mod tests {
             // A boot's sole gives about 30 degrees at the ball.
             assert!(bent > 0.45, "{speed} m/s: the toes bend {bent} rad at most");
         }
+    }
+
+    #[test]
+    fn the_boot_shaft_stays_in_line_with_the_shin_at_every_run_and_walk_frame() {
+        use bevy::prelude::*;
+        let glb = gltf::Gltf::from_slice(include_bytes!("../assets/kit/shin.glb")).unwrap();
+        let leather = glb
+            .scenes()
+            .nth(1)
+            .unwrap()
+            .nodes()
+            .find(|n| n.name() == Some("shin_493e32"))
+            .unwrap();
+        let node = Transform::from_matrix(Mat4::from_cols_array_2d(&leather.transform().matrix()));
+        let mesh = leather.mesh().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        let reader = primitive.reader(|_| glb.blob.as_deref());
+        let positions: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        let posed = |p: Vec3, boot: &Transform, toe: &[f32], shaft: &[f32]| {
+            let toes = super::toe_shapes(p, Vec3::Y, &node);
+            let shafts = super::shaft_shapes(p, Vec3::Y, &node);
+            let moved = p
+                + toes.iter().zip(toe).map(|(s, w)| s.position * *w).sum::<Vec3>()
+                + shafts.iter().zip(shaft).map(|(s, w)| s.position * *w).sum::<Vec3>();
+            boot.transform_point(node.transform_point(moved))
+        };
+        // Rings of the shaft at the collar and 8 cm below it.
+        let ring = |y: f32| -> Vec<Vec3> {
+            positions
+                .iter()
+                .copied()
+                .filter(|&p| (node.transform_point(p).y - y).abs() < 0.006)
+                .collect()
+        };
+        let (top, low) = (ring(super::COLLAR - 0.006), ring(super::COLLAR - 0.076));
+        assert!(top.len() > 20 && low.len() > 20);
+        let rig = crate::injury::Rig::new(1.75, 0., 0.);
+        let (mut worst, mut before) = (0f32, 0f32);
+        for speed in [1.4, 3.5] {
+            for i in 0..144 {
+                let phase = i as f32 * std::f32::consts::TAU / 144.;
+                let f = crate::injury::Figure::new(&rig, phase, Vec3::NEG_Z * speed, 0.);
+                let boot = Transform::from_translation(f.shins[1].end()).with_rotation(f.boot(1.));
+                let shin = f.shins[1].at.rotation * Vec3::Y;
+                let (toe, shaft) = (super::toe_weights(&boot), super::shaft_weights(&boot, shin));
+                let centre = |ring: &[Vec3]| {
+                    ring.iter().map(|&p| posed(p, &boot, &toe, &shaft)).sum::<Vec3>() / ring.len() as f32
+                };
+                let axis = (centre(&top) - centre(&low)).normalize();
+                let off = axis.angle_between(shin).to_degrees();
+                worst = worst.max(off);
+                let rigid = boot.rotation * Vec3::Y;
+                before = before.max(rigid.angle_between(shin).to_degrees());
+                assert!(off < 6., "{speed} m/s at {phase:.2}: shaft {off:.1} degrees off the shin");
+                // The toe box, the forward 9 cm, keeps its shape: the shaft's
+                // shapes leave it where the toe's put it.
+                for &p in positions.iter().filter(|&&p| node.transform_point(p).z < -0.14) {
+                    let still = posed(p, &boot, &toe, &[0.; 8]);
+                    assert!(posed(p, &boot, &toe, &shaft).distance(still) < 1e-4);
+                }
+            }
+        }
+        eprintln!("shaft off the shin: {worst:.1} degrees at worst, {before:.1} rigid");
+        // Standing square on it, the shaft stays as modelled.
+        let boot = Transform::IDENTITY;
+        assert!(super::shaft_weights(&boot, Vec3::Y).iter().all(|w| w.abs() < 1e-6));
     }
 
     #[test]
