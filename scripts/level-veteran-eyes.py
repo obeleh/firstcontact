@@ -131,6 +131,14 @@ def level(points, shut, tris, ref, fit):
     turn so it still lands on it. Returns the largest turn at a margin,
     metres."""
     across, ref_top, ref_bottom = margins(points, tris, *ref)
+    return fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom)
+
+
+def fit_margins(points, shut, tris, fit, across, ref_top, ref_bottom):
+    """One pass: turn an eye's lids onto the wanted margins (per column of
+    `across`, NaN past the wanted corners), and its shut lids with them,
+    the upper lid by the lower lid's turn so it still lands on it. Returns
+    the largest turn at a margin, metres."""
     _, top, bottom = margins(points, tris, *fit)
     corner = np.where(np.isnan(ref_top), np.nan, (ref_top + ref_bottom) / 2)
     meet = filled(across, corner)

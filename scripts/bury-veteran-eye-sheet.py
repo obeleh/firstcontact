@@ -50,18 +50,10 @@ SHUTTING = ("eyeBlinkLeft", "eyeBlinkRight")
 MARK = "buriedEyeSheet"
 
 
-def main():
-    glb = arkit.cars.Glb(MODEL)
-    nodes = {n.get("name"): n for n in glb.doc["nodes"]}
-    mesh = glb.doc["meshes"][nodes[FACE]["mesh"]]
-    if mesh.get("extras", {}).get(MARK):
-        print(f"{MODEL.name}: eye sheet already buried")
-        return
-    (prim,) = mesh["primitives"]
-    names = mesh["extras"]["targetNames"]
-    rest = glb.view(prim["attributes"]["POSITION"]).astype(np.float64)
-    normals = glb.view(prim["attributes"]["NORMAL"]).astype(np.float64)
-    tris = glb.view(prim["indices"]).reshape(-1, 3).astype(np.int64)
+def hold(glb, nodes, prim, names, rest, normals, tris):
+    """Hold each shape but the blinks so no point resting inside an
+    eyeball ends further from its centre than it rests. Rewrites the
+    shapes it changes and names them, with how many points and how far."""
     balls = []
     for name in EYES:
         centre, white, _, _ = close.ball(glb, nodes[name])
@@ -92,6 +84,22 @@ def main():
                 glb, arkit.normals_delta(rest, tris, delta, normals)
             )
         held.append(f"{name} {int(moved.sum())} ({most * 1000:.2f} mm)")
+    return held
+
+
+def main():
+    glb = arkit.cars.Glb(MODEL)
+    nodes = {n.get("name"): n for n in glb.doc["nodes"]}
+    mesh = glb.doc["meshes"][nodes[FACE]["mesh"]]
+    if mesh.get("extras", {}).get(MARK):
+        print(f"{MODEL.name}: eye sheet already buried")
+        return
+    (prim,) = mesh["primitives"]
+    names = mesh["extras"]["targetNames"]
+    rest = glb.view(prim["attributes"]["POSITION"]).astype(np.float64)
+    normals = glb.view(prim["attributes"]["NORMAL"]).astype(np.float64)
+    tris = glb.view(prim["indices"]).reshape(-1, 3).astype(np.int64)
+    held = hold(glb, nodes, prim, names, rest, normals, tris)
     mesh["extras"][MARK] = True
     arkit.compact(glb)
     glb.save(MODEL)
