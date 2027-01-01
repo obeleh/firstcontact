@@ -326,13 +326,16 @@ fn stance(speed: Vec3) -> (f32, f32, f32) {
 
 /// How the pelvis turns and tilts through a stride, in the soldier frame.
 /// From the CMU walk 16_15: it turns 0.066 rad, most to the left 63% of the
-/// way through the cycle from the left heel strike, and tilts 0.094 rad,
-/// the right hip highest at that strike. A jog turns more and tilts less.
+/// way through the cycle from the left heel strike. A jog turns more, and
+/// tilts 0.094 rad less 0.023 per m/s over 1 m/s, the right hip highest at
+/// that strike. A walk's tilt is [`Figure::with_aim`]'s mid-stance roll
+/// instead, so the two never stack.
 pub fn pelvis_swing(stride: f32, speed: Vec3, crouch: f32, prone: f32) -> Quat {
     use std::f32::consts::TAU;
     let (t, moving, faster) = gait_clock(stride, speed, crouch, prone);
     let turn = (0.066 + 0.013 * faster) * (t - TAU * 0.627).cos();
-    let tilt = (0.094 - 0.023 * faster) * (t - TAU * 0.017).cos();
+    let jog = smoothstep((faster - 0.5) / 1.);
+    let tilt = (0.094 - 0.023 * faster) * jog * (t - TAU * 0.017).cos();
     Quat::from_rotation_y(turn * moving) * Quat::from_rotation_z(tilt * moving)
 }
 
@@ -1405,17 +1408,21 @@ impl Figure {
             let walk_only = (1. - run) * (1. - rig.crouch);
             let c = stride.cos();
             let mid_stance = c.abs().powf(1.6).copysign(c);
+            // The hips move about 2 cm over the planted boot (Perry: 2-2.5
+            // cm each way at 1.3-1.5 m/s).
             let shift = vec3(
-                -(0.042 * c + 0.025 * mid_stance * walk_only) * (1. - 0.5 * run),
+                -(0.014.lerp(0.021, run) * c + 0.008 * mid_stance * walk_only),
                 // A walk vaults over the planted leg with gentle hip compliance
                 // for the loaded-side pelvic lift; a run sinks lower.
                 -vault.lerp(spring, run) - 0.009 * mid_stance * mid_stance * walk_only,
                 0.035 * drive + 0.012 * run,
             ) * weight;
             rig.hips = shift.z;
-            // Add 4+ deg of alternating pelvic roll peaking at walk mid-stance
-            // (support hip higher, swing hip dips) and neutral at double support.
-            let mid_roll = Quat::from_rotation_z(-0.084 * mid_stance * weight * walk_only);
+            // The swing hip dips 3.5 deg at mid-stance and the pelvis is
+            // level at double support: human pelvic obliquity is 3-4 deg
+            // each way (Perry; Rocketbox m_walk_neutral 7.9 deg in all).
+            let walk_roll = (1. - run) * (1. - 0.5 * rig.crouch);
+            let mid_roll = Quat::from_rotation_z(-0.061 * mid_stance * weight * walk_roll);
             rig.pelvis *= mid_roll * pelvis_swing(stride, speed, rig.crouch, rig.prone);
             rig.chest.translation += shift;
             rig.arms.translation += shift;
@@ -3312,21 +3319,23 @@ mod tests {
         let right_mid = at(PI);
         let double_a = at(FRAC_PI_2);
         let double_b = at(-FRAC_PI_2);
-        // Belt slopes in opposite directions at left vs right mid-stance (~4+ deg)
-        // and passes through neutral lateral shift at double support.
+        // Belt slopes in opposite directions at left vs right mid-stance (3-4
+        // deg, as people walk) and passes through neutral lateral shift at
+        // double support.
         let belt_roll = |f: &Figure| {
             let axis = (f.thighs[1].at.translation - f.thighs[0].at.translation).normalize();
             axis.y.asin().to_degrees()
         };
         let (r_l, r_r) = (belt_roll(&left_mid), belt_roll(&right_mid));
         assert!(
-            r_l < -3.5 && r_r > 3.5,
+            (-4.0..-3.0).contains(&r_l) && (3.0..4.0).contains(&r_r),
             "mid-stance pelvic roll too flat: left={r_l} deg, right={r_r} deg"
         );
-        // Lateral weight transfer of ~67 mm (+25 mm over prior 42 mm) toward
-        // the supporting foot at mid-stance, returning to ~0 at double support.
+        // Lateral weight transfer of about 2 cm toward the supporting foot
+        // at mid-stance, returning to ~0 at double support.
         assert!(
-            left_mid.chest.translation.x < -0.062 && right_mid.chest.translation.x > 0.062,
+            (-0.025..=-0.02).contains(&left_mid.chest.translation.x)
+                && (0.02..=0.025).contains(&right_mid.chest.translation.x),
             "lateral shift: left={}, right={}",
             left_mid.chest.translation.x,
             right_mid.chest.translation.x
@@ -3367,9 +3376,9 @@ mod tests {
             let pelvis = turn(f.pelvis * f.chest.rotation) - turn(f.chest.rotation);
             assert!((lumbar - 0.5 * pelvis).abs() < 0.01, "{lumbar} {pelvis}");
         }
-        assert!((5.0..6.5).contains(&seat), "seat roll {seat} deg");
+        assert!((3.0..4.0).contains(&seat), "seat roll {seat} deg");
         assert!(
-            (4.0..6.).contains(&back),
+            (2.5..4.).contains(&back),
             "small of the back roll {back} deg"
         );
     }
@@ -4224,14 +4233,17 @@ mod tests {
             let f = Figure::with_aim(&rig, stride, walk, 1., 0.);
             [f.thighs[0].at.translation, f.thighs[1].at.translation]
         };
-        // Into the left heel strike the left hip is ahead (forward is -Z)
-        // and lower; half a cycle on, the right one.
+        // Into the left heel strike the left hip is ahead (forward is -Z);
+        // half a cycle on, the right one.
         let [left, right] = hips(-PI * duty + 0.4 * PI);
         assert!(left.z < right.z - 0.005, "{left} {right}");
         let [left, right] = hips(-PI * duty + 1.4 * PI);
         assert!(right.z < left.z - 0.005, "{left} {right}");
+        // Level at the heel strike, the swing hip lower at mid-stance.
         let [left, right] = hips(-PI * duty);
-        assert!(right.y > left.y + 0.01, "{left} {right}");
+        assert!((right.y - left.y).abs() < 0.005, "{left} {right}");
+        let [left, right] = hips(0.);
+        assert!(right.y < left.y - 0.006, "{left} {right}");
         // Standing still the pelvis is square.
         let still = Figure::with_aim(&rig, 1., Vec3::ZERO, 1., 0.);
         assert_eq!(still.pelvis, Quat::IDENTITY);
@@ -5484,6 +5496,9 @@ mod tests {
             );
             widest = widest.max(hips.abs());
         }
-        assert!(widest > 0.038, "the hips shift {widest} m");
+        assert!(
+            (0.02..=0.025).contains(&widest),
+            "the hips shift {widest} m"
+        );
     }
 }
