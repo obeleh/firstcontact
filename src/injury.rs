@@ -993,6 +993,14 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
         turns,
         raised,
     });
+    // The clavicles follow the upper arms here too, three quarters as far
+    // as on the rifle: up 1-1.5 cm with the raised pair, the support elbow
+    // still tucked within 20 cm of the barrels, and down with the hanging
+    // arm. The elbows keep their pull.
+    let poles = [0, 1].map(|i| figure.elbows[i] - figure.shoulders[i]);
+    figure.settle_arms();
+    figure.follow_clavicles(0.75);
+    figure.elbows = [0, 1].map(|i| figure.shoulders[i] + poles[i]);
     figure.settle_arms();
 }
 
