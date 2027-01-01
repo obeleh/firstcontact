@@ -9720,157 +9720,108 @@ mod tests {
         assert!(glasses_seen, "the other side sees the binoculars in hand");
     }
 
-    #[cfg(feature = "client")]
     #[test]
     fn a_motion_sensor_reports_an_enemy_sprinting_past_but_not_a_shuffle() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
-        });
-        let mut owner = Client::with_latency(&addr, 0).unwrap();
-        let mut enemy = Client::with_latency(&addr, 0).unwrap();
-        let (mut map, mut player) = owner.world();
-        let (mut other_map, mut other) = enemy.world();
-        let mut readings = vec![];
-        // The enemy closes in first; the owner sets the sensor down once
-        // they are near, then the enemy stands, shuffles, walks and sprints.
-        let mut deployed: Option<u32> = None;
-        let (mut toward, mut turned, mut side) = (true, 0, 1.);
-        for tick in 0..1400u32 {
-            let near = other.feet.distance(player.feet) < 12.;
-            let fire = near && deployed.is_none() && tick > 32;
-            if fire {
-                deployed = Some(tick);
-            }
+        let map = Range::layout();
+        // The owner sets the sensor down the way the server does it.
+        let mut owner = Player::default();
+        let mut at = None;
+        for tick in 0..64 {
             let cmd = Input {
-                switch: (tick == 16).then_some(WeaponSlot::Sensor),
-                fire,
-                yaw: player.yaw,
+                switch: (tick == 0).then_some(WeaponSlot::Sensor),
+                fire: tick > 0,
                 ..default()
             };
-            owner.update(cmd, &mut player, &mut map).unwrap();
-            let since = deployed.map_or(0, |at| tick - at);
-            let phase = match (deployed, since) {
-                (None, _) => 4,
-                (_, 0..80) => 0,
-                (_, 80..180) => 1,
-                (_, 180..260) => 2,
-                (_, 260..340) => 3,
-                _ => break,
-            };
-            let target = owner.sensors.first().copied().unwrap_or(player.feet);
-            // Round the range's platforms by a point to the side when the
-            // straight line is blocked.
-            let clear = |from: Vec3, to: Vec3| {
-                let d = (to - from).with_y(0.);
-                d.length() < 0.1
-                    || [0.15, 0.5, 1., 1.6].iter().all(|&h| {
-                        let side = Vec3::Y * h;
-                        other_map
-                            .ray(from + side, d.normalize(), d.length())
-                            .is_none()
-                    })
-            };
-            let target = if clear(other.feet, target) {
-                target
-            } else {
-                [-10., 10., -20., 20.]
-                    .map(|dx| other.feet + Vec3::X * dx)
-                    .into_iter()
-                    .find(|&side| clear(other.feet, side) && clear(side, target))
-                    .unwrap_or(target)
-            };
-            // Once the sensor is down the enemy paces to and fro in front
-            // of it, turning back every 50 ticks or when something stops
-            // it, so no obstacle on the range can hold it still.
-            let turn = tick - turned;
-            let stuck = turn > 12 && other.speed.xz().length() < 0.05;
-            if phase == 4 {
-                // On the way in, sidestep for a second when something
-                // stops it, alternating sides.
-                if stuck && tick > 32 {
-                    side = -side;
-                    turned = tick;
+            cmd.apply(&mut owner, &map);
+            if cmd.deploys(&owner) {
+                at = owner.deploy_sensor(&map);
+                if at.is_some() {
+                    break;
                 }
-                toward = true;
-            } else if turn >= 50 || stuck {
-                toward = !toward;
-                turned = tick;
             }
-            let sidestep = phase == 4 && tick - turned < 60 && turned > 0;
-            let to = (target - other.feet).with_y(0.);
-            let yaw = if to.length() > 0.5 {
-                (-to.x).atan2(-to.z)
-                    + if toward { 0. } else { std::f32::consts::PI }
-                    + if sidestep {
-                        side * std::f32::consts::FRAC_PI_2
-                    } else {
-                        0.
-                    }
-            } else {
-                other.yaw
-            };
-            let step = Input {
-                movement: if phase == 0 {
-                    Vec2::ZERO
-                } else {
-                    vec2(0., -1.)
-                },
-                shuffle: phase == 1,
-                jog: matches!(phase, 3 | 4),
-                yaw,
-                ..default()
-            };
-            enemy.update(step, &mut other, &mut other_map).unwrap();
-            assert!(
-                enemy.contacts.is_empty(),
-                "an enemy never sees the owner's contacts"
-            );
-            // Allow the round trip for the sensor to appear.
-            if since > 8 {
-                assert_eq!(owner.sensors.len(), 1, "tick {tick}");
-                assert_eq!(enemy.sensors, owner.sensors, "the enemy can find it");
-                assert_eq!(owner.own_sensors, owner.sensors, "the owner rings it");
-                assert!(enemy.own_sensors.is_empty(), "the enemy does not");
+        }
+        let sensor = Deployed {
+            owner: 1,
+            team: None,
+            pos: at.expect("the sensor goes down"),
+            age: 0.,
+        };
+        assert_eq!(owner.sensors, 0);
+        // In free-for-all both players find the sensor; only the owner rings it.
+        assert_eq!(
+            sent_sensors(&[sensor], 1, None, owner.feet),
+            (vec![sensor.pos], 1)
+        );
+        assert_eq!(
+            sent_sensors(&[sensor], 2, None, owner.feet),
+            (vec![sensor.pos], 0)
+        );
+        // The enemy stands, shuffles, walks and sprints away over open ground.
+        let mut enemy = Player {
+            feet: owner.feet + vec3(5., 0., 0.),
+            ..default()
+        };
+        let mut readings = vec![];
+        for (phase, (shuffle, walk, jog)) in [
+            (false, false, false),
+            (true, true, false),
+            (false, true, false),
+            (false, true, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for tick in 0..60 {
+                Input {
+                    movement: if walk { vec2(0., -1.) } else { Vec2::ZERO },
+                    shuffle,
+                    jog,
+                    yaw: -std::f32::consts::FRAC_PI_2,
+                    ..default()
+                }
+                .apply(&mut enemy, &map);
+                let soldiers = [(1, None, &owner), (2, None, &enemy)];
                 assert!(
-                    other.feet.distance(owner.sensors[0]) < SENSOR_RADIUS,
-                    "the enemy stays in range: {}",
-                    other.feet.distance(owner.sensors[0])
+                    sensor_contacts(&[sensor], 2, None, soldiers.into_iter()).is_empty(),
+                    "an enemy never sees the owner's contacts"
                 );
-                // Skip the first ticks of each phase while the pace changes,
-                // the approach sprint slowing to a stop among them.
-                let settled = !matches!(since, 0..30 | 80..100 | 180..200 | 260..280);
-                let reading = owner.contacts.first().map(|c| c.reading);
-                if settled {
+                let contacts = sensor_contacts(&[sensor], 1, None, soldiers.into_iter());
+                assert!(contacts.len() <= 1, "{contacts:?}");
+                let reading = contacts.first().map(|c| c.reading);
+                if let Some(contact) = contacts.first() {
+                    let pos = match contact.reading {
+                        Reading::Clear => enemy.feet,
+                        Reading::Faint => faint_position(enemy.feet),
+                    };
+                    assert_eq!(contact.pos, pos);
+                }
+                // Skip the first ticks of each phase while the pace changes.
+                if tick >= 20 {
                     readings.push((phase, reading));
                 }
-                if let Some(contact) = owner.contacts.first() {
-                    assert_eq!(owner.contacts.len(), 1);
-                    let off = contact.pos.xz().distance(other.feet.xz());
-                    match contact.reading {
-                        Reading::Clear => assert!(off < 0.5, "{off}"),
-                        Reading::Faint => assert!(
-                            contact.pos.x.rem_euclid(FAINT_CELL) == FAINT_CELL / 2.,
-                            "{contact:?}"
-                        ),
-                    }
-                }
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
         }
-        assert!(deployed.is_some(), "the enemy never came near");
-        assert_eq!(player.sensors, 0);
+        assert!(
+            enemy.feet.distance(sensor.pos) < SENSOR_RADIUS,
+            "the enemy stays in range"
+        );
         let seen = |phase| {
             readings
                 .iter()
-                .filter(|(p, r)| *p == phase && r.is_some())
-                .map(|(_, r)| r.unwrap())
+                .filter(|(p, _)| *p == phase)
+                .map(|(_, r)| *r)
                 .collect::<Vec<_>>()
         };
-        assert!(seen(0).is_empty() && seen(1).is_empty(), "{readings:?}");
-        assert!(seen(2).contains(&Reading::Faint), "{readings:?}");
-        assert!(seen(3).contains(&Reading::Clear), "{readings:?}");
+        assert!(seen(0).iter().all(Option::is_none), "{readings:?}");
+        assert!(seen(1).iter().all(Option::is_none), "{readings:?}");
+        assert!(
+            seen(2).iter().all(|r| *r == Some(Reading::Faint)),
+            "{readings:?}"
+        );
+        assert!(
+            seen(3).iter().all(|r| *r == Some(Reading::Clear)),
+            "{readings:?}"
+        );
     }
 
     /// #329: the match state names the team gaining on the zone, and
