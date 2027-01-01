@@ -862,8 +862,21 @@ struct Cue<'a> {
     speech: Option<(f32, &'a [Spoken])>,
 }
 
-/// Every driver in turn: a soldier's face for one frame.
+/// Every driver in turn, then the smile's cheeks and the lids giving way
+/// to the blink: a soldier's whole face for one frame, as `Face::compose`
+/// gives it with nothing held and the face close.
+#[cfg(test)]
 fn drive_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
+    let mut rig = mix_with(cue, driver);
+    rig.lift_cheeks();
+    rig.shut_lids();
+    rig
+}
+
+/// Every driver in turn, in order: idle, the blink, the lids following
+/// the gaze, pain, aim, breath and speech. The smile's cheeks and the lids
+/// giving way to the blink come after, once, on the weights this returns.
+fn mix_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
     let mut rig = FaceRig::default();
     if !cue.alive {
         // Lids most of the way shut and the jaw slack.
@@ -897,8 +910,6 @@ fn drive_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
     for w in &mut rig.0 {
         *w = w.clamp(0., 1.);
     }
-    rig.lift_cheeks();
-    rig.shut_lids();
     rig
 }
 
@@ -1030,6 +1041,8 @@ pub(super) struct Face {
     /// Its last weights before `FaceRig::shut_lids`: what a face beyond
     /// `FACE_FREEZE` keeps.
     pub(super) rig: FaceRig,
+    /// Whether its soldier was alive when `rig` was kept.
+    alive: bool,
 }
 
 /// Beyond this many metres from the nearest camera a face keeps the
@@ -1045,6 +1058,39 @@ enum FaceLod {
     Full,
     Frozen,
     BlinkOnly,
+}
+
+impl Face {
+    /// This frame's weights, in one ordered pass: the profile's drivers,
+    /// the shapes `FC_FACE` holds, the smile's cheeks, the level of detail
+    /// at this distance, and last the other lid shapes giving way to the
+    /// blink, once. Keeps the weights before that last step for a frozen
+    /// face.
+    fn compose(
+        &mut self,
+        cue: &Cue<'_>,
+        driver: &FaceDriver,
+        held: &[(usize, f32)],
+        distance: f32,
+    ) -> FaceRig {
+        let mut rig = mix_with(cue, driver);
+        for &(k, w) in held {
+            rig.0[k] = w;
+        }
+        rig.lift_cheeks();
+        // A death or a respawn shows at once, whatever the distance: the
+        // kept expression is a living one, or a dead one.
+        let lod = if cue.alive && self.alive {
+            face_lod(distance)
+        } else {
+            FaceLod::Full
+        };
+        let mut rig = rig.level(&self.rig, lod);
+        self.rig = rig;
+        self.alive = cue.alive;
+        rig.shut_lids();
+        rig
+    }
 }
 
 fn face_lod(distance: f32) -> FaceLod {
@@ -1171,6 +1217,7 @@ pub(super) fn face(
                 soldier,
                 gaze: [Vec2::ZERO; 2],
                 rig: FaceRig::default(),
+                alive: true,
             });
         } else if profiles.all.iter().any(|p| p.head.mouth == name.as_str()) {
             commands.entity(entity).insert(Mouth);
@@ -1200,14 +1247,7 @@ pub(super) fn face(
             speech: Speech::at(speech.as_deref(), id, now),
         };
         let driver = &profiles.all[remote.profile].face_driver;
-        let mut rig = drive_with(&held_cue(cue), driver);
-        for &(k, w) in held_shapes() {
-            rig.0[k] = w;
-        }
-        rig.lift_cheeks();
-        let mut rig = rig.level(&face.rig, face_lod(distance));
-        face.rig = rig;
-        rig.shut_lids();
+        let rig = face.compose(&held_cue(cue), driver, held_shapes(), distance);
         let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
             continue;
         };
@@ -1465,10 +1505,12 @@ fn look(gaze: Vec2) -> Quat {
 }
 
 /// How shut the eyes are: a blink of about a sixth of a second every 2.5
-/// to 5.5 seconds, its timing drawn per soldier and per blink.
+/// to 5.5 seconds, its timing drawn per soldier and per blink. The first
+/// blink's phase is drawn too, so the soldiers do not all blink as the
+/// game starts.
 fn blink_with(seconds: f32, id: u64, driver: &FaceDriver) -> f32 {
-    let mut start = 0.;
     let mut n = id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut start = -driver.blink_gap_s.sample(1.) * ((n >> 40) as f32 / (1u64 << 24) as f32);
     loop {
         n = n
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -1742,6 +1784,124 @@ mod rig_tests {
         assert_eq!(sides(&far, "eyeBlink"), (0.9, 0.9));
         let others = far.0.iter().enumerate().filter(|(k, _)| !BLINK.contains(k));
         assert!(others.clone().all(|(_, w)| *w == 0.), "{far:?}");
+    }
+
+    fn standard() -> FaceDriver {
+        fc_sim::character_profile::standard().face_driver
+    }
+
+    fn fresh_face() -> Face {
+        Face {
+            soldier: None,
+            gaze: [Vec2::ZERO; 2],
+            rig: FaceRig::default(),
+            alive: true,
+        }
+    }
+
+    #[test]
+    fn the_other_lid_shapes_give_way_to_a_part_blink_once_at_every_distance() {
+        let give = |b: f32| {
+            let t = ((b - 0.5) / 0.5).clamp(0., 1.);
+            1. - t * t * (3. - 2. * t)
+        };
+        let smile = arkit("mouthSmileLeft");
+        for blink in [0.55, 0.65, 0.75, 0.9] {
+            for pitch in [-0.3, 0.3] {
+                for smiling in [0., 0.5] {
+                    for flinch in [0., 0.3] {
+                        let cue = Cue {
+                            seconds: 1.,
+                            id: 3,
+                            alive: true,
+                            flinch,
+                            gaze: [vec2(0.2, pitch); 2],
+                            ..default()
+                        };
+                        let held = [(BLINK[0], blink), (BLINK[1], blink), (smile, smiling)];
+                        let mut before = mix_with(&cue, &standard());
+                        for (k, w) in held {
+                            before.0[k] = w;
+                        }
+                        before.lift_cheeks();
+                        let mut face = fresh_face();
+                        for distance in [0., 20., 40.] {
+                            let after = face.compose(&cue, &standard(), &held, distance);
+                            for (eye, others) in LID_SHAPES.iter().enumerate() {
+                                assert_eq!(after.0[BLINK[eye]], blink);
+                                for &k in others {
+                                    let want = if distance > FACE_BLINK_ONLY {
+                                        0.
+                                    } else {
+                                        before.0[k] * give(blink)
+                                    };
+                                    let got = after.0[k];
+                                    assert!(
+                                        (got - want).abs() < 1e-6,
+                                        "{} at blink {blink}, {distance} m: {got} not {want}",
+                                        ARKIT[k]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The game's own blink, part way shut, with the eyes turned up.
+        let t = (0..4000)
+            .map(|i| i as f32 * 0.005)
+            .find(|t| (0.6..0.8).contains(&blink(*t, 3)))
+            .unwrap();
+        let cue = Cue {
+            seconds: t,
+            id: 3,
+            alive: true,
+            gaze: [vec2(0., 0.3); 2],
+            ..default()
+        };
+        let before = mix_with(&cue, &standard());
+        let after = fresh_face().compose(&cue, &standard(), &[], 0.);
+        assert_eq!(after, drive(&cue));
+        let b = before.0[BLINK[0]];
+        for &k in &LID_SHAPES[0] {
+            assert!((after.0[k] - before.0[k] * give(b)).abs() < 1e-6, "{}", ARKIT[k]);
+        }
+    }
+
+    #[test]
+    fn soldiers_do_not_all_blink_as_the_game_starts() {
+        let shut = (0..400u64).filter(|id| blink(0., *id) > 0.).count();
+        let later = (0..400u64).filter(|id| blink(100., *id) > 0.).count();
+        // About a blink's length over the mean gap between blinks: 4%.
+        assert!(shut < 40 && later < 40, "{shut} and {later} of 400");
+    }
+
+    #[test]
+    fn a_death_and_a_respawn_show_on_the_face_at_every_distance() {
+        let smile = arkit("mouthSmileLeft");
+        let living = |seconds| Cue {
+            seconds,
+            id: 5,
+            alive: true,
+            ..default()
+        };
+        for distance in [0., 20., 40.] {
+            let mut face = fresh_face();
+            face.compose(&living(1.), &standard(), &[(smile, 0.7)], 0.);
+            let dead = Cue {
+                alive: false,
+                ..living(2.)
+            };
+            let body = face.compose(&dead, &standard(), &[], distance);
+            assert_eq!(body, drive(&dead), "dead at {distance} m");
+            assert_eq!(body.0[smile], 0.);
+            // Back alive: the slack jaw and the shut lids go.
+            let back = face.compose(&living(3.), &standard(), &[], distance);
+            assert_eq!(back, drive(&living(3.)), "respawned at {distance} m");
+            let again = face.compose(&living(3.5), &standard(), &[], distance);
+            assert!(again.0[JAW_OPEN] < 0.12 && again.0[BLINK[0]] < 0.75, "{distance} m");
+        }
     }
 
     fn cue(seconds: f32) -> Cue<'static> {
