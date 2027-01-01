@@ -613,6 +613,15 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "amb-tree-creak.ogg",
         "amb-range-wind.ogg",
         "glass.ogg",
+        "glass-alt.ogg",
+        "door-open.ogg",
+        "door-close.ogg",
+        "gate-open.ogg",
+        "gate-close.ogg",
+        "impact-rail.ogg",
+        "impact-door.ogg",
+        "impact-trunk.ogg",
+        "impact-water.ogg",
         security_gate::BEEP,
     ];
     commands.insert_resource(RangeAudio(
@@ -1095,10 +1104,15 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     }
     let h = shot.hit?;
     let (path, gain) = surface_cue(&h);
-    let path = if path == "stone.ogg" {
-        MASONRY_IMPACT
-    } else {
-        path
+    // Only projectile contacts use these variants. A hop on a wooden
+    // platform, for example, still gets the original low landing thud.
+    let path = match (path, h.name) {
+        ("stone.ogg", _) => MASONRY_IMPACT,
+        ("metal.ogg", "rail" | "rail support" | "shutter") => "impact-rail.ogg",
+        ("wood.ogg", "trunk" | "post") => "impact-trunk.ogg",
+        ("wood.ogg", "door") => "impact-door.ogg",
+        (_, "water") => "impact-water.ogg",
+        _ => path,
     };
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
@@ -3427,10 +3441,28 @@ fn doors(
         let (was, open) = (*before, door.open);
         *before = open;
         let centre = map.0[door.solid].pose.translation;
-        let sound = if was != open && (was == 0. || was == 1.) {
-            Some(("amb-tree-creak.ogg", 0.5, 1.1))
+        let large =
+            matches!(door.style, Some(sim::maps::DoorStyle::Firehouse)) || door.size.x >= 1.55;
+        let sound = if was == 0. && open > 0. {
+            Some((
+                if large {
+                    "gate-open.ogg"
+                } else {
+                    "door-open.ogg"
+                },
+                0.55,
+                1.,
+            ))
         } else if was != open && open == 0. {
-            Some(("wood.ogg", 0.7, 0.7))
+            Some((
+                if large {
+                    "gate-close.ogg"
+                } else {
+                    "door-close.ogg"
+                },
+                0.7,
+                1.,
+            ))
         } else {
             None
         };
@@ -3513,7 +3545,8 @@ fn panes(
         );
         // The marks left on the glass go with it.
         c.marks.retain(|m| m.hit.surface != pane.solid);
-        let mut sound = Sound::distant("glass.ogg", elapsed, p.eye().distance(centre), 1.);
+        let path = ["glass.ogg", "glass-alt.ogg"][i % 2];
+        let mut sound = Sound::distant(path, elapsed, p.eye().distance(centre), 1.);
         sound.source = Some(centre);
         c.sounds.push(sound);
     }
@@ -4210,7 +4243,10 @@ mod tests {
             ("grass", 2., "dirt.ogg"),
             ("dirt", 2., "dirt.ogg"),
             ("board", 0., "metal.ogg"),
-            ("rail", 4., "metal.ogg"),
+            ("rail", 4., "impact-rail.ogg"),
+            ("door", 4., "impact-door.ogg"),
+            ("trunk", 4., "impact-trunk.ogg"),
+            ("water", 4., "impact-water.ogg"),
             ("siding", -12., "wood.ogg"),
             ("siding", 11., MASONRY_IMPACT),
             ("ground", 0., "grit.ogg"),

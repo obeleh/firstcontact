@@ -95,7 +95,7 @@ The three `hit-body*.ogg` confirmations combine a shortened, pitch-lowered and f
 
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
 
-The window shatter `glass.ogg` was synthesized for First Contact from a noise burst and hundreds of damped, inharmonic pings by `scripts/make-glass-sound.py`. It contains no third-party recordings.
+The two glass shatters, door and gate sounds, and the rail, door, trunk and water impact variants are original OpenAI Sound effects edited, trimmed and levelled for First Contact. The water strike layers a short splash with a droplet.
 
 The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](https://opengameart.org/content/breathing-tired) on OpenGameArt, a person catching their breath after running. `scripts/make-breath-sound.py` trims two breaths, removes hiss and the voiced hum at the end of each exhale, and sets the level. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) permits modification and redistribution without attribution.
 
@@ -330,7 +330,7 @@ The four takes each of `pavement*.ogg`, `tile*.ogg` and `steel*.ogg` are origina
 
 ## Creek and timber footsteps
 
-The four splash steps and the two `plunge*.ogg` jump landings use filtered noise and bubble sounds synthesized by `scripts/make-country-steps.py`. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
+The four splash steps and the two `plunge*.ogg` jump landings use individual splashes generated with OpenAI Sound and edited for mono playback. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
 
 ## Temple and Waldau footsteps
 
