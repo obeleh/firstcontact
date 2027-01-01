@@ -35,8 +35,6 @@ pub(super) struct Wardrobe {
     knit: Handle<StandardMaterial>,
     /// The neck under each scanned face, helmeted then veteran.
     necks: [Handle<StandardMaterial>; 2],
-    /// Wet eyes on the veteran's otherwise matte skin.
-    eye_gloss: Handle<Image>,
 }
 
 /// The scans' albedo, texture times vertex shading, along their cut under
@@ -44,35 +42,13 @@ pub(super) struct Wardrobe {
 /// it on so the two meet without a change of tone.
 const NECK_ALBEDO: [[f32; 3]; 2] = [[0.12, 0.047, 0.021], [0.197, 0.08, 0.039]];
 
-/// The painted eyes on the veteran's face texture, in UV: centre and half
-/// size of each lid opening.
+/// The painted eye openings on the veteran's face texture, in UV: centre and
+/// half size of each.
+#[cfg(test)]
 const VETERAN_EYES: [(Vec2, Vec2); 2] = [
     (vec2(0.4282, 0.2807), vec2(0.0303, 0.0080)),
     (vec2(0.5758, 0.2807), vec2(0.0303, 0.0080)),
 ];
-
-/// Roughness, as a factor of the skin's, over the veteran's face texture:
-/// wet and glossy inside each lid opening, so the eyes catch a sharp
-/// highlight, matte skin everywhere else. Green holds the factor, as glTF's
-/// metallic-roughness maps do; metal (blue) is zero.
-fn eye_gloss(size: u32) -> Vec<u8> {
-    const WET: f32 = 0.2;
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let uv = (vec2(x as f32, y as f32) + 0.5) / size as f32;
-            let inside = VETERAN_EYES
-                .iter()
-                .map(|(centre, half)| ((uv - *centre) / *half).length())
-                .fold(f32::INFINITY, f32::min);
-            // Wet over the eye, back to skin across the lid margin.
-            let wet = ((1.1 - inside) / 0.35).clamp(0., 1.);
-            let factor = 1. - (1. - WET) * wet * wet * (3. - 2. * wet);
-            rgba.extend([255, (factor * 255.).round() as u8, 0, 255]);
-        }
-    }
-    rgba
-}
 
 /// Skin shading shared by the scanned faces and the neck below them.
 fn skin_shading(mat: &mut StandardMaterial) {
@@ -160,16 +136,6 @@ impl FromWorld for Wardrobe {
                 ..cloth.clone()
             });
         let cloth = world.resource_mut::<Assets<StandardMaterial>>().add(cloth);
-        const GLOSS: u32 = 512;
-        let eye_gloss = world
-            .resource_mut::<Assets<Image>>()
-            .add(surfaces::make_linear_map_image(
-                &eye_gloss(GLOSS),
-                GLOSS,
-                GLOSS,
-                bevy::image::ImageAddressMode::ClampToEdge,
-                bevy::image::ImageAddressMode::ClampToEdge,
-            ));
         let necks = NECK_ALBEDO.map(|[r, g, b]| {
             let mut neck = StandardMaterial {
                 base_color: Color::linear_rgb(r, g, b),
@@ -195,7 +161,6 @@ impl FromWorld for Wardrobe {
             cloth,
             knit,
             necks,
-            eye_gloss,
         }
     }
 }
@@ -2077,7 +2042,6 @@ fn skin(
     faces: Query<(&Name, &Children), Added<Name>>,
     handles: Query<&MeshMaterial3d<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    kit: Res<Wardrobe>,
 ) {
     for (name, children) in &faces {
         let veteran = match name.as_str() {
@@ -2091,7 +2055,6 @@ fn skin(
             {
                 skin_shading(&mut mat);
                 if veteran {
-                    mat.metallic_roughness_texture = Some(kit.eye_gloss.clone());
                     // Opening the eyes on the scan folded about 400 thin
                     // triangles along the lids. Culled, they open holes onto
                     // the skin behind, a jagged flap across each eye. Drawn,
@@ -2855,22 +2818,16 @@ mod face_tests {
     }
 
     #[test]
-    fn the_veterans_eyes_are_glossy_where_they_are_painted_and_his_skin_is_not() {
-        const SIZE: u32 = 256;
-        let gloss = eye_gloss(SIZE);
-        let at = |uv: Vec2| {
-            let p = (uv * SIZE as f32).as_uvec2().min(UVec2::splat(SIZE - 1));
-            gloss[((p.y * SIZE + p.x) * 4 + 1) as usize]
-        };
+    fn the_veterans_painted_eye_openings_are_lid_skin_for_the_shut_lid() {
+        // The eyeballs show the open eye; the openings painted on the scan
+        // only show in the seam of a shut lid (scripts/repaint-lid-margins.py).
         head("Veteran head", |_, _, color| {
             for (centre, half) in VETERAN_EYES {
-                // The dark iris under the wet centre.
-                assert!(sample(color, centre.to_array()).element_sum() < 0.3);
-                assert!(at(centre) < 80);
-                // Matte lid skin and brow above, cheek below.
-                for dy in [-2.5, 2.5] {
-                    assert_eq!(at(centre + vec2(0., dy * half.y)), 255);
-                }
+                let lid = sample(color, centre.to_array());
+                let above = sample(color, (centre - vec2(0., 2.5 * half.y)).to_array());
+                assert!(lid.element_sum() > 0.6 * above.element_sum(), "{lid} vs {above}");
+                let hue = |c: Vec3| c / c.element_sum();
+                assert!(hue(lid).distance(hue(above)) < 0.05, "{lid} vs {above}");
             }
         });
     }
