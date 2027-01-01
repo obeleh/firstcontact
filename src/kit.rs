@@ -1384,7 +1384,7 @@ mod tests {
             let middle = local(bones[FINGER3_2_R].translation);
             let joint = local(bones[FINGER2_2_R].translation);
             assert!(
-                joint.y > base.y + 0.009 && joint.x > 0.041,
+                joint.y > base.y + 0.011 && joint.x > 0.045,
                 "index knuckle {joint} against {base}"
             );
             assert!(
@@ -1400,6 +1400,15 @@ mod tests {
                 let thumb = local(bones[FINGER1_3_L].translation);
                 let fingers = local(bones[FINGER3_3_L].translation);
                 assert!(thumb.x < -0.025 && fingers.x > 0.025, "{thumb} {fingers}");
+                let start = local(bones[FINGER1_1_L].translation);
+                let end = local(
+                    bones[FINGER1_3_L]
+                        .transform_point(BONES[FINGER1_3_L].tail - BONES[FINGER1_3_L].head),
+                );
+                assert!(
+                    start.z - end.z > 0.075 && end.y - start.y > 0.04,
+                    "thumb {start} to {end}"
+                );
             }
         }
     }

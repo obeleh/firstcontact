@@ -319,7 +319,7 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
         out[arm.lower[1]] = Transform::from_translation(
             elbow_at + fore * (head(arm.lower[1]) - head(arm.lower[0])),
         )
-        .with_rotation(fore * Quat::IDENTITY.slerp(turn, 0.72));
+        .with_rotation(fore * Quat::IDENTITY.slerp(turn, if i == 0 { 0.79 } else { 0.72 }));
         let wrist_pose = elbow_at + fore * rest_fore;
         out[arm.wrist] = Transform::from_translation(wrist_pose).with_rotation(d.hands[i]);
 
@@ -359,9 +359,24 @@ pub fn solve(d: &Drivers) -> [Transform; BONES.len()] {
                     && let Some(rifle) = d.rifle
                 {
                     let along = rifle
-                        * vec3([0.30, 0.05, -0.055][j], [0.38, 0.12, -0.095][j], -1.).normalize();
+                        * vec3([0.50, 0.08, -0.16][j], [0.53, 0.15, -0.15][j], -1.).normalize();
                     let rest = d.hands[i] * (next - head(bone)).normalize();
                     rot = Quat::from_rotation_arc(rest, along) * d.hands[i];
+                }
+                // Lay the thumb diagonally along the handguard. Keep the
+                // base on the glove and taper back to the rubber at the tip.
+                if i == 0
+                    && f == 0
+                    && let Some(rifle) = d.rifle
+                {
+                    // Release smoothly on the way back to the magazine.
+                    let reach = (rifle.inverse() * (d.held[1] - d.held[0])).z;
+                    let guard = ((reach - 0.145) / 0.04).clamp(0., 1.);
+                    let along =
+                        rifle * vec3([0.05, 0.14, 0.2][j], [0.90, 0.54, 0.22][j], -1.).normalize();
+                    let rest = d.hands[i] * (next - head(bone)).normalize();
+                    let laid = Quat::from_rotation_arc(rest, along) * d.hands[i];
+                    rot = rot.slerp(laid, guard);
                 }
                 out[bone] = Transform::from_translation(at).with_rotation(rot);
                 at += rot * (next - head(bone));
@@ -420,7 +435,25 @@ mod tests {
         d.held[0] = head(WRIST_L) + roll * grasp(0);
         let bones = solve(&d);
         let remaining = bones[LOWERARM02_L].rotation.angle_between(roll);
-        assert!((0.2..0.35).contains(&remaining), "{remaining} rad");
+        assert!((0.2..0.23).contains(&remaining), "{remaining} rad");
+    }
+
+    #[test]
+    fn the_thumb_releases_gradually_as_the_hand_leaves_the_guard() {
+        let mut d = rest_drivers();
+        d.rifle = Some(Quat::IDENTITY);
+        let mut thumb = |reach| {
+            d.held[0].z = d.held[1].z - reach;
+            solve(&d)[FINGER1_1_L].rotation
+        };
+        let start = thumb(0.19);
+        let mut last = start;
+        for mm in (140..190).rev() {
+            let at = thumb(mm as f32 * 0.001);
+            assert!(last.angle_between(at) < 0.08);
+            last = at;
+        }
+        assert!(start.angle_between(last) > 0.2);
     }
 
     #[test]

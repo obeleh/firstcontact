@@ -524,7 +524,10 @@ mod tests {
                 }
                 if height > 1.5 && pitch == 0. {
                     let [left, right] = d.elbows.map(local);
-                    assert!((0.03..0.05).contains(&(left.y - right.y)), "{left} {right}");
+                    assert!(
+                        (0.036..0.05).contains(&(left.y - right.y)),
+                        "{left} {right}"
+                    );
                     assert!(left.x.abs() - right.x > 0.04);
                 }
             }
@@ -600,7 +603,7 @@ mod tests {
                     let index = local(posed[FINGER2_1_L].translation);
                     let ring = local(posed[FINGER4_1_L].translation);
                     assert!(
-                        index.z < -0.065 && ring.y < 0.027,
+                        index.z < -0.084 && ring.y < 0.021,
                         "eyecup clearance {index} {ring}"
                     );
                     assert!(bend.to_degrees() < 33., "support wrist {bend} rad");
@@ -627,7 +630,20 @@ mod tests {
                         let a = first.rotation * (BONES[bone - 1].head - BONES[bone - 2].head);
                         let b = t.rotation * (BONES[bone].tail - BONES[bone].head);
                         let curl = a.angle_between(b).to_degrees();
-                        assert!(curl > 68., "carry finger {finger} bends {curl} degrees");
+                        assert!(
+                            curl > if finger == 4 { 85. } else { 77. },
+                            "carry finger {finger} bends {curl} degrees"
+                        );
+                        if finger == 4 {
+                            let index = posed[FINGER2_3_R];
+                            let start = local(index.transform_point(
+                                BONES[FINGER2_3_R].tail - BONES[FINGER2_3_R].head,
+                            ));
+                            assert!(
+                                tip.x - start.x > 0.035 && start.z - tip.z < 0.071,
+                                "carry fingertips {start} {tip}"
+                            );
+                        }
                     }
                     if finger == 0 {
                         assert!(tip.y < -0.005, "{raised} {side}: thumb beneath {tip}");

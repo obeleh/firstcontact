@@ -800,15 +800,15 @@ pub struct OpticsHold {
 pub fn glasses_fingers(raised: bool) -> [[f32; 5]; 2] {
     if raised {
         [
-            [0.27, 0.194, 0.403, 0.423, 0.333],
-            [0.78, 0.30, 0.43, 0.41, 0.32],
+            [0.643, 0.233, 0.377, 0.416, 0.361],
+            [0.546, 0.323, 0.455, 0.410, 0.232],
         ]
     } else {
         // Curl the last two fingers around the hanging barrel. The
         // opposing thumb takes the load on its underside.
         [
             [0.18, 0.14, 0.2, 0.24, 0.28],
-            [0.80, 0.378, 0.51, 0.53, 0.458],
+            [0.981, 0.396, 0.509, 0.540, 0.587],
         ]
     }
 }
@@ -830,26 +830,26 @@ pub fn hold_glasses(figure: &mut Figure, raised: bool) {
     // Fit the left knuckles forward and below the rim, keeping
     // fingertip contact on the rubber rather than the objective hood.
     let support = (
-        vec3(-0.057, -0.0253, -0.1136),
-        vec3(0.927, -0.285, 0.245),
-        vec3(0.166, 0.896, 0.412),
-        0.182,
+        vec3(-0.0513, -0.030, -0.115),
+        vec3(0.798, -0.268, 0.541),
+        vec3(0.109, 0.945, 0.308),
+        0.209,
     );
     let right = if raised {
-        let roll = Quat::from_rotation_z(-0.22);
-        let axis = vec3(0.034, 0., 0.);
+        // Tuck the right elbow by taking more of the weight under
+        // the barrel, leaving the forward wrist free to turn.
         (
-            axis + roll * (vec3(0.064, -0.024, -0.082) - axis),
-            roll * vec3(-1., -0.038, 0.073),
-            roll * vec3(-0.015, 0.955, 0.296),
-            0.139,
+            vec3(0.0469, -0.0366, -0.0862),
+            vec3(-0.990, 0.115, 0.116),
+            vec3(0.126, 0.987, 0.102),
+            0.148,
         )
     } else {
         (
-            vec3(0.0542, -0.0028, -0.0804),
-            vec3(-0.91, -0.374, 0.178),
-            vec3(-0.297, 0.888, 0.351),
-            0.041,
+            vec3(0.065, 0.0092, -0.0715),
+            vec3(-0.926, -0.266, -0.266),
+            vec3(-0.374, 0.729, 0.573),
+            0.078,
         )
     };
     let mut turns = [Quat::IDENTITY; 2];
