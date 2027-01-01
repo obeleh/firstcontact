@@ -1627,13 +1627,13 @@ impl Figure {
             * Quat::from_rotation_z(-0.13 * weld)
             * Quat::from_rotation_x(-0.05 * weld);
         // Lying down, the neck extends from its base so the head rises
-        // over the shoulders and sits ~2 cm back on the stock comb behind
-        // the rear sight rather than crowding into the receiver.
+        // over the shoulders and sits 5 cm back, the cheek on the stock
+        // comb behind the receiver with the eye behind the rear sight.
         let extend = Quat::from_rotation_x(NECK_EXTEND * self.prone);
         let pivot = NECK_BASE + extend * (HEAD_PIVOT - NECK_BASE);
         Transform::from_translation(
             self.chest.transform_point(pivot) - rotation * HEAD_PIVOT
-                + Vec3::Z * (0.022 * self.prone),
+                + Vec3::Z * (0.052 * self.prone),
         )
         .with_rotation(rotation)
     }
@@ -2712,8 +2712,10 @@ mod tests {
             .arms
             .transform_point(RIFLE + f.raise + vec3(0., 0.01, -0.274));
         let gap = eye - aperture;
+        // The cheek rests on the stock comb, so the eye sits 7-10 cm
+        // behind the rear aperture, not over the receiver.
         assert!(
-            gap.x.abs() < 0.01 && gap.y.abs() < 0.015 && (0.02..0.06).contains(&gap.z),
+            gap.x.abs() < 0.01 && gap.y.abs() < 0.015 && (0.07..0.10).contains(&gap.z),
             "{gap}"
         );
         assert!((f.head().rotation * Vec3::NEG_Z).y.abs() < 0.13);
