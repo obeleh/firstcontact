@@ -47,7 +47,10 @@
 //! `FC_PARADE_DEATH` kills them that many frames before each capture.
 //! `FC_PARADE_SPIN` turns them on the spot at that many degrees a second.
 //! `FC_PARADE_REFERENCE`, as in `m_turn_left_90` or `m_turn_left_90,0.9`,
-//! stands a reference clip's stick figure beside them (see [`Ghost`]).
+//! stands a reference clip's stick figure beside them (see [`Ghost`]); in
+//! an `FC_SHOT_FRAMES` recording it also turns them as the clip turns its
+//! chest, from standing at the first recorded frame, in place of
+//! `FC_PARADE_SPIN`.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -120,6 +123,9 @@ pub(super) struct Shots {
     launch: Option<u32>,
     /// How many frames before each picture to save as well, for a video.
     frames: u32,
+    /// The chest's turn through the `FC_PARADE_REFERENCE` clip, radians at
+    /// the clip's samples a second, which turns a recorded parade.
+    turning: Option<(Vec<f32>, f32)>,
 }
 
 impl Shots {
@@ -211,6 +217,18 @@ impl Shots {
             frames: std::env::var("FC_SHOT_FRAMES").ok().map_or(0, |n| {
                 n.parse()
                     .expect("FC_SHOT_FRAMES: frames before the picture")
+            }),
+            turning: std::env::var("FC_PARADE_REFERENCE").ok().and_then(|spec| {
+                let name = spec.split(',').next()?.trim().to_owned();
+                let reference = crate::reference::Reference::load()
+                    .inspect_err(|e| warn!("FC_PARADE_REFERENCE: {e}"))
+                    .ok()?;
+                let clip = reference.clip(&name)?;
+                let curve = clip.curve("chest_yaw_deg")?;
+                Some((
+                    curve.iter().map(|d| d.to_radians()).collect(),
+                    clip.curve_fps,
+                ))
             }),
             launch: std::env::var("FC_SHOT_LAUNCH").ok().map(|n| {
                 n.parse()
@@ -304,9 +322,29 @@ impl Shots {
     }
 
     /// How far `FC_PARADE_SPIN` has turned them by this frame: zero at the
-    /// picture.
+    /// picture. A recording with `FC_PARADE_REFERENCE` turns them as the
+    /// clip turns its chest instead, from where they stood at its start.
     fn spun(&self) -> f32 {
+        if let Some(((curve, fps), seconds)) = self.turning.as_ref().zip(self.played()) {
+            let last = curve.len().saturating_sub(1);
+            let at = (seconds * fps).clamp(0., last as f32);
+            let i = (at as usize).min(last);
+            let j = (i + 1).min(last);
+            return curve[i] + (curve[j] - curve[i]) * (at - i as f32) - curve[0];
+        }
         self.spin() * (self.frame as f32 - self.settle as f32) / RECORDING_RATE
+    }
+
+    /// Seconds into the `FC_PARADE_REFERENCE` clip in a recording: it starts
+    /// at the first recorded frame, the soldiers standing still before it,
+    /// and they hold its last pose once it ends. `None` for a still picture
+    /// or without a reference.
+    fn played(&self) -> Option<f32> {
+        self.turning.as_ref()?;
+        (self.frames > 0).then(|| {
+            let recorded = self.frame as f32 + self.frames as f32 - self.settle as f32 - 1.;
+            (recorded / RECORDING_RATE).max(0.)
+        })
     }
 
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
@@ -627,9 +665,10 @@ pub(super) fn fixed_view(
 /// the clip's name from `tests/fixtures/motion/paths.json` and optionally
 /// how many seconds into it the picture falls (half way by default). It
 /// stands one place beyond the last paraded soldier, facing the way they
-/// faced when the clip began (as `FC_PARADE_SPIN` turns them), at the
-/// clip's own size, and plays on through an `FC_SHOT_FRAMES`
-/// recording, starting over at the end. The trunk is white, the left side
+/// faced when the clip began, at the clip's own size. An `FC_SHOT_FRAMES`
+/// recording plays it once from the first recorded frame, turning the
+/// soldiers with it, and holds its end; a still shows it at `at`, facing
+/// as `FC_PARADE_SPIN` turns them. The trunk is white, the left side
 /// blue and the right side orange.
 #[derive(Default)]
 pub(super) struct Ghost(Option<Option<(crate::reference::Paths, usize, f32)>>);
@@ -684,14 +723,20 @@ impl Ghost {
         let path = &paths.clips[*clip];
         let played = (shots.frame as f32 - shots.settle as f32) / RECORDING_RATE;
         let length = path.duration().max(1e-3);
-        let pose = path.pose((at + played).rem_euclid(length + 1. / path.fps));
+        // A recording that turns the soldiers with the clip plays it once in
+        // step with them; otherwise it plays round from `at`.
+        let (pose, began) = match shots.played() {
+            Some(seconds) => (path.pose(seconds.min(length)), shots.spun()),
+            None => (
+                path.pose((at + played).rem_euclid(length + 1. / path.fps)),
+                shots.spun() + shots.spin() * at,
+            ),
+        };
         let place = Transform::from_translation(
             last.feet + Quat::from_rotation_y(view.yaw) * vec3(-1.3, 0., 0.),
         )
         // Facing where the soldiers faced when the clip began.
-        .with_rotation(Quat::from_rotation_y(
-            last.yaw - shots.spun() - shots.spin() * at,
-        ));
+        .with_rotation(Quat::from_rotation_y(last.yaw - began));
         let side = |joint: usize| {
             let name = &paths.joints[joint];
             if name.starts_with("left_") {
@@ -798,6 +843,7 @@ mod tests {
             rocket: vec![],
             launch: None,
             frames: 0,
+            turning: None,
         });
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 0.4);
@@ -840,6 +886,7 @@ mod tests {
             rocket: vec![],
             launch: None,
             frames: 0,
+            turning: None,
         });
         world.run_system_once(fixed_view).unwrap();
         let view = world.get::<Transform>(camera).unwrap();
