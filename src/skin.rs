@@ -467,22 +467,31 @@ fn drivers(
 }
 
 /// Linear skinning rounds away the elbow point as the arm folds. Push
-/// the two sleeve weights either side of the crease out along the bend
-/// bisector. Keep the shoulder, cuff and solved hand fixed.
+/// the sleeve either side of the crease out along the bend bisector: the
+/// forearm's sleeve moves out, and the upper arm's two bones swing about
+/// the shoulder so their end at the elbow moves out with it. Moving the
+/// upper sleeve bone alone bent the upper arm halfway down, where its
+/// weight takes over from the shoulder's, and the arm read as a curved
+/// tube. Keep the shoulder, cuff and solved hand fixed.
 fn shape_sleeves(bones: &mut [Transform; BONES.len()]) {
     use skeleton::*;
     for (upper, sleeve, elbow, wrist) in [
         (UPPERARM01_L, UPPERARM02_L, LOWERARM01_L, WRIST_L),
         (UPPERARM01_R, UPPERARM02_R, LOWERARM01_R, WRIST_R),
     ] {
+        let shoulder = bones[upper].translation;
         let at = bones[elbow].translation;
-        let arm = (at - bones[upper].translation).normalize_or_zero();
+        let arm = (at - shoulder).normalize_or_zero();
         let fore = (bones[wrist].translation - at).normalize_or_zero();
         // Reach full projection a little beyond 60 degrees of flexion.
         let bend = ((0.95 - arm.dot(fore)) / 0.5).clamp(0., 1.);
-        let clearance = (at.y - 0.05).clamp(0., 0.015);
+        let clearance = (at.y - 0.05).clamp(0., 0.018);
         let point = (arm - fore).normalize_or_zero() * (clearance * bend);
-        bones[sleeve].translation += point;
+        let swing = Quat::from_rotation_arc(arm, (at + point - shoulder).normalize_or_zero());
+        bones[upper].rotation = swing * bones[upper].rotation;
+        let to = bones[sleeve].translation - shoulder;
+        bones[sleeve].translation = shoulder + swing * to;
+        bones[sleeve].rotation = swing * bones[sleeve].rotation;
         bones[elbow].translation += point;
     }
 }
