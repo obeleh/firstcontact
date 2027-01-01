@@ -155,6 +155,12 @@ function display(i) {
       selectJoint()
     };
   });
+  if (m.bend[j] != null) {
+    const line = document.createElement("div");
+    line.className = "bar";
+    line.textContent = j + " flexion · " + fmt(m.bend[j]) + "° · " + fmt(m.bend_rate[j]) + "°/s";
+    $("stats").append(line);
+  }
   const res = r.contacts.residuals;
   $("touch").innerHTML = "<h2>Contact · mm</h2>" + table(["Probe", "Gap", "Contact", "Slip / frame"],
       Object.entries(m.contacts).map(([k, [gap, down]]) => [k, fmt(gap), down ? "yes" : "no", fmt(m.slip[k])])
@@ -199,11 +205,16 @@ function selectActor() {
   $("events").replaceChildren(new Option("Jump to event", ""));
   rows.forEach((r, i) => r.metrics.events.forEach(e => $("events").add(new Option("#" + r.frame + "  " + e,
     i))));
-  for (const key of ["speed", "spin", "spike", "slip", "ik"]) {
+  for (const key of ["speed", "spin", "spike", "slip", "ik", "bend_rate"]) {
     const values = rows.map(r => peak(r.metrics[key]) ?? -1),
       max = Math.max(...values),
       i = values.indexOf(max);
-    if (max > 0) $("events").add(new Option("#" + rows[i].frame + "  peak " + key, i));
+    if (max > 0) {
+      const joint = Object.keys(rows[i].metrics[key]).find(k => rows[i].metrics[key][k] === max);
+      const option = new Option("#" + rows[i].frame + "  peak " + key.replace("_", " ") + " · " + joint, i);
+      if (key !== "slip") option.dataset.joint = joint;
+      $("events").add(option);
+    }
   }
   selectJoint();
 }
@@ -239,6 +250,11 @@ $("joint").value = "elbow.L";
 $("time").max = frames.length - 1;
 $("time").oninput = e => jump(+e.target.value);
 $("events").onchange = e => {
+  const joint = e.target.selectedOptions[0].dataset.joint;
+  if (joint) {
+    $("joint").value = joint;
+    selectJoint();
+  }
   if (e.target.value !== "") jump(+e.target.value);
   e.target.selectedIndex = 0
 };
@@ -266,4 +282,11 @@ window.onkeydown = e => {
   }
 };
 selectActor();
+function seekHash() {
+  const frame = Number(new URLSearchParams(location.hash.slice(1)).get("frame"));
+  const i = rows.findIndex(r => r.frame === frame);
+  if (i >= 0) jump(i);
+}
+window.onhashchange = seekHash;
+seekHash();
 </script></html>

@@ -43,6 +43,20 @@ def row(i=0, x=0, heel=0, speed=0, yaw=0, ads=0, dead=False):
 
 
 class Trace(unittest.TestCase):
+    def test_bend_rate_ignores_rigid_turn(self):
+        rows = [row(i) for i in range(3)]
+        for r, shoulder, hand in zip(
+            rows,
+            [[-1, 0, 0], [0, 0, -1], [0, 0, -1]],
+            [[1, 0, 0], [0, 0, 1], [1, 0, 0]],
+            strict=True,
+        ):
+            for k, p in [("shoulder.L", shoulder), ("wrist.L", hand)]:
+                r["post"][k] = [p, [0, 0, 0, 1]]
+        analyze(rows)
+        self.assertEqual(rows[1]["metrics"]["bend_rate"]["elbow.L"], 0)
+        self.assertEqual(rows[2]["metrics"]["bend_rate"]["elbow.L"], 90 * 30)
+
     def test_isolated_step_and_foot_release(self):
         rows = [row(), row(1, 0.02), row(2, 0, 0.03)]
         analyze(rows)
@@ -60,6 +74,8 @@ class Trace(unittest.TestCase):
         self.assertEqual(m["events"], ["death"])
         for name, value in [("fit", 100), ("project", 10), ("impact", 4)]:
             self.assertAlmostEqual(m["stages"][name]["elbow.L"], value)
+        self.assertAlmostEqual(m["stages"]["net"]["elbow.L"], 90)
+        self.assertAlmostEqual(m["stages"]["skin"]["elbow.L"], 0)
         self.assertEqual(m["step"]["elbow.L"], 94)
 
     def test_transitions_wrap_yaw_and_deduplicate(self):

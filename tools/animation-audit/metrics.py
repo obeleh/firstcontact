@@ -71,6 +71,23 @@ def distances(a, b):
     return {k: 1000 * math.dist(a[k][0], b[k][0]) for k in a if k in b}
 
 
+def flexion(pose):
+    """Unsigned bend in degrees. Using joint centres removes parent motion."""
+    result = {}
+    if pose:
+        for side in [".L", ".R"]:
+            for chain in [("hip", "knee", "ankle"), ("shoulder", "elbow", "wrist")]:
+                keys = [name + side for name in chain]
+                if all(k in pose for k in keys):
+                    a, b, c = (pose[k][0] for k in keys)
+                    if a != b and b != c:
+                        result[keys[1]] = angle(
+                            [y - x for x, y in zip(a, b, strict=True)],
+                            [y - x for x, y in zip(b, c, strict=True)],
+                        )
+    return result
+
+
 def contacts(row):
     # The parade stands on a level plane at the input foot height.
     result = {}
@@ -130,6 +147,9 @@ def analyze(rows):
         step = distances(a, b)
         speed = {k: v * fps for k, v in step.items()}
         spin = {k: angle(a[k][1], b[k][1], True) * fps for k in step}
+        bend = flexion(b)
+        old_bend = prev["metrics"]["bend"] if prev else {}
+        rate = {k: abs(bend[k] - old_bend[k]) * fps for k in bend if k in old_bend}
         # Isolated spikes stand out against linear interpolation. Also retain
         # actual steps: a lasting correction need never return to its start.
         nxt = rows[i + 1]["post"] if i + 1 < len(rows) else None
@@ -145,7 +165,9 @@ def analyze(rows):
             stages = {
                 "fit": distances(a, fit),
                 "project": distances(fit, projected),
+                "net": distances(a, projected),
                 "impact": distances(projected, physics["pose"]),
+                "skin": distances(physics["pose"], b),
             }
         current = contacts(row)
         slip = {}
@@ -161,6 +183,8 @@ def analyze(rows):
             "step": step,
             "speed": speed,
             "spin": spin,
+            "bend": bend,
+            "bend_rate": rate,
             "spike": spike,
             "ik": distances(row["pre"], b),
             "rewind": distances(row["rewind"], b),

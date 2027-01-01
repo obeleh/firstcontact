@@ -48,7 +48,8 @@ Transforms use `[position, rotation]` with XYZ metres, Y up, and XYZW quaternion
 ## Interpreting a spike
 
 - **Step** is the actual post-IK distance from the preceding sample. **Spike** is the distance to the midpoint of the two neighbours. It highlights a single-frame excursion but also responds to acceleration. The rotation plot uses the shorter quaternion arc. Angular speeds include parent motion.
-- On the first dead frame, **fit** measures previous drawn pose to initial rigid pose, **project** measures overlap removal, and **impact** measures the subsequent simulation step. These lengths can point in different directions. Their sum need not equal the visible step.
+- **Flexion** for a selected knee or elbow uses three post-IK joint centres. A straight limb reads 0°. The unsigned angle and its absolute change per second exclude rigid turns. They do not distinguish hyperextension or measure twist. Use the images alongside these values.
+- On the first dead frame, **fit** measures previous drawn pose to initial rigid pose and **project** measures overlap removal. **Net** is the direct distance from the last drawn pose to the projected pose before timed simulation. **Impact** measures the subsequent simulation step and **skin** measures the distance from that result to the drawn pose. These lengths can point in different directions. Their sum need not equal the visible step.
 - Contact is a geometric estimate on the flat parade plane. A sole probe is down within 5 mm of the input foot plane or below. Grip uses a 10 mm palm socket tolerance. Binoculars use a 21 mm barrel clearance threshold. Slip measures horizontal travel for each continuously grounded probe and prop-local travel for a continuously held hand. Airborne and released samples are omitted.
 - Stock measures the rifle origin's offset from its nominal raised position in the chest frame. Cheek measures the aiming eye's offset from the sight line at the intended 78–98 mm relief. Both are aim alignment proxies. Expect large distances when lowered or released. Neither measures mesh penetration.
 - Lid gap tracks signed vertical separation of two rest-margin vertices near each iris centre, deformed by every final morph weight. It samples a single column and cannot measure visible area. Gaze error compares the actual target direction before smoothing with the drawn eyeball direction. The trace preserves the node direction, any extra child rotation, and the composed direction used by the inspector.
@@ -60,4 +61,36 @@ Transforms use `[position, rotation]` with XYZ metres, Y up, and XYZW quaternion
 mkdir -p tmp
 FC_ANIMATION_TRACE=1 cargo test -q --locked --release -p fc-client --lib -- client::trace::tests
 uv run -q --no-project python -B tools/animation-audit/test_audit.py
+```
+
+## Whole-build A/B
+
+Run on the capture Mac from the repo root. Supply two trusted local revisions and a fresh output directory. Both commits must include the parade controls for the chosen cases. Motion exports require at least one traced revision. The face sheet also works with two earlier builds.
+
+```bash
+uv run -q scripts/animation-audit/compare.py BASE_SHA CANDIDATE_SHA tmp/ab \
+  --case death --case walk --case turn --case raise --case faces
+```
+
+Open `tmp/ab/index.html`. The top row of each strip is the baseline. Each outlined column marks the transition. Open either speed below a strip to loop the comparison, or use the inspector link to jump directly to that frame and step through the recording. The manifest lists the full SHAs, executable hashes, capture inputs and verification level. The helper uses ffmpeg with libx264 and the shared GPU slot script. Build dependencies are cached under `target/animation-audit`. Each revision gets its own fresh source tree, game, assets and muted settings under `tmp/`. The helper removes these temporary trees and raw PNGs when it exits.
+
+| Case | What it exercises |
+|---|---|
+| death | Standing rifleman, chest hit, 36 frames |
+| walk | Idle, walk at 1.4 m/s, stop, 48 frames |
+| turn | Idle, 90° turn, walk and stop, 150 frames |
+| raise | Third shot of a held-aim respawn, 36 frames. The first captured frame is already 40% raised on this build. The first observed increase marks the event |
+| faces | Twelve veteran views per build. Three angles at 1.1 and 3 m, then front and three-quarter views of jaw open, smile and blink at 1.1 m |
+
+Without flags the script runs death and walk. Each motion event exports up to seven consecutive frames as a PNG and up to nineteen paired frames as two silent MP4s, at 30 and 7.5 fps. Clip edges shorten the window. The same images play at both rates.
+
+The detector marks a start or stop across 0.05 m/s, a turn onset or reversal above 1°/s, the start of increasing ADS, and the first dead frame after a live one. The parade holds a constant ADS request. The raise case uses the existing death and respawn sequence to reset the eased aim with the same request. It captures the remaining lift and a second death. It cannot show the first portion of a voluntary raise from idle.
+
+With two traces, matching requires identical frame keys, pose clocks, simulation ticks, cameras and inputs. Events from either side are reviewed at the original counters. With a historical uninstrumented build only the scripted controls and image sequences can be checked on that side. The traced build supplies the event times. Never infer baseline joint measurements from candidate telemetry.
+
+For two already recorded 1440p parades, keep their raw directories until the following export finishes. Supply each build's torso with `--torsos BASE_GLB CANDIDATE_GLB` if they differ. Use `--actor` and `--shot` to choose a track. The export writes an inspector for each side, paired strips and clips, and `events.json`.
+
+```bash
+uv run -q tools/animation-audit/review.py tmp/before tmp/after tmp/events --actor 1 --shot 0
+uv run -q --no-project --with pillow python -B tools/animation-audit/test_review.py
 ```
