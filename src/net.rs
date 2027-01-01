@@ -10971,7 +10971,11 @@ mod tests {
                 let back: Pose = transport::decode(&bytes).unwrap();
                 assert_eq!(back.limp, limp, "yaw {yaw}");
                 // Only the two lowest bits of the heading change.
-                assert!(back.yaw.to_bits() ^ yaw.to_bits() <= 3, "{yaw} became {}", back.yaw);
+                assert!(
+                    back.yaw.to_bits() ^ yaw.to_bits() <= 3,
+                    "{yaw} became {}",
+                    back.yaw
+                );
                 // Every limp takes the same bytes, so deltas line up.
                 let plain = Pose {
                     limp: Limp::None,
@@ -10987,7 +10991,11 @@ mod tests {
         p.health.wound(injury::Region::Thigh, false);
         assert_eq!(Pose::of(1, &p).limp, Limp::Left);
         p.health.wound(injury::Region::Pelvis, false);
-        assert_eq!(Pose::of(1, &p).limp, Limp::Left, "a pelvis wound has no side");
+        assert_eq!(
+            Pose::of(1, &p).limp,
+            Limp::Left,
+            "a pelvis wound has no side"
+        );
     }
 
     #[test]
