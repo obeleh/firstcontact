@@ -71,7 +71,7 @@ const LEG_OPEN: f32 = 0.38;
 const LEG_FOLD: f32 = 0.44;
 /// The same for the other leg of a body face down, which followed the line
 /// of the body and lay parallel to it.
-const FAR_LEG_OPEN: f32 = 0.24;
+const FAR_LEG_OPEN: f32 = 0.3;
 const FAR_LEG_FOLD: f32 = 0.5;
 /// How long the lower palm of a body going over onto its side braces, and
 /// how long it takes to let go.
@@ -1601,7 +1601,7 @@ impl Collapse {
             return ankle;
         }
         let (knelt, delay, spread, rest) = if near {
-            (1.9, 0.12, 0.65, LEG_FOLD)
+            (1.9, 0.12, 0.47, LEG_FOLD)
         } else {
             (1.9, 0., 0.6, FAR_LEG_FOLD)
         };
@@ -1647,6 +1647,10 @@ fn turn_torso(f: &Figure, axis: Vec3, angle: f32) -> Figure {
     g.arms.translation = pelvis + r * (g.arms.translation - pelvis);
     g
 }
+
+/// When, in seconds after the hit, the far leg of a body falling onto its
+/// back starts to straighten, and over how long.
+const FAR_KNEE_LAG: (f32, f32) = (0.5, 0.62);
 
 /// How high the shoulder joints of a body lying on its back stay: the
 /// shoulder blades and the pack are under them.
@@ -1737,7 +1741,14 @@ impl Collapse {
             } else {
                 hip + vec3(sign * 0.1, 0., -0.76)
             };
+            // The far knee stays up a little longer and straightens about
+            // a fifth of a second after the near one has come to rest.
             let slide = ease((p - 0.4) / 0.6);
+            let slide = if near {
+                slide
+            } else {
+                slide.min(ease((self.elapsed - FAR_KNEE_LAG.0) / FAR_KNEE_LAG.1))
+            };
             let ankle = planted.lerp(rest.with_y(0.085), slide);
             let pole = if near {
                 vec3(sign * 1.2 * slide, 1. - 0.6 * slide, -1.)
@@ -3151,19 +3162,22 @@ mod tests {
 
     #[test]
     fn a_fall_forward_opens_its_knees_one_after_the_other_and_rests_with_the_boots_apart() {
-        // Judge rounds 18-20: both knees snapped from kneeling to straight in
-        // 0.2 s as the hips fell, and the legs settled parallel.
+        // Judge rounds 18-21: both knees snapped from kneeling to straight in
+        // 0.2 s as the hips fell, and the legs settled parallel. The judge's
+        // sheet times run 0.3 s after the hit, so their 1.4 s is 1.1 s here.
         for seed in 0..4 {
             let mut c =
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed);
             let near = usize::from(c.rest_roll > 0.);
             let mut bends = Vec::new();
+            let mut lifts = Vec::new();
             let mut f = c.figure(&collapsed_rig(Health::default(), &c));
             for _ in 0..180 {
                 c.step(1. / 60.);
                 f = c.figure(&collapsed_rig(Health::default(), &c));
                 c.limp(&mut f, 1. / 60.);
                 bends.push(knee_bends(&f));
+                lifts.push(shin_lifts(&c, &f));
             }
             let rest = bends[bends.len() - 1];
             // When each knee, past its deepest bend, opens beyond `deg`.
@@ -3174,22 +3188,20 @@ mod tests {
                 (deepest..bends.len()).find(|&k| bends[k][i] < deg).unwrap() as f32 / 60.
             };
             let far = 1 - near;
-            // From leaving the kneel to within 10 degrees of rest. Judge
-            // round 20: the near shin still dropped flat within 0.4 s, so it
-            // now stays up until about 1.4 s.
-            let spread = |i: usize| opens(i, rest[i] + 10.) - opens(i, 100.);
-            assert!(
-                spread(far) > 0.28 && spread(near) > 0.55,
-                "seed {seed}: the knees open in {} and {} s",
-                spread(far),
-                spread(near)
-            );
             let lag = opens(near, 100.) - opens(far, 100.);
             assert!((0.08..0.2).contains(&lag), "seed {seed}: {lag} s");
+            // The near heel is still 20-38 degrees up at 1.1 s, when the far
+            // one already lies flat, and comes down by 1.35 s.
+            let at = |t: f32| lifts[(t * 60.) as usize - 1];
             assert!(
-                opens(near, rest[near] + 10.) >= 1.35,
-                "seed {seed}: the near shin is down by {} s",
-                opens(near, rest[near] + 10.)
+                (20. ..38.).contains(&at(1.1)[near]) && at(1.1)[far] < 5.,
+                "seed {seed}: the shins lift {:?} at 1.1 s",
+                at(1.1)
+            );
+            assert!(
+                at(1.35)[near] < 10.,
+                "seed {seed}: the near shin lifts {} at 1.35 s",
+                at(1.35)[near]
             );
             // Both knees stay bent 20-34 degrees: the far leg no longer lies
             // straight beside the other.
@@ -3200,7 +3212,65 @@ mod tests {
             let root = root_adjust(&c, Transform::IDENTITY);
             let ankles = f.shins.map(|s| root.transform_point(s.end()).with_y(0.));
             let apart = ankles[0].distance(ankles[1]);
-            assert!((0.3..0.5).contains(&apart), "seed {seed}: {apart}");
+            assert!((0.3..0.55).contains(&apart), "seed {seed}: {apart}");
+            // Round 21: the thighs lay only about 26 degrees apart.
+            let thighs = f
+                .thighs
+                .map(|t| (root.rotation * (t.end() - t.at.translation)).with_y(0.));
+            let open = thighs[0].angle_between(thighs[1]).to_degrees();
+            assert!(
+                (37. ..45.).contains(&open),
+                "seed {seed}: the thighs open {open}"
+            );
+        }
+    }
+
+    /// How far each shin of `f` rises from the knee to the ankle above the
+    /// floor, in degrees.
+    fn shin_lifts(c: &Collapse, f: &Figure) -> [f32; 2] {
+        let root = root_adjust(c, Transform::IDENTITY);
+        [0, 1].map(|i| {
+            let shin = root.rotation * (f.shins[i].end() - f.shins[i].at.translation);
+            shin.normalize().y.asin().to_degrees().max(0.)
+        })
+    }
+
+    #[test]
+    fn a_fall_onto_the_back_straightens_one_knee_after_the_other() {
+        // Judge round 21: sat with both knees bent, then lay with both legs
+        // long within 0.2 s. The sheet's 1.2 s is 0.9 s after the hit.
+        for seed in 0..4 {
+            let mut c =
+                Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., seed);
+            let far = usize::from(c.rest_roll < 0.);
+            let mut bends = Vec::new();
+            let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+            for _ in 0..150 {
+                c.step(1. / 60.);
+                f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 60.);
+                bends.push(knee_bends(&f));
+            }
+            assert!(c.supine);
+            let rest = bends[bends.len() - 1];
+            // When each knee comes within 5 degrees of where it rests.
+            let settles = |i: usize| {
+                (0..bends.len())
+                    .rev()
+                    .find(|&k| (bends[k][i] - rest[i]).abs() > 5.)
+                    .unwrap() as f32
+                    / 60.
+            };
+            let held = bends[(0.9 * 60.) as usize - 1][far];
+            assert!(
+                held > 40.,
+                "seed {seed}: the far knee bends {held} at 0.9 s"
+            );
+            let lag = settles(far) - settles(1 - far);
+            assert!(
+                (0.12..0.3).contains(&lag),
+                "seed {seed}: the far knee settles {lag} s after the near one"
+            );
         }
     }
 
