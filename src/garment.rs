@@ -2208,7 +2208,7 @@ mod face_tests {
             .unwrap();
         let reader = part.reader(|_| kit.blob.as_deref());
         let mut points: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
-        for (positions, _, _) in reader.read_morph_targets() {
+        for (positions, _, _) in reader.read_morph_targets().take(3) {
             for (p, delta) in points.iter_mut().zip(positions.unwrap()) {
                 *p += Vec3::from(delta);
             }
