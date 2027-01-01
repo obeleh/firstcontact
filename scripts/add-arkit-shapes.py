@@ -58,9 +58,8 @@ SOURCE = ROOT / "assets-src" / "makehuman"
 FACES = ("face1", "Veteran head")
 ARKIT = sources.ARKIT
 ARRAY_BUFFER = 34962
-# The eyeballs' centres in the head frame (the veteran's, from
-# give-veteran-eyeballs.py; the helmeted face is the same scan).
-EYE_CENTRES = np.array([[0.03203, 0.64964, -0.11402], [-0.03153, 0.64972, -0.11408]])
+# Each face's eyeball nodes (give-veteran-eyeballs.py, give-face1-eyeballs.py).
+EYES = {"face1": "face1 eye", "Veteran head": "Veteran eye"}
 EYE_RADIUS = 0.012
 LID_CLEARANCE = 0.0009
 LID_FOLLOW = 0.0027
@@ -441,11 +440,11 @@ def follow_the_gaze(shapes):
             d *= min(1.0, LID_FOLLOW / max(most, 1e-9))
 
 
-def keep_off_the_eyes(scan, shapes):
+def keep_off_the_eyes(scan, shapes, centres):
     """Lid skin that rests outside an eyeball stays outside it."""
     for name, d in shapes.items():
         after = scan + d
-        for c in EYE_CENTRES:
+        for c in centres:
             r0 = np.linalg.norm(scan - c, axis=1)
             r1 = np.linalg.norm(after - c, axis=1)
             limit = np.minimum(r0, EYE_RADIUS + LID_CLEARANCE)
@@ -495,7 +494,9 @@ def main():
             shapes["eyeBlinkLeft"], shapes["eyeBlinkRight"] = split_blink(
                 scan, glb.view(blink["POSITION"]).astype(np.float64))
         follow_the_gaze(shapes)
-        keep_off_the_eyes(scan, shapes)
+        centres = [np.array(n["translation"]) for n in doc["nodes"]
+                   if n.get("name") in (f"{EYES[name]} L", f"{EYES[name]} R")]
+        keep_off_the_eyes(scan, shapes, centres)
         new = []
         for arkit in ARKIT:
             d = shapes[arkit].astype(np.float32)

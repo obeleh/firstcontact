@@ -388,11 +388,22 @@ def add_image(glb, pixels):
 
 def main():
     glb = cars.Glb(MODEL)
+    if give_eyeballs(glb, HEAD, "Veteran", [HEAD]):
+        glb.save(MODEL)
+
+
+def give_eyeballs(glb, HEAD, owner, scenes, ball_textures=None, pixels=None):
+    """Eyeballs for the scanned face `HEAD`: nodes `<owner> eye L` and
+    `<owner> eye R` in each of `scenes`. Their textures are drawn from the
+    face's painted irises unless `ball_textures` (L, R) are given. The lid
+    openings are found in the face's texture pixels, or, with `pixels`,
+    at the pixels that function gives for head-frame positions (and the
+    face's texture is left as it is). Returns whether anything changed."""
     head = next(n for n in glb.doc["nodes"] if n.get("name") == HEAD)
     mesh = glb.doc["meshes"][head["mesh"]]
     if mesh.get("extras", {}).get(MARK):
         print(f"{HEAD}: already done")
-        return
+        return False
     (prim,) = mesh["primitives"]
     attrs = prim["attributes"]
     names = ["POSITION", "NORMAL", "COLOR_0"] + [f"target{k}" for k in range(len(prim.get("targets", [])))]
@@ -406,7 +417,7 @@ def main():
 
     # Finer triangles round the eyes, so the lid margins are cut smoothly.
     for _ in range(2):
-        px = data["TEXCOORD_0"] * size
+        px = pixels(data["POSITION"]) if pixels else data["TEXCOORD_0"] * size
         near_eye = np.zeros(len(px), bool)
         for eye in EYES:
             near_eye |= np.abs(opening(px, eye)) < 14.0
@@ -424,7 +435,7 @@ def main():
     wtris = weld[tris]
     edges = edges_of(wtris)
     px = np.zeros((len(welded), 2))
-    px[weld] = uv * size
+    px[weld] = pixels(v) if pixels else uv * size
 
     # Only the skin seen from the front moves: the scan also models the
     # inside of each lid, running back into the socket, and lifted onto the
@@ -435,7 +446,7 @@ def main():
     inside_any = np.zeros(len(welded), bool)
     region_any = np.zeros(len(welded), bool)
     for eye in EYES:
-        pupil = surface_point(v, uv, tris, np.array(eye["iris"]) / size)
+        pupil = surface_point(v, pixels(v) / size if pixels else uv, tris, np.array(eye["iris"]) / size)
         # The front of the ball a little behind the lids.
         centre = pupil + np.array([0.0, 0.0, RADIUS + BEHIND])
         centres[eye["side"]] = centre
@@ -495,7 +506,8 @@ def main():
         if "min" in a:
             a["min"], a["max"] = array.min(0).tolist(), array.max(0).tolist()
         contents[a["bufferView"]] = array.tobytes()
-    contents[glb.doc["images"][face_index]["bufferView"]] = jpeg(wet_rim(face, EYES))
+    if not pixels:
+        contents[glb.doc["images"][face_index]["bufferView"]] = jpeg(wet_rim(face, EYES))
     repack(glb, contents)
     # The helmeted face shares the scan's triangle list; the veteran gets his own.
     prim["indices"] = glb.append(tris.astype(np.uint32).ravel(), ELEMENT_ARRAY_BUFFER, "SCALAR")
@@ -503,12 +515,14 @@ def main():
     # The balls.
     bv, bn, buv, bt = sphere()
     meshes = glb.doc["meshes"]
-    scene = next(s for s in glb.doc["scenes"] if s.get("name") == HEAD)
     for eye in EYES:
-        texture = add_image(glb, eyeball_texture(face, eye))
+        if ball_textures:
+            texture = ball_textures[eye["side"]]
+        else:
+            texture = add_image(glb, eyeball_texture(face, eye))
         glb.doc["materials"].append(
             {
-                "name": f"Veteran · eye {eye['side']}",
+                "name": f"{owner} · eye {eye['side']}",
                 "pbrMetallicRoughness": {
                     "baseColorTexture": {"index": texture},
                     "metallicFactor": 0.0,
@@ -518,7 +532,7 @@ def main():
         )
         meshes.append(
             {
-                "name": f"Veteran eye {eye['side']}",
+                "name": f"{owner} eye {eye['side']}",
                 "primitives": [
                     {
                         "attributes": {
@@ -534,15 +548,17 @@ def main():
         )
         glb.doc["nodes"].append(
             {
-                "name": f"Veteran eye {eye['side']}",
+                "name": f"{owner} eye {eye['side']}",
                 "mesh": len(meshes) - 1,
                 "translation": centres[eye["side"]].tolist(),
             }
         )
-        scene["nodes"].append(len(glb.doc["nodes"]) - 1)
+        for scene in glb.doc["scenes"]:
+            if scene.get("name") in scenes:
+                scene["nodes"].append(len(glb.doc["nodes"]) - 1)
 
     mesh.setdefault("extras", {})[MARK] = True
-    glb.save(MODEL)
+    return True
 
 
 def append_vec2(glb, array):

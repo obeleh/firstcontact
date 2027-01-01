@@ -568,6 +568,17 @@ pub(super) fn face(
     }
 }
 
+/// `FC_GAZE`, as in `0.2,-0.3`, holds every eye turned that far right and
+/// up from rest (radians), for pictures of the lids following it.
+fn held_gaze() -> Option<Vec2> {
+    static HELD: std::sync::OnceLock<Option<Vec2>> = std::sync::OnceLock::new();
+    *HELD.get_or_init(|| {
+        let spec = std::env::var("FC_GAZE").ok()?;
+        let (x, y) = spec.split_once(',').expect("FC_GAZE: yaw,pitch");
+        Some(vec2(x.trim().parse().expect("FC_GAZE yaw"), y.trim().parse().expect("FC_GAZE pitch")))
+    })
+}
+
 /// `FC_FACE`, as in `jawOpen=1,mouthSmileLeft=0.5`, holds those ARKit
 /// shapes on every face, for pictures of them.
 fn held_shapes() -> &'static [(usize, f32)] {
@@ -600,9 +611,10 @@ fn expression(targets: usize, blink: f32, wince: f32) -> [f32; 3] {
     }
 }
 
-/// One of the veteran's eyeballs (`scripts/give-veteran-eyeballs.py`),
-/// turned to look like a real eye: at a camera that meets his gaze, else
-/// ahead with small saccades.
+/// One of a scanned face's eyeballs (`scripts/give-veteran-eyeballs.py`,
+/// `scripts/give-face1-eyeballs.py`), turned to look like a real eye: at a
+/// camera that meets his gaze, else ahead with small saccades. The lids
+/// follow it through the face's `eyeLook*` shapes.
 #[derive(Component)]
 pub(super) struct Eye {
     soldier: Option<Entity>,
@@ -612,7 +624,7 @@ pub(super) struct Eye {
 
 type NewEye = (Added<Name>, Without<Eye>);
 
-/// Turn each eyeball towards what it looks at.
+/// Turn each eyeball towards what it looks at, and its lids with it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eyes(
     mut commands: Commands,
@@ -623,9 +635,10 @@ pub(super) fn eyes(
     camera: Single<&GlobalTransform, With<Camera3d>>,
     globals: Query<&GlobalTransform>,
     mut balls: Query<(&mut Eye, &mut Transform, &ChildOf)>,
+    mut faces: Query<(&ChildOf, &mut bevy::mesh::morph::MorphWeights), With<Face>>,
 ) {
     for (entity, name) in &new {
-        if name.as_str().starts_with("Veteran eye ") {
+        if name.as_str().starts_with("Veteran eye ") || name.as_str().starts_with("face1 eye ") {
             let soldier = parents
                 .iter_ancestors(entity)
                 .find(|e| remotes.contains(*e));
@@ -645,15 +658,54 @@ pub(super) fn eyes(
         let Ok(head) = globals.get(parent.parent()) else {
             continue;
         };
-        let aim = if remote.alive() {
+        let aim = if let Some(held) = held_gaze() {
+            vec2(held.x, held.y + REST_PITCH)
+        } else if remote.alive() {
             gaze(head, transform.translation, viewer, now, remote.id())
         } else {
             vec2(0., -0.15)
         };
         eye.gaze = eye.gaze.lerp(aim, ease);
         transform.rotation = look(eye.gaze);
+        // The face's eyes share its parent: the head's scene.
+        for (face, mut weights) in &mut faces {
+            if face.parent() != parent.parent() {
+                continue;
+            }
+            let Some(first) = weights.weights().len().checked_sub(ARKIT.len()) else {
+                continue;
+            };
+            for (name, w) in lids(eye.gaze, transform.translation.x > 0.) {
+                let k = first + ARKIT.iter().position(|n| *n == name).unwrap();
+                if weights.weights()[k] != w {
+                    weights.weights_mut()[k] = w;
+                }
+            }
+        }
     }
 }
+
+/// How far the lids follow a gaze, as the face's `eyeLook*` weights for
+/// the eye on the subject's right (+X) or left: fully at 0.45 rad up or
+/// down from the resting pitch (2.7 mm of lid, Rocketbox's 2.4 to 3.0 mm)
+/// and at 0.6 rad across.
+fn lids(gaze: Vec2, right: bool) -> [(&'static str, f32); 4] {
+    let up = (gaze.y - REST_PITCH) / 0.45;
+    let across = gaze.x / 0.6;
+    // Yaw right turns the subject's right eye out, his left eye in.
+    let (out, inward) = if right { (across, -across) } else { (-across, across) };
+    let side = |l: &'static str, r: &'static str| if right { r } else { l };
+    [
+        (side("eyeLookUpLeft", "eyeLookUpRight"), up.clamp(0., 1.)),
+        (side("eyeLookDownLeft", "eyeLookDownRight"), (-up).clamp(0., 1.)),
+        (side("eyeLookOutLeft", "eyeLookOutRight"), out.clamp(0., 1.)),
+        (side("eyeLookInLeft", "eyeLookInRight"), inward.clamp(0., 1.)),
+    ]
+}
+
+/// The pitch at which an eye rests: a little low, tucking the iris under
+/// the upper lid with no white showing beneath it.
+const REST_PITCH: f32 = -0.215;
 
 /// Where an eye at `at` in a head placed by `head` looks, as yaw right and
 /// pitch up: at the viewer when the viewer is close and in front of him,
@@ -669,11 +721,11 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
     let g = if contact {
         // Focus through a very close camera to limit convergence. Clamp
         // the shared target before solving either eye's horizontal angle.
-        let depth = (-to.z).max(1.45);
+        let depth = (-to.z).max(0.9);
         // The scan exposes more white on the viewer's right.
         // Shift the common fixation toward that side up close, keeping
         // both optical axes convergent even at the edge of the opening.
-        let centre = -0.053 * (2. - to.length()).clamp(0., 1.);
+        let centre = -0.066 * (2. - to.length()).clamp(0., 1.);
         let yaw = (local.x.atan2(-local.z) + glance.x * size * 0.2).clamp(-0.26, 0.26) + centre;
         vec2(
             (depth * yaw.tan() - at.x).atan2(depth),
@@ -682,10 +734,9 @@ fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -
     } else {
         glance * size
     };
-    // The lids do not follow the eye, so it turns only as far as the iris
-    // stays in the opening. At rest the ball sits a little low, tucking
-    // the iris under the upper lid with no white showing beneath it.
-    vec2(g.x.clamp(-0.35, 0.35), (g.y - 0.215).clamp(-0.30, -0.105))
+    // The lids follow the eye up and down (see `lids`), so it may turn a
+    // little further than the opening alone would allow.
+    vec2(g.x.clamp(-0.4, 0.4), (g.y + REST_PITCH).clamp(-0.42, -0.02))
 }
 
 /// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.
@@ -786,19 +837,58 @@ mod eye_tests {
     }
 
     #[test]
+    fn the_helmeted_faces_eyes_converge_on_a_viewer_0_9_m_away() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let at = |name: &str| {
+            let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+            Vec3::from(node.transform().decomposed().0)
+        };
+        let eyes = [at("face1 eye L"), at("face1 eye R")];
+        let head = GlobalTransform::IDENTITY;
+        let mid = (eyes[0] + eyes[1]) / 2.;
+        for across in [-0.15_f32, 0., 0.2] {
+            let viewer = mid + vec3(across, 0.05, -0.9);
+            // Each eye's line of sight: its turn away from rest.
+            let sight = eyes.map(|e| {
+                let g = gaze(&head, e, viewer, 1., 7);
+                look(vec2(g.x, g.y - REST_PITCH)) * Vec3::NEG_Z
+            });
+            // Where the first eye's line reaches 0.9 m ahead: the second
+            // eye's line passes within a degree of it.
+            let target = eyes[0] + sight[0] * (0.9 / -sight[0].z);
+            let miss = sight[1].angle_between(target - eyes[1]).to_degrees();
+            assert!(miss < 1., "{across}: {miss}°");
+            assert!(target.distance(viewer) < 0.08, "{across}: {target} {viewer}");
+        }
+    }
+
+    #[test]
+    fn the_lids_follow_the_eye_up_and_down() {
+        let rest = vec2(0., REST_PITCH);
+        assert!(lids(rest, true).iter().all(|(_, w)| *w == 0.));
+        let up = lids(rest + vec2(0., 0.2), false);
+        assert!(up[0] == ("eyeLookUpLeft", 0.2 / 0.45) && up[1].1 == 0.);
+        let down = lids(rest - vec2(0., 0.6), true);
+        assert!(down[1] == ("eyeLookDownRight", 1.) && down[0].1 == 0.);
+        // Looking right turns the right eye out and the left eye in.
+        assert!(lids(rest + vec2(0.3, 0.), true)[2] == ("eyeLookOutRight", 0.5));
+        assert!(lids(rest + vec2(0.3, 0.), false)[3] == ("eyeLookInLeft", 0.5));
+    }
+
+    #[test]
     fn both_eyes_share_focus_across_the_edge_of_a_close_view() {
         let head = GlobalTransform::IDENTITY;
         for angle in [0_f32, 38., 42.] {
             let viewer = Quat::from_rotation_y(angle.to_radians()) * Vec3::NEG_Z * 0.65;
             let [l, r] = [-0.032, 0.032].map(|x| gaze(&head, Vec3::X * x, viewer, 1., 7).x);
-            assert!((l - r).abs() < 0.045, "{angle}: {l} {r}");
+            assert!((l - r).abs() < 0.08, "{angle}: {l} {r}");
             if angle == 0. {
                 // A close frontal camera used to steer the image-right
                 // pupil in towards the nose, past the globe centre.
                 assert!(l < -0.015 && l > -0.05, "{l}");
             }
             if angle < 40. {
-                let miss = (l.tan() - r.tan()) * 1.45 - 0.064;
+                let miss = (l.tan() - r.tan()) * 0.9 - 0.064;
                 assert!(miss.abs() < 0.0001, "{miss}");
             }
         }
