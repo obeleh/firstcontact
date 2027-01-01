@@ -706,6 +706,7 @@ pub fn soldier(
         part(chest),
         Transform::from_xyz(0., 0.855, 0.),
     ));
+    vest.observe(bind_belt);
     // The observer's cape drapes the shoulders and upper back.
     if variant == 1 {
         vest.insert(garment::Ghillie);
@@ -839,9 +840,10 @@ pub fn remotes(
     ),
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
-    (watch, shots): (
+    (watch, shots, mut belts): (
         Res<super::watch::Watch>,
         Option<Res<super::dev_shot::Shots>>,
+        Query<&mut bevy::mesh::morph::MorphWeights, With<Belt>>,
     ),
 ) {
     let parade = shots.and_then(|shots| shots.parade());
@@ -1062,6 +1064,130 @@ pub fn remotes(
                 )
             });
     }
+    for (.., children, _) in &existing {
+        let (mut vest, mut pelvis) = (None, Quat::IDENTITY);
+        for child in children.iter() {
+            match joints.get(child) {
+                Ok((Joint::Chest, at, _)) => vest = Some((child, at.rotation)),
+                Ok((Joint::Pelvis, at, _)) => pelvis = at.rotation,
+                _ => {}
+            }
+        }
+        if let Some((vest, chest)) = vest
+            && let Ok(mut weights) = belts.get_mut(vest)
+        {
+            weights
+                .weights_mut()
+                .copy_from_slice(&belt_weights(chest, pelvis));
+        }
+    }
+}
+
+/// The vest scenes' nodes that carry the belt ring, as named in torso.glb.
+/// Above [`BELT_TOP`] they are straps and pouches on the vest; below it,
+/// the belt. No triangle crosses the cut.
+const BELT: [&str; 3] = ["torso_625f400", "torso_34362c0", "torso_2325280"];
+/// Top of the belt ring above the hip centre, in the chest frame, metres.
+const BELT_TOP: f32 = 0.15;
+
+/// Marks a vest scene whose belt ring turns with the pelvis.
+#[derive(Component)]
+pub(super) struct Belt;
+
+/// Give the belt ring of a vest scene the morphs of [`belt_turns`], so it
+/// rolls with the pelvis as the skin of the seat under it does rather than
+/// staying square on the rib cage.
+fn bind_belt(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    parts: Query<&Mesh3d>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    use bevy::mesh::{VertexAttributeValues::Float32x3, morph::MorphWeights};
+    let mut bound = false;
+    for node in children.iter_descendants(ready.entity) {
+        if !names.get(node).is_ok_and(|n| BELT.contains(&n.as_str())) {
+            continue;
+        }
+        for part in children.iter_descendants(node) {
+            let Ok(mesh) = parts.get(part) else { continue };
+            let Some(shape) = meshes.get(mesh.id()) else {
+                continue;
+            };
+            if !shape.has_morph_targets() {
+                let (Some(Float32x3(positions)), Some(Float32x3(normals))) = (
+                    shape.attribute(Mesh::ATTRIBUTE_POSITION),
+                    shape.attribute(Mesh::ATTRIBUTE_NORMAL),
+                ) else {
+                    continue;
+                };
+                let targets = belt_turns(positions, normals);
+                meshes.get_mut(mesh.id()).unwrap().set_morph_targets(targets);
+            }
+            commands
+                .entity(part)
+                .insert(MeshMorphWeights::Reference(ready.entity));
+            bound = true;
+        }
+    }
+    if bound {
+        commands
+            .entity(ready.entity)
+            .insert((MorphWeights::new(vec![0.; 9], None).unwrap(), Belt));
+    }
+}
+
+/// Nine linear morphs that turn the belt ring about the hip centre (the
+/// chest frame's origin) by any angle, exactly. Rodrigues' formula for a
+/// turn by `a` about the unit axis `k`: p + sin(a) k x p + (1 - cos(a))
+/// (k (k . p) - p). The first term is linear in k (the three morphs e x p);
+/// the second is quadratic (e_i p_i - p for each axis, e_i p_j + e_j p_i for
+/// each pair). [`belt_weights`] gives their weights.
+fn belt_turns(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+) -> Vec<bevy::mesh::morph::MorphAttributes> {
+    use bevy::mesh::morph::MorphAttributes;
+    let shape = |i: usize, v: Vec3| match i {
+        0..3 => Vec3::AXES[i].cross(v),
+        3..6 => Vec3::AXES[i - 3] * v[i - 3] - v,
+        6 => vec3(v.y, v.x, 0.),
+        7 => vec3(v.z, 0., v.x),
+        _ => vec3(0., v.z, v.y),
+    };
+    let mut targets = Vec::with_capacity(9 * positions.len());
+    for i in 0..9 {
+        targets.extend(positions.iter().zip(normals).map(|(&p, &n)| {
+            let (p, n) = (Vec3::from(p), Vec3::from(n));
+            if p.y < BELT_TOP {
+                MorphAttributes::new(shape(i, p), shape(i, n), Vec3::ZERO)
+            } else {
+                MorphAttributes::new(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO)
+            }
+        }));
+    }
+    targets
+}
+
+/// The [`belt_turns`] weights for a chest and pelvis pose: the turn of the
+/// skeleton's SPINE05 (the seat and belt line) in the chest frame.
+fn belt_weights(chest: Quat, pelvis: Quat) -> [f32; 9] {
+    let seat = crate::skeleton::waist(pelvis, crate::skeleton::SPINE05);
+    let (k, angle) = (chest.inverse() * seat * chest).to_axis_angle();
+    let (s, c) = (angle.sin(), 1. - angle.cos());
+    [
+        s * k.x,
+        s * k.y,
+        s * k.z,
+        c * k.x * k.x,
+        c * k.y * k.y,
+        c * k.z * k.z,
+        c * k.x * k.y,
+        c * k.x * k.z,
+        c * k.y * k.z,
+    ]
 }
 
 /// Pick up a scan in two frames at 30 Hz, then ease back onto the stock.
@@ -1299,6 +1425,45 @@ pub fn react(
 mod tests {
     use super::*;
     use crate::injury::{Health, Region, reload_progress};
+
+    #[test]
+    fn the_belt_rolls_with_the_seat_not_the_rib_cage_while_walking() {
+        use crate::skeleton::{SPINE05, solve};
+        let rig = Rig::new(1.75, 0., 0.);
+        let roll = |v: Vec3| v.normalize().y.asin().to_degrees();
+        // A belt point on the left hip, in the chest frame.
+        let hip = vec3(-0.17, 0.09, 0.02);
+        let (mut belt, mut vest) = (0f32, 0f32);
+        for k in 0..32 {
+            let stride = k as f32 / 32. * TAU;
+            let f = Figure::with_aim(&rig, stride, Vec3::NEG_Z * 1.4, 0., 0.);
+            let (chest, pelvis) = (Joint::Chest.pose(&f), Joint::Pelvis.pose(&f).rotation);
+            let w = belt_weights(chest.rotation, pelvis);
+            // What the morphs draw, against the turn they stand for.
+            let draw = |at: Vec3| {
+                let shapes = belt_turns(&[at.to_array()], &[Vec3::Y.to_array()]);
+                shapes
+                    .iter()
+                    .zip(w)
+                    .fold(at, |p, (shape, w)| p + shape.position * w)
+            };
+            let drawn = draw(hip);
+            // The skin reads the drawn kit joints, not the figure's chest.
+            let mut d = f.drivers();
+            (d.chest, d.pelvis) = (chest, pelvis);
+            let seat = solve(&d)[SPINE05].rotation;
+            let exact = chest.rotation.inverse() * seat * hip;
+            assert!(drawn.distance(exact) < 1e-4, "{stride}: {drawn} {exact}");
+            // The belt line lies along the seat bone's left-right axis.
+            let line = chest.rotation * (draw(hip.with_x(-hip.x)) - drawn);
+            assert!((roll(line) - roll(seat * Vec3::X)).abs() < 0.5);
+            belt = belt.max(roll(line).abs());
+            vest = vest.max(roll(chest.rotation * Vec3::X).abs());
+        }
+        println!("belt roll {belt:.1} deg, vest roll {vest:.1} deg");
+        // The seat rolls 3-4 degrees each way in a walk; the rib cage less.
+        assert!(belt > 3. && belt > vest + 0.5, "belt {belt} vest {vest}");
+    }
 
     /// The two ends of a limb drawn with [`segment`].
     fn drawn_ends(t: Transform) -> (Vec3, Vec3) {
