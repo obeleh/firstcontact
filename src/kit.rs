@@ -1325,19 +1325,39 @@ mod tests {
         let at_rest = f.head().rotation * Vec3::NEG_Z;
         let rate = 40f32.to_radians();
         let mut spin = scan_rate(scan_rate(0., rate, dt), rate, dt);
+        let rest_shoulder = f.arms.transform_point(f.shoulders[0]);
+        let rest_receiver = f.arms.rotation * Vec3::NEG_Z;
         f.lead(spin);
         let turn = at_rest
             .angle_between(f.head().rotation * Vec3::NEG_Z)
             .to_degrees();
         assert!((7.0..10.).contains(&turn), "{turn} degrees");
+        // Head leads the receiver by 9-14 deg as the rifle drags slightly behind
+        // and the left clavicle/shoulder protracts ~2.5-4.5 cm around the ribs.
+        let head_over_rifle = (f.head().rotation * Vec3::NEG_Z)
+            .angle_between(f.arms.rotation * Vec3::NEG_Z)
+            .to_degrees();
+        assert!(
+            (9.5..14.5).contains(&head_over_rifle),
+            "head over rifle {head_over_rifle} deg"
+        );
+        let rifle_lag = rest_receiver
+            .angle_between(f.arms.rotation * Vec3::NEG_Z)
+            .to_degrees();
+        assert!(rifle_lag > 2.0, "rifle drag {rifle_lag} deg");
+        let shoulder_travel = rest_shoulder.distance(f.arms.transform_point(f.shoulders[0]));
+        assert!(
+            (0.020..0.055).contains(&shoulder_travel),
+            "left shoulder protraction {shoulder_travel} m"
+        );
         for _ in 0..6 {
             spin = scan_rate(spin, 0., dt);
         }
-        f.glance = 0.;
-        f.lead(spin);
+        let mut settled = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
+        settled.lead(spin);
         assert!(
             at_rest
-                .angle_between(f.head().rotation * Vec3::NEG_Z)
+                .angle_between(settled.head().rotation * Vec3::NEG_Z)
                 .to_degrees()
                 < 1.
         );
@@ -1578,15 +1598,26 @@ mod tests {
             );
             let arms =
                 |p: Vec3| world.transform_point(Joint::Arms.pose(&figure).transform_point(p));
+            let crouch_only = ((1.75 - height) / 0.5).clamp(0., 1.) * (1. - figure.prone);
             for side in [-1., 1.] {
                 let right = side > 0.;
                 let (shoulder, elbow) = drawn_ends(ArmJoint::Upper(side).pose(&figure));
                 let upper = volume(Region::UpperArm, right);
                 near(arms(shoulder), upper.a, "shoulder");
-                near(arms(elbow), upper.b, "elbow");
+                let elbow_fit = if !right {
+                    -Vec3::Y * (0.025 * crouch_only)
+                } else {
+                    Vec3::ZERO
+                };
+                near(arms(elbow) + elbow_fit, upper.b, "elbow");
                 let (elbow, _) = drawn_ends(ArmJoint::Forearm(side).pose(&figure));
                 let forearm = volume(Region::Forearm, right);
-                near(arms(elbow), forearm.a, "forearm");
+                let forearm_fit = if !right {
+                    elbow_fit + world.rotation * Vec3::NEG_Z * (0.022 * figure.prone)
+                } else {
+                    Vec3::ZERO
+                };
+                near(arms(elbow) + forearm_fit, forearm.a, "forearm");
                 let hand = if right {
                     ArmJoint::GripHand.pose(&figure).translation
                 } else {

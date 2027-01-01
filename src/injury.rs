@@ -708,7 +708,7 @@ pub const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
 pub const CARRY_SUPPORT: Vec3 = Vec3::new(-0.009, -0.096, -0.476);
 /// The support hand of a prone soldier, propped on the elbow, relative to
 /// [`RIFLE`]: further back along the handguard, just ahead of the magazine.
-pub const PRONE_SUPPORT: Vec3 = Vec3::new(-0.009, -0.106, -0.463);
+pub const PRONE_SUPPORT: Vec3 = Vec3::new(-0.009, -0.112, -0.463);
 /// The firing hand on the pistol grip, relative to [`RIFLE`].
 pub const GRIP: Vec3 = Vec3::new(0., -0.134, -0.284);
 /// Centre of the gloved palm on the right face of the pistol grip.
@@ -1110,13 +1110,29 @@ impl Figure {
         self.glance = 0.16 * (slow / 1.5).clamp(-1., 1.) * calm.clamp(0., 1.);
     }
 
-    /// Turn the head ahead of the body into a turn: the eyes find the new
-    /// heading first. `spin` is the turn rate, radians a second left
-    /// positive. The head runs a quarter of a second ahead, so a slow
-    /// sweep leads by some 10 degrees. Drawn only, like a glance, and held
-    /// under 16 degrees.
+    /// Turn the head ahead of the body into a turn while the rifle lags
+    /// slightly behind and the support clavicle protracts around the rib cage.
+    /// `spin` is the turn rate, radians a second left positive. Drawn only.
     pub fn lead(&mut self, spin: f32) {
         self.glance += (0.25 * spin).clamp(-0.27, 0.27);
+        if spin.abs() < 1e-4 || self.prone > 0.5 || self.hold.is_some() {
+            return;
+        }
+        let drag = (-0.09 * spin).clamp(-0.14, 0.14);
+        let pocket = self.arms.transform_point(self.shoulders[1]);
+        let lag = Quat::from_rotation_y(drag);
+        self.arms.rotation = lag * self.arms.rotation;
+        self.arms.translation = pocket + lag * (self.arms.translation - pocket);
+        // Protract the left clavicle and deltoid 3-4 cm around the rib cage as
+        // the support arm reaches across the chest during an aim sweep.
+        let pull = (-drag / 0.14).clamp(-1., 1.);
+        let scale = 1. - self.prone;
+        self.shoulders[0] += vec3(
+            0.024 * pull + 0.014 * pull.abs(),
+            0.008 * pull.abs(),
+            -0.020 * pull - 0.014 * pull.abs(),
+        ) * scale;
+        self.settle_arms();
     }
 
     /// Lean the upper body into a change of speed, in the soldier's frame:
@@ -1896,14 +1912,13 @@ impl Body {
         // trousers over the knee. Keep the centre lines on the bones, with
         // small endpoint fits where the flexed cloth hangs past the joint.
         let fold = self.figure.crouch;
-        let crouch_only = fold * (1. - self.figure.prone);
         let rifle = f32::from(self.figure.hold.is_none());
         for (i, side) in [-1., 1.].into_iter().enumerate() {
             let mut elbow = arm(self.figure.elbows[i]);
             // Crouched on the rifle, the draped left sleeve and elbow tip sit
             // 25 mm below the skeletal hinge; lower both meeting endpoints.
             if i == 0 {
-                elbow -= Vec3::Y * (0.025 * crouch_only * rifle);
+                elbow -= Vec3::Y * (0.025 * fold * rifle);
             }
             test(
                 Region::UpperArm,
