@@ -20,6 +20,7 @@ use rig::*;
 
 const H: f32 = 1. / 120.;
 const POWERED: f32 = 0.36;
+const SLEEP: f32 = 0.14;
 
 // Keep the two most recent rendered poses, including the stride, lean,
 // weapon lag and flinch. Root travel comes from the incoming velocity:
@@ -42,6 +43,9 @@ struct Island {
     links: RigBodies,
     shapes: Vec<Shape>,
     quiet: f32,
+    plants: collision::Plants,
+    initialized: bool,
+    released: u32,
 }
 
 pub struct Collapse {
@@ -150,13 +154,16 @@ impl Collapse {
         let variant = ((self.seed % 5) as f32 - 2.) * 0.06;
         // Transfer momentum to the loaded trunk as well as the struck
         // link. No linear or angular attachment to the rifle survives.
-        let push = (dir + Vec3::X * side * 0.075).normalize_or(dir) * (1. - 0.8 * f.prone);
+        let forward = (-dir.z).max(0.);
+        let push = (dir + Vec3::X * side * (0.075 + 0.095 * forward)).normalize_or(dir)
+            * (1. - 0.8 * f.prone);
         b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
         b[CHEST].body.linear_velocity += push * (1.9 + variant);
+        b[SEAT].body.linear_velocity += push * 1.9 * forward;
         b[CHEST].body.angular_velocity += Vec3::Y.cross(push) * 1.5;
-        let gun_side = 1.;
-        b[GUN].body.linear_velocity += vec3(gun_side * 1.5, -0.32, -1.05);
-        b[GUN].body.angular_velocity += vec3(-2.2, 0.5, -gun_side * 4.);
+
+        b[GUN].body.linear_velocity += vec3(1.42 + 0.83 * forward, -0.38, -1.18);
+        b[GUN].body.angular_velocity += vec3(-2.2, 0.5, -4.);
 
         // Drive only relative angles. Nothing prescribes the trajectory
         // or the support points. Catch forward, guard going backwards,
@@ -166,25 +173,40 @@ impl Collapse {
         for (i, s) in SIDES.into_iter().enumerate() {
             let reach = (-dir.z).max(dir.x * s).clamp(0., 1.);
             let j = ARM[i];
-            b[j].target = vec3(0.18 + 0.98 * reach, 0.65 + variant * s, -0.18);
+            b[j].target = vec3(0.18 + 0.98 * reach, 0.49 + variant * s, -0.18);
             b[j + 1].target.x = 0.59 - 0.29 * reach;
             b[j + 2].target = Vec3::ZERO;
             let j = THIGH[i];
-            b[j].target = vec3(0.37 + dir.z * 0.2, 0.19 + s * variant, -0.24);
-            b[j + 1].target.x = 0.57 + 0.15 * s * side;
-            b[j + 2].target = vec3(-s * 0.05, -0.08, 0.);
+            let lateral = dir.x.abs();
+            b[j].target = vec3(
+                0.34 + dir.z * 0.34 + s * dir.x * 0.18,
+                0.28 - 0.03 * forward + s * variant,
+                -0.34,
+            );
+            b[j + 1].target.x =
+                0.78 - 0.26 * forward + 0.18 * lateral + 0.22 * s * side * (1. - 0.59 * forward);
+            b[j + 2].target = vec3(-s * 0.05, -0.24 - 0.19 * forward, 0.);
             let low = ((0.8 - f.chest.translation.y) / 0.28).clamp(0., 1.);
             for leg in &mut b[j..j + 3] {
                 leg.target = leg.target.lerp(leg.q, low);
             }
         }
         for link in &mut b {
-            link.target = link.target.lerp(link.q, f.prone);
+            if matches!(link.joint, Joint::Shoulder(_)) {
+                link.target = link.target.lerp(vec3(2., 0.9, link.q.z), f.prone);
+            } else if matches!(link.joint, Joint::Elbow(_)) {
+                link.target.x = link.target.x.lerp(0.33, f.prone);
+            } else if link.joint != Joint::Neck {
+                link.target = link.target.lerp(link.q, f.prone);
+            }
         }
         self.island = Some(Box::new(Island {
             shapes: collision::shapes(&b),
             links: b,
             quiet: 0.,
+            plants: Default::default(),
+            initialized: false,
+            released: 0,
         }));
     }
 
@@ -197,13 +219,14 @@ impl Collapse {
             self.start(&f(self.stride), Some((f(self.stride - step), 0., H)));
         }
         let island = self.island.as_mut().unwrap();
-        if self.elapsed == 0. {
+        if !island.initialized {
+            island.initialized = true;
             // The live rig can roll a heel past its ankle stop. Resolve
             // initial overlaps without adding separation energy.
             let b = &mut island.links;
             let velocity = std::array::from_fn::<_, COUNT, _>(|i| b[i].body.clone());
-            for _ in 0..12 {
-                let c = contacts(b, &island.shapes, map, base, 0.);
+            for _ in 0..16 {
+                let c = contacts(b, &island.shapes, map, base, 0);
                 if !c.iter().any(|c| c.gap < -0.003) {
                     break;
                 }
@@ -211,7 +234,7 @@ impl Collapse {
                     l.body.linear_velocity = Vec3::Y * (9.81 * H);
                     l.body.angular_velocity = Vec3::ZERO;
                 }
-                solver::step(b, &c, 0.);
+                solver::step(b, &c, None);
             }
             for (l, v) in b.iter_mut().zip(velocity) {
                 l.body = v;
@@ -220,31 +243,66 @@ impl Collapse {
         self.remainder += dt.clamp(0., 0.25);
         while self.remainder >= H - 1e-7 {
             self.remainder -= H;
-            if island.quiet >= 0.2 {
+            if island.quiet >= SLEEP {
                 self.remainder = 0.;
                 break;
             }
             let b = &mut island.links;
-            let c = contacts(b, &island.shapes, map, base, self.elapsed);
+            collision::release(b, &island.shapes, &mut island.released);
+            let mut c = contacts(b, &island.shapes, map, base, island.released);
+            island.plants.update(&mut c, b);
             let speed = b[..GUN]
                 .iter()
                 .map(|l| l.body.linear_velocity.length())
                 .fold(0., f32::max);
             let fade = ((POWERED - self.elapsed) / 0.15).clamp(0., 1.);
-            solver::step(b, &c, (speed * 0.1).min(0.8) * fade);
+            solver::step(b, &c, Some((speed * 0.1).min(0.8) * fade));
             self.elapsed += H;
+            // Dissipate rolling and rocking once the trunk is supported.
+            // After a prolonged landing, damp the smaller rebounds too.
+            // Free flight and the independent rifle retain gravity.
+            let supported = |i| {
+                c.iter()
+                    .any(|p| p.a == i && p.b == COUNT && p.normal.y > 0.4 && p.gap < 0.005)
+            };
+            let landed = supported(CHEST) || supported(SKULL);
+            let settling = self.elapsed > 2.25 && (landed || supported(SEAT));
+            if landed || settling {
+                for l in &mut b[..GUN] {
+                    let drag = if settling && speed < 0.85 {
+                        0.46
+                    } else if settling {
+                        0.91
+                    } else if l.body.linear_velocity.length_squared() < 0.065 {
+                        0.81
+                    } else {
+                        0.985
+                    };
+                    l.body.angular_velocity *= drag;
+                    l.body.linear_velocity *= drag;
+                }
+            }
             let resting = b.iter().all(|l| {
-                l.body.linear_velocity.length() < 0.11 && l.body.angular_velocity.length() < 0.85
+                l.body.linear_velocity.length() < 0.15 && l.body.angular_velocity.length() < 1.15
             });
-            if resting && self.elapsed > POWERED && c.iter().any(|c| c.b == COUNT && c.gap < 0.005)
+            if resting
+                && self.elapsed > POWERED
+                && (0..GUN).any(supported)
+                && (supported(GUN) || c.iter().any(|p| p.a == GUN && p.gap < 0.005))
             {
                 island.quiet += H;
+                if island.quiet >= SLEEP {
+                    for l in b {
+                        l.body.linear_velocity = Vec3::ZERO;
+                        l.body.angular_velocity = Vec3::ZERO;
+                    }
+                }
             } else {
                 island.quiet = 0.;
             }
         }
-        let pelvis = island.links[CHEST].at.translation;
-        self.shift = pelvis.with_y((pelvis.y - 0.16).min(0.));
+        let pelvis = island.links[SEAT].at.translation;
+        self.shift = pelvis.with_y((pelvis.y - 0.09).min(0.));
         Transform::from_translation(base.transform_point(self.shift)).with_rotation(base.rotation)
     }
 

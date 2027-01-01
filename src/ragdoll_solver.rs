@@ -190,12 +190,18 @@ struct Constraint {
     shear: Vec2,
     gap: f32,
     friction: f32,
+    anchor: Option<Vec2>,
 }
 
 impl Constraint {
     fn new(c: &Contact, tree: &Tree, m: &Mass) -> Option<Self> {
         let (u, w) = c.normal.any_orthonormal_pair();
-        let row = [c.normal, u, w].map(|axis| tree.row(c.a, c.b, c.point, axis));
+        let at = c.plant.map_or(c.point, |p| p.0);
+        let row = [
+            tree.row(c.a, c.b, c.point, c.normal),
+            tree.row(c.a, c.b, at, u),
+            tree.row(c.a, c.b, at, w),
+        ];
         let response = row.map(|r| m.solve(r));
         let k = |i: usize, j: usize| dot(&row[i], &response[j]);
         if k(0, 0) < 1e-6 {
@@ -222,6 +228,7 @@ impl Constraint {
             shear: Vec2::ZERO,
             gap: c.gap,
             friction: c.friction,
+            anchor: c.plant.map(|(_, v)| vec2(u.dot(v), w.dot(v))),
         })
     }
 
@@ -234,15 +241,20 @@ impl Constraint {
             .solve_impulse::<true>(self.gap, Vec3::X * speed, Vec3::X, 1.8, H);
         apply(v, &self.response[0], impulse);
         let slip = vec2(dot(&self.row[1], v), dot(&self.row[2], v));
-        let next = (self.shear - self.tangent_mass * slip)
-            .clamp_length_max(self.friction * self.normal.impulse);
+        let next = match self.anchor {
+            Some(target) => self.shear - self.tangent_mass * (slip - target),
+            None => (self.shear - self.tangent_mass * slip)
+                .clamp_length_max(self.friction * self.normal.impulse),
+        };
         apply(v, &self.response[1], next.x - self.shear.x);
         apply(v, &self.response[2], next.y - self.shear.y);
         self.shear = next;
     }
 }
 
-pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], strength: f32) {
+pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) {
+    let project = motor.is_none();
+    let strength = motor.unwrap_or_default();
     let tree = Tree::new(b);
     let mut mass = Mass {
         m: [[0.; N]; N],
@@ -275,10 +287,10 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], strength: f32) {
             Joint::Waist => (1450., 7.),
             Joint::Neck => (115., 0.55),
             Joint::Hip(_) => (800., 2.8),
-            Joint::Knee => (420., 1.4),
+            Joint::Knee => (420., 2.2),
             Joint::Shoulder(_) => (420., 0.85),
             Joint::Elbow(_) => (160., 0.42),
-            Joint::Ankle => (60., 0.23),
+            Joint::Ankle => (60., 0.34),
             _ => (20., 0.08),
         };
         // Implicit PD motor, fading to passive joint friction.
@@ -288,7 +300,8 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], strength: f32) {
             let j = tree.start[i] + a;
             mass.m[j][j] += H * (damping + H * k);
             momentum[j] += H * k * (l.target[a] - l.q[a]);
-            let speed = limits::RATE * if l.joint.hinge() { 0.98 } else { 0.56 };
+            let speed = if project { 28. } else { limits::RATE }
+                * if l.joint.hinge() { 0.98 } else { 0.56 };
             stops.push(Stop {
                 axis: j,
                 min: ((lo[a] - l.q[a]) / H).max(-speed),
@@ -304,18 +317,26 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], strength: f32) {
         .iter()
         .filter_map(|c| Constraint::new(c, &tree, &mass))
         .collect();
-    for _ in 0..20 {
+    for iteration in 0..90 {
+        let old = v;
         for c in &mut constraints {
             c.solve(&mut v);
         }
         for s in &mut stops {
             s.solve(&mass, &mut v);
         }
+        if iteration % 4 == 3 && v.iter().zip(old).all(|(a, b)| (a - b).abs() < 0.0007) {
+            break;
+        }
     }
     for s in &stops {
         v[s.axis] = v[s.axis].clamp(s.min, s.max);
     }
 
+    // Resolve any residual normal error left by the finite iteration
+    // budget at a hard landing. Move each free root only as far as
+    // necessary; all joint angles and velocities stay constrained.
+    let previous = std::array::from_fn::<_, COUNT, _>(|i| b[i].at);
     for i in 0..COUNT {
         let n = tree.start[i];
         let mut speed = Vec3::from_slice(&v[n..]);
@@ -325,7 +346,7 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], strength: f32) {
         let centre = l.centre();
         if l.joint == Joint::Free {
             l.at.translation += H * speed;
-            let turn = Vec3::from_slice(&v[n + 3..]).clamp_length_max(18.);
+            let turn = Vec3::from_slice(&v[n + 3..]).clamp_length_max(38.);
             l.at.rotation = (Quat::from_scaled_axis(turn * H) * at.rotation).normalize();
         } else {
             if l.joint.hinge() {
@@ -335,10 +356,33 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], strength: f32) {
             let next = (l.q + H * speed).clamp(lo, hi);
             let delta = l.joint.rotation(next) * l.joint.rotation(l.q).inverse();
             let angle = delta.xyz().length() * 2.;
-            l.q = l.q.lerp(next, (limits::RATE * H * 0.99 / angle).min(1.));
+            l.q = if project {
+                next
+            } else {
+                l.q.lerp(next, (limits::RATE * H * 0.99 / angle).min(1.))
+                    .clamp(lo, hi)
+            };
             l.place(parent);
         }
         l.body.linear_velocity = (l.centre() - centre) / H;
         l.body.angular_velocity = (l.at.rotation * at.rotation.inverse()).to_scaled_axis() / H;
+    }
+    if project {
+        return;
+    }
+    let mut correction = [Vec3::ZERO; 2];
+    for c in contacts.iter().filter(|c| c.b == COUNT) {
+        let l = &b[c.a];
+        let offset = &mut correction[usize::from(c.a == GUN)];
+        let old = previous[c.a];
+        let movement =
+            l.at.transform_point(old.rotation.inverse() * (c.point - old.translation)) - c.point;
+        let gap = c.gap + c.normal.dot(movement + *offset);
+        if gap < -0.002 {
+            *offset -= c.normal * (gap + 0.002);
+        }
+    }
+    for (i, l) in b.iter_mut().enumerate() {
+        l.at.translation += correction[usize::from(i == GUN)];
     }
 }

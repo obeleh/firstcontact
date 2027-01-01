@@ -18,6 +18,7 @@ pub(super) struct Contact {
     pub normal: Vec3,
     pub gap: f32,
     pub friction: f32,
+    pub plant: Option<(Vec3, Vec3)>,
 }
 
 pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
@@ -47,8 +48,8 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
     add(CHEST, vec3(-0.066, 0.36, 0.), vec3(0.066, 0.36, 0.), 0.138);
     add(
         CHEST,
-        vec3(-0.105, 0.24, -0.133),
-        vec3(0.105, 0.24, -0.133),
+        vec3(-0.105, 0.24, -0.149),
+        vec3(0.105, 0.24, -0.149),
         0.065,
     );
     add(CHEST, vec3(0., 0.22, 0.108), vec3(0., 0.4, 0.108), 0.105);
@@ -66,12 +67,32 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
         add(j + 1, vec3(0., 0., -0.013), b[j + 2].socket * 0.87, 0.068);
         // Heel and toe cap, including the sole outside the hit capsule.
         let boot = Quat::from_rotation_y(-s * 0.08);
+        // A narrow ankle capsule alone misses the corners of the tread.
+        // Padded rails at the extents of shin.glb (sole -66 mm,
+        // capped toe -237 mm and heel +84 mm).
         add(
             j + 2,
-            boot * vec3(0., -0.021, 0.028),
-            boot * vec3(0., -0.021, -0.158),
-            0.045,
+            boot * vec3(0., 0.002, 0.023),
+            boot * vec3(0., -0.007, -0.177),
+            0.059,
         );
+        for sign in [-1., 1.] {
+            let x = sign * 0.054;
+            add(
+                j + 2,
+                boot * vec3(x, -0.055, 0.058),
+                boot * vec3(x, -0.055, -0.205),
+                0.014,
+            );
+            let x = sign * 0.014;
+            add(
+                j + 2,
+                boot * vec3(x, -0.045, 0.062),
+                boot * vec3(x, -0.045, -0.217),
+                0.023,
+            );
+        }
+
         let j = ARM[i];
         add(j, Vec3::X * s * 0.06, Vec3::X * s * sk::UPPER_ARM, 0.072);
         add(j + 1, Vec3::ZERO, Vec3::X * s * sk::FOREARM, 0.058);
@@ -83,7 +104,9 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
         ][i];
         let tip = |k: usize| local(bones[k].transform_point(sk::BONES[k].tail - sk::BONES[k].head));
         add(j + 2, sk::forearm(s) * 0.03, tip(middle) * 0.78, 0.049);
-        add(j + 2, tip(index), tip(pinky), 0.024);
+        add(j + 2, tip(index), tip(pinky), 0.025);
+        let thumb = [sk::FINGER1_3_L, sk::FINGER1_3_R][i];
+        add(j + 2, tip(thumb), tip(middle), 0.018);
     }
     add(
         GUN,
@@ -95,19 +118,40 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
     shapes
 }
 
-fn collide(a: usize, z: usize, b: &RigBodies) -> bool {
-    if a == z || b[a].parent == z || b[z].parent == a {
+pub(super) fn separation(a: &Shape, b: &Shape, links: &RigBodies) -> (Vec3, Vec3, f32) {
+    use avian3d::parry::{
+        math::Pose, query::details::closest_points_segment_segment_with_locations, shape::Segment,
+    };
+    let axis = |s: &Shape, other: usize| {
+        let [mut p, q] = s.ends.map(|v| links[s.link].at.transform_point(v));
+        // A shoulder and a hip share volume with the trunk at the socket.
+        // Test the distal half against the trunk, and the full capsule
+        // against the rest of the world.
+        if (ARM.contains(&s.link) || THIGH.contains(&s.link)) && matches!(other, CHEST | SEAT) {
+            p = p.lerp(q, 0.52);
+        }
+        Segment::new(p.into(), q.into())
+    };
+    let (u, v) = (axis(a, b.link), axis(b, a.link));
+    let (x, y) = closest_points_segment_segment_with_locations(&Pose::IDENTITY, &u, &v);
+    let p: Vec3 = u.point_at(&x).into();
+    let q: Vec3 = v.point_at(&y).into();
+    let n = (p - q).normalize_or(Vec3::Y);
+    (p - n * a.radius, n, p.distance(q) - a.radius - b.radius)
+}
+
+pub(super) fn collide(a: usize, z: usize, b: &RigBodies) -> bool {
+    if a == z {
         return false;
     }
-    // Shoulders and hips are sewn into the trunk. The upper ends of
-    // thighs also meet the abdomen in a deep crouch.
-    if (a == CHEST && THIGH.contains(&z)) || (z == CHEST && THIGH.contains(&a)) {
-        return false;
+    if b[a].parent == z || b[z].parent == a {
+        return (matches!(a, CHEST | SEAT) || matches!(z, CHEST | SEAT))
+            && (ARM.contains(&a) || ARM.contains(&z) || THIGH.contains(&a) || THIGH.contains(&z));
     }
     true
 }
 
-const SKIN: f32 = 0.002;
+const SKIN: f32 = 0.003;
 const PREDICT: f32 = 0.065;
 
 pub(super) fn contacts(
@@ -115,7 +159,7 @@ pub(super) fn contacts(
     shapes: &[Shape],
     map: &Range,
     base: Transform,
-    t: f32,
+    released: u32,
 ) -> Vec<Contact> {
     let mut out = Vec::new();
     let inv = base.rotation.inverse();
@@ -137,35 +181,29 @@ pub(super) fn contacts(
             }
             // A firing grip initially overlaps the stock. Allow the
             // fingers to open before enabling rifle/sleeve contact.
-            if a == GUN && t < 0.16 {
+            if a == GUN && (released & (1 << z.link)) == 0 {
                 continue;
             }
-            let other = b[z.link].at;
-            if let Ok(Some(c)) = contact(
-                &s.capsule,
-                Vec3::ZERO,
-                at.rotation,
-                &z.capsule,
-                other.translation - at.translation,
-                other.rotation,
-                PREDICT,
-            ) {
-                let normal = -(at.rotation * c.local_normal1);
-                if c.penetration < -0.015
-                    && (b[a].body.linear_velocity - b[z.link].body.linear_velocity).dot(normal) * H
-                        > c.penetration + 0.012
-                {
-                    continue;
-                }
-                out.push(Contact {
-                    a,
-                    b: z.link,
-                    normal,
-                    point: at.transform_point(c.local_point1),
-                    gap: -c.penetration - SKIN,
-                    friction: 0.38,
-                });
+            // Query the medial segments directly. Support-mapped capsule
+            // contacts can give discontinuous depths at parallel axes.
+            let (point, normal, gap) = separation(s, z, b);
+            if gap > PREDICT {
+                continue;
             }
+            let rel = b[a].body.velocity_at_point(point - b[a].centre())
+                - b[z.link].body.velocity_at_point(point - b[z.link].centre());
+            if gap + H * rel.dot(normal).min(0.) > 0.015 {
+                continue;
+            }
+            out.push(Contact {
+                a,
+                b: z.link,
+                normal,
+                point,
+                gap: gap - SKIN,
+                friction: 0.20,
+                plant: None,
+            });
         }
         bounds.push((lo, hi));
         let [x, y] = [p, q].map(|v| base.transform_point(v));
@@ -176,18 +214,19 @@ pub(super) fn contacts(
             &mut nearby,
         );
         let friction = match b[a].joint {
-            Joint::Ankle | Joint::Knee => 2.4,
+            Joint::Ankle | Joint::Knee => 1.15,
+            Joint::Wrist(_) | Joint::Elbow(_) | Joint::Shoulder(_) => 0.34,
             _ if a == GUN => 0.58,
             _ => 0.82,
         };
         let mut world = |point: Vec3, normal: Vec3, gap: f32| {
-            if gap > 0.008
+            if gap > 0.012
                 && b[a]
                     .body
                     .velocity_at_point(inv * (point - base.translation) - b[a].centre())
                     .dot(inv * normal)
                     * H
-                    > -gap + 0.006
+                    > -gap + 0.010
             {
                 return;
             }
@@ -198,6 +237,7 @@ pub(super) fn contacts(
                 point: inv * (point - base.translation),
                 gap: gap - SKIN,
                 friction,
+                plant: None,
             });
         };
         // Use both ends on a plane: a single deepest point lets a
@@ -216,42 +256,133 @@ pub(super) fn contacts(
             }
         }
         let world_at = base * at;
-        let mut obstacle = |collider: &Collider, pose: Transform| {
-            let Ok(Some(c)) = contact(
-                &s.capsule,
-                Vec3::ZERO,
-                world_at.rotation,
-                collider,
-                pose.translation - world_at.translation,
-                pose.rotation,
-                PREDICT,
-            ) else {
-                return;
-            };
-            let n = -(world_at.rotation * c.local_normal1);
-            let hit = world_at.transform_point(c.local_point1);
-            world(hit, n, -c.penetration);
-            let far = if x.distance_squared(hit) > y.distance_squared(hit) {
-                x
-            } else {
-                y
-            };
-            let (on, inside) = collider.project_point(pose.translation, pose.rotation, far, false);
-            let dist = far.distance(on);
-            if !inside && dist < margin && dist > 1e-5 {
-                let normal = (far - on) / dist;
-                world(far - normal * s.radius, normal, dist - s.radius);
+        let mut obstacle = |collider: &Collider, pose: Transform, middle: Option<Vec3>| {
+            for end in [Some(x), Some(y), middle].into_iter().flatten() {
+                let (on, inside) =
+                    collider.project_point(pose.translation, pose.rotation, end, false);
+                let dist = end.distance(on);
+                if dist < margin && dist > 1e-5 {
+                    let normal = (end - on) / dist * if inside { -1. } else { 1. };
+                    let point = end - normal * s.radius;
+                    world(
+                        point,
+                        normal,
+                        (if inside { -dist } else { dist }) - s.radius,
+                    );
+                }
             }
         };
         for &idx in &nearby {
             let solid = &map.0[idx as usize];
-            if !solid.disabled {
-                obstacle(&solid.collider, solid.pose);
+            let extent = solid.size * 0.5;
+            let rel = solid.pose.rotation.inverse() * ((x + y) * 0.5 - solid.pose.translation);
+            if !solid.disabled && (rel.abs() - extent).max_element() < margin + p.distance(q) * 0.5
+            {
+                let local = solid.pose.rotation.inverse();
+                let a = local * (x - solid.pose.translation);
+                let z = local * (y - solid.pose.translation);
+                let middle = closest_interior(a, z, extent).map(|t| x.lerp(y, t));
+                obstacle(&solid.collider, solid.pose, middle);
             }
         }
         if let Some(mesh) = &map.5.collision_trimesh {
-            obstacle(mesh, Transform::IDENTITY);
+            // An imported mesh can meet a shaft anywhere between
+            // the ends. Avian returns the point in the capsule frame.
+            if let Ok(Some(c)) = contact(
+                &s.capsule,
+                Vec3::ZERO,
+                world_at.rotation,
+                mesh,
+                -world_at.translation,
+                Quat::IDENTITY,
+                PREDICT,
+            ) {
+                let n = -(world_at.rotation * c.local_normal1);
+                world(world_at.transform_point(c.local_point1), n, -c.penetration);
+            }
         }
     }
     out
+}
+
+// Keep one friction anchor per knee pad and sole. Stick to the original
+// material point while it bears on the same plane. Let go as soon as
+// the link rolls off it or lifts away. The other points slide normally.
+#[derive(Default)]
+pub(super) struct Plants([Option<(Vec3, Vec3)>; COUNT]);
+
+impl Plants {
+    pub fn update(&mut self, contacts: &mut [Contact], b: &RigBodies) {
+        for j in THIGH {
+            for i in [j + 1, j + 2] {
+                let Some(c) = contacts
+                    .iter_mut()
+                    .filter(|c| c.a == i && c.b == COUNT && c.normal.y > 0.5)
+                    .min_by(|x, y| x.gap.total_cmp(&y.gap))
+                else {
+                    self.0[i] = None;
+                    continue;
+                };
+                let link = b[i].at;
+                let plane = c.point - c.normal * (c.gap + SKIN);
+                if let Some((origin, local)) = self.0[i] {
+                    let p = link.transform_point(local);
+                    if (p - plane).dot(c.normal) < 0.006 && c.gap < 0.0031 {
+                        c.plant = Some((p, (origin - p) * (0.4 / H)));
+                        continue;
+                    }
+                    self.0[i] = None;
+                }
+                if c.gap < 0.001 {
+                    self.0[i] = Some((
+                        c.point,
+                        link.rotation.inverse() * (c.point - link.translation),
+                    ));
+                    c.plant = Some((c.point, Vec3::ZERO));
+                }
+            }
+        }
+    }
+}
+
+// Hands wrap the rifle at spawn and the stock is tucked into the
+// shoulder. Ignore only overlapping pairs, until they first separate.
+// A fixed timer can enable contact in the middle of a forearm.
+pub(super) fn release(b: &RigBodies, shapes: &[Shape], mask: &mut u32) {
+    if *mask == (1 << GUN) - 1 {
+        return;
+    }
+    let mut free = (1 << GUN) - 1;
+    for s in shapes.iter().filter(|s| s.link == GUN) {
+        for z in shapes
+            .iter()
+            .filter(|z| z.link < GUN && *mask & (1 << z.link) == 0)
+        {
+            if separation(s, z, b).2 < 0. {
+                free &= !(1 << z.link);
+            }
+        }
+    }
+    *mask |= free;
+}
+
+// Squared distance from a segment to a box is convex. Its derivative
+// changes sign only at the minimum. Query that point as well as both
+// caps when a long bone crosses an edge (steps, ramps and curbs).
+fn closest_interior(a: Vec3, b: Vec3, extent: Vec3) -> Option<f32> {
+    let d = b - a;
+    let derivative = |p: Vec3| (p - p.clamp(-extent, extent)).dot(d);
+    if derivative(a) >= 0. || derivative(b) <= 0. {
+        return None;
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..12 {
+        let t = (lo + hi) * 0.5;
+        if derivative(a + d * t) < 0. {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    Some((lo + hi) * 0.5)
 }

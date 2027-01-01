@@ -59,11 +59,7 @@ impl Joint {
             Neck => [symmetric(NECK_YAW), NECK_PITCH, symmetric(NECK_ROLL)],
             Hip(_) => [HIP_FLEX, HIP_ABDUCT, symmetric(HIP_TURN)],
             Knee => [(0., KNEE_FLEX), (0., 0.), (0., 0.)],
-            Ankle => [
-                symmetric(ANKLE_TURN * 0.45),
-                ANKLE_PITCH,
-                symmetric(ANKLE_ROLL),
-            ],
+            Ankle => [symmetric(ANKLE_TURN), ANKLE_PITCH, symmetric(ANKLE_ROLL)],
             Shoulder(_) => [
                 (-SHOULDER_BACK.asin(), 2.7),
                 (-SHOULDER_ACROSS.asin(), 1.42),
@@ -245,6 +241,26 @@ pub(super) fn spawn(f: &Figure) -> RigBodies {
             Vec3::NEG_Y * b * 0.44,
             vec3(0.14, b, 0.14),
         ));
+        // A live bent knee may point farther out than the hip can
+        // rotate. Refit its swing to the original ankle after limiting
+        // twist. Keep both bone lengths and the knee hinge exact.
+        let goal = pelvis.inverse() * (d.ankles[i] - d.hips[i]);
+        let leg = &mut bodies[j];
+        if (leg.q.z - twist).abs() > 1e-4 {
+            let at = |q| {
+                Hip(s).rotation(q)
+                    * (Vec3::NEG_Y * a + Quat::from_rotation_x(-bend) * Vec3::NEG_Y * b)
+            };
+            let (lo, hi) = leg.joint.bounds();
+            for _ in 0..5 {
+                for axis in [Vec3::X, Vec3::Y] {
+                    let p = at(leg.q);
+                    let slope = (at(leg.q + axis * 0.001) - p) * 1000.;
+                    let adjustment = slope.dot(goal - p) / (slope.length_squared() + 0.001);
+                    leg.q = (leg.q + axis * adjustment).clamp(lo, hi);
+                }
+            }
+        }
         let lower = pelvis * Hip(s).rotation(bodies[j].q) * Knee.rotation(bodies[j + 1].q);
         bodies.push(Link::new(
             Ankle,
@@ -261,7 +277,7 @@ pub(super) fn spawn(f: &Figure) -> RigBodies {
         let arm = t.arms[i];
         let v = arm.upper;
         let q = vec3(
-            (-v.z).atan2(-v.y).max(-1.57),
+            (-v.z).atan2(-v.y),
             (s * v.x).clamp(-1., 1.).asin(),
             arm.roll,
         );
