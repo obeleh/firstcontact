@@ -289,10 +289,22 @@ def back_profile(p, arm, vregion):
     x, y, z = p[:, 0], p[:, 1], p[:, 2]
     back = np.clip((z - 0.02) / 0.04, 0, 1) * ~arm * ((vregion == "jacket") | (vregion == "trousers"))
     seat = -0.012 * np.exp(-(((y - 0.87) / 0.05) ** 2))
-    lumbar = 0.014 * np.exp(-(((y - 1.02) / 0.05) ** 2)) * np.exp(-((x / 0.1) ** 2))
+    lumbar = 0.02 * np.exp(-(((y - 1.02) / 0.05) ** 2)) * np.exp(-((x / 0.16) ** 2))
+    # The belt sits 3 cm proud of the seat, and the carrier's back panel as
+    # much again above it: a shelf. The upper seat fills out to 1 cm under
+    # the belt and tapers back to the seat over 13 cm, with a shallow dip
+    # where the belt compresses it.
+    taper = 0.026 * smoothstep((y - 0.79) / 0.13) * np.clip((1.0 - y) / 0.015, 0, 1)
+    belt = -0.004 * np.exp(-(((y - 0.945) / 0.012) ** 2))
+    under = (taper + belt) * np.exp(-((x / 0.2) ** 2))
     out = np.zeros_like(p)
-    out[:, 2] = back * (seat + lumbar)
+    out[:, 2] = back * (seat + lumbar + under)
     return out
+
+
+def smoothstep(t):
+    t = np.clip(t, 0, 1)
+    return t * t * (3 - 2 * t)
 
 
 def seat_band(W, p, vregion):
@@ -428,7 +440,45 @@ def folds(p, vregion, rest):
             wave = np.sin(2 * np.pi * along / period + 1.7 * np.sin(2 * angle + phase))
             fall = np.clip(1 - np.abs(along) / reach, 0, 1) ** 1.5
             out += mask * close * depth * fall * wave
+        out += knee_back(p, vregion, rest, s, rng) + boot_gather(p, vregion, rest, s, rng)
     return out
+
+
+def knee_back(p, vregion, rest, s, rng):
+    """Two or three diagonal folds across the back of the knee, about 1.5 cm
+    from crest to trough, where the trouser leg compresses as the knee
+    bends. They are in the rest shape, so a straight leg shows them too,
+    shallower as the skin stretches them."""
+    hip, knee, ankle = rest[f"upperleg01.{s}"], rest[f"lowerleg01.{s}"], rest[f"foot.{s}"]
+    axis = unit(ankle - hip)
+    along = (p - knee) @ axis
+    radial = p - knee - np.outer(along, axis)
+    back = unit(reject(np.array([0, 0, 1.0]), axis))
+    out_side = unit(np.cross(axis, back)) * (1 if s == "L" else -1)
+    r = np.linalg.norm(radial, axis=1)
+    behind = np.clip((radial @ back) / np.maximum(r, 1e-6), 0, 1) * (r < 0.1)
+    # Slanting down and out, so the folds read as cloth, not a ring.
+    slant = along + 0.45 * (radial @ out_side)
+    wave = np.sin(2 * np.pi * slant / 0.034 + rng.uniform(0, 2 * np.pi))
+    fall = np.clip(1 - np.abs(along + 0.005) / 0.055, 0, 1) ** 1.2
+    return (vregion == "trousers") * behind * fall * 0.008 * wave
+
+
+def boot_gather(p, vregion, rest, s, rng):
+    """Trousers stacking on the boot collar: 2-3 cm of uneven fullness in
+    the band above it, more on one side of each leg than the other, tapered
+    into the collar below."""
+    knee, ankle = rest[f"lowerleg01.{s}"], rest[f"foot.{s}"]
+    axis = unit(ankle - knee)
+    along = (p - ankle) @ -axis
+    radial = p - ankle + np.outer(along, axis)
+    angle = np.arctan2(radial[:, 0], radial[:, 2])
+    phase = rng.uniform(0, 2 * np.pi)
+    lumpy = 0.6 + 0.4 * np.sin(angle + phase) + 0.25 * np.sin(3 * angle + 2 * phase)
+    band = smoothstep((along - 0.11) / 0.04) * (1 - smoothstep((along - 0.2) / 0.08))
+    ripple = 0.7 + 0.3 * np.sin(2 * np.pi * along / 0.035 + 1.3 * np.sin(2 * angle + phase))
+    close = np.linalg.norm(radial, axis=1) < 0.1
+    return (vregion == "trousers") * close * 0.024 * band * lumpy * ripple
 
 
 def reject(v, axis):
