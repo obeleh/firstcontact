@@ -2120,12 +2120,15 @@ impl Body {
             // mid-arm, closing onto the bone at the elbow.
             let shoulder =
                 arm(self.figure.shoulders[i]) + self.figure.arms.rotation * Vec3::X * (0.02 * side);
+            // Crouched on the rifle, the raised right elbow bunches its
+            // sleeve out: it keeps its standing girth where the left narrows.
+            let narrow = if i == 1 { 1. - rifle } else { 1. };
             test(
                 Region::UpperArm,
                 side > 0.,
                 shoulder,
                 elbow,
-                0.074 - 0.010 * fold,
+                0.074 - 0.010 * fold * narrow,
             );
             // Prone, the planted left forearm sleeve projects ~22 mm forward
             // near the elbow while the wrist stays aligned with the handguard.
@@ -4327,6 +4330,7 @@ mod tests {
         let mut checked = 0;
         body.visit_volumes(|v| {
             match v.region {
+                Region::UpperArm if v.right => assert!(v.radius <= 0.074),
                 Region::UpperArm => assert!(v.radius <= 0.068),
                 Region::Forearm => assert!(v.radius <= 0.055),
                 Region::Thigh => assert!((0.083..=0.094).contains(&v.radius)),
