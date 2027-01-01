@@ -925,6 +925,30 @@ fn cape_strips() -> Vec<Strip> {
             });
         }
     }
+    // Below the pack the smock's skirt carries longer strips past the seat
+    // to mid-thigh, back and sides only so the thighs lift clear in front.
+    // They flare back so a leg swinging behind the hip stays under them.
+    for _ in 0..44 {
+        let tuft = Tuft::new(&mut rng);
+        let angle = rng.range(-1.45, 1.45);
+        let (s, c) = angle.sin_cos();
+        let back = c.max(0.);
+        strips.push(Strip {
+            root: vec3(s * 0.2, rng.range(0., 0.13), c * rng.range(0.16, 0.18)),
+            out: vec3(s, 0., c * 0.8).normalize(),
+            reach: rng.range(0.05, 0.08),
+            lift: 0.004,
+            fall: rng.range(0.22, 0.36) * (0.6 + 0.4 * back),
+            drift: rng.range(-0.03, 0.03),
+            bend: rng.range(0.004, 0.012),
+            width: 0.004 + rng.next().powi(2) * 0.01,
+            twist: rng.next() - 0.5,
+            flat: false,
+            lie: Lie::Free,
+            jute: tuft.jute(&mut rng),
+            value: rng.range(0.78, 1.22),
+        });
+    }
     // Wide burlap patches sewn flat to the net under the strips.
     for _ in 0..26 {
         let angle = rng.range(-1.8, 1.8);
@@ -1666,8 +1690,9 @@ mod ghillie_tests {
         dyes.sort();
         dyes.dedup();
         assert_eq!(dyes.len(), JUTE.len(), "every dye, straw included");
-        // The budget for 16 soldiers: about 650 strips a soldier.
-        assert!(strips.len() < 720, "{}", strips.len());
+        // The budget for 16 soldiers: about 760 strips a soldier, the
+        // skirt past the seat included.
+        assert!(strips.len() < 780, "{}", strips.len());
     }
 
     #[test]
@@ -1746,7 +1771,11 @@ mod ghillie_tests {
     fn the_cape_strips_lie_over_the_pack_and_stagger_their_ends() {
         let cape = cape_strips();
         // The tied strips kink as they hang; the sewn burlap patches do not.
-        let hanging: Vec<f32> = cape.iter().filter(|s| s.bend > 0.).map(length).collect();
+        let hanging: Vec<f32> = cape
+            .iter()
+            .filter(|s| s.bend > 0. && s.root.y > 0.14)
+            .map(length)
+            .collect();
         let longest = hanging.iter().copied().fold(0., f32::max);
         let shortest = hanging.iter().copied().fold(f32::MAX, f32::min);
         assert!(longest < 0.28 && shortest > 0.05, "{shortest} to {longest}");
@@ -1755,6 +1784,30 @@ mod ghillie_tests {
                 let p = strip.at(i as f32 / 8.);
                 if p.x.abs() < 0.16 && (0.2..0.48).contains(&p.y) {
                     assert!(p.z > pack_back(p.y), "a strip runs into the pack at {p}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cape_hangs_past_the_seat_and_clear_of_a_leg_swinging_back() {
+        let cape = cape_strips();
+        // The chest frame's origin is the hip joint; the seat ends about
+        // 10 cm below it.
+        let lowest = cape
+            .iter()
+            .map(|s| s.at(1.))
+            .filter(|p| p.x.abs() < 0.12 && p.z > 0.)
+            .fold(f32::MAX, |low, p| low.min(p.y));
+        assert!(lowest < -0.22, "the back of the cape ends at {lowest}");
+        // A running stride carries the back of the thigh about 27 degrees
+        // behind the hip; a 7.5 cm thick thigh.
+        for strip in &cape {
+            for i in 0..=8 {
+                let p = strip.at(i as f32 / 8.);
+                let rear = -p.y * 0.454 + 0.075;
+                if p.y < 0. && p.x.abs() < 0.18 && p.z > 0. {
+                    assert!(p.z > rear, "a strip at {p} lies inside a thigh swung back");
                 }
             }
         }
