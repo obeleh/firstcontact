@@ -274,7 +274,7 @@ pub(super) fn contacts(
         let friction = match b[a].joint {
             Joint::Ankle | Joint::Knee => 1.15,
             Joint::Wrist(_) | Joint::Elbow(_) | Joint::Shoulder(_) => 0.34,
-            _ if a == GUN => 0.58,
+            _ if a == GUN => 0.35,
             _ => 0.82,
         };
         let mut world = |point: Vec3, normal: Vec3, gap: f32| {

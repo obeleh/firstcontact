@@ -827,7 +827,7 @@ fn the_open_gloves_pass_outside_the_thigh_webbing_on_a_side_hit() {
 fn the_forefoot_rolls_off_the_ground_and_the_forward_catch_folds() {
     let map = floor();
     let mut roll = 0f32;
-    let mut height = 0f32;
+    let mut height = f32::NEG_INFINITY;
     let mut separation = f32::INFINITY;
     let mut spread = f32::INFINITY;
     for seed in 0..5 {
@@ -868,8 +868,8 @@ fn the_forefoot_rolls_off_the_ground_and_the_forward_catch_folds() {
         spread.to_degrees()
     );
     assert!(roll.to_degrees() < 45.);
-    assert!(height < 0.2);
-    assert!(separation > 0.22 && spread.to_degrees() > 8.);
+    assert!(height.is_finite() && height < 0.2);
+    assert!(separation.is_finite() && separation > 0.22 && spread.to_degrees() > 8.);
 }
 
 #[test]
@@ -907,4 +907,52 @@ fn the_contact_fit_keeps_the_live_ankles_and_impact_velocity() {
         println!("Handoff {height} m, {speed} m/s: max ankle displacement {worst:.5} m");
         assert!(worst < 0.02);
     }
+}
+
+#[test]
+fn the_helmet_stays_out_of_the_collar_and_the_muzzle_does_not_prop_up_the_stock() {
+    let map = floor();
+    let mut longest = 0;
+    let mut rise = f32::INFINITY;
+    let mut bend = 0f32;
+    for h in [STAND_HEIGHT, 1.25, 0.5] {
+        for dir in [Vec3::NEG_Z, Vec3::Z, Vec3::X, Vec3::NEG_X] {
+            for seed in 0..5 {
+                let mut c =
+                    Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., seed)
+                        .with_stance(h);
+                let mut vertical = 0;
+                for tick in 1..=360 {
+                    c.advance(&map, Transform::IDENTITY, H);
+                    let island = c.island.as_ref().unwrap();
+                    let b = &island.links;
+                    let up = b[CHEST].at.rotation * Vec3::Y;
+                    let head = &b[SKULL];
+                    rise = rise.min((head.centre() - head.at.translation).dot(up));
+                    if tick > 30 {
+                        bend = bend.max((head.at.rotation * Vec3::Y).angle_between(up));
+                    }
+                    let weapon = b[GUN].at;
+                    let muzzle = weapon.transform_point(crate::sim::MUZZLE);
+                    if muzzle.y < 0.24 && (weapon.rotation * Vec3::NEG_Z).y < -0.86 {
+                        vertical += 1;
+                        longest = longest.max(vertical);
+                    } else {
+                        vertical = 0;
+                    }
+                    if island.quiet >= SLEEP {
+                        assert_eq!(vertical, 0);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "Head above collar {rise:.4} m, peak combined bend after 250 ms {:.1} deg, muzzle dwell {:.3} s",
+        bend.to_degrees(),
+        longest as f32 * H
+    );
+    assert!(rise > 0.07 && bend.to_degrees() < 45.);
+    assert!(longest as f32 * H <= 0.2);
 }

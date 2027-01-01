@@ -174,7 +174,11 @@ impl Collapse {
         b[CHEST].body.angular_velocity += Vec3::Y.cross(push) * 1.5;
 
         b[GUN].body.linear_velocity += vec3(1.42 + 0.83 * forward, -0.38, -1.18);
-        b[GUN].body.angular_velocity += vec3(-2.2, 0.5, -4.);
+        // Roll clear of the supporting wrist as the muzzle dips. A
+        // pure forward tumble can wedge the stock against the helmet.
+        let firing_side = dir.x.max(0.);
+        b[GUN].body.angular_velocity +=
+            vec3(-2.6 + 1.25 * firing_side, 2.4 - 3.6 * firing_side, -4.);
 
         // Drive only relative angles. Nothing prescribes the trajectory
         // or the support points. Catch forward, guard going backwards,

@@ -56,7 +56,14 @@ impl Joint {
                 symmetric(SPINE_BEND * 0.46),
                 symmetric(SPINE_BEND * 0.35),
             ],
-            Neck => [symmetric(NECK_YAW), NECK_PITCH, symmetric(NECK_ROLL)],
+            // The helmet rim meets the carrier before the bare neck
+            // reaches simultaneous full chin tuck and lateral flexion.
+            // Keep extension available for the live prone sight line.
+            Neck => [
+                symmetric(NECK_YAW),
+                (NECK_PITCH.0.max(-0.43), NECK_PITCH.1),
+                symmetric(NECK_ROLL.min(0.32)),
+            ],
             Hip(_) => [HIP_FLEX, HIP_ABDUCT, symmetric(HIP_TURN)],
             Knee => [(0., KNEE_FLEX), (0., 0.), (0., 0.)],
             Ankle => [symmetric(ANKLE_TURN), ANKLE_PITCH, symmetric(ANKLE_ROLL)],

@@ -330,6 +330,13 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], motor: Option<f32>) 
         let damping = drag * (1. + strength * 25.) + if l.joint == Joint::Ankle { 1.1 } else { 0. };
         for a in 0..if l.joint.hinge() { 1 } else { 3 } {
             let j = tree.start[i] + a;
+            if l.joint == Joint::Neck && !project {
+                // Passive resistance from the collar continues after
+                // the motor shuts off. Yaw stays freer than roll.
+                let stiffness = [4., 14., 18.][a];
+                mass.m[j][j] += H * (1.6 + H * stiffness);
+                momentum[j] -= H * stiffness * l.q[a];
+            }
             mass.m[j][j] += H * (damping + H * k);
             momentum[j] += H * k * (l.target[a] - l.q[a]);
             let speed = if project { 72. } else { limits::RATE }
