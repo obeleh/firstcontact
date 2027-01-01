@@ -1215,6 +1215,10 @@ pub struct Footing {
     /// A boot that has just landed and is still giving its weight over to
     /// the next step: which, and its progress.
     landed: Option<(usize, f32)>,
+    /// The boots held where they stand on the ground, drawn only.
+    lock: FootLock,
+    /// How high a boot lifts stepping round, from the last turn tuning.
+    lift_m: f32,
 }
 impl Footing {
     /// How far the feet trail the body at most; past it they are dragged.
@@ -1267,6 +1271,7 @@ impl Footing {
         let wrap = |a: f32| {
             (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
         };
+        self.lift_m = tune.lift_m;
         if !self.planted || speed > 0.3 {
             *self = Self {
                 yaw: [yaw; 2],
@@ -1276,6 +1281,8 @@ impl Footing {
                 rate: 0.,
                 turning: 0.,
                 landed: None,
+                lock: self.lock,
+                lift_m: tune.lift_m,
             };
             return ([0.; 2], [0.; 2]);
         }
@@ -1368,6 +1375,284 @@ impl Footing {
             *y += twist - twist.clamp(-Self::LIMIT, Self::LIMIT);
         }
         ([0, 1].map(|i| wrap(self.yaw[i] - yaw)), lift)
+    }
+
+    /// Stands `figure`'s boots on `ground` ([`Figure::stand_on`]) and holds
+    /// each on its spot of ground while it bears weight ([`FootLock`]),
+    /// drawn only: `root` is where the soldier's feet and yaw are drawn in
+    /// the world this frame, `dt` seconds after the last.
+    pub fn stand(
+        &mut self,
+        figure: &mut Figure,
+        ground: [[(Vec3, Vec3); 2]; 2],
+        root: &Transform,
+        dt: f32,
+    ) {
+        let contact = figure.sole_contact();
+        figure.stand_on(ground);
+        self.lock.hold(figure, contact, root, self.lift_m, dt);
+    }
+}
+
+/// How much weight a boot's heel has to bear for [`FootLock`] to hold the
+/// boot: GASP locks a foot above 0.97 on its contact curve.
+const PIN_CONTACT: f32 = 0.97;
+/// Above this a lifted heel or ball is back on the ground (about 1 mm up):
+/// between the two a sole keeps what it was, so one grazing the ground
+/// does not flicker between held and free.
+const PIN_LAND: f32 = 0.995;
+/// The height over the ground over which a sole's contact fades, metres.
+const PIN_HEEL_UP: f32 = 0.03;
+/// How far the gait may carry a held boot's ankle or ball from its spot
+/// before the boot lets go and steps after it, walking and turning or
+/// stopping. Half orangeduck's 0.2 m and a third of GASP's 0.35 m: the hit
+/// volumes stay on the gait's boots, and at these radii a drawn ankle
+/// stands over 5 cm off them for 0.15 s of a start or stop instead of
+/// 0.25-0.6 s, with no more sliding.
+const PIN_RADIUS: f32 = 0.1;
+const PIN_RADIUS_TURNING: f32 = 0.12;
+/// How far the gait may turn a held boot before it lets go: GASP's 45 deg.
+const PIN_TWIST: f32 = std::f32::consts::FRAC_PI_4;
+/// Half-life of what is left between a released boot and the gait's,
+/// seconds: the boot closes on the gait's within about 0.3 s.
+const PIN_EASE: f32 = 0.08;
+/// The same for its height: a lifted boot is off the ground within a few
+/// frames, so it closes the rest of the way in the air.
+const PIN_RISE: f32 = 0.02;
+/// How close a released boot has to come to the gait's before it is held
+/// again, metres.
+const PIN_REPLANT: f32 = 0.02;
+/// How far a boot held off its spot standing still may stay before the
+/// soldier steps it back under the body, metres, and after how long.
+const PIN_SETTLE: f32 = 0.05;
+const PIN_SETTLE_WAIT: f32 = 0.15;
+/// How straight a held boot's leg reaches at most, a share of its length:
+/// GASP's hyperextension limit. The hips drop for the rest, smoothed over
+/// `PIN_DROP_SECONDS`.
+const PIN_REACH: f32 = 0.98;
+const PIN_DROP_SECONDS: f32 = 0.2;
+
+/// Holds each boot on the spot of ground it stands on while it bears
+/// weight, drawn only: GASP's foot placement. The gait plants the boots
+/// where a steady walk needs them, so a held boot stays within a few
+/// centimetres of the gait's. Starts, stops, turns and aim sweeps carry the
+/// gait's boot off its spot; the held boot lets go past [`PIN_RADIUS`] or
+/// [`PIN_TWIST`], or when it lifts. A boot whose heel rises stays held on
+/// its ball until the ball lifts. A released boot closes on the gait's over
+/// [`PIN_EASE`], stepping through an arc rather than sliding. Standing
+/// still, a boot left off its spot steps back under the body, one at a
+/// time. The hit volumes stay on the gait's boots.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FootLock {
+    /// Each boot while it is held.
+    pins: [Option<Pin>; 2],
+    /// What is left between each released boot and the gait's.
+    ease: [Ease; 2],
+    /// How far the hips drop for a held boot the leg cannot reach, metres.
+    drop: f32,
+    /// How long the soldier has stood with a boot held off its spot.
+    waited: f32,
+    /// Whether each boot's heel and ball are on the ground.
+    down: [[bool; 2]; 2],
+    /// Where the soldier's feet were last frame, and their yaw.
+    last: Option<(Vec3, f32)>,
+    /// The soldier's smoothed speed over the ground, m/s, and turn rate.
+    speed: f32,
+    spin: f32,
+}
+
+/// Where a held boot is held in the world: its ankle, or its ball once the
+/// heel has risen; and its yaw.
+#[derive(Clone, Copy, Debug)]
+struct Pin {
+    at: Vec3,
+    yaw: f32,
+    ball: bool,
+}
+
+/// A released boot's ankle and yaw from the gait's, in the soldier frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ease {
+    from: Vec3,
+    twist: f32,
+    /// How far the ankle was when a boot stepped off its spot: the height
+    /// of the arc it steps through. Zero for one that lifted.
+    step: f32,
+}
+
+impl FootLock {
+    /// See [`Footing::stand`]; `contact` is each boot's
+    /// [`Figure::sole_contact`] before it stood on the ground.
+    fn hold(
+        &mut self,
+        figure: &mut Figure,
+        contact: [[f32; 2]; 2],
+        root: &Transform,
+        lift_m: f32,
+        dt: f32,
+    ) {
+        let wrap = |a: f32| {
+            (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+        };
+        if figure.prone > 0. || figure.climbing {
+            *self = Self::default();
+            return;
+        }
+        let (axis, angle) = root.rotation.to_axis_angle();
+        let yaw = wrap(angle * axis.y.signum());
+        if dt > 0. {
+            let (moved, spin) = self.last.map_or((0., 0.), |(at, was)| {
+                (
+                    (root.translation - at).with_y(0.).length() / dt,
+                    wrap(yaw - was) / dt,
+                )
+            });
+            let k = 1. - (-dt / 0.1).exp();
+            self.speed += (moved - self.speed) * k;
+            self.spin += (spin - self.spin) * k;
+        }
+        self.last = Some((root.translation, yaw));
+        // Turning, starting or stopping the gait's boots move further.
+        let radius = if self.speed < 0.5 || self.spin.abs() > 1. {
+            PIN_RADIUS_TURNING
+        } else {
+            PIN_RADIUS
+        };
+        let inv = root.rotation.inverse();
+        let local = |w: Vec3| inv * (w - root.translation);
+        let gait = [0, 1].map(|i| figure.shins[i].end());
+        let ball = |f: &Figure, i: usize| f.boot([-1., 1.][i]) * BOOT_BALL;
+        // How far each held ankle or ball is from the gait's.
+        let drift = [0, 1].map(|i| {
+            self.pins[i].map_or(0., |pin| {
+                let gait = gait[i]
+                    + if pin.ball {
+                        ball(figure, i)
+                    } else {
+                        Vec3::ZERO
+                    };
+                pin.at.distance(root.transform_point(gait))
+            })
+        });
+        // Standing still, the boot furthest off its spot steps back under
+        // the body once the other is down.
+        let still = self.speed < 0.05 && self.spin.abs() < 0.2;
+        let off = drift[0].max(drift[1]) > PIN_SETTLE;
+        self.waited = if still && off { self.waited + dt } else { 0. };
+        let settle = (self.waited > PIN_SETTLE_WAIT
+            && self.pins.iter().all(|p| p.is_some_and(|p| !p.ball)))
+        .then(|| usize::from(drift[1] > drift[0]));
+        let decay = 0.5f32.powf(dt / PIN_EASE);
+        let rise = 0.5f32.powf(dt / PIN_RISE);
+        let mut ankles = gait;
+        let mut moved = [false; 2];
+        for i in 0..2 {
+            let turned = yaw + figure.foot_yaw[i];
+            for (down, c) in self.down[i].iter_mut().zip(contact[i]) {
+                *down = if *down {
+                    c >= PIN_CONTACT
+                } else {
+                    c >= PIN_LAND
+                };
+            }
+            let [heel, toe] = self.down[i];
+            if let Some(pin) = self.pins[i] {
+                let drawn = |f: &mut Figure| {
+                    f.foot_yaw[i] = wrap(pin.yaw - yaw);
+                    if pin.ball {
+                        local(pin.at) - ball(f, i)
+                    } else {
+                        local(pin.at)
+                    }
+                };
+                if drift[i] > radius
+                    || wrap(pin.yaw - turned).abs() > PIN_TWIST
+                    || settle == Some(i)
+                    || !(heel || toe)
+                {
+                    let mut from = drawn(figure) - gait[i];
+                    let step = if heel || toe { from.length() } else { 0. };
+                    // A boot lifting off rises with the gait's.
+                    if step == 0. {
+                        from.y = from.y.max(0.);
+                    }
+                    figure.foot_yaw[i] = turned - yaw;
+                    self.ease[i] = Ease {
+                        from,
+                        twist: wrap(pin.yaw - turned),
+                        step,
+                    };
+                    self.pins[i] = None;
+                    if settle == Some(i) {
+                        self.waited = 0.;
+                    }
+                } else if pin.ball == heel {
+                    // The heel rising, the boot is held on its ball; coming
+                    // down, on its ankle.
+                    let ankle = drawn(figure);
+                    let at =
+                        root.transform_point(if heel { ankle } else { ankle + ball(figure, i) });
+                    self.pins[i] = Some(Pin {
+                        at,
+                        ball: !heel,
+                        ..pin
+                    });
+                }
+            } else {
+                // A boot that lifted rises with the gait's before it
+                // closes the rest in the air; one the gait has put down
+                // again steps the rest of the way.
+                let ease = &mut self.ease[i];
+                if (heel || toe) && ease.step == 0. && ease.from.length() > PIN_REPLANT {
+                    ease.step = ease.from.length();
+                }
+                ease.from = (ease.from * decay).with_y(ease.from.y * rise);
+                ease.twist *= decay;
+                if heel && ease.from.length() < PIN_REPLANT {
+                    let at = root.transform_point(gait[i] + ease.from);
+                    self.pins[i] = Some(Pin {
+                        at,
+                        yaw: turned + ease.twist,
+                        ball: false,
+                    });
+                    *ease = Ease::default();
+                }
+            }
+            match self.pins[i] {
+                Some(pin) => {
+                    figure.foot_yaw[i] = wrap(pin.yaw - yaw);
+                    ankles[i] = local(pin.at)
+                        - if pin.ball {
+                            ball(figure, i)
+                        } else {
+                            Vec3::ZERO
+                        };
+                }
+                None => {
+                    let Ease { from, twist, step } = self.ease[i];
+                    let done = 1. - from.length() / step.max(1e-6);
+                    let arc = (0.4 * step).min(lift_m) * (done * std::f32::consts::PI).sin();
+                    ankles[i] += from + Vec3::Y * arc.max(0.);
+                    figure.foot_yaw[i] += twist;
+                }
+            }
+            moved[i] = ankles[i].distance(gait[i]) > 1e-4;
+        }
+        let reach = [0, 1].map(|i| PIN_REACH * (figure.thighs[i].length + figure.shins[i].length));
+        let short = (0..2)
+            .filter(|&i| moved[i])
+            .map(|i| {
+                let hip = figure.thighs[i].at.translation;
+                let (level, up) = ((ankles[i] - hip).with_y(0.), hip.y - ankles[i].y);
+                up - (reach[i].powi(2) - level.length_squared()).max(0.).sqrt()
+            })
+            .fold(0f32, f32::max);
+        self.drop +=
+            (short.clamp(0., MAX_HIP_DROP) - self.drop) * (1. - (-dt / PIN_DROP_SECONDS).exp());
+        if moved.contains(&true) || self.drop > 1e-4 {
+            let reach = [0, 1].map(|i| if moved[i] { reach[i] } else { f32::MAX });
+            figure.reach_ankles(ankles, reach, self.drop);
+        }
     }
 }
 
@@ -1636,6 +1921,13 @@ impl Figure {
         }
     }
 
+    /// How fully each boot's heel and ball bear on level ground, 0 to 1:
+    /// a heel's is 1 from heel strike until it starts to rise.
+    pub fn sole_contact(&self) -> [[f32; 2]; 2] {
+        self.soles()
+            .map(|sole| sole.map(|p| 1. - smoothstep(p.y.max(0.) / PIN_HEEL_UP)))
+    }
+
     /// The heel and ball of each boot, in the soldier frame: where
     /// [`Figure::stand_on`] needs the ground.
     pub fn soles(&self) -> [[Vec3; 2]; 2] {
@@ -1759,13 +2051,20 @@ impl Figure {
                 up - stand
             })
             .fold(0f32, f32::max);
-        let hips = Vec3::NEG_Y * drop.min(MAX_HIP_DROP);
+        self.reach_ankles(ankles, legs, drop.min(MAX_HIP_DROP));
+    }
+
+    /// Drops the hips by `drop` and bends each knee so its ankle meets
+    /// `ankles`, lifting an ankle the leg cannot reach `reach` of the way
+    /// to.
+    fn reach_ankles(&mut self, mut ankles: [Vec3; 2], reach: [f32; 2], drop: f32) {
+        let hips = Vec3::NEG_Y * drop;
         self.chest.translation += hips;
         self.arms.translation += hips;
         for i in 0..2 {
             let (hip, old) = (self.thighs[i].at.translation + hips, self.shins[i].end());
             let level = (ankles[i] - hip).with_y(0.).length_squared();
-            let low = hip.y - (reach(i).powi(2) - level).max(0.).sqrt();
+            let low = hip.y - (reach[i].powi(2) - level).max(0.).sqrt();
             ankles[i].y = ankles[i].y.max(low);
             let open = self.shins[i].at.translation - self.thighs[i].at.translation.lerp(old, 0.5);
             let knee = knee(
@@ -7051,6 +7350,181 @@ mod gait_bounds {
                     &at,
                     g.trunk_lean_deg,
                     even.trunk_lean_deg - 1.0..=even.trunk_lean_deg + 1.0,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod foot_lock {
+    use super::*;
+    use crate::sim::WALK_PACE;
+
+    /// What a drive measured.
+    #[derive(Debug, Default)]
+    struct Drive {
+        /// The furthest a heel or ball slid in one stay on the ground, m.
+        slide: f32,
+        /// The most a drawn ankle stood from the hit volumes' ankle, m.
+        off: f32,
+        /// The most a drawn leg reached, as a share of its length.
+        reach: f32,
+        /// How long a drawn ankle stood over 5 cm from the hit volumes', s.
+        long: f32,
+        /// How far the drawn ankles stand from them at the end, m.
+        end: f32,
+    }
+
+    /// Drives a soldier on level ground through `plan`, legs of
+    /// `(seconds, pace m/s, turn deg/s, sights up)`, as the server moves
+    /// them, and draws them as the client does, held by the foot lock or
+    /// not.
+    fn drive(plan: &[(f32, f32, f32, bool, bool)], held: bool) -> Drive {
+        let dt = 1. / 60.;
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
+        let mut p = Player {
+            height: crate::sim::STAND_HEIGHT,
+            ..default()
+        };
+        for _ in 0..8 {
+            p.walk(&map, Vec2::ZERO, false, dt);
+        }
+        let mut footing = Footing::default();
+        let mut out = Drive::default();
+        let mut grounded: [[Option<(Vec3, f32)>; 2]; 2] = default();
+        for &(seconds, pace, turn, sights, measured) in plan {
+            for _ in 0..(seconds / dt).round() as usize {
+                p.yaw += turn.to_radians() * dt;
+                p.ads = f32::from(sights);
+                p.walk(&map, vec2(0., -(pace / WALK_PACE).min(1.)), false, dt);
+                let root =
+                    Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw));
+                let body = Body::player(&p).figure;
+                let mut figure = body;
+                let (turns, lift) = footing.follow(p.yaw, p.speed.length(), dt);
+                figure.plant(turns, lift, footing.load().clamp(-1., 1.));
+                let ground = figure.soles().map(|s| s.map(|at| (at.with_y(0.), Vec3::Y)));
+                if held {
+                    footing.stand(&mut figure, ground, &root, dt);
+                } else {
+                    figure.stand_on(ground);
+                }
+                let apart = (0..2)
+                    .map(|i| figure.shins[i].end().distance(body.shins[i].end()))
+                    .fold(0., f32::max);
+                out.end = apart;
+                if measured && apart > 0.05 {
+                    out.long += dt;
+                }
+                for i in (0..2).filter(|_| measured) {
+                    let (ankle, boot) = (figure.shins[i].end(), figure.boot([-1., 1.][i]));
+                    out.off = out.off.max(ankle.distance(body.shins[i].end()));
+                    let hip = figure.thighs[i].at.translation;
+                    out.reach = out.reach.max(hip.distance(ankle) / 0.8);
+                    for (k, sole) in SOLE.iter().enumerate() {
+                        let at = root.transform_point(ankle + boot * *sole);
+                        grounded[i][k] = (at.y - p.feet.y < 0.003).then(|| {
+                            let (was, slid) = grounded[i][k].unwrap_or((at, 0.));
+                            let slid = slid + at.with_y(0.).distance(was.with_y(0.));
+                            out.slide = out.slide.max(slid);
+                            (at, slid)
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Starts, stops, turns on the spot, aim sweeps and walking turns
+    /// carry the gait's boots across the ground: the held boots stay on
+    /// their spot, step after the gait's instead of sliding, and stand back
+    /// over the hit volumes' once the soldier stands still.
+    #[test]
+    fn held_boots_stay_on_their_spot_and_step_back_over_the_hit_volumes() {
+        for (name, plan) in [
+            (
+                "walk 1.4",
+                vec![(1.5, 1.4, 0., false, false), (2., 1.4, 0., false, true)],
+            ),
+            (
+                "walk 3.0",
+                vec![(1.5, 3.0, 0., false, false), (2., 3.0, 0., false, true)],
+            ),
+            (
+                "start 1.4",
+                vec![(1., 0., 0., false, false), (1., 1.4, 0., false, true)],
+            ),
+            (
+                "start 3.0",
+                vec![(1., 0., 0., false, false), (1., 3.0, 0., false, true)],
+            ),
+            (
+                "stop 1.4",
+                vec![(2., 1.4, 0., false, false), (2., 0., 0., false, true)],
+            ),
+            (
+                "walk turn stop",
+                vec![
+                    (1.5, 1.4, 0., false, false),
+                    (0.5, 1.4, 120., false, true),
+                    (2., 0., 0., false, true),
+                ],
+            ),
+            (
+                "stop 3.0",
+                vec![(2., 3.0, 0., false, false), (2., 0., 0., false, true)],
+            ),
+            (
+                "turn 70",
+                vec![(0.5, 0., 0., false, false), (2.5, 0., 70., false, true)],
+            ),
+            (
+                "aim sweep 40",
+                vec![(0.5, 0., 0., true, false), (3., 0., 40., true, true)],
+            ),
+            (
+                "walk turn 90",
+                vec![
+                    (1.5, 1.4, 0., false, false),
+                    (1., 1.4, 90., false, true),
+                    (1., 1.4, 0., false, true),
+                ],
+            ),
+            (
+                "jog turn 90",
+                vec![
+                    (1.5, 3.0, 0., false, false),
+                    (1., 3.0, 90., false, true),
+                    (1., 3.0, 0., false, true),
+                ],
+            ),
+        ] {
+            let (gait, held) = (drive(&plan, false), drive(&plan, true));
+            eprintln!("{name}: gait {gait:?} held {held:?}");
+            assert!(
+                held.slide < 0.006,
+                "{name}: a held boot slides {} m",
+                held.slide
+            );
+            assert!(
+                held.reach <= gait.reach.max(PIN_REACH) + 1e-4,
+                "{name}: reaches {}",
+                held.reach
+            );
+            assert!(
+                held.off < 0.2,
+                "{name}: a drawn ankle stands {} m off",
+                held.off
+            );
+            let standing = plan.last().is_some_and(|l| l.1 == 0. && l.2 == 0.);
+            if standing {
+                assert!(
+                    held.end < 0.03,
+                    "{name}: stands {} m off at the end",
+                    held.end
                 );
             }
         }
