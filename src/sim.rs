@@ -6542,6 +6542,37 @@ mod level_tests {
         }
     }
 
+    /// The distillery's wall beside the parked truck has vents and ledges on
+    /// it. Nobody catches on them, running along it pressed to the wall.
+    #[test]
+    fn embassy_distillery_wall_lets_a_runner_slide_past_its_vents() {
+        let map = Level::Embassy.build();
+        for (from, to) in [(-31.3, -46.5), (-46.5, -31.3_f32)] {
+            let along = (to - from).signum();
+            let mut p = Player {
+                feet: vec3(-22.4, 0., from),
+                ..default()
+            };
+            let mut stalled = 0;
+            for _ in 0..(12. / DT) as usize {
+                if (p.feet.z - to) * along >= 0. {
+                    break;
+                }
+                let was = p.feet.z;
+                // Mostly along the wall, and into it.
+                p.walk(&map, vec2(-0.5, along).normalize(), false, DT);
+                stalled += usize::from((p.feet.z - was) * along < 0.01);
+            }
+            assert!(
+                (p.feet.z - to) * along >= 0.,
+                "stuck at {} going {along}",
+                p.feet
+            );
+            assert!(p.feet.x < -22.6, "pressed to the wall: {}", p.feet);
+            assert!(stalled < 20, "stalled {stalled} ticks going {along}");
+        }
+    }
+
     /// The long bench by the school is stepped onto without a jump, walked
     /// from end to end over its flower box, and stepped off again. Its bins
     /// stay obstacles, and shots pass through the zone round it.
