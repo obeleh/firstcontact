@@ -157,16 +157,20 @@ pub(super) struct Loading {
 }
 
 /// The mode a window opened hidden and windowed takes once it is painted.
+#[cfg(target_os = "macos")]
 #[derive(Resource)]
 struct Reveal(bevy::window::WindowMode);
 
 /// Adds the screen. With `reveal` the window opens hidden and windowed: a
 /// macOS window paints itself white until its background is set, and going
-/// fullscreen shows it at once.
+/// fullscreen shows it at once. Only macOS opens it hidden.
 pub(super) fn install(app: &mut App, reveal: Option<bevy::window::WindowMode>) {
+    #[cfg(target_os = "macos")]
     if let Some(mode) = reveal {
         app.insert_resource(Reveal(mode));
     }
+    #[cfg(not(target_os = "macos"))]
+    debug_assert!(reveal.is_none());
     let compiling = Arc::new(Compiling::default());
     let count = compiling.clone();
     app.insert_resource(Progress(compiling))
@@ -202,6 +206,7 @@ pub(super) fn install(app: &mut App, reveal: Option<bevy::window::WindowMode>) {
 /// Paints the new window's own background, which macOS shows until the first
 /// frame arrives, then shows a window that was opened hidden.
 #[cfg(target_os = "macos")]
+#[allow(clippy::type_complexity)]
 fn dark_window(
     mut commands: Commands,
     mut windows: Query<
