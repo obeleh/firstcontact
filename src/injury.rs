@@ -6166,6 +6166,21 @@ mod gait_bounds {
         within("pelvis bob m", "walk 1.4 m/s", g.pelvis_bob_m, 0.035..=0.05);
     }
 
+    /// Between the walk and the jog (1.5-2.7 m/s) the walk's mid-stance hip
+    /// drop fades out as the jog's belt tilt fades in. Sampled every 0.1
+    /// m/s from 1.4 to 2.8, they never stack past the human 4 deg of
+    /// obliquity or 2.5 cm of sideways travel (Perry).
+    #[test]
+    fn the_walk_to_jog_blend_never_stacks_the_hip_sway() {
+        for tenth in 14..=28 {
+            let speed = tenth as f32 / 10.;
+            let at = format!("{speed} m/s");
+            let g = measure(1.75, speed);
+            within("pelvis roll deg", &at, g.pelvis_roll_deg, 0.0..=4.0);
+            within("pelvis lateral m", &at, g.pelvis_lateral_m, 0.0..=0.025);
+        }
+    }
+
     #[test]
     fn a_run_stays_in_the_human_ranges() {
         // The jog every soldier moves at (`WALK_PACE`) and the sprint: the trunk leans
