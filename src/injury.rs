@@ -489,9 +489,11 @@ pub const CHEST_LOOK: f32 = 0.3;
 /// shins rest on the ground.
 fn prone_leg(side: f32) -> (Vec3, Vec3) {
     if side < 0. {
-        (vec3(-0.135, 0.085, 0.396), vec3(0.013, -0.01, 0.399))
+        (vec3(-0.135, 0.090, 0.412), vec3(0.013, -0.015, 0.400))
     } else {
-        (vec3(0.45, 0.085, 0.177), vec3(-0.09, -0.007, 0.389))
+        // Reduce right hip abduction ~12 deg from the old 63 deg horizontal
+        // splay (~50.5 deg now) while keeping knee and boot planted on the ground.
+        (vec3(0.398, 0.085, 0.232), vec3(-0.075, -0.007, 0.393))
     }
 }
 
@@ -573,7 +575,7 @@ impl Rig {
         // Lying down, the hips rest on the ground and the chest rises off it
         // onto the elbows, about 28 degrees, so the sights and magazine
         // clear the ground.
-        let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.389 * prone, 0.);
+        let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.384 * prone, 0.);
         let roll = Quat::from_rotation_z(-1.16 * lean);
         // At full prone the crouch share is 1 too: 0.46 + 0.545 lifts the chest
         // 28 degrees off the ground.
@@ -588,7 +590,9 @@ impl Rig {
             crouch,
             hips: 0.,
             look: 0.,
-            pelvis: Quat::from_rotation_z(0.14 * prone),
+            // Rotate the prone pelvis 8 deg toward the drawn-up right leg (yaw
+            // + deeper roll) so the belt tilts into the hip and softens the notch.
+            pelvis: Quat::from_rotation_y(0.14 * prone) * Quat::from_rotation_z(0.22 * prone),
         }
     }
 
@@ -1376,11 +1380,15 @@ impl Figure {
             * Quat::from_rotation_z(-0.13 * weld)
             * Quat::from_rotation_x(-0.05 * weld);
         // Lying down, the neck extends from its base so the head rises
-        // over the shoulders and the eye comes up to the sights.
+        // over the shoulders and sits ~2 cm back on the stock comb behind
+        // the rear sight rather than crowding into the receiver.
         let extend = Quat::from_rotation_x(NECK_EXTEND * self.prone);
         let pivot = NECK_BASE + extend * (HEAD_PIVOT - NECK_BASE);
-        Transform::from_translation(self.chest.transform_point(pivot) - rotation * HEAD_PIVOT)
-            .with_rotation(rotation)
+        Transform::from_translation(
+            self.chest.transform_point(pivot) - rotation * HEAD_PIVOT
+                + Vec3::Z * (0.022 * self.prone),
+        )
+        .with_rotation(rotation)
     }
 
     /// Plants the feet through a turn on the spot, drawn only: each leg turns
@@ -2416,8 +2424,22 @@ mod tests {
             .normalize()
             .y
             .asin();
-        assert!((0.105..0.175).contains(&roll), "{roll}");
-        assert!(left.end().z - right.end().z > 0.2 && left.end().x.abs() < 0.15);
+        // Prone pelvis rotates ~8 deg toward the bent right leg (roll ~12.6 deg,
+        // yaw ~8 deg) and right hip abduction drops ~12 deg to ~50.5 deg.
+        assert!((0.19..0.26).contains(&roll), "{roll}");
+        let yaw = -(right.at.translation - left.at.translation)
+            .normalize()
+            .z
+            .asin();
+        assert!((0.11..0.17).contains(&yaw), "pelvis yaw {yaw}");
+        let right_dir = right.end() - right.at.translation;
+        let abduction = right_dir.x.atan2(right_dir.z).to_degrees();
+        assert!(
+            (46.0..55.0).contains(&abduction),
+            "right hip abduction {abduction} deg"
+        );
+        assert!(left.end().z - right.end().z > 0.15 && left.end().x.abs() < 0.15);
+        assert!(gap.z > 0.04, "cheek weld eye clearance behind sight: {gap}");
         for limb in f.thighs.into_iter().chain(f.shins) {
             assert!((limb.length - 0.4).abs() < 0.008, "{}", limb.length);
         }
