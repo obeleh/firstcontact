@@ -447,6 +447,7 @@ pub fn local_shadow(
     p: Res<Player>,
     map: Res<Range>,
     time: Res<Time>,
+    mut belts: Query<(&Belt, &mut MeshMorphWeights)>,
     mut items: Query<(&frag::Held, &mut Visibility), Without<ArmJoint>>,
     mut body: Single<
         (&mut LocalShadowBody, &mut Transform, &Children),
@@ -541,6 +542,7 @@ pub fn local_shadow(
             }
         }
     }
+    fit_belts(std::iter::once(*children), &joints, &mut belts);
 }
 
 #[derive(Component)]
@@ -1099,8 +1101,23 @@ pub fn remotes(
                 )
             });
     }
+    fit_belts(
+        existing.iter().map(|(.., children, _)| children),
+        &joints,
+        &mut belts,
+    );
+}
+
+/// Use the drawn joints after collapse blending, so the belt ring takes
+/// the same share of the limited lumbar arch as the seat bone. This is
+/// also needed on offline range dummies and the local shadow.
+fn fit_belts<'a, F: bevy::ecs::query::QueryFilter>(
+    bodies: impl Iterator<Item = &'a Children>,
+    joints: &Query<(&Joint, &mut Transform, Option<&Children>), F>,
+    belts: &mut Query<(&Belt, &mut MeshMorphWeights)>,
+) {
     let mut turns = Vec::new();
-    for (.., children, _) in &existing {
+    for children in bodies {
         let (mut vest, mut pelvis) = (None, Quat::IDENTITY);
         for child in children.iter() {
             match joints.get(child) {
@@ -1113,7 +1130,7 @@ pub fn remotes(
             turns.push((vest, belt_weights(chest, pelvis)));
         }
     }
-    for (belt, mut weights) in &mut belts {
+    for (belt, mut weights) in belts {
         if let Some((_, turn)) = turns.iter().find(|(vest, _)| *vest == belt.0)
             && let MeshMorphWeights::Value { weights } = &mut *weights
         {
@@ -1456,6 +1473,7 @@ pub fn react(
     mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
     mut joints: DummyJoints,
     mut arm_joints: DummyArmJoints,
+    mut belts: Query<(&Belt, &mut MeshMorphWeights)>,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
 ) {
     let dt = time.delta_secs();
@@ -1535,6 +1553,11 @@ pub fn react(
             }
         }
     }
+    fit_belts(
+        figures.iter().map(|(_, _, children)| children),
+        &joints,
+        &mut belts,
+    );
 }
 
 #[cfg(test)]

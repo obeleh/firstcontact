@@ -2163,6 +2163,40 @@ pub(super) fn dressed(c: &Collapse, f: &Figure) -> impl Fn(&super::Joint) -> Tra
 pub(in crate::client) mod tests {
     use super::*;
     #[test]
+    fn fallen_belt_follows_the_limited_seat_through_the_arch() {
+        use super::super::{Joint, belt_turns, belt_weights};
+        use crate::skeleton::{SPINE05, solve};
+        let at = vec3(-0.15, 0.12, 0.08);
+        let ring = belt_turns(&[at.to_array()], &[Vec3::Y.to_array()]);
+        let mut correction = 0f32;
+        for dir in [Vec3::X, Vec3::Z, Vec3::NEG_Z] {
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., 1);
+            for _ in 0..90 {
+                c.step(1. / 30.);
+                let mut f = c.figure(&collapsed_rig(Health::default(), &c));
+                c.limp(&mut f, 1. / 30.);
+                let goal = dressed(&c, &f);
+                let chest = goal(&Joint::Chest).rotation;
+                let seat = solve(&drawn(&c, &f))[SPINE05].rotation * at;
+                let belt = |pelvis| {
+                    let weights = belt_weights(chest, pelvis);
+                    chest
+                        * ring
+                            .iter()
+                            .zip(weights)
+                            .fold(at, |v, (shape, w)| v + shape.position * w)
+                };
+                let actual = belt(goal(&Joint::Pelvis).rotation);
+                let raw = belt(c.pose(&Joint::Pelvis, &f).rotation);
+                correction = correction.max(raw.distance(seat));
+                assert!(actual.distance(seat) < 0.001);
+            }
+        }
+        println!("Maximum belt correction {:.2} mm", 1000. * correction);
+        assert!(correction > 0.01);
+    }
+
+    #[test]
     fn fallen_kit_tracks_the_legs_and_the_boot_slides_without_a_kick() {
         use super::super::Joint;
         for dir in [Vec3::Z, Vec3::NEG_Z, Vec3::X, Vec3::NEG_X] {
