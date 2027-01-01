@@ -35,7 +35,11 @@ fn sway(local: vec3<f32>, strip: vec2<f32>, time: f32) -> vec3<f32> {
     let gust = time - 0.19 * lightness - 0.65 * strip.y;
     let flutter = vec3(sin(gust * 7.3 + phase * 3.0), 0.0, sin(gust * 5.1 + phase * 2.0)) * 0.6
         + vec3(sin(gust * 13.7 + phase * 5.0), 0.0, cos(gust * 11.3 + phase * 7.0)) * 0.25;
-    var off = (lean.xyz * give + flutter * lean.w) * along;
+    // Heavier bundles lag the landing. Let each free end recover
+    // independently, with the impulse fading to zero at the knot.
+    let lift = mix(axis.y, axis.w, lightness);
+    let response = vec3(0.0, lift, 0.0);
+    var off = (lean.xyz * give + flutter * lean.w + response) * along;
     let out = local.xz - axis.xz;
     let radial = out / max(length(out), 1e-4);
     let inward = min(dot(off.xz, radial), 0.0);

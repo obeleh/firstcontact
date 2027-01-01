@@ -104,14 +104,6 @@ impl FromWorld for Wardrobe {
                 perceptual_roughness: 0.97,
                 ..default()
             });
-        let brown = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                cull_mode: None,
-                double_sided: true,
-                perceptual_roughness: 0.9,
-                ..default()
-            });
         let strips = world
             .resource_mut::<Assets<Strips>>()
             .add(strip_material(Vec4::ZERO, Vec4::ZERO));
@@ -120,6 +112,16 @@ impl FromWorld for Wardrobe {
             include_bytes!("../assets/kit/twill-normal.png"),
             include_bytes!("../assets/kit/twill-orm.png"),
         );
+        let brown = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                normal_map_texture: Some(normal.clone()),
+                occlusion_texture: Some(orm.clone()),
+                cull_mode: None,
+                double_sided: true,
+                perceptual_roughness: 0.9,
+                ..default()
+            });
         let assets = world.resource::<AssetServer>();
         let cloth = StandardMaterial {
             base_color: Color::srgb(0.86, 0.86, 0.84),
@@ -210,7 +212,7 @@ pub(super) struct StripSway {
     /// joint's frame, and how hard the wind flutters it.
     #[uniform(100)]
     lean: Vec4,
-    /// The axis the strips hang round, X and Z in the joint's frame.
+    /// XZ is the pivot. YW carry the heavy and light fibre rebounds.
     #[uniform(101)]
     axis: Vec4,
 }
@@ -245,7 +247,35 @@ const CAPE_SWAY: Dangle = Dangle::new(0.012, 0.53, 80., 13., 0.12, -1.).with_dra
 
 /// A soldier's own ghillie strips, swung by the spring on this pivot.
 #[derive(Component)]
-struct Drape(Handle<Strips>);
+struct Drape {
+    material: Handle<Strips>,
+    bounce: Rebound,
+}
+
+/// The long and short bundles react at different rates to a landing.
+/// Keep both springs on the pivot, interpolating per fibre in the shader.
+#[derive(Default)]
+struct Rebound {
+    lift: Vec2,
+    speed: Vec2,
+}
+
+impl Rebound {
+    fn step(&mut self, acceleration: f32, dt: f32) {
+        // Bound the change in velocity, not acceleration: a landing
+        // sampled over a single frame has the same impulse at 30 and 120 Hz.
+        let kick = -(acceleration * dt).clamp(-0.95, 0.95);
+        let target = Vec2::splat(0.024 * kick / dt);
+        // Substep slow frames so the lighter spring stays stable.
+        let steps = (dt * 100.).ceil().max(1.) as usize;
+        let h = dt / steps as f32;
+        for _ in 0..steps {
+            self.speed +=
+                ((target - self.lift) * vec2(210., 520.) - self.speed * vec2(16., 25.)) * h;
+            self.lift = (self.lift + self.speed * h).clamp(Vec2::splat(-0.20), Vec2::splat(0.20));
+        }
+    }
+}
 
 // A close opponent adds the dithered variant of each uniform material.
 impl Wardrobe {
@@ -292,7 +322,10 @@ impl Wardrobe {
             .spawn((
                 ChildOf(parent),
                 sway,
-                Drape(own.clone()),
+                Drape {
+                    material: own.clone(),
+                    bounce: default(),
+                },
                 Transform::from_xyz(0., height, 0.),
                 Visibility::default(),
             ))
@@ -535,6 +568,7 @@ fn hood_shell() -> Mesh {
     const SKIRT_ROWS: usize = 4;
     let mut positions = vec![];
     let mut colors = vec![];
+    let mut uv = vec![];
     let mut indices = vec![];
     for row in 0..=ROWS {
         for col in 0..=AROUND {
@@ -553,10 +587,14 @@ fn hood_shell() -> Mesh {
             // Bias-cut fabric gathers obliquely at the temple. Fade
             // out at the pole so the crown stays closed.
             let bias = around * 11. + 53. * y + 1.7 * (around * 4. - y * 24.).sin();
-            let fold = (0.0045 * bias.sin() + 0.003 * (around * 16. - y * 38.).sin())
+            let gather = ((0.56 - y) / 0.12).clamp(0., 1.);
+            let fold = (0.009 * gather * (around * 13. + y * 22.).sin()
+                + 0.0045 * bias.sin()
+                + 0.003 * (around * 16. - y * 38.).sin())
                 * ((HOOD_TOP - y) / 0.05).clamp(0., 1.);
             let p = hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * fold;
             positions.push(p.to_array());
+            uv.push([u * 6., (y - NECK) * 6.]);
             // Broad dyed patches over a dark weave.
             let patch = (p.x * 31.).sin() * (p.y * 23. + p.z * 17.).cos() * 0.5 + 0.5;
             // The weave's grain, and darker in the folds' hollows.
@@ -578,11 +616,14 @@ fn hood_shell() -> Mesh {
             indices.extend([a, a + 1, b, b, a + 1, b + 1]);
         }
     }
-    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
-        .with_computed_smooth_normals()
+        .with_computed_smooth_normals();
+    mesh.generate_tangents().expect("hood has woven UVs");
+    mesh
 }
 
 /// Follow the jacket/neck seam from make-skinned-soldier.py, including
@@ -770,7 +811,7 @@ fn hood_strips() -> Vec<Strip> {
                 lift: 0.004 + 0.012 * rng.next().powi(3),
                 fall: (0.2 * (0.55 + 0.7 * back) * tuft.length * rng.range(0.48, 1.28))
                     .min(longest * rng.range(0.7, 1.)),
-                drift: rng.range(-0.055, 0.055),
+                drift: rng.range(-0.074, 0.074),
                 bend: rng.range(0., 0.012),
                 width: 0.003 + rng.next().powi(2) * 0.009,
                 twist: rng.next() - 0.5,
@@ -804,7 +845,7 @@ fn hood_strips() -> Vec<Strip> {
                     reach: rng.range(0.018, 0.045),
                     lift: 0.004,
                     fall: (hang * tuft.length.sqrt() * rng.range(0.5, 1.1)).min(y - 0.38),
-                    drift: rng.range(-0.02, 0.02),
+                    drift: rng.range(-0.04, 0.04),
                     bend: rng.range(0., 0.01),
                     width: 0.003 + rng.next().powi(2) * 0.009,
                     twist: rng.next() - 0.5,
@@ -816,24 +857,24 @@ fn hood_strips() -> Vec<Strip> {
             }
         }
     }
-    // Shingle broad pieces over the shell, across the direction of
-    // the loose fibres. Each row overlaps the knots of the one below.
+    // Bias-cut bundles between the knots. Fan neighbouring ends in
+    // different directions and tear the broad ends into finer fibres.
     for (row, height) in [0.51, 0.60, 0.675, 0.75, 0.796].into_iter().enumerate() {
         let n = if row == 0 { 15 } else { 9 };
         for j in 0..n {
             let a = ((j as f32 + rng.range(0.25, 0.75)) / n as f32 - 0.5)
                 * if row == 0 { 2. * PI } else { 4.3 };
             let y = height + rng.range(-0.014, 0.014);
-            let bias = if (row + j / 3) % 2 == 0 { 1. } else { -1. };
+            let bias = if (row + j) % 2 == 0 { 1. } else { -1. };
             strips.push(Strip {
                 root: hood_at(y, a),
                 out: vec3(a.sin(), 0., a.cos()),
                 reach: rng.range(0.013, 0.025),
                 lift: 0.,
-                fall: rng.range(0.085, 0.15) + if row == 0 && j % 2 == 0 { 0.032 } else { 0. },
+                fall: rng.range(0.061, 0.151) + if row == 0 && j % 2 == 0 { 0.032 } else { 0. },
                 drift: bias * rng.range(0.041, 0.075),
                 bend: rng.range(0.004, 0.012),
-                width: rng.range(0.021, 0.036),
+                width: rng.range(0.008, 0.014),
                 twist: bias * rng.range(0.14, 0.36),
                 flat: false,
                 lie: Lie::Pleat,
@@ -1009,13 +1050,18 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         // About half the strips end torn: blunt, with the fold frayed back
         // into a notch, rather than cut to a point.
         let panel = strip.lie == Lie::Pleat;
-        let torn = !panel && strip.width > 0.006;
+        let torn = strip.width > 0.006;
         let root = strip.at(0.);
         let section = |t: f32, w: f32| {
-            let rib = strip.at(t);
+            // Average over a few centimetres of the path to turn
+            // smoothly over the edge of the pack. Preserve both ends.
+            let span = t.min(1. - t).min(0.18);
+            let rib = strip
+                .at(t)
+                .lerp(strip.at(t - span).midpoint(strip.at(t + span)), 0.48);
             let edge = (side + fold * (strip.twist * (3. * t - 1.5))) * (strip.width * w);
             let slant = if panel {
-                Vec3::Y * (strip.twist * 0.063 * t)
+                Vec3::Y * (strip.twist * 0.036 * t)
             } else {
                 Vec3::ZERO
             };
@@ -1025,13 +1071,7 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
                 rib + edge + slant,
             ]
         };
-        let tip = if panel {
-            0.52
-        } else if torn {
-            0.46
-        } else {
-            0.16
-        };
+        let tip = if torn { 0.34 + 0.12 * phase } else { 0.16 };
         let [r, g, b] = JUTE[strip.jute].map(|c| c * strip.value);
         for (s, (t, w)) in [
             (0., if panel { 0.82 } else { 0.35 }),
@@ -1046,27 +1086,28 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         .enumerate()
         {
             let value = 0.62 + 0.38 * t;
-            let reach = strip.at(t).distance(root) * if panel { 0.38 } else { 1. };
+            let reach = strip.at(t).distance(root) * if panel { 0.9 } else { 1. };
             let [left, mid, right] = section(t, w);
             // At the last two rings split the rib into two loose ends.
             // Each has its own inner edge, leaving daylight between them.
             let fork = torn && t > 0.9;
             let prev_fork = torn && t >= 1.;
             let base = positions.len() as u32;
-            let mut add = |v: Vec3| {
+            let mut add = |v: Vec3, shade: f32| {
+                let value = value * shade;
                 positions.push(v.to_array());
                 colors.push([r * value, g * value, b * value, 1.]);
                 along.push([phase, reach]);
             };
-            add(left);
+            add(left, 0.74);
             if fork {
                 let split = if t < 1. { 0.19 } else { 0.58 };
-                add(mid.lerp(left, split));
-                add(mid.lerp(right, split));
+                add(mid.lerp(left, split), 1.08);
+                add(mid.lerp(right, split), 0.92);
             } else {
-                add(mid);
+                add(mid, 1.12);
             }
-            add(right);
+            add(right, 0.86);
             if s > 0 {
                 let last = base - 3 - u32::from(prev_fork);
                 for k in 0..2 {
@@ -1210,7 +1251,7 @@ impl Dangle {
 
     /// One step: `at` is the pivot in the world, `turn` the parent's world
     /// rotation and `wind` the world wind, 0 to about 1.
-    fn step(&mut self, at: Vec3, turn: Quat, wind: Vec3, dt: f32) {
+    fn step(&mut self, at: Vec3, turn: Quat, wind: Vec3, dt: f32) -> Vec3 {
         let s = &mut self.state;
         let (velocity, accel) = match s.last {
             Some((old, old_velocity)) if old.distance_squared(at) < 0.25 => {
@@ -1230,6 +1271,7 @@ impl Dangle {
         let target = (vec2(push.z, -push.x) * self.up).clamp_length_max(self.reach);
         s.speed += ((target - s.angle) * self.stiffness - s.speed * self.damping) * dt;
         s.angle = (s.angle + s.speed * dt).clamp_length_max(self.reach * 1.5);
+        accel
     }
 
     fn rotation(&self) -> Quat {
@@ -1398,7 +1440,7 @@ fn swing(
 fn sway_strips(
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
-    mut drapes: Query<(&mut Dangle, &Drape, &GlobalTransform)>,
+    mut drapes: Query<(&mut Dangle, &mut Drape, &GlobalTransform)>,
     mut strips: ResMut<Assets<Strips>>,
 ) {
     let dt = time.delta_secs().min(0.05);
@@ -1406,23 +1448,29 @@ fn sway_strips(
         return;
     }
     let t = time.elapsed_secs();
-    for (mut dangle, drape, world) in &mut drapes {
+    for (mut dangle, mut drape, world) in &mut drapes {
         let at = world.translation();
         let near = at.distance_squared(camera.translation()) <= 10. * 10.;
         if near {
             let wind = breeze(t, at);
-            dangle.step(at, world.rotation(), wind, dt);
+            let acceleration = dangle.step(at, world.rotation(), wind, dt);
+            drape
+                .bounce
+                .step((world.rotation().inverse() * acceleration).y, dt);
         } else if dangle.state == Swing::default() {
             continue;
         } else {
             dangle.state = Swing::default();
+            drape.bounce = default();
         }
         let lean = dangle.lean().extend(if near {
-            0.13 + 0.14 * breeze(t, at).length()
+            0.19 + 0.18 * breeze(t, at).length()
         } else {
             0.
         });
-        if let Some(mut m) = strips.get_mut(&drape.0) {
+        if let Some(mut m) = strips.get_mut(&drape.material) {
+            m.extension.axis.y = drape.bounce.lift.x;
+            m.extension.axis.w = drape.bounce.lift.y;
             m.extension.lean = lean;
         }
     }
@@ -1715,6 +1763,58 @@ mod ghillie_tests {
         // The budget for 16 soldiers: about 760 strips a soldier, the
         // skirt past the seat included.
         assert!(strips.len() < 780, "{}", strips.len());
+    }
+
+    #[test]
+    fn the_hood_has_woven_backing_and_narrow_split_bundles() {
+        let shell = hood_shell();
+        assert!(shell.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+        let hood = hood_strips();
+        let bundles: Vec<_> = hood.into_iter().filter(|s| s.lie == Lie::Pleat).collect();
+        assert!(bundles.len() > 40);
+        for pair in bundles.windows(2) {
+            assert!(pair[0].width * 2. < 0.03);
+            if (pair[0].root.y - pair[1].root.y).abs() < 0.025 {
+                assert!(pair[0].drift * pair[1].drift < 0.);
+            }
+        }
+        let mesh = strip_mesh(&bundles);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!()
+        };
+        // At least 10 cm of freely moving cloth on the long bundles.
+        assert!(uv.iter().filter(|u| u[1] > 0.1).count() > 50);
+    }
+
+    #[test]
+    fn long_and_short_bundles_rebound_separately_after_landing() {
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            let mut drape = HOOD_SWAY;
+            let mut bounce = Rebound::default();
+            let mut peak = (0., 0.);
+            let mut separation = 0_f32;
+            for k in -hz..hz {
+                let t = k as f32 * dt;
+                let at = Vec3::Y * (-0.85 * t.min(0.));
+                let a = drape.step(at, Quat::IDENTITY, Vec3::ZERO, dt);
+                bounce.step(a.y, dt);
+                // Displacement at the free end of a 25 cm strip.
+                let end = bounce.lift * (0.25 * 0.25 / 0.29);
+                if t >= 0. && -end.x > peak.1 {
+                    peak = (t, -end.x);
+                }
+                separation = separation.max((end.x - end.y).abs());
+            }
+            assert!((0.07..0.16).contains(&peak.0), "{hz}: {peak:?}");
+            assert!(
+                (0.018..0.045).contains(&peak.1) && separation > 0.01,
+                "{hz}: {peak:?} {separation}"
+            );
+            assert!(bounce.lift.length() < 0.001);
+        }
     }
 
     #[test]
