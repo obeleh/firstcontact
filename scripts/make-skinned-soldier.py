@@ -270,7 +270,7 @@ def main():
     fregion = classify(cloth[tri_v].mean(1), tri_arm, vregion[tri_v][:, 0], rest)
     cloth = snap_seams(cloth, tri_v, fregion, tri_arm, rest)
 
-    W = hold_seat(W, fitted, vregion)
+    W = seat_band(W, fitted, vregion)
     write_glb(cloth, uvs, tris, fregion, W, rest)
     write_rust(rest, tail, parents)
     lo, hi = cloth[vregion != "cut"].min(0), cloth[vregion != "cut"].max(0)
@@ -295,21 +295,55 @@ def back_profile(p, arm, vregion):
     return out
 
 
-def hold_seat(W, p, vregion):
-    """Let the seat ride with the pelvis: MakeHuman gives the upper buttock
-    about a third to the thigh, so flexing the hip at the ready swung it out
-    behind the belt as a separate ball. Above the gluteal fold the thigh's
-    share moves to the root; the fold itself still blends into the thigh."""
+def seat_band(W, p, vregion):
+    """Spread the bend between the seat and the thigh. MakeHuman hands the
+    seat from the pelvis to the thigh over about 8 cm just under the hip, so a
+    crouch pinched the seat into an angular notch under the belt and prone
+    legs notched the inner hip. Rocketbox's soldiers blend the back of the
+    hip over about 16 cm: about 65% pelvis at the hip joint, 47% 8 cm below
+    it and 8% 16 cm below, and their crotch midline stays 58% pelvis with
+    the rest split between the thighs. Only the weights change; the joints
+    stay where they are."""
     W = W.copy()
-    y, z = p[:, 1], p[:, 2]
-    hold = np.clip((y - 0.78) / 0.08, 0, 1) * np.clip(z / 0.04, 0, 1) * (vregion == "trousers")
-    root = KEEP.index("root")
-    for s in SIDES:
-        k = KEEP.index(f"upperleg01.{s}")
-        moved = W[:, k] * hold * 0.8
-        W[:, k] -= moved
-        W[:, root] += moved
-    return W
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    pelvis = [KEEP.index(b) for b in ("root", "spine05", "spine03", "spine01")]
+    thighs = [KEEP.index(f"upperleg01.{s}") for s in SIDES]
+    trousers = (vregion == "trousers").astype(float)
+    below = PELVIS - y
+
+    def share(blend, target, left):
+        """Move each vertex's pelvis share `blend` of the way to `target`,
+        scaling the pelvis bones and the rest of the body alike. A vertex
+        with no thigh weight takes it on the thigh `left` of the way to
+        the left one."""
+        nonlocal W
+        cur = W[:, pelvis].sum(1)
+        new = cur + blend * (target - cur)
+        rest = W.copy()
+        rest[:, pelvis] = 0
+        W[:, pelvis] *= np.where(cur > 1e-6, new / np.maximum(cur, 1e-6), 0)[:, None]
+        W[:, pelvis[0]] += np.where(cur > 1e-6, 0, new)
+        others = 1 - cur
+        rest *= np.where(others > 1e-6, (1 - new) / np.maximum(others, 1e-6), 0)[:, None]
+        rest[:, thighs[0]] += np.where(others > 1e-6, 0, (1 - new) * left)
+        rest[:, thighs[1]] += np.where(others > 1e-6, 0, (1 - new) * (1 - left))
+        rest[:, pelvis] = W[:, pelvis]
+        W = rest
+
+    left = (x < 0).astype(float)
+    # The back of the hip, fading out at the sides and above the belt.
+    depth = np.interp(below, [-0.12, -0.06, 0.0, 0.08, 0.16, 0.21], [1.0, 0.88, 0.65, 0.47, 0.08, 0.0])
+    reach = np.clip((below + 0.14) / 0.04, 0, 1) * np.clip((0.26 - below) / 0.04, 0, 1)
+    share(reach * np.clip(z / 0.04, 0, 1) * trousers, depth, left)
+    # The crotch midline, split evenly across the thighs.
+    midline = np.exp(-((x / 0.035) ** 2)) * np.clip((y - 0.6) / 0.04, 0, 1) * np.clip((0.8 - y) / 0.04, 0, 1)
+    share(midline * trousers, 0.58, left)
+    across = np.clip(0.5 - x / 0.08, 0, 1)
+    thigh = W[:, thighs[0]] + W[:, thighs[1]]
+    even = midline * trousers
+    W[:, thighs[0]] += even * (thigh * across - W[:, thighs[0]])
+    W[:, thighs[1]] += even * (thigh * (1 - across) - W[:, thighs[1]])
+    return W / W.sum(1, keepdims=True)
 
 
 # Seams on the body as planes y = a + b*z, bottom to top, fitted to where the
