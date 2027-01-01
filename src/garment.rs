@@ -1372,7 +1372,13 @@ fn hood_strips() -> Vec<Strip> {
     for strip in &mut strips {
         let tip = strip.at(1.);
         if tip.x > 0. && tip.z < -0.14 && tip.y < 0.395 {
-            strip.fall = (strip.fall - 0.04).max(0.018);
+            strip.fall = (strip.fall - 0.045).max(0.018);
+        }
+        // Turn fine ends towards the firing shoulder. Short tufts at the
+        // chin cannot be trimmed again without losing their entire fall.
+        let end = strip.at(1.);
+        if (0.03..0.15).contains(&end.x) && end.z < -0.19 && end.y < 0.43 && strip.width < 0.006 {
+            strip.drift -= 0.024;
         }
     }
     strips
