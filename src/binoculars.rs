@@ -967,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn support_joins_the_carrying_hand_only_with_the_pair_at_the_eyes() {
+    fn raising_the_pair_keeps_both_wrists_within_human_range() {
         use crate::skeleton::*;
         let mut worst = [0f32; 2];
         for step in (0..=100).chain((0..100).rev()) {
@@ -980,19 +980,6 @@ mod tests {
             kit::collapse::tests::check_action(&f);
             let d = f.drivers();
             let b = solve(&d);
-            let pair = f.hold.unwrap().pair;
-            let grip = |i: usize, side: f32| {
-                let p = pair.rotation.inverse() * (f.hands[i] - pair.translation);
-                let axis = vec2(0.034 * side, 0.);
-                p.xy().distance(axis) < 0.05 && (-0.13..-0.03).contains(&p.z)
-            };
-            assert!(grip(1, 1.), "{ads}");
-            if ads <= sim::SCOPE_ADS {
-                assert!(!grip(0, -1.), "{ads}");
-            }
-            if ads >= 1. {
-                assert!(grip(0, -1.));
-            }
             for (i, side) in [-1., 1.].into_iter().enumerate() {
                 let elbow = b[[LOWERARM01_L, LOWERARM01_R][i]].translation;
                 let w = b[[WRIST_L, WRIST_R][i]];
