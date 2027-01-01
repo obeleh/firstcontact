@@ -3089,7 +3089,7 @@ mod face_tests {
     }
 
     #[test]
-    fn the_veterans_mouth_and_chin_sit_behind_his_brow_and_nose_line() {
+    fn the_veterans_lips_sit_just_behind_the_line_from_nose_tip_to_chin() {
         let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
         let head = kit
             .nodes()
@@ -3110,15 +3110,24 @@ mod face_tests {
         let upper_lip = forward(0.598);
         let lower_lip = forward(0.584);
         let chin = forward(0.558);
-        // The nose projects past the vertical brow plane. The lips and chin stay behind it.
+        // The nose tip stands well ahead of the brow, and the lips and chin
+        // step back from the upper lip down.
         assert!(nose - brow > 0.017, "nose {nose}, brow {brow}");
         assert!(
-            brow - upper_lip > 0.002 && upper_lip > lower_lip && lower_lip > chin,
-            "brow {brow}, upper {upper_lip}, lower {lower_lip}, chin {chin}"
+            upper_lip > lower_lip && lower_lip > chin,
+            "upper {upper_lip}, lower {lower_lip}, chin {chin}"
         );
+        // Ricketts' E-line runs from the nose tip to the chin. An adult's
+        // upper lip sits about 4 mm behind it and the lower lip about 2 mm,
+        // give or take 2 mm. The scan's lips are 6 and 5 mm behind it; the
+        // recessed ones were 11 and 8 mm behind and read as pinched.
+        let behind = |y: f32, lip: f32| {
+            nose + (chin - nose) * (0.625 - y) / (0.625 - 0.558) - lip
+        };
+        let (upper, lower) = (behind(0.598, upper_lip), behind(0.584, lower_lip));
         assert!(
-            nose - upper_lip > 0.020 && brow - chin > 0.007,
-            "nose {nose}, brow {brow}, upper {upper_lip}, chin {chin}"
+            (0.002..0.008).contains(&upper) && (0.001..0.007).contains(&lower),
+            "behind the E-line: upper lip {upper}, lower lip {lower}"
         );
     }
 
