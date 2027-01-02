@@ -551,6 +551,7 @@ pub fn local_shadow(
             .breath
             .advance(dt, injury::IdleProfile::of(0.).breath_hz, p.speed.length());
         actor.breath.apply(&mut figure, time.elapsed_secs(), 0.);
+        contact::plant_elbows(&mut figure, &root, &map);
         settle_neck(&mut figure);
         actor.motion.sample(&figure, p.yaw, dt);
         let handling = actor.handling;
@@ -1144,6 +1145,7 @@ pub fn remotes(
                 flinch.apply(&root, &mut figure);
                 collapse::stagger(flinch, &root, &mut figure);
             }
+            contact::plant_elbows(&mut figure, &root, &map);
             settle_neck(&mut figure);
             actor.motion.sample(&figure, pose.yaw, dt);
             let handling = actor.handling;
@@ -2397,6 +2399,60 @@ mod tests {
             assert!(roll.abs().to_degrees() <= 80.);
         }
         bend
+    }
+
+    #[test]
+    fn prone_elbows_support_the_flinch_on_terrain_without_shortening_the_arms() {
+        use crate::skeleton::*;
+        let root = Transform::from_xyz(3., 1., -2.)
+            .with_rotation(Quat::from_rotation_y(1.2))
+            .with_scale(Vec3::splat(1.04));
+        let mut map = sim::Range::default();
+        map.block("floor", vec3(3., 0.9, -2.), vec3(8., 0.2, 8.), 0);
+        // Only the support side is on a raised stone, away from the root.
+        let stone = root.transform_point(vec3(-0.2, 0., -0.72));
+        map.block("stone", stone, vec3(0.39, 0.08, 0.39), 0);
+        let mut low = f32::INFINITY;
+        for frame in 0..32 {
+            let mut f = Figure::new(
+                &Rig::new(0.68, 0., 0.),
+                frame as f32 * TAU / 32.,
+                Vec3::NEG_Z * 0.55,
+                0.,
+            );
+            AimSpring::default().pose(&mut f, 0.);
+            wounds::FlinchState {
+                region: Region::Shin,
+                point: root.translation,
+                dir: root.rotation * Vec3::Z,
+                elapsed: frame as f32 / 60.,
+                last_trigger: 0.,
+            }
+            .apply(&root, &mut f);
+            let pelvis = f.chest.translation;
+            contact::plant_elbows(&mut f, &root, &map);
+            settle_neck(&mut f);
+            assert_eq!(f.chest.translation, pelvis);
+            let d = f.drivers();
+            let b = solve(&d);
+            for (s, e, w) in [
+                (UPPERARM01_L, LOWERARM01_L, WRIST_L),
+                (UPPERARM01_R, LOWERARM01_R, WRIST_R),
+            ] {
+                let [a, b, c] = [s, e, w].map(|j| b[j].translation);
+                assert!((a.distance(b) - UPPER_ARM).abs() < 1e-4);
+                assert!((b.distance(c) - FOREARM).abs() < 1e-4);
+                let world = root.transform_point(b);
+                let ground = map.ray(world.with_y(1.5), Vec3::NEG_Y, 1.).unwrap().point.y;
+                let gap = world.y - ground;
+                assert!(gap >= 0.070, "frame {frame}, elbow {e}: {gap}");
+                if e == LOWERARM01_L && ground > 1.02 {
+                    low = low.min(gap);
+                }
+            }
+            check_rifle_contacts(&f, true);
+        }
+        assert!(low < 0.072, "support elbow floats: {low}");
     }
 
     #[test]

@@ -118,6 +118,62 @@ pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
     }
 }
 
+/// Support the loaded upper body at the elbows after breathing and any
+/// wound response. Tilt about the pelvis so the hips stay down, both
+/// links keep their lengths and neither glove moves on the rifle.
+pub(super) fn plant_elbows(f: &mut injury::Figure, root: &Transform, map: &crate::sim::Range) {
+    use crate::sim::{MAX_STEP_UP, WALKABLE_NORMAL_Y};
+    if f.prone <= 0. || f.climbing {
+        return;
+    }
+    // Allow for the jacket over the elbow, including the sleeve fold.
+    const PAD: f32 = 0.068;
+    let pivot = f.chest.translation;
+    // The projected contact moves as the chest comes up. Re-sample
+    // under the new points and refine the small-angle estimate.
+    for _ in 0..3 {
+        let mut lift = Vec2::ZERO;
+        let mut pitch = Vec2::ZERO;
+        let mut roll = Vec2::ZERO;
+        for (i, joint) in f.elbows.into_iter().enumerate() {
+            let at = f.arms.transform_point(joint);
+            let arm = at - pivot;
+            // Only a forward elbow can support a prone chest.
+            if arm.z >= -0.15 {
+                continue;
+            }
+            let top = root.transform_point(at.with_y(0.)) + Vec3::Y * MAX_STEP_UP;
+            let Some(hit) = map
+                .ray(top, Vec3::NEG_Y, 2. * MAX_STEP_UP)
+                .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
+            else {
+                continue;
+            };
+            let floor = (hit.point.y - root.translation.y) / root.scale.y;
+            lift[i] = (floor + PAD - at.y).max(0.);
+            pitch[i] = -arm.z;
+            roll[i] = arm.x;
+        }
+        if lift.max_element() < 1e-5 {
+            break;
+        }
+        // Each elbow rises by -z * pitch + x * roll. A pitch alone
+        // can lift the other elbow clear of its support. Share the
+        // correction until one elbow is free or the sockets line up.
+        let lever = Mat2::from_cols(pitch, roll);
+        let turn = if lever.determinant().abs() > 0.05 {
+            (lever.inverse() * lift).y.clamp(-0.1, 0.1)
+        } else {
+            0.
+        };
+        let up = ((lift - roll * turn) / pitch.max(Vec2::splat(0.15))).max_element();
+        let raise = Quat::from_scaled_axis(vec3(up, 0., turn));
+        f.chest.rotation = raise * f.chest.rotation;
+        f.arms.translation = pivot + raise * (f.arms.translation - pivot);
+        f.arms.rotation = raise * f.arms.rotation;
+    }
+}
+
 const FIRST: [[usize; 5]; 2] = [
     [
         FINGER1_1_L,
