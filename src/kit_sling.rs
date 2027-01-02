@@ -113,10 +113,11 @@ fn drape(
     // When loaded, keep both runs close to the carrier. With the gun
     // forward let the long run hang outside the support elbow.
     let carry = ((-end.z - 0.31) / 0.28).clamp(0., 1.);
-    // Seed the long run beyond the sleeve even as the chest rolls.
-    // Starting inside it can switch sides during a flinch.
+    // Start the long run a forearm radius higher on the buckle
+    // side. As the chest pitches into a run, the nearest surface
+    // otherwise switches to the underside of the raised sleeve.
     let sag = if front {
-        down * 0.24 + vec3(-0.32, 0., -0.08) * carry
+        down * 0.24 + vec3(-0.32, 0.06, -0.08) * carry
     } else {
         down * 0.06 + Vec3::NEG_Z * 0.045
     };
@@ -598,6 +599,41 @@ fn the_front_run_stays_outside_the_sleeve_as_the_chest_rolls() {
         vec3(-0.24131, 0.28799, -0.35098),
     );
     assert!(a.into_iter().zip(b).all(|(p, q)| p.distance(q) < WIDTH));
+}
+
+#[test]
+fn the_front_run_clears_the_rising_forearm_without_crossing_it() {
+    // Movement restart, 0.667 to 0.700 s. The swivel travels 15 mm,
+    // but choosing the opposite side of the sleeve moved the web 144 mm.
+    let mut previous: Option<[Vec3; STEPS + 1]> = None;
+    for step in 0..=8 {
+        let t = step as f32 / 8.;
+        let arm = [
+            vec3(-0.2181, 0.4570, -0.0567).lerp(vec3(-0.2177, 0.4598, -0.0581), t),
+            vec3(-0.2472, 0.3137, -0.3413).lerp(vec3(-0.2445, 0.3225, -0.3459), t),
+            vec3(-0.0704, 0.4456, -0.4788).lerp(vec3(-0.0669, 0.4550, -0.4820), t),
+        ];
+        let obstacles: Vec<_> = collapse::chest_capsules()
+            .chain(collapse::arm_capsules(arm))
+            .map(Capsule::new)
+            .collect();
+        let path = drape(
+            vec3(-0.0770, 0.4751, -0.6514).lerp(vec3(-0.0722, 0.4894, -0.6537), t),
+            true,
+            0.6663 - t * 0.0137,
+            vec3(-0.0058, -0.9900, -0.1409).lerp(vec3(0.0194, -0.9824, -0.1860), t),
+            1.,
+            &obstacles,
+            &[None; 2],
+            None,
+        );
+        if let Some(old) = previous {
+            for (p, q) in old.into_iter().zip(path) {
+                assert!(p.distance(q) < WIDTH / 4., "jump at {step}: {p:?} to {q:?}");
+            }
+        }
+        previous = Some(path);
+    }
 }
 
 #[test]
