@@ -129,7 +129,12 @@ hit hands the last drawn pose to physics.
 Ground-aware samples include contacts.ground in the same order as the sole
 probes. Each height comes from a vertical map ray. A missing hit is excluded.
 A probe below the terrain also counts as down, so inspect slip alongside sink.
-Step, spike, slip, sink, stock, cheek and handoff are millimetres. Handoff
+Skate reports the largest horizontal step among heel, ball and toe per side
+when both samples have a lowest gap below 40 mm and a gap spread below
+15 mm, and that minimum rises less than 2 mm. This catches hovering slides
+missed by slip. Missing probes exclude the side. Both take and window peaks
+include the side and frame when eligible.
+Step, spike, slip, skate, sink, stock, cheek and handoff are millimetres. Handoff
 compares the final live pose with the projected pose before timed simulation.
 Bend and gaze error are degrees, bend_rate is degrees per second, and the
 summary converts recoil to degrees. A large step during a fall includes world

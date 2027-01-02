@@ -192,6 +192,7 @@ function selectJoint() {
     ["Rotation · °/s", [rows.map(r => r.metrics.spin[j])]],
     ["Spike · mm", [rows.map(r => r.metrics.spike[j])]],
     ["Max slip · mm", [rows.map(r => peak(r.metrics.slip))]],
+    ["Sole skate · mm", [rows.map(r => peak(r.metrics.skate))]],
     ["Eye yaw · °", [0, 1].map(i => rows.map(r => gaze(r, i, 0)))],
     ["Eye pitch · °", [0, 1].map(i => rows.map(r => gaze(r, i, 1)))],
     ["Gaze error · °", [0, 1].map(i => rows.map(r => r.metrics.gaze[i]))],
@@ -205,14 +206,14 @@ function selectActor() {
   $("events").replaceChildren(new Option("Jump to event", ""));
   rows.forEach((r, i) => r.metrics.events.forEach(e => $("events").add(new Option("#" + r.frame + "  " + e,
     i))));
-  for (const key of ["speed", "spin", "spike", "slip", "ik", "bend_rate"]) {
+  for (const key of ["speed", "spin", "spike", "slip", "skate", "ik", "bend_rate"]) {
     const values = rows.map(r => peak(r.metrics[key]) ?? -1),
       max = Math.max(...values),
       i = values.indexOf(max);
     if (max > 0) {
       const joint = Object.keys(rows[i].metrics[key]).find(k => rows[i].metrics[key][k] === max);
       const option = new Option("#" + rows[i].frame + "  peak " + key.replace("_", " ") + " · " + joint, i);
-      if (key !== "slip") option.dataset.joint = joint;
+      if (key !== "slip" && key !== "skate") option.dataset.joint = joint;
       $("events").add(option);
     }
   }

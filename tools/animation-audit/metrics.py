@@ -182,6 +182,27 @@ def analyze(rows):
                 old = last[k][0]
                 axes = [0, 1, 2] if k.startswith("hand") else [0, 2]
                 slip[k] = 1000 * math.hypot(*(p[j] - old[j] for j in axes))
+        # A sole can hover a few centimetres over the ground and slide there,
+        # which the 5 mm grounded test misses: a boot whose lowest point is
+        # under 40 mm, whose heel, ball and toe lie within 15 mm of each
+        # other and which is not lifting (its lowest point rises under
+        # 2 mm) slides by its widest horizontal travel.
+        skate = {}
+        for side in "LR":
+            names = [f"{n}.{side}" for n in ("heel", "ball", "toe")]
+            if all(n in current and n in last for n in names):
+                now = [current[n][1] for n in names]
+                was = [last[n][1] for n in names]
+                if (
+                    max(min(now), min(was)) < 40
+                    and max(now) - min(now) < 15
+                    and max(was) - min(was) < 15
+                    and min(now) - min(was) < 2
+                ):
+                    skate[side] = max(
+                        1000 * math.hypot(current[n][0][0] - last[n][0][0], current[n][0][2] - last[n][0][2])
+                        for n in names
+                    )
         last = current
         eyes = row["eyes"] or [None, None]
         row["metrics"] = {
@@ -196,6 +217,7 @@ def analyze(rows):
             "rewind": distances(row["rewind"], b),
             "stages": stages,
             "slip": slip,
+            "skate": skate,
             "contacts": {k: x[1:] for k, x in current.items()},
             "gaze": [angle(e["target"], e["direction"]) if e else None for e in eyes],
         }

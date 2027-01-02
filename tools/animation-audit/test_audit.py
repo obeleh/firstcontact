@@ -67,6 +67,25 @@ class Trace(unittest.TestCase):
         self.assertNotIn("toe.L", rows[0]["metrics"]["contacts"])
         self.assertFalse(rows[2]["metrics"]["slip"])
 
+    def test_skate_catches_hover_but_excludes_lift_roll_and_high_swing(self):
+        def slide(start, end):
+            rows = [row(), row(1)]
+            for i, heights in enumerate((start, end)):
+                rows[i]["contacts"]["feet"][0] = [
+                    [i * x, height / 1000, 0]
+                    for x, height in zip((0.031, 0.0347, 0.029), heights, strict=True)
+                ]
+            analyze(rows)
+            return rows[1]["metrics"]
+
+        low = [20, 23, 24]
+        result = slide(low, low)
+        self.assertAlmostEqual(result["skate"]["L"], 34.7)
+        self.assertFalse(result["slip"])
+        self.assertFalse(slide(low, [23] * 3)["skate"])
+        self.assertFalse(slide([40] * 3, low)["skate"])
+        self.assertFalse(slide(low, [20, 21, 36])["skate"])
+
     def test_isolated_step_and_foot_release(self):
         rows = [row(), row(1, 0.02), row(2, 0, 0.03)]
         analyze(rows)

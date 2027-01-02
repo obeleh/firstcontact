@@ -254,7 +254,7 @@ def peaks(rows):
 
     for r in rows:
         m = r["metrics"]
-        for key in ("step", "spike", "bend_rate", "bend"):
+        for key in ("step", "spike", "bend_rate", "bend", "skate"):
             add(key, m[key])
         add("handoff", m["stages"].get("net", {}))
         add("gaze", dict(zip("LR", m["gaze"], strict=True)))
