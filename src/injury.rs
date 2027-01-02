@@ -3155,6 +3155,13 @@ impl Figure {
         chest
     }
 
+    /// The pelvis to draw on [`Self::jacket`]. The pelvis sits on the chest,
+    /// so this takes the jacket's counter-turn back off it. The seat then
+    /// turns with the thighs, 8-10 deg in all at a walk, not twice as far.
+    pub fn seat(&self) -> Quat {
+        self.pelvis * self.chest.rotation * self.jacket().rotation.inverse()
+    }
+
     /// Carry the rifle as it is drawn when the aim is steady: the braced
     /// support arm, the seated gloves and the stock at the cheek. The arm
     /// capsules use this pose, so they follow the drawn elbows.
@@ -6081,6 +6088,30 @@ mod tests {
         // Standing still the pelvis is square.
         let still = Figure::with_aim(&rig, 1., Vec3::ZERO, 1., 0.);
         assert_eq!(still.pelvis, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn the_drawn_pelvis_turns_with_the_thighs_under_the_jacket() {
+        use crate::skeleton::{ROOT, solve};
+        use std::f32::consts::TAU;
+        let rig = Rig::new(1.75, 0., 0.);
+        let heading = |v: Vec3| v.z.atan2(v.x).to_degrees();
+        let walk = Vec3::NEG_Z * 1.4;
+        let mut turns = vec![];
+        for i in 0..120 {
+            let f = Figure::new(&rig, i as f32 * TAU / 120., walk, 0.).carrying_rifle();
+            let mut drawn = f.drivers();
+            (drawn.chest, drawn.pelvis) = (f.jacket(), f.seat());
+            let seat = heading(solve(&drawn)[ROOT].rotation * Vec3::X);
+            let [left, right] = f.thighs.map(|t| t.at.translation);
+            let hips = heading(right - left);
+            assert!((seat - hips).abs() < 0.2, "{i}: seat {seat} deg, hips {hips} deg");
+            turns.push(seat);
+        }
+        // Perry: the pelvis turns 8-10 deg in all through a walking stride.
+        let span = turns.iter().fold(f32::MIN, |a, &b| a.max(b))
+            - turns.iter().fold(f32::MAX, |a, &b| a.min(b));
+        assert!((7.5..10.).contains(&span), "{span} deg");
     }
 
     #[test]
