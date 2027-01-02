@@ -1622,8 +1622,43 @@ fn energy(b: &RigBodies) -> f32 {
 }
 
 #[test]
+fn the_released_rifle_does_not_pump_energy_into_a_grounded_body() {
+    // The carrier stops while the rifle is still spinning over it.
+    // The offset centre used to add almost half a joule in one tick.
+    let map = floor();
+    let dir = Quat::from_rotation_y(std::f32::consts::PI) * Vec3::NEG_Z;
+    let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., 6);
+    let mut audit = ContactAudit::default();
+    let mut spin = 0f32;
+    for tick in 0..=360 {
+        c.advance(&map, Transform::IDENTITY, if tick == 0 { 0. } else { H });
+        let island = c.island.as_ref().unwrap();
+        let b = &island.links;
+        let cs = contacts(
+            b,
+            &island.shapes,
+            &map,
+            Transform::IDENTITY,
+            island.released,
+            0.,
+        );
+        audit.sample(island, &cs, tick);
+        if tick > 72
+            && cs
+                .iter()
+                .any(|p| p.a == CHEST && p.b == COUNT && p.normal.y > 0.4 && p.gap < 0.005)
+        {
+            spin = spin.max(b[GUN].body.angular_velocity.length());
+        }
+    }
+    println!("spin {spin:.3} rad/s");
+    assert!(spin > 4. && c.island.unwrap().sleep.is_some());
+    audit.verify("spinning rifle");
+}
+
+#[test]
 fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
-    for case in ["wrist", "wall", "stair"] {
+    for case in ["wrist", "wall", "stair", "lip"] {
         let mut m = floor();
         let mut base = Transform::IDENTITY;
         let edge = -0.12;
@@ -1632,10 +1667,14 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
                 m.block("wall", vec3(0., 1., 0.77), vec3(6., 2., 0.1), 0);
                 Vec3::Z
             }
-            "stair" => {
+            "stair" | "lip" => {
                 m.block("stair", vec3(0., 0.08, edge + 1.), vec3(6., 0.16, 2.), 0);
                 base.translation.y = 0.16;
-                Vec3::NEG_Z
+                if case == "lip" {
+                    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) * Vec3::NEG_Z
+                } else {
+                    Vec3::NEG_Z
+                }
             }
             _ => Vec3::NEG_Z,
         };
@@ -1654,13 +1693,35 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
             };
             // Require the difficult contact itself, not just a body
             // that happened to come to rest near the fixture.
+            let asleep = island.sleep.is_some();
             touched |= match case {
-                "wrist" => ARM.iter().any(|j| {
-                    ground(j + 2)
-                        && cs
-                            .iter()
-                            .any(|p| p.a == j + 2 && p.b == CHEST && p.gap < 0.006)
-                }),
+                // A glancing brush on the way down is not a trap.
+                "wrist" => {
+                    asleep
+                        && ARM.iter().any(|j| {
+                            cs.iter().any(|p| {
+                                p.a == j + 2 && p.b == COUNT && p.normal.y > 0.5 && p.gap < 0.005
+                            }) && cs.iter().any(|p| {
+                                p.a == j + 2 && p.b == CHEST && p.normal.y < -0.35 && p.gap < 0.005
+                            })
+                        })
+                }
+                // The straight fall rolls off the tread. In a side
+                // fall the thigh spans the lip with support below it.
+                "lip" => {
+                    asleep && {
+                        let rests = |p: &Contact| {
+                            p.a != GUN && p.b == COUNT && p.normal.y > 0.4 && p.gap < 0.005
+                        };
+                        cs.iter().any(|p| rests(p) && p.point.y < -0.15)
+                            && cs.iter().any(|p| {
+                                rests(p)
+                                    && THIGH.contains(&p.a)
+                                    && (p.point.z - edge).abs() < 0.01
+                                    && p.point.y.abs() < 0.01
+                            })
+                    }
+                }
                 "wall" => cs
                     .iter()
                     .any(|p| p.a == CHEST && p.b == COUNT && p.gap < 0.004 && p.normal.z < -0.6),
@@ -1677,7 +1738,7 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
             }
         }
         println!("{case} sleep {:.3} s", c.elapsed);
-        assert!(touched);
+        assert!(touched, "{case}");
         audit.verify(case);
         let island = c.island.as_ref().unwrap();
         assert!(island.sleep.is_some());

@@ -600,6 +600,9 @@ pub(super) fn step(
     // Resolve any residual normal error left by the finite iteration
     // budget at a hard landing. Move each free root only as far as
     // necessary; all joint angles and velocities stay constrained.
+    // Below one tick of gravity the carrier has little momentum left
+    // to transfer to the sling once supported.
+    let settled = b[CHEST].body.linear_velocity.length() < 9.81 * H;
     let previous = std::array::from_fn::<_, COUNT, _>(|i| b[i].at);
     for i in 0..COUNT {
         let n = tree.start[i];
@@ -632,6 +635,25 @@ pub(super) fn step(
             continue;
         }
         l.body.linear_velocity = (l.centre() - centre) / H;
+        if i == GUN
+            && strength == 0.
+            && settled
+            && contacts.iter().any(|c| {
+                c.a == CHEST && c.b == COUNT && c.normal.y > 0.4 && c.gap < collision::SKIN
+            })
+        {
+            // The solver gives the socket velocity. A finite rotation
+            // of the offset mass centre produces a chord, not the
+            // tangent used by the mass matrix. Do not feed that error
+            // back through the sling when it exceeds the energy of
+            // falling through one contact skin.
+            let turn = Vec3::from_slice(&v[n + 3..]).clamp_length_max(38.);
+            let linear = speed + turn.cross(centre - at.translation);
+            let extra = (l.body.linear_velocity.length_squared() - linear.length_squared()) * 0.5;
+            if extra > 9.81 * collision::SKIN {
+                l.body.linear_velocity = linear;
+            }
+        }
         l.body.angular_velocity = (l.at.rotation * at.rotation.inverse()).to_scaled_axis() / H;
     }
     if project {
