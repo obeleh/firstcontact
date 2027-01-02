@@ -112,11 +112,11 @@ The rigid jacket in `kit/torso.glb` was trimmed to its collar so the skinned
 jacket and trousers show. See `scripts/ARCHIVED.md` in the source tree for
 the baked jacket and head edits.
 
-The heel strike and toe-off of the walking and running soldiers are tuned
-against measurements of the CMU Graphics Lab Motion Capture Database
-(mocap.cs.cmu.edu, subject 16), taken by `scripts/cmu-gait-reference.py`. The
-database was created with funding from NSF EIA-0196217 and may be used freely;
-no capture data ships with the game.
+The soldiers’ heel strike, toe-off, pelvis and shoulder motion use measurements
+from subject 16 of the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/).
+NSF grant EIA-0196217 supported data collection. The database is free to use.
+Only fitted values ship with the game. See `scripts/cmu-gait-reference.py`
+for the gait measurements.
 
 The weighted jacket and trouser meshes (near and far), twill and brushed-metal
 maps are original procedural assets. Rebuild them with the command in
@@ -390,7 +390,7 @@ The following work is covered by the MIT License reproduced below.
   Copyright (c) 2020 USC Institute for Creative Technologies
 - [TalkingHead](https://github.com/met4citizen/TalkingHead) — `src/face_speech.rs` ports the English lip-sync rules, viseme timing, ramps, strengths and ARKit weights.
   Copyright (c) 2023-2024 Mika Suominen
-- [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) — The development motion references and parade ghost paths derive from the turn, walk and idle animations.
+- [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) — Measurements informed the seat weights in `kit/soldier.glb` and the gait, turn and idle settings in `characters/*.json`. The reference clips and parade ghost paths are development fixtures.
   Copyright (c) 2020 Microsoft
 
 ### MIT License
