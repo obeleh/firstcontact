@@ -1659,6 +1659,7 @@ struct NapeSkins {
 fn bind_nape(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
     heads: Query<(&ChildOf, &garment::Outfit)>,
+    nodes: Query<&ChildOf>,
     mut skins: Local<NapeSkins>,
     profiles: Res<Profiles>,
     children: Query<&Children>,
@@ -1689,15 +1690,27 @@ fn bind_nape(
     else {
         return;
     };
-    let face = &profiles.all[outfit.0].head.face;
+    let look = &profiles.all[outfit.0].head;
+    let eye = |e: Entity| {
+        names
+            .get(e)
+            .is_ok_and(|n| look.eyes.iter().any(|eye| eye == n.as_str()))
+    };
     for node in children.iter_descendants(head) {
-        if !names.get(node).is_ok_and(|n| n.as_str() == face) {
+        if !names.get(node).is_ok_and(|n| n.as_str() == look.face) {
             continue;
         }
         for part in children.iter_descendants(node) {
             let Ok(handle) = parts.get(part) else {
                 continue;
             };
+            // The veteran's scene root carries his face's name, so this
+            // walk also reaches his eyeballs. A skin ignores their nodes'
+            // placement and gaze: it would draw each ball inside the neck
+            // at the chest joint and leave the sockets empty.
+            if nodes.get(part).is_ok_and(|p| eye(p.parent())) {
+                continue;
+            }
             // The original mesh may already be on the GPU. Publish a
             // separate layout together with its joints in the same frame.
             let mesh = if let Some(done) = skins.meshes.get(&handle.id()) {
