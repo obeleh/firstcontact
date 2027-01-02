@@ -47,3 +47,30 @@ git show "8316c23:$file" > "$work/base.py"
 git merge-file --theirs "$work/$file" "$work/base.py" "$file"
 python3 "$work/server-maps/scripts/country.py"
 ```
+
+## Broken creek log and play-test clearing
+
+`country_log.py` edits the bundled layout and scene. It does not change
+what `country.py` generates, so run it again after a rebuild. The script:
+
+- removes the log walls, log shelters and the shed listed in
+  `removed.json`, with their collision boxes;
+- replaces the footbridge log at (0, -37) with a broken trunk made from the
+  CC0 scan [Dead Tree Trunk 02](https://polyhaven.com/a/dead_tree_trunk_02)
+  and lays twenty collision boxes along its top;
+- shares identical vertices so the scene stays below the 64 MiB limit;
+- bakes the minimap without the collision mesh, which holds only boulders.
+
+It needs Python with numpy, Pillow and bpy, and the 2K glTF of the scan.
+The node names and triangle ranges in `removed.json` belong to the scene
+named in that file. The commands below take it from Git history.
+
+```sh
+base=9f6a97f
+scene=fc-8dd881ce0e7738d11170cc22df776f83dc6a2547dbde8757a9042f244d5d6f7d.glb
+mkdir -p tmp/country
+git show "$base:assets/$scene" > "tmp/country/$scene"
+git show "$base:assets/maps/the-country.map.json" > tmp/country/the-country.map.json
+python server-maps/scripts/country_log.py path/to/dead_tree_trunk_02 \
+  tmp/country/the-country.map.json "tmp/country/$scene" target/release/fc-map-convert
+```
