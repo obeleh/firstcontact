@@ -295,7 +295,13 @@ pub fn brace_rifle(f: &mut Figure, p: &Pose) {
         return;
     }
     let t = (1.25 - p.height) / 0.57;
-    let load = ease((t - 0.17) / 0.39) * (1. - ease((t - 0.62) / 0.38)) * rifle_support(f, p);
+    // A drawn grenade shares the rifle parent but leaves the stock
+    // slung. Fade the brace as the firing hand leaves the pistol grip.
+    let gap = f.hands[1].distance(injury::RIFLE + f.raise + injury::PALM);
+    let load = ease((t - 0.17) / 0.39)
+        * (1. - ease((t - 0.62) / 0.38))
+        * rifle_support(f, p)
+        * (1. - ease((gap - 0.02) / 0.05));
     if load <= 0. {
         return;
     }

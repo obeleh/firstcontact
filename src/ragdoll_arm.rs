@@ -238,6 +238,30 @@ mod tests {
     }
 
     #[test]
+    fn a_slung_rifle_does_not_drag_the_throwing_hand_to_the_floor() {
+        let mut p = prone();
+        p.height = 1.25 - 0.57 * 0.59;
+        for charge in [0., 0.5, 1.] {
+            let action = kit::Handling {
+                item: kit::Item::Grenade,
+                draw: 1.,
+                charge,
+                ..default()
+            };
+            let mut f = action.pose(
+                &p,
+                fc_sim::character_profile::standard().gait,
+                &kit::AimSpring::default(),
+                0.,
+                None,
+            );
+            let held = f.drivers().held;
+            History::default().arm_support(&mut f, &p, None, None, 1. / 60.);
+            assert_eq!(f.drivers().held, held);
+        }
+    }
+
+    #[test]
     fn a_second_arm_hit_cannot_pull_the_stock_off_its_plant() {
         let gait = fc_sim::character_profile::standard().gait;
         let mut history = History::default();
