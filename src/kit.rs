@@ -1531,10 +1531,16 @@ impl AimSpring {
             let ready = (1. - f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
             f.shoulders[0].z = f.shoulders[0].z.lerp(shoulder(-1.).z, 0.85 * ready);
         }
+        // The yaw pivot is the firing shoulder. Only the support
+        // clavicle reaches during lead_held. Its conditional arm solve
+        // adds the firing flare a second time above the yaw dead band.
+        // Keep the original pole in rifle space for the final grip IK.
+        let firing_pole = f.elbows[1];
         f.lead_held(self.rate.x, held);
         if f.hold.is_some() || f.climbing {
             return;
         }
+        f.elbows[1] = firing_pole;
         let pivot = f.arms.transform_point(f.shoulders[1]);
         let lag = Quat::from_rotation_x((-0.09 * self.rate.y).clamp(-0.09, 0.09) * (1. - f.prone));
         f.arms.translation = pivot + lag * (f.arms.translation - pivot);
@@ -2079,6 +2085,42 @@ mod tests {
             println!("height {height}: peak support wrist bend {max:.2} deg");
             assert!(max < 30., "{height}: {max}");
         }
+    }
+
+    #[test]
+    fn firing_elbow_is_continuous_as_the_aim_spring_settles() {
+        use crate::skeleton::{LOWERARM01_R, UPPERARM01_R, WRIST_R, solve};
+        let sample = |lag: &AimSpring| {
+            let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
+            lag.pose(&mut f, 0.);
+            let b = solve(&f.drivers());
+            [UPPERARM01_R, LOWERARM01_R, WRIST_R].map(|i| b[i].translation)
+        };
+        // Isolate yaw. Neither recoil pitch nor a changing stance can
+        // account for an elbow excursion with the two endpoints fixed.
+        let mut worst = 0f32;
+        for sign in [-1., 1.] {
+            let mut lag = AimSpring::default();
+            let rest = sample(&lag);
+            let mut prev = rest;
+            // Shot yaw from the 30 Hz judge take, then no further input.
+            for i in 0..10 {
+                lag.advance(if i == 0 { sign * 0.0004921 } else { 0. }, 0., 1. / 30.);
+                let next = sample(&lag);
+                for k in [0, 2] {
+                    assert!(next[k].distance(prev[k]) < 0.001);
+                }
+                worst = worst.max(next[1].distance(prev[1]));
+                prev = next;
+            }
+            for rate in [0.000099, 0.000101] {
+                lag.rate.x = sign * rate;
+                let next = sample(&lag);
+                worst = worst.max(next[1].distance(rest[1]));
+            }
+        }
+        println!("Firing elbow peak {:.4} mm", 1000. * worst);
+        assert!(worst < 0.001);
     }
 
     #[test]
