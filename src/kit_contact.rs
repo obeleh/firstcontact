@@ -97,7 +97,7 @@ pub(super) fn stock(f: &injury::Figure) -> Vec3 {
 /// Seat the stock above the plate and wrap the loaded sleeve around its
 /// outside edge. Move the rifle and both gloves as a unit, then solve both
 /// arms from the jacket. The shooting ray belongs to the simulation.
-pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
+pub(super) fn carry(f: &mut injury::Figure, pitch: f32, relaxed: f32) {
     // Give the original shoulder pivot back to steep vertical shots.
     let level = (1. - pitch.abs() / 0.65).clamp(0., 1.);
     let grip = (1. - injury::reload_phases(f.reload).0)
@@ -120,8 +120,13 @@ pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
     let mut butt = local(stock).lerp(vec3(0.112, 0.529, -0.099), low);
     let q = chest.rotation.inverse() * f.arms.rotation;
     let forward = q * Vec3::NEG_Z;
+    // Retain more of this soldier's low-ready depression at rest.
+    // The fitted shoulder travels with it, so each bent elbow carries
+    // the same guard at a different angle. Fade before the first stride.
     let turn = Quat::from_rotation_y((0.24 + forward.x * 0.81) * low)
-        * Quat::from_rotation_x((-0.09 - forward.y * 0.68) * low)
+        * Quat::from_rotation_x(
+            (-0.09 - forward.y * 0.68 - 0.26 * relaxed.clamp(-0.065, 0.065)) * low,
+        )
         * q;
     // Follow the rounded lip rather than the highest point of a box.
     // The second projection accounts for a slanted stock.
@@ -142,7 +147,9 @@ pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
     shoulders[1].z = shoulders[1].z.lerp(injury::shoulder(1.).z, low);
     let left = &mut shoulders[0];
     left.x = left.x.lerp(-0.215, reach);
-    left.z = left.z.lerp(-0.066 + (left.z + 0.03) * 0.12, reach);
+    left.z = left
+        .z
+        .lerp(-0.066 + (left.z + 0.03) * 0.12 - 0.036 * relaxed, reach);
     let to_arm = |p| stock + turn.inverse() * (p - butt);
     f.shoulders = shoulders.map(to_arm);
     let hands = f.hand_rotations();

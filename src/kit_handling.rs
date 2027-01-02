@@ -356,7 +356,7 @@ impl Handling {
             );
             f.tactical(Quat::from_rotation_y(-p.yaw) * p.speed, ads, style, pace);
         }
-        lag.pose_with(&mut f, held, habit.map(|(phase, ..)| (phase, speed)));
+        lag.pose_with_idle(&mut f, held, habit.map(|(_, idle, ..)| (idle, speed)));
         if prone_reload {
             actions::prone_reload(&mut f, self.reload);
         }

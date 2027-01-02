@@ -1287,10 +1287,10 @@ pub fn remotes(
             if pose.rocket {
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
             } else if !action {
-                lag.pose_with(
+                lag.pose_with_idle(
                     &mut figure,
                     actor.footing.turning(),
-                    Some((phase, actor.speed.length())),
+                    Some((idle, actor.speed.length())),
                 );
             }
             if !action && !pose.rocket {
@@ -1776,24 +1776,6 @@ fn belt_weights(chest: Quat, pelvis: Quat) -> [f32; 9] {
     ]
 }
 
-/// Let each soldier carry a little more or less reach through the
-/// clavicle. Fade to the walking brace before the first full stride.
-fn relax_support(f: &mut Figure, phase: f32, speed: f32) {
-    if f.hold.is_some() || f.climbing {
-        return;
-    }
-    let idle = (1. - speed).clamp(0., 1.)
-        * (1. - f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.)
-        * (1. - f.prone)
-        * (1. - injury::reload_phases(f.reload).0);
-    if idle == 0. {
-        return;
-    }
-    let wrist = crate::skeleton::wrist(-1., f.hands[0], f.hand_rotations()[0]);
-    f.shoulders[0].z += 0.013 * (phase.fract() * 2. - 1.) * idle;
-    f.elbows[0] = crate::skeleton::elbow(f.shoulders[0], wrist, f.elbows[0]);
-}
-
 /// The original clavicle follow precedes the stock fit and brace.
 /// Re-evaluate the elevation on the loaded arm in the jacket frame,
 /// keeping the reach around the ribs and both grips on the receiver.
@@ -2018,17 +2000,33 @@ impl AimSpring {
     }
 
     fn pose(&self, f: &mut Figure, held: f32) {
-        self.pose_with(f, held, None);
+        self.pose_with_idle(f, held, None);
     }
 
+    #[cfg(test)]
     fn pose_with(&self, f: &mut Figure, held: f32, habit: Option<(f32, f32)>) {
+        self.pose_with_idle(
+            f,
+            held,
+            habit.map(|(phase, pace)| (injury::IdleProfile::of(phase), pace)),
+        );
+    }
+
+    fn pose_with_idle(&self, f: &mut Figure, held: f32, habit: Option<(injury::IdleProfile, f32)>) {
         let pitch = f.look;
         settle_neck(f);
         self.grip(f, held);
-        if let Some((phase, pace)) = habit {
-            relax_support(f, phase, pace);
-        }
-        contact::carry(f, pitch);
+        // Measure the profile draw from the middle of the standard
+        // low-ready range. Walking and aiming share the original brace.
+        let relaxed = habit.map_or(0., |(idle, pace)| {
+            let middle = fc_sim::character_profile::standard()
+                .idle
+                .muzzle_rad
+                .sample(0.5)
+                - injury::LOW_READY;
+            (idle.muzzle_rad - middle).clamp(-0.12, 0.12) * (1. - pace).clamp(0., 1.)
+        });
+        contact::carry(f, pitch, relaxed);
         if f.hold.is_none() && !f.climbing {
             follow_raise(f);
             // Lead a pitch sweep after seating the rifle. The damped
@@ -3005,7 +3003,7 @@ mod tests {
                 let mut before = f;
                 settle_neck(&mut before);
                 lag.grip(&mut before, 0.);
-                contact::carry(&mut before, pitch);
+                contact::carry(&mut before, pitch, 0.);
                 lag.pose(&mut f, 0.);
                 // Include any secondary displacement from the eye fit.
                 let start = before.drivers().shoulders;
@@ -3061,6 +3059,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn relaxed_guard_reach_varies_by_profile_and_blends_out_on_aim() {
+        let mut range = [f32::INFINITY, f32::NEG_INFINITY];
+        let mut muzzle = [f32::INFINITY, f32::NEG_INFINITY];
+        for i in 1..=16 {
+            let phase = i as f32 * 0.618;
+            let idle = injury::IdleProfile::of(phase);
+            let mut f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+            f.habit_with(phase, 1., idle);
+            AimSpring::default().pose_with_idle(&mut f, 0., Some((idle, 0.)));
+            collapse::tests::check_action(&f);
+            let d = f.drivers();
+            let wrist = crate::skeleton::wrist(-1., d.held[0], d.hands[0]);
+            let angle = (d.elbows[0] - d.shoulders[0])
+                .angle_between(wrist - d.elbows[0])
+                .to_degrees();
+            let y = f
+                .arms
+                .transform_point(injury::RIFLE + f.raise + vec3(0., -0.08, -0.965))
+                .y;
+            range = [range[0].min(angle), range[1].max(angle)];
+            muzzle = [muzzle[0].min(y), muzzle[1].max(y)];
+            let mut a = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., 1.);
+            let mut b = a;
+            AimSpring::default().pose_with_idle(&mut a, 0., Some((idle, 0.)));
+            AimSpring::default().pose(&mut b, 0.);
+            assert!(a.drivers().held[0].distance(b.drivers().held[0]) < 0.001);
+        }
+        println!("Relaxed elbows {range:.2?} degrees, muzzle {muzzle:.3?} m");
+        assert!((70. ..=100.).contains(&range[0]) && range[1] <= 100.);
+        assert!((5. ..=12.).contains(&(range[1] - range[0])));
+        assert!((0.08..0.18).contains(&(muzzle[1] - muzzle[0])));
     }
 
     #[test]
