@@ -2523,3 +2523,69 @@ fn the_victim_can_move_past_the_hit_without_switching_sides() {
         }
     }
 }
+
+#[test]
+fn paired_contacts_follow_posed_segments_in_each_stance() {
+    use crate::client::wounds::PendingWound;
+    let feet = vec3(3., 0., -7.);
+    let yaw = 1.3;
+    let world = Quat::from_rotation_y(yaw);
+    let mut count = 0;
+    for (height, speed) in [
+        (STAND_HEIGHT, 0.),
+        (STAND_HEIGHT, 3.5),
+        (1.25, 0.),
+        (0.68, 0.55),
+    ] {
+        for phase in 0..8 {
+            let v = Vec3::NEG_Z * speed;
+            let f = Figure::new(
+                &Rig::new(height, 0., 0.),
+                phase as f32 * std::f32::consts::FRAC_PI_4,
+                v,
+                0.,
+            );
+            let b = spawn(&f);
+            let shapes = collision::shapes(&b, false);
+            for (region, limbs) in [
+                (Region::UpperArm, ARM),
+                (Region::Forearm, ARM.map(|j| j + 1)),
+                (Region::Thigh, THIGH),
+                (Region::Shin, THIGH.map(|j| j + 1)),
+            ] {
+                for (i, j) in limbs.into_iter().enumerate() {
+                    let shape = shapes.iter().find(|s| s.link == j).unwrap();
+                    let point = b[j]
+                        .at
+                        .transform_point(shape.ends[0].lerp(shape.ends[1], 0.5));
+                    let hit = PendingWound {
+                        victim: Some(42),
+                        region,
+                        world_point: feet + world * point,
+                        shot_dir: world * Vec3::Z,
+                        damage: 1,
+                    };
+                    let mut c = Collapse::from_hit(Some(hit), None, feet, world * v, yaw, 42);
+                    let (actual, sign, where_at) = c.strike(&b, &shapes);
+                    assert_eq!(
+                        (actual, sign),
+                        (j, SIDES[i]),
+                        "{height} {speed} {phase} {region:?}"
+                    );
+                    assert!(where_at.unwrap().distance(point) < 1e-5);
+                    for dir in [Vec3::Z, Vec3::X, Vec3::NEG_X, Vec3::NEG_Z] {
+                        c.impact = Some(Impact::Parade(i));
+                        c.direction = dir;
+                        assert_eq!(
+                            c.strike(&b, &shapes).0,
+                            j,
+                            "{height} {speed} {phase} {region:?} {dir:?}"
+                        );
+                    }
+                    count += 1;
+                }
+            }
+        }
+    }
+    println!("{count} paired limb samples");
+}
