@@ -12,7 +12,7 @@ use bevy::{
 pub(super) struct Sling {
     owner: Owner,
     pose: Option<([Transform; 3], Arms, Magazines)>,
-    front: Option<Path>,
+    front: Option<Front>,
 }
 
 impl Sling {
@@ -211,13 +211,41 @@ fn drape(
     path
 }
 
+struct Front {
+    path: Path,
+    elbow: Vec3,
+    wrist: Vec3,
+}
+
+impl Front {
+    // At impact a cuff can travel through the web in one frame.
+    // Carry nearby points with it and let them slide out over the
+    // end of the sleeve. Fade the correction back to the elbow.
+    fn slide(&mut self, elbow: Vec3, wrist: Vec3) {
+        let travel = wrist - self.wrist;
+        if travel.length() <= WIDTH * 2. {
+            return;
+        }
+        let along = (wrist - elbow).normalize_or_zero();
+        let old = (self.wrist - self.elbow).normalize_or_zero();
+        let reach = crate::skeleton::FOREARM;
+        for p in &mut self.path[1..STEPS] {
+            let at = *p - self.wrist;
+            let weight = ((reach - at.length()) / (reach - 0.075)).clamp(0., 1.);
+            let out = (at - old * at.dot(old).min(0.)).normalize_or_zero();
+            let slip = (along + out).normalize_or_zero() * travel.length();
+            *p += (travel + slip) * weight;
+        }
+    }
+}
+
 fn webbing(
     chest: Transform,
     head: Transform,
     rifle: Transform,
     arms: Arms,
     mags: Magazines,
-    front: &mut Option<Path>,
+    front: &mut Option<Front>,
 ) -> Mesh {
     let local = |p| chest.rotation.inverse() * (p - chest.translation);
     let face = local(head.transform_point(vec3(0., 0.65, -0.055)));
@@ -253,6 +281,10 @@ fn webbing(
     let mut vertices = Vec::with_capacity(24 * (STEPS + 1) + 64);
     let mut colors = Vec::with_capacity(vertices.capacity());
     let mut indices = Vec::with_capacity(144 * STEPS + 336);
+    let [_, elbow, wrist] = arms[0].map(local);
+    if let Some(previous) = front {
+        previous.slide(elbow, wrist);
+    }
     for socket in [STOCK, FRONT] {
         let end = local(rifle.transform_point(socket));
         let floor = (chest.translation.y - WIDTH * 0.51)
@@ -268,13 +300,13 @@ fn webbing(
             &magazines,
             guided,
             if socket == FRONT {
-                front.as_ref()
+                front.as_ref().map(|old| &old.path)
             } else {
                 None
             },
         );
         if socket == FRONT {
-            *front = Some(path);
+            *front = Some(Front { path, elbow, wrist });
         }
         let path = path.map(|p| chest.transform_point(p));
         // Lay both tails flat when they are pulled across the plate.
