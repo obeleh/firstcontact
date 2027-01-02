@@ -1387,6 +1387,9 @@ impl Footing {
                 // airborne (Rocketbox finishes 92-96% of yaw before touchdown)
                 // so the boot lowers flat without swivelling on the dirt.
                 let yaw_u = (swing / 0.88).clamp(0., 1.);
+                // It eases in and out of the swing: a boot pivots slowly
+                // while its ball is still on the ground, not at full speed.
+                let eased = smoothstep(yaw_u);
                 let remaining = (1. - yaw_u) * 0.88 * 0.82 * tune.step_s;
                 let landing = wrap(yaw + self.rate * remaining - from);
                 // Commit further ahead on sustained turns: Rocketbox's feet
@@ -1405,8 +1408,8 @@ impl Footing {
                     tune.outside_arc
                 } else {
                     tune.inside_arc
-                } * (yaw_u * std::f32::consts::PI).sin();
-                self.yaw[foot] = from + total * (yaw_u + carry);
+                } * (eased * std::f32::consts::PI).sin();
+                self.yaw[foot] = from + total * (eased + carry);
             }
             lift[foot] = raise(progress);
             self.step = (progress < 1.).then_some((foot, progress, from));
@@ -2993,8 +2996,9 @@ impl Figure {
             // Rocketbox 7.3–8.2 deg) and return to level before touchdown.
             let swing = (lift[i] / tune.lift_m).clamp(0., 1.);
             // Step ~4.4 cm outside the pelvis line during transfer so knees and
-            // boots keep Rocketbox-like separation without flicking sideways.
-            let out = hips * Vec3::X * [-0.044, 0.044][i] * swing;
+            // boots keep Rocketbox-like separation without flicking sideways,
+            // moving out as the boot comes up, not across the ground.
+            let out = hips * Vec3::X * [-0.044, 0.044][i] * swing * swing;
             self.boots[i] = self.boots[i].lerp(self.boots[i].max(0.13), swing);
             let ankle = pivot + foot * (self.shins[i].end() - pivot) + out + Vec3::Y * lift[i];
             // A planted knee tracks its toes; a lifted one swings with the
