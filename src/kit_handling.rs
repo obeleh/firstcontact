@@ -59,6 +59,9 @@ pub(super) struct Handling {
     pub bolt: f32,
     pub release: f32,
     pub reload: f32,
+    // At a planted prone elbow the hand clock can stay at the fore-end.
+    // The magazine catch still releases on the simulation timer.
+    pub magazine_phase: f32,
 }
 
 /// Keep the arm spring and the trunk on the same draw clock. The
@@ -110,7 +113,7 @@ impl Handling {
     }
 
     pub fn at_rifle(self) -> bool {
-        self.draw == 0. && self.reload == 0. && self.bolt == 0.
+        self.draw == 0. && self.reload == 0. && self.bolt == 0. && self.magazine_phase == 0.
     }
 
     /// The launcher takes both hands immediately and skips advance_at().
@@ -145,6 +148,11 @@ impl Handling {
         dt: f32,
         sample: impl Fn(Self) -> Figure,
     ) -> Figure {
+        self.magazine_phase = if request.reload > 0. && request.item == Item::Rifle {
+            injury::reload_progress(request.reload)
+        } else {
+            0.
+        };
         let previous = *self.pitch.get_or_insert(request.pitch);
         let start = *self;
         let dt = dt.min(1. / 30.);
@@ -588,6 +596,94 @@ struct Drop {
     velocity: Vec3,
     elapsed: f32,
     landing: f32,
+    normal: Vec3,
+}
+
+impl Drop {
+    // All three shells use a feed-lip pivot, 54 mm across the ribs.
+    const CENTRE: Vec3 = vec3(0., -0.075, -0.011);
+    const HALF: Vec3 = vec3(0.027, 0.102, 0.045);
+    const G: f32 = 9.81;
+    const SETTLE: f32 = 0.21;
+
+    fn spin(&self, t: f32) -> Quat {
+        self.origin.rotation * Quat::from_rotation_x(-2.6 * t)
+    }
+
+    fn extent(&self, rotation: Quat) -> f32 {
+        (rotation.inverse() * self.normal).abs().dot(Self::HALF)
+    }
+
+    fn release(
+        origin: Transform,
+        velocity: Vec3,
+        elapsed: f32,
+        floor: f32,
+        map: &sim::Range,
+    ) -> Self {
+        let centre = origin.transform_point(Self::CENTRE);
+        // Sample at the predicted footprint, including lateral travel.
+        let flight = |speed: f32, g: f32, gap: f32| {
+            (speed + (speed * speed + 2. * g * gap.max(0.)).sqrt()) / g
+        };
+        let time = flight(velocity.y, Self::G, centre.y - floor);
+        let above = centre + velocity.with_y(0.) * time + Vec3::Y * 0.2;
+        let (ground, normal) = map
+            .ray(above, Vec3::NEG_Y, 4.)
+            .filter(|hit| hit.normal.y > 0.5)
+            .map_or((above.with_y(floor), Vec3::Y), |hit| {
+                (hit.point, hit.normal)
+            });
+        let mut drop = Self {
+            origin,
+            velocity,
+            elapsed,
+            landing: 0.,
+            normal,
+        };
+        // Refine the time of first corner contact as the shell tumbles.
+        let height = (centre - ground).dot(normal);
+        let speed = velocity.dot(normal);
+        let g = Self::G * normal.y;
+        for _ in 0..4 {
+            let gap = height - drop.extent(drop.spin(drop.landing));
+            drop.landing = flight(speed, g, gap);
+        }
+        let impact = drop.centre(drop.landing);
+        drop.origin.translation +=
+            normal * (drop.extent(drop.spin(drop.landing)) - (impact - ground).dot(normal));
+        drop
+    }
+
+    fn centre(&self, t: f32) -> Vec3 {
+        self.origin.transform_point(Self::CENTRE) + self.velocity * t
+            - Vec3::Y * (0.5 * Self::G * t * t)
+    }
+
+    fn world(&self) -> (Vec3, Quat) {
+        let t = self.elapsed.min(self.landing);
+        let mut centre = self.centre(t);
+        let mut spin = self.spin(t);
+        let after = self.elapsed - t;
+        if after > 0. {
+            let n = self.normal;
+            let hit = self.velocity - Vec3::Y * (Self::G * t);
+            // Dirt absorbs most of the normal impulse. The contacting
+            // edge rolls over to the nearer broad face during the bounce.
+            let up = -hit.dot(n) * 0.15;
+            let bounce = (up * after - 0.5 * Self::G * n.y * after * after).max(0.);
+            let side = spin * Vec3::X;
+            let flat = Quat::from_rotation_arc(side * n.dot(side).signum(), n) * spin;
+            let t = (after / Self::SETTLE).min(1.);
+            let roll = t * (2. - t);
+            let turn = spin.slerp(flat, roll);
+            let slide = hit - n * hit.dot(n);
+            centre += slide * (0.5 * Self::SETTLE * roll)
+                + n * (self.extent(turn) - self.extent(spin) + bounce);
+            spin = turn;
+        }
+        (centre - spin * Self::CENTRE, spin)
+    }
 }
 
 impl Magazine {
@@ -599,10 +695,20 @@ impl Magazine {
         dt: f32,
         map: &sim::Range,
     ) -> super::Props {
+        let phase = if f.prone > 0.5 && h.reload < actions::DROP {
+            h.magazine_phase.max(h.reload)
+        } else {
+            h.reload
+        };
+        let take = if f.prone > 0.5 {
+            actions::CLEAR
+        } else {
+            actions::TAKE
+        };
         super::Props {
-            spent: self.update(root, f, h.reload, dt, map),
+            spent: self.update(root, f, phase, dt, map),
             draw: h.draw,
-            pouched: h.reload >= actions::DROP && h.reload <= actions::TAKE && f.prone <= 0.5,
+            pouched: (actions::DROP..=take).contains(&phase),
         }
     }
 
@@ -614,35 +720,30 @@ impl Magazine {
         dt: f32,
         map: &sim::Range,
     ) -> Option<Transform> {
-        if self.previous < actions::DROP
-            && (actions::DROP..actions::TAKE).contains(&phase)
-            && f.prone <= 0.5
-        {
-            let origin = root * (f.arms * actions::pulled(f, actions::DROP));
+        if self.previous < actions::DROP && (actions::DROP..actions::TAKE).contains(&phase) {
+            let empty = if f.prone > 0.5 {
+                actions::magazine(f)
+            } else {
+                actions::pulled(f, actions::DROP)
+            };
+            let origin = root * (f.arms * empty);
             let velocity = root.rotation * f.arms.rotation * vec3(-0.15, 0., -0.18) - Vec3::Y;
-            let floor = map
-                .ray(origin.translation, Vec3::NEG_Y, 4.)
-                .map_or(root.translation.y, |hit| hit.point.y);
-            let height = (origin.translation.y - floor - 0.045).max(0.);
-            let landing = (velocity.y + (velocity.y * velocity.y + 19.62 * height).sqrt()) / 9.81;
             // The threshold usually falls between two drawn poses. Start
             // gravity there, without pausing the empty for a whole frame.
             let elapsed = dt * (phase - actions::DROP) / (phase - self.previous);
-            self.released = Some(Drop {
+            self.released = Some(Drop::release(
                 origin,
                 velocity,
-                elapsed: elapsed.min(landing),
-                landing,
-            });
+                elapsed,
+                root.translation.y,
+                map,
+            ));
         } else if let Some(drop) = &mut self.released {
-            drop.elapsed = (drop.elapsed + dt).min(drop.landing);
+            drop.elapsed = (drop.elapsed + dt).min(drop.landing + 0.5);
         }
         self.previous = phase;
-        let drop = self.released.as_mut()?;
         // Keep the most recent empty on the ground until the next ejection.
-        let t = drop.elapsed;
-        let point = drop.origin.translation + drop.velocity * t - Vec3::Y * (4.905 * t * t);
-        let spin = drop.origin.rotation * Quat::from_rotation_x(-5. * t);
+        let (point, spin) = self.released.as_ref()?.world();
         let at = root.rotation.inverse() * (point - root.translation) / root.scale;
         Some(
             Transform::from_translation(f.arms.rotation.inverse() * (at - f.arms.translation))
@@ -1123,6 +1224,64 @@ mod tests {
             assert!(step > depth && step < 0.11, "{frame}: {step}");
             depth = step;
             last = world;
+        }
+    }
+
+    #[test]
+    fn magazine_bounces_then_lies_on_a_broad_face_in_both_stances() {
+        let gait = fc_sim::character_profile::standard().gait;
+        let lag = AimSpring::default();
+        let mut map = sim::Range::default();
+        map.block("bank", Vec3::ZERO, vec3(8., 0.2, 8.), 0);
+        map.solids_mut()[0].pose.rotation = Quat::from_rotation_z(0.10);
+        let normal = map.solids_mut()[0].pose.rotation * Vec3::Y;
+        for height in [1.75, 0.5] {
+            for hz in [30, 60, 120] {
+                let dt = 1. / hz as f32;
+                let root = Transform::from_xyz(0., 0.101, 0.);
+                let mut h = Handling::default();
+                let mut mag = Magazine::default();
+                let p = Pose::of(
+                    1,
+                    &sim::Player {
+                        height,
+                        ..default()
+                    },
+                );
+                let mut rebound = 0_f32;
+                let mut end = None;
+                for i in 0..3 * hz {
+                    let t = i as f32 * dt;
+                    let request = Request {
+                        reload: (sim::RELOAD_SECONDS - t).max(0.),
+                        ..default()
+                    };
+                    let f = h.advance(request, dt, |stage| stage.pose(&p, gait, &lag, 0., None));
+                    h.finish();
+                    let props = mag.props(root, &f, h, dt, &map);
+                    let Some(spent) = props.spent else { continue };
+                    let pose = root * (f.arms * spent);
+                    let drop = mag.released.as_ref().unwrap();
+                    let clearance = normal.dot(pose.transform_point(Drop::CENTRE))
+                        - 0.1
+                        - drop.extent(pose.rotation);
+                    assert!(clearance >= -0.0001, "{height} {hz} {t}: {clearance}");
+                    if drop.elapsed > drop.landing {
+                        rebound = rebound.max(clearance);
+                    }
+                    if t > 2. {
+                        assert!(normal.dot(pose.rotation * Vec3::X).abs() > 0.99999);
+                        assert!(clearance.abs() < 0.0001);
+                        let last = end.get_or_insert(pose);
+                        assert!(last.translation.distance(pose.translation) < 0.0001);
+                        assert!(last.rotation.angle_between(pose.rotation) < 0.002);
+                    }
+                }
+                assert!(
+                    end.is_some() && (0.0001..0.045).contains(&rebound),
+                    "{height} m {hz} Hz: {rebound}"
+                );
+            }
         }
     }
 
