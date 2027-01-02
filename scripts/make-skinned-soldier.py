@@ -273,8 +273,9 @@ def main():
     tris = list(triangles(faces))
     tri_v = np.array([vs for vs, _ in tris])
     tri_arm = arm[tri_v].sum(1) >= 2
-    fregion = classify(cloth[tri_v].mean(1), tri_arm, vregion[tri_v][:, 0], rest)
-    cloth = snap_seams(cloth, tri_v, fregion, tri_arm, rest)
+    round_cuffs(cloth, W, tri_v[tri_arm], rest)
+    fregion = classify(cloth[tri_v].mean(1), tri_arm, None, rest)
+    cloth = snap_seams(cloth, tri_v, fregion, tri_arm)
 
     W = seat_band(W, fitted, vregion)
     shape_sleeves(W, cloth, vregion, rest)
@@ -480,7 +481,9 @@ def classify(p, arm, base, rest):
         body[y >= a + b * z] = upper
     body[(body == "neck") & (neck_out(p, rest) > NECK_R)] = "jacket"
     along = cuff_along(p, rest)
-    hand = (along > 0) | (base == "glove") & (along > -0.004)
+    hand = along > 0
+    if base is not None:
+        hand |= (base == "glove") & (along > -0.004)
     out = np.where(arm, np.where(hand, "glove", "jacket"), body)
     return out.astype(str)
 
@@ -496,12 +499,68 @@ def cuff_along(p, rest):
     return out
 
 
+def round_cuffs(p, W, triangles, rest):
+    """Turn a complete MakeHuman edge loop into the shared material seam.
+    Snapping a zigzag cut through the quads left whole triangles in the
+    wrist plane. Fit the two adjacent loops too, before splitting UVs."""
+    cuff_radius = 0.0321
+    for s, sign in zip(SIDES, (-1.0, 1.0)):
+        wrist = rest[f"wrist.{s}"]
+        axis = unit(wrist - rest[f"lowerarm01.{s}"])
+        off = p - wrist
+        depth = off @ axis
+        # The pinned base's wrist loop is tilted towards the palm. Its
+        # plane is 3 mm beyond the joint along this measured normal.
+        along = off @ unit(np.array([sign * 0.25, -0.64, -0.73])) - 0.003
+        near = np.linalg.norm(off, axis=1) < 0.05
+        edge = near & (np.abs(along) < 0.002)
+        faces = triangles[edge[triangles].any(1)]
+        band = np.unique(faces)
+        sleeve = band[along[band] < -0.002]
+        glove = band[along[band] > 0.002]
+        seam = band[edge[band]]
+        assert len(seam) == len(sleeve) == len(glove) == 20
+        assert not edge[faces].all(1).any(), "triangle flattened into the cuff plane"
+
+        # Taper the inside of the glove into the heel of the hand. Keep
+        # the thumb's wider base intact. Leave a tenth of a millimetre
+        # for rounding of the bind joints in skeleton_rest.rs so the
+        # narrow-spot fallback in skin.rs has nothing left to push out.
+        palm = near & (depth > 0.005) & (depth < 0.023)
+        palm[band] = False
+        radial = off[palm] - depth[palm, None] * axis
+        radius = np.linalg.norm(radial, axis=1)
+        fill = np.maximum(cuff_radius - 0.30 * depth[palm] - radius, 0.0)
+        p[palm] += fill[:, None] * unit(radial)
+
+        # One blend per loop keeps it planar when the palm turns up.
+        # Roll the sleeve edge in over the glove. Leave the loose
+        # forearm and the grip beyond these rows alone.
+        fore, hand = [KEEP.index(f"{bone}.{s}") for bone in ("lowerarm02", "wrist")]
+        for row, at, radius, share in (
+            (sleeve, -0.0055, 0.0355, 0.34),
+            (seam, 0.0, cuff_radius, 0.45),
+            (glove, 0.005, 0.031, 0.56),
+        ):
+            radial = unit(off[row] - depth[row, None] * axis)
+            p[row] = wrist + at * axis + radius * radial
+            W[row] = 0.0
+            W[row, fore] = 1.0 - share
+            W[row, hand] = share
+
+        # A reversed triangle shows as a dark wedge even on a round seam.
+        a, b, c = p[faces].transpose(1, 0, 2)
+        normal = np.cross(b - a, c - a)
+        outward = off[faces].mean(1) - depth[faces].mean(1)[:, None] * axis
+        assert ((normal * outward).sum(1) > 0).all(), f"folded cuff on {s}"
+
+
 # How far above the collar plane a jacket/neck seam vertex still moves onto it.
 SNAP = 0.006
 
 
-def snap_seams(p, tri_v, fregion, tri_arm, rest):
-    """Move every vertex shared by faces on two sides of one seam onto it."""
+def snap_seams(p, tri_v, fregion, tri_arm):
+    """Move shared body vertices onto the collar and waist planes."""
     seen = [set() for _ in range(len(p))]
     family = np.zeros(len(p), dtype=bool)
     for vs, r, a in zip(tri_v, fregion, tri_arm):
@@ -510,15 +569,10 @@ def snap_seams(p, tri_v, fregion, tri_arm, rest):
             family[v] |= a
     planes = {frozenset((lo, hi)): (a, b) for lo, hi, a, b in SEAMS}
     p = p.copy()
-    along = cuff_along(p, rest)
     for v, rs in enumerate(seen):
         if len(rs) != 2:
             continue
-        if family[v] and rs == {"jacket", "glove"}:
-            s = SIDES[int(p[v, 0] > 0)]
-            e, w = rest[f"lowerarm01.{s}"], rest[f"wrist.{s}"]
-            p[v] -= along[v] * (w - e) / np.linalg.norm(w - e)
-        elif not family[v] and frozenset(rs) in planes:
+        if not family[v] and frozenset(rs) in planes:
             a, b = planes[frozenset(rs)]
             # Only where the seam is the plane, not where the jacket meets
             # the neck round its side at NECK_R.
