@@ -1686,3 +1686,153 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
     }
     println!("{count} fatal interruptions, 6 cuts per action");
 }
+
+#[test]
+fn powered_hits_keep_the_current_action_and_hand_off_recovery_velocity() {
+    use crate::client::wounds::{FLINCH_DURATION, FlinchState};
+    let dt = 1. / 60.;
+    let root = Transform::IDENTITY;
+    let map = floor();
+    for speed in [0., 1.4, 3.5] {
+        let v = Vec3::NEG_Z * speed;
+        for region in [Region::UpperArm, Region::Chest, Region::Thigh] {
+            let mut history = History::default();
+            let mut last = None;
+            let mut interrupted = History::default();
+            let mut prior_turns: Option<[[Quat; COUNT]; 2]> = None;
+            let mut slide = 0f32;
+            let mut last_feet = [Vec3::ZERO; 2];
+            let mut peak = 0f32;
+            let mut step = 0f32;
+            let mut rate = 0f32;
+            let mut residual = 0f32;
+            let mut feet = 0f32;
+            for frame in 0..=70 {
+                let t = frame as f32 * dt;
+                let stride = t * injury::gait_rate(v, STAND_HEIGHT) * speed;
+                let h = kit::Handling {
+                    reload: 0.03 + t * 0.68,
+                    ..default()
+                };
+                let p = crate::net::Pose::of(
+                    1,
+                    &crate::sim::Player {
+                        speed: v,
+                        stride,
+                        ..default()
+                    },
+                );
+                let mut f = h.pose(
+                    &p,
+                    fc_sim::character_profile::standard().gait,
+                    &kit::AimSpring::default(),
+                    0.,
+                    None,
+                );
+                let live = f;
+                let second = frame >= 12;
+                let hit = FlinchState {
+                    region,
+                    point: vec3(0.20, if region == Region::Thigh { 0.6 } else { 1.3 }, -0.1),
+                    dir: if second { Vec3::NEG_X } else { Vec3::Z },
+                    elapsed: (if second { t - 0.2 } else { t }).min(FLINCH_DURATION),
+                    last_trigger: if second { 0.2 } else { 0. },
+                };
+                history.react(&hit, &root, &mut f, speed, dt);
+                // Compare against the same gait and action. The live
+                // sprint ankle and moving reload can already exceed
+                // the death rate cap, so flag any added excursion.
+                let turns =
+                    [&live, &f].map(|pose| spawn(pose).each_ref().map(|l| l.joint.rotation(l.q)));
+                if let Some(old) = prior_turns {
+                    for j in 1..GUN {
+                        let [base, reacted] = [0, 1].map(|k| {
+                            (turns[k][j] * old[k][j].inverse())
+                                .to_scaled_axis()
+                                .length()
+                                / dt
+                        });
+                        assert!(
+                            reacted <= base.max(limits::RATE) + 0.001,
+                            "{region:?} {speed} m/s frame {frame} joint {j}: {reacted} vs {base}"
+                        );
+                    }
+                }
+                prior_turns = Some(turns);
+                let angle = f.chest.rotation * live.chest.rotation.inverse();
+                peak = peak.max(angle.to_scaled_axis().length());
+                assert_eq!(f.hands, live.hands);
+                assert_eq!(f.reload, live.reload);
+                let offsets = [0, 1].map(|i| f.shins[i].end() - live.shins[i].end());
+                for i in 0..2 {
+                    if offsets[i].y < 0.005 && last_feet[i].y < 0.005 {
+                        slide = slide.max((offsets[i] - last_feet[i]).length());
+                    }
+                }
+                last_feet = offsets;
+                if speed > 0. || region == Region::Thigh {
+                    feet = feet.max(offsets[0].length().max(offsets[1].length()));
+                }
+                let hand = f.drivers().held[1] - live.drivers().held[1];
+                if let Some((prev, q)) = last {
+                    step = step.max(hand.distance(prev));
+                    let prev_rot: Quat = q;
+                    rate = rate.max(
+                        (angle * prev_rot.inverse())
+                            .to_scaled_axis()
+                            .length()
+                            .to_degrees()
+                            / dt,
+                    );
+                }
+                last = Some((hand, angle));
+                if frame <= 25 {
+                    let mut pose = live;
+                    interrupted.react(&hit, &root, &mut pose, speed, dt);
+                    interrupted.sample(&pose, 0., dt);
+                }
+                if frame == 25 {
+                    let old = spawn(&interrupted.previous.unwrap().0);
+                    let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), v, 0., 1)
+                        .interrupt(&mut interrupted, h, None);
+                    let b = &c.island.as_ref().unwrap().links;
+                    for j in [ARM[0] + 2, ARM[1] + 2, GUN] {
+                        let expect =
+                            v + ((b[j].centre() - old[j].centre()) / dt).clamp_length_max(8.);
+                        assert!(b[j].body.linear_velocity.distance(expect) < 0.001);
+                    }
+                    c.advance(&map, root, 0.);
+                    let d = drivers(&c.island.as_ref().unwrap().links);
+                    for i in 0..2 {
+                        residual = residual.max(d.held[i].distance(f.drivers().held[i]));
+                    }
+                }
+                history.sample(&f, 0., dt);
+                if frame == 70 {
+                    assert!(history.reaction.is_none());
+                    assert!(angle.to_scaled_axis().length() < 1e-4);
+                    assert!(hand.length() < 1e-4);
+                    assert!(
+                        f.shins[0]
+                            .at
+                            .translation
+                            .distance(live.shins[0].at.translation)
+                            < 1e-4
+                    );
+                }
+            }
+            println!(
+                "{region:?} {speed} m/s peak {:.2} deg relative step {:.2} mm rate {rate:.2} deg/s feet {:.3} mm fatal palm {:.2} mm",
+                peak.to_degrees(),
+                step * 1000.,
+                feet * 1000.,
+                residual * 1000.
+            );
+            assert!(peak > 0.09 && peak < 0.4);
+            assert!(feet < 0.0001);
+            assert!(slide < 0.006);
+            assert!(residual < 0.02);
+            assert!(step < 0.06 && rate < 400.);
+        }
+    }
+}

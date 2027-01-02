@@ -335,7 +335,7 @@ impl<'a> Constraint<'a> {
 pub(super) enum Step {
     // Match the visible joints when a drawn pose exists. A synthetic
     // start has no preceding frame and can anticipate the first tick.
-    Handoff,
+    Handoff { recovering: bool },
     Spawn,
     Tick(f32),
 }
@@ -348,7 +348,7 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
     // Only redistribute an arm/carrier overlap. Loading an already
     // seated arm changes the balance of a foot-only correction and can
     // leave the staggered stance braced on the helmet after the catch.
-    let arm_overlap = matches!(step, Step::Handoff)
+    let arm_overlap = matches!(step, Step::Handoff { .. })
         && contacts
             .iter()
             .any(|c| c.b == CHEST && (ARM[0]..GUN).contains(&c.a) && c.gap < -collision::SKIN);
@@ -381,13 +381,20 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
             // the light forearm, or the knee swings around a buried toe.
             (true, Joint::Knee) if l.q.x > 1.8 => (
                 l.at.translation,
-                if matches!(step, Step::Handoff) {
+                if matches!(step, Step::Handoff { .. }) {
                     48.
                 } else {
                     18.
                 },
             ),
             (true, Joint::Elbow(_)) if arm_overlap => (l.at.translation, 8.),
+            // A second impact during recovery must not undo the
+            // powered grip. Minimize displacement at the palm contact
+            // itself. These are fit weights, never dynamic masses.
+            (true, Joint::Wrist(side)) if matches!(step, Step::Handoff { recovering: true }) => (
+                l.at.translation - skeleton::wrist(side, Vec3::ZERO, l.at.rotation),
+                96.,
+            ),
             (true, Joint::Wrist(_)) if arm_overlap => (l.at.translation, 3.),
             (true, Joint::Wrist(_)) => (l.at.translation, 1.),
             _ => (l.centre(), l.mass),

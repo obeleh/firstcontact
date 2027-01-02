@@ -1230,8 +1230,9 @@ pub fn remotes(
                 .carry(&mut figure, time.elapsed_secs(), phase, pose, neutral);
             trace::sequence::action(actor.id, &mut figure, &mut flashes);
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
-                flinch.apply(&root, &mut figure);
-                collapse::stagger(flinch, &root, &mut figure);
+                actor
+                    .motion
+                    .react(flinch, &root, &mut figure, pose.speed.length(), dt);
             }
             contact::plant_elbows(&mut figure, &root, &map);
             settle_neck(&mut figure);

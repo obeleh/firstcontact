@@ -15,6 +15,8 @@ mod collision;
 pub(in crate::client::kit) mod fingers;
 #[path = "ragdoll_props.rs"]
 mod props;
+#[path = "ragdoll_reaction.rs"]
+mod reaction;
 #[path = "ragdoll_rig.rs"]
 mod rig;
 #[path = "ragdoll_solver.rs"]
@@ -34,6 +36,7 @@ const SLEEP: f32 = 0.14;
 // remote interpolation and the in-place parade need not move the root.
 #[derive(Default)]
 pub(in crate::client::kit) struct History {
+    reaction: Option<Box<reaction::Reaction>>,
     last: Option<(Figure, f32)>,
     previous: Option<(Figure, f32, f32)>,
 }
@@ -127,6 +130,7 @@ impl Grip {
 }
 
 struct Island {
+    recovering: bool,
     props: props::Props,
     fingers: Option<Vec<fingers::Finger>>,
     optics: bool,
@@ -220,8 +224,10 @@ impl Collapse {
     }
 
     pub(in crate::client::kit) fn from_live(mut self, history: &mut History) -> Self {
+        let recovering = history.reaction.take().is_some();
         if let Some((f, _)) = history.last.take() {
             self.start(&f, history.previous.take());
+            self.island.as_mut().unwrap().recovering = recovering;
         }
         self
     }
@@ -446,6 +452,7 @@ impl Collapse {
             }
         }
         self.island = Some(Box::new(Island {
+            recovering: false,
             props: default(),
             fingers: None,
             optics,
@@ -478,7 +485,12 @@ impl Collapse {
             let b = &mut island.links;
             trace::projection(b, base, false);
             let (fit, horizon) = if handoff {
-                (solver::Step::Handoff, 0.)
+                (
+                    solver::Step::Handoff {
+                        recovering: island.recovering,
+                    },
+                    0.,
+                )
             } else {
                 (solver::Step::Spawn, H)
             };
