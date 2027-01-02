@@ -922,7 +922,8 @@ pub fn soldier(
         garment::Outfit(profile),
         part(look.head.scene),
         Transform::from_xyz(0., 0.855, 0.),
-    ));
+    ))
+    .observe(bind_nape);
     body.spawn((Joint::Pelvis, Transform::default()));
     let mut vest = body.spawn((
         Joint::Chest,
@@ -1510,6 +1511,87 @@ fn fit_belts<'a, F: bevy::ecs::query::QueryFilter>(
             && let MeshMorphWeights::Value { weights } = &mut *weights
         {
             weights.copy_from_slice(if belt.carrier { arch } else { turn });
+        }
+    }
+}
+
+/// The scan extends below the collar. Weight that skirt to the jacket,
+/// fading through the nape to the hairline. Keep the jaw and ears rigid.
+fn collar_weight(p: Vec3) -> f32 {
+    let ease = |v: f32| {
+        let t = v.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    ease((0.635 - p.y) / 0.095) * ease((p.z + 0.085) / 0.065)
+}
+
+fn bind_nape(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    heads: Query<(&ChildOf, &garment::Outfit)>,
+    profiles: Res<Profiles>,
+    children: Query<&Children>,
+    joints: Query<&Joint>,
+    names: Query<&Name>,
+    parts: Query<&Mesh3d>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut binds: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    mut commands: Commands,
+) {
+    use bevy::mesh::{
+        VertexAttributeValues::{Float32x3, Uint16x4},
+        skinning::SkinnedMesh,
+    };
+    let head = ready.entity;
+    let Ok((parent, outfit)) = heads.get(head) else {
+        return;
+    };
+    let Some(chest) = children
+        .get(parent.parent())
+        .into_iter()
+        .flatten()
+        .copied()
+        .find(|&e| matches!(joints.get(e), Ok(Joint::Chest)))
+    else {
+        return;
+    };
+    let face = &profiles.all[outfit.0].head.face;
+    for node in children.iter_descendants(head) {
+        if !names.get(node).is_ok_and(|n| n.as_str() == face) {
+            continue;
+        }
+        for part in children.iter_descendants(node) {
+            let Ok(handle) = parts.get(part) else {
+                continue;
+            };
+            let Some(mesh) = meshes.get(handle.id()) else {
+                continue;
+            };
+            if !mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) {
+                let Some(Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                    continue;
+                };
+                let weights: Vec<_> = points
+                    .iter()
+                    .map(|&p| {
+                        let w = collar_weight(p.into());
+                        [1. - w, w, 0., 0.]
+                    })
+                    .collect();
+                let indices = Uint16x4(vec![[0, 1, 0, 0]; weights.len()]);
+                let mut mesh = meshes.get_mut(handle.id()).unwrap();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, indices);
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
+            }
+            // Both scenes use the same pelvis-relative bind coordinates.
+            commands.entity(part).insert(SkinnedMesh {
+                inverse_bindposes: binds.add(
+                    bevy::mesh::skinning::SkinnedMeshInverseBindposes::from(vec![
+                        Mat4::IDENTITY;
+                        2
+                    ]),
+                ),
+                joints: vec![head, chest],
+            });
         }
     }
 }
@@ -3910,6 +3992,41 @@ mod tests {
         let chin = injury::HEAD_PIVOT + Vec3::new(0., -0.09, -0.09);
         let lift = head.transform_point(chin) - neck.transform_point(chin);
         assert!(lift.y > 0.005 && lift.z < 0., "the chin moved by {lift}");
+    }
+
+    #[test]
+    fn the_scanned_nape_stays_in_the_collar_on_a_deep_nod() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let blob = kit.blob.as_deref();
+        let nod = Quat::from_rotation_x(-44_f32.to_radians());
+        for name in ["face1", "Veteran head"] {
+            let node = kit.nodes().find(|n| n.name() == Some(name)).unwrap();
+            let mut rim = 0;
+            let mut back = 0_f32;
+            for part in node.mesh().unwrap().primitives() {
+                for p in part
+                    .reader(|_| blob)
+                    .read_positions()
+                    .unwrap()
+                    .map(Vec3::from)
+                {
+                    let w = collar_weight(p);
+                    if p.z < -0.085 || p.y >= 0.635 {
+                        assert_eq!(w, 0.);
+                    }
+                    if p.z > 0. && p.y < 0.54 {
+                        assert_eq!(w, 1.);
+                        rim += 1;
+                    }
+                    if p.y < 0.635 {
+                        let head = injury::HEAD_PIVOT + nod * (p - injury::HEAD_PIVOT);
+                        back = back.max(head.lerp(p, w).z);
+                    }
+                }
+            }
+            println!("{name}: {rim} seated, nape reaches {:.1} mm", back * 1000.);
+            assert!(rim > 0 && back < 0.095);
+        }
     }
 
     #[test]
