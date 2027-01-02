@@ -979,20 +979,20 @@ impl TeamMap {
         soldiers: &[(u64, Option<Team>, &Player)],
         shots: &std::collections::HashMap<u64, u32>,
         sensors: &[Deployed],
-        sight: radar::Sight,
+        conditions: crate::sighting::Conditions,
     ) {
-        let mut eyes = vec![];
+        let mut looks = vec![];
         let mut listeners = vec![];
         let mut enemies = vec![];
-        let mut heights = std::collections::HashMap::new();
+        let mut targets = std::collections::HashMap::new();
         for &(id, side, p) in soldiers {
             if side == Some(team) {
                 if p.health.hp > 0 {
-                    eyes.push(p.feet + Vec3::Y * p.height * 0.92);
+                    looks.push((p.eye(), crate::sighting::forward(p.yaw, p.pitch)));
                     listeners.push(p.feet);
                 }
             } else if side.is_some() {
-                heights.insert(id, p.height);
+                targets.insert(id, crate::sighting::Target::of(p));
                 enemies.push(radar::Enemy {
                     id,
                     feet: p.feet,
@@ -1003,7 +1003,7 @@ impl TeamMap {
             }
         }
         radar::observe(&mut self.tracks, now, &listeners, &enemies, |e| {
-            radar::spotted(map, sight, &eyes, e, heights[&e.id])
+            radar::spot_secs(map, conditions, &looks, &targets[&e.id])
         });
         self.blips.clear();
         // Only team-owned sensor readings. Never expose a faint return's exact position.
@@ -5655,9 +5655,9 @@ fn serve_hosted(
                             &soldiers,
                             &combat.map_shots,
                             &combat.sensors,
-                            radar::Sight {
+                            crate::sighting::Conditions {
                                 smoke: &combat.smokes,
-                                range: visibility.range(),
+                                visibility,
                             },
                         );
                     } else {
@@ -9308,7 +9308,7 @@ mod tests {
 
     #[test]
     fn team_map_uses_shared_sight_sound_and_only_its_own_sensor_cells() {
-        const CLEAR: radar::Sight = radar::Sight::CLEAR;
+        const CLEAR: crate::sighting::Conditions = crate::sighting::Conditions::CLEAR;
         let mut map = Range::default();
         map.block("wall", vec3(0., 2., -12.), vec3(30., 4., 0.4), 0);
         let mut intel = TeamMap::default();

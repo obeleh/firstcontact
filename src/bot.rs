@@ -12,6 +12,7 @@
 pub mod kit;
 use crate::nav::{Nav, Pending, Route, SAFE_DROP};
 use crate::net::{DT, Input};
+use crate::sighting::{self, Target};
 use crate::sim::{
     KNEEL_HEIGHT, PLAYER_RADIUS, Player, Range, STAND_HEIGHT, Smoke, WALKABLE_NORMAL_Y,
 };
@@ -459,12 +460,20 @@ impl Visibility {
         Self { clear, limit }
     }
 
-    /// The distance at which fog hides a silhouette.
-    pub(crate) fn range(self) -> f32 {
-        self.limit
+    /// Fog that hides everything past `limit` metres.
+    #[cfg(test)]
+    pub(crate) fn range_only(limit: f32) -> Self {
+        Self { clear: 0., limit }
     }
 
-    fn delay(self, distance: f32) -> Option<f32> {
+    /// No fog at all.
+    pub(crate) const CLEAR: Self = Self {
+        clear: 0.,
+        limit: f32::INFINITY,
+    };
+
+    /// Seconds fog adds to spotting at `distance`, or `None` past its range.
+    pub(crate) fn delay(self, distance: f32) -> Option<f32> {
         if distance >= self.limit {
             return None;
         }
@@ -589,33 +598,6 @@ fn reassess_delay(params: &Params, angle_rad: f32, dist: f32) -> f32 {
     let a = angle_rad.abs().min(std::f32::consts::PI);
     let curve = a * (1.0 + 0.25 * (a / std::f32::consts::PI));
     params.reaction + params.reassess_per_rad * curve + params.react_per_100m * (dist / 100.0)
-}
-
-/// Seconds required to visually spot an opponent based on distance, stance,
-/// movement, muzzle flash, and centrality in the view cone (#125).
-fn spot_time_secs(params: &Params, dist: f32, view_dot: f32, opp: &Player) -> f32 {
-    // Close standing/moving targets near center of view are spotted immediately.
-    let excess = (dist - 16.0).max(0.0);
-    if excess <= 0.0 && !opp.prone && opp.height >= 1.4 {
-        return 0.0;
-    }
-    let base = 0.04 + (excess / 55.0).powf(1.35) * 0.95;
-    let stance_mul = if opp.prone || opp.height < 1.0 {
-        2.5
-    } else if opp.height < 1.5 {
-        1.55
-    } else {
-        1.0
-    };
-    let motion_mul = if opp.flash > 0.0 {
-        0.40
-    } else if opp.speed.length_squared() > 0.25 {
-        0.65
-    } else {
-        1.0
-    };
-    let periphery_mul = 1.0 + 1.35 * (1.0 - view_dot.clamp(0.42, 1.0));
-    base * stance_mul * motion_mul * periphery_mul * params.spot_scale
 }
 
 /// How much a bot's own movement at full unsteadiness multiplies its aim
@@ -1830,14 +1812,17 @@ impl Bot {
             }
             let toward = opp.eye() - eye;
             let dist = toward.length();
-            let view_dot = forward.dot(toward.normalize_or_zero());
-            if view_dot < 0.42 {
-                continue;
-            }
-            let Some(fog_delay) = self.visibility.delay(dist) else {
-                continue;
-            };
-            let Some(screen) = foliage_screen(map, &self.smoke, eye, opp) else {
+            let Some(spot_secs) = sighting::spot_secs(
+                map,
+                sighting::Conditions {
+                    smoke: &self.smoke,
+                    visibility: self.visibility,
+                },
+                eye,
+                forward,
+                &Target::of(opp),
+                params.spot_scale,
+            ) else {
                 continue;
             };
             let known = self.memories.iter_mut().find(|m| m.id == *id);
@@ -1848,24 +1833,20 @@ impl Bot {
                 .and_then(|m| m.last_visual)
                 .is_none_or(|seen| now.wrapping_sub(seen) > 5);
             if fresh {
-                // Distant or low-profile opponents require continuous visual detection time (#125).
-                let spot_secs =
-                    spot_time_secs(&params, dist, view_dot, opp) + 0.45 * screen + fog_delay;
+                // Small or off-centre opponents require continuous visual detection time (#125).
                 if spot_secs > 0.0 {
-                    let step = DT / spot_secs;
-                    let progress = if let Some(s) = self.spotting.iter_mut().find(|s| s.id == *id) {
-                        s.last_seen = now;
-                        s.progress += step;
-                        s.progress
+                    let spotting = if let Some(i) = self.spotting.iter().position(|s| s.id == *id) {
+                        &mut self.spotting[i]
                     } else {
                         self.spotting.push(Spotting {
                             id: *id,
-                            progress: step,
+                            progress: 0.,
                             last_seen: now,
                         });
-                        step
+                        self.spotting.last_mut().unwrap()
                     };
-                    if progress < 1.0 {
+                    spotting.last_seen = now;
+                    if !sighting::build(&mut spotting.progress, DT, spot_secs) {
                         continue;
                     }
                 }
@@ -1924,12 +1905,8 @@ impl Bot {
             }
         }
         // Decay detection progress for opponents no longer in view/LOS.
-        self.spotting.retain_mut(|s| {
-            if s.last_seen != now {
-                s.progress -= DT * 0.5;
-            }
-            s.progress > 0.0
-        });
+        self.spotting
+            .retain_mut(|s| s.last_seen == now || sighting::fade(&mut s.progress, DT));
     }
 
     fn pick_target(&self, me: &Player) -> Option<&Memory> {
@@ -3238,7 +3215,7 @@ fn safe_ground_ahead(map: &Range, me: &Player, dir: Vec3, drop: f32) -> bool {
 }
 
 fn forward_vec(yaw: f32, pitch: f32) -> Vec3 {
-    Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z
+    sighting::forward(yaw, pitch)
 }
 
 /// A patrol order or sound can point straight into a nearby wall (#965).
@@ -3310,20 +3287,9 @@ fn clear_shot(map: &Range, muzzle: Vec3, opp: &Player) -> Option<f32> {
     })
 }
 
-/// None means no exposed body sample. Prefer the least screened visible
-/// point, but charge some spotting time when only the head sticks out.
+#[cfg(test)]
 fn foliage_screen(map: &Range, smoke: &[Smoke], from: Vec3, opp: &Player) -> Option<f32> {
-    let mut best = 1_f32;
-    let mut torso = 0.;
-    crate::sim::body_visible_through(map, smoke, from, opp.feet, opp.height, opp.eye(), |to| {
-        let depth = map.5.foliage.depth(from, to);
-        if to == opp.feet + Vec3::Y * opp.height * 0.55 {
-            torso = depth;
-        }
-        best = best.min(depth);
-        depth == 0.
-    });
-    (best < 1.).then_some(best.max(torso * 0.5))
+    sighting::screen(map, smoke, from, &Target::of(opp))
 }
 
 #[cfg(test)]
@@ -3506,7 +3472,6 @@ mod tests {
             map.block("wall", vec3(x, 1.5, -2.), vec3(2., 3., 0.4), 0);
             let mut me = Player::default();
             me.health.hp = hp;
-            me.health.hits = 1;
             let enemy = Player {
                 feet: vec3(0., 0., -12.),
                 ..default()
@@ -3514,7 +3479,11 @@ mod tests {
             let mut bot = fresh(3);
             bot.squad.numbers = numbers;
             let mut nav = Nav::default();
-            for _ in 0..64 {
+            for tick in 0..64 {
+                // Hit once the bot has spotted the enemy.
+                if tick == 4 {
+                    me.health.hits = 1;
+                }
                 bot.think(&map, &mut nav, &me, &[(1, &enemy)]);
                 if bot.cover.is_some() {
                     return true;
@@ -5120,8 +5089,11 @@ mod tests {
             feet: vec3(-2., 0., -20.),
             ..Default::default()
         };
-        let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
-        assert!(out.aim, "bot should raise sights on acquired target");
+        // Off-centre, spotting takes a few ticks.
+        let out = (0..8)
+            .map(|_| bot.think(map, &mut Nav::default(), &me, &[(1, &target)]))
+            .find(|out| out.aim)
+            .expect("bot should raise sights on acquired target");
         // Target is at negative Z; desired yaw ≈ 0. Current yaw is 0.6 radians.
         // The bot should move yaw a step toward 0.
         assert!((out.yaw - me.yaw).abs() > 0.0);
@@ -5165,12 +5137,16 @@ mod tests {
         torn[0].age += 0.3;
         let mut other = fresh(6);
         sees(&mut other, &torn[0]);
-        let out = other.think(map, &mut Nav::default(), &me, &[(1, &target)]);
-        assert!(out.aim, "the blast cleared the smoke");
+        let aims_soon = |bot: &mut Bot| {
+            (0..4).any(|_| {
+                bot.think(map, &mut Nav::default(), &me, &[(1, &target)])
+                    .aim
+            })
+        };
+        assert!(aims_soon(&mut other), "the blast cleared the smoke");
         cloud.age = crate::sim::SMOKE_SECONDS - 0.5;
         sees(&mut bot, &cloud);
-        let out = bot.think(map, &mut Nav::default(), &me, &[(1, &target)]);
-        assert!(out.aim, "thin smoke no longer hides the target");
+        assert!(aims_soon(&mut bot), "thin smoke no longer hides the target");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Shared minimap observations. A blip carries no target identity or height.
-use crate::sim::{self, Range, Smoke};
-use crate::weather::Environment;
+use crate::sighting::{self, AVERAGE_EYE, Conditions, Target};
+use crate::sim::Range;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -168,11 +168,16 @@ const SHOT_RANGE: f32 = 50.;
 /// Heard blips sit up to this share of the hearing range off the enemy.
 pub const VAGUE: f32 = 0.25;
 pub const SCAN: f32 = 0.1;
+/// A contact seen this recently stays seen while it stays in view.
+const STILL_SEEN: f32 = 2.5 * SCAN;
 #[derive(Default)]
 pub struct Track {
     seen: Option<(f32, Vec2)>,
     heard: Option<(f32, Vec2)>,
     shots: Option<u32>,
+    /// Progress towards spotting the enemy, from 0 to 1.
+    spotting: f32,
+    looked: Option<f32>,
 }
 
 pub struct Enemy {
@@ -195,13 +200,15 @@ fn vague(id: u64, now: f32, range: f32) -> Vec2 {
 }
 
 /// Update every track from one look at the enemies. `listeners` are
-/// the feet of you and your living teammates.
+/// the feet of you and your living teammates. `spot` gives the seconds the
+/// best-placed of you needs to spot an enemy, `None` when nobody can see
+/// them. Spotting builds and fades as a bot's does.
 pub fn observe(
     tracks: &mut HashMap<u64, Track>,
     now: f32,
     listeners: &[Vec3],
     enemies: &[Enemy],
-    mut sees: impl FnMut(&Enemy) -> bool,
+    mut spot: impl FnMut(&Enemy) -> Option<f32>,
 ) {
     tracks.retain(|id, _| enemies.iter().any(|e| e.id == *id));
     for enemy in enemies {
@@ -212,12 +219,28 @@ pub fn observe(
         if enemy.shots.is_some() {
             track.shots = enemy.shots;
         }
+        let dt = track
+            .looked
+            .map_or(SCAN, |at| (now - at).clamp(0., 4. * SCAN));
+        track.looked = Some(now);
         if !enemy.alive {
-            (track.seen, track.heard) = (None, None);
+            (track.seen, track.heard, track.spotting) = (None, None, 0.);
             continue;
         }
-        if sees(enemy) {
-            track.seen = Some((now, enemy.feet.xz()));
+        let still_seen = track.seen.is_some_and(|(at, _)| now - at <= STILL_SEEN);
+        match spot(enemy) {
+            Some(_) if still_seen => track.seen = Some((now, enemy.feet.xz())),
+            Some(secs) => {
+                if sighting::build(&mut track.spotting, dt, secs) {
+                    track.spotting = 0.;
+                    track.seen = Some((now, enemy.feet.xz()));
+                }
+            }
+            None => {
+                if !sighting::fade(&mut track.spotting, dt) {
+                    track.spotting = 0.;
+                }
+            }
         }
         let range = if fired {
             SHOT_RANGE
@@ -269,78 +292,98 @@ pub fn marks(tracks: &HashMap<u64, Track>, now: f32, mode: EnemyMap) -> Vec<Blip
     marks.truncate(BLIPS);
     marks
 }
-/// What a look meets on its way to an enemy besides the map: smoke, and
-/// fog that hides a silhouette beyond `range` metres.
-#[derive(Clone, Copy)]
-pub struct Sight<'a> {
-    pub smoke: &'a [Smoke],
-    pub range: f32,
-}
-
-impl Sight<'_> {
-    pub const CLEAR: Sight<'static> = Sight {
-        smoke: &[],
-        range: f32::INFINITY,
-    };
-
-    /// Today's fog on `map`, as bots see it, and `smoke`.
-    pub fn new<'a>(map: &Range, environment: Environment, smoke: &'a [Smoke]) -> Sight<'a> {
-        Sight {
-            smoke,
-            range: crate::bot::Visibility::new(map, environment).range(),
-        }
-    }
-}
-
-/// Whether anyone at `eyes` can see the enemy: within the fog's range,
-/// with no solid, camouflage net, smoke or foliage hiding every part of
-/// them. Whole glass hides nothing. It is the sightline bots spot along.
-pub fn spotted(map: &Range, sight: Sight, eyes: &[Vec3], enemy: &Enemy, height: f32) -> bool {
-    let head = enemy.feet + Vec3::Y * height * 0.92;
-    eyes.iter().any(|&eye| {
-        eye.distance(head) < sight.range
-            && sim::body_visible_through(map, sight.smoke, eye, enemy.feet, height, head, |to| {
-                map.5.foliage.depth(eye, to) < 1.
-            })
-    })
+/// The seconds the best-placed of `looks`, each an eye and the way it
+/// faces, needs to spot `target`, with an average soldier's eyes. `None`
+/// when none of them can see the target.
+pub fn spot_secs(
+    map: &Range,
+    conditions: Conditions,
+    looks: &[(Vec3, Vec3)],
+    target: &Target,
+) -> Option<f32> {
+    looks
+        .iter()
+        .filter_map(|&(eye, forward)| {
+            sighting::spot_secs(map, conditions, eye, forward, target, AVERAGE_EYE)
+        })
+        .min_by(f32::total_cmp)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::{STAND_HEIGHT, Smoke};
     use bevy::math::vec3;
 
+    fn standing(x: f32, z: f32) -> Target {
+        let feet = vec3(x, 0., z);
+        Target {
+            feet,
+            eye: feet + Vec3::Y * STAND_HEIGHT * 0.92,
+            height: STAND_HEIGHT,
+            moving: false,
+            firing: false,
+        }
+    }
+
     #[test]
-    fn the_map_sees_no_enemy_behind_a_wall_in_smoke_or_past_the_fog() {
+    fn the_map_sees_no_enemy_behind_a_wall_in_smoke_past_the_fog_or_behind_you() {
         let mut map = Range::default();
         map.block("wall", vec3(6., 2., -12.), vec3(6., 4., 0.4), 0);
-        let eyes = [Vec3::Y * 1.6];
-        let at = |x: f32, z: f32| Enemy {
-            id: 1,
-            feet: vec3(x, 0., z),
-            speed: 0.,
-            alive: true,
-            shots: None,
+        let ahead = [(Vec3::Y * 1.6, Vec3::NEG_Z)];
+        let sees = |conditions, looks: &[(Vec3, Vec3)], target: &Target| {
+            spot_secs(&map, conditions, looks, target).is_some()
         };
-        let sees = |sight: Sight, enemy: &Enemy| spotted(&map, sight, &eyes, enemy, 1.75);
-        let in_the_open = at(0., -20.);
-        assert!(sees(Sight::CLEAR, &in_the_open));
-        assert!(!sees(Sight::CLEAR, &at(10., -20.)), "behind the wall");
+        let in_the_open = standing(0., -20.);
+        assert!(sees(Conditions::CLEAR, &ahead, &in_the_open));
+        assert!(
+            !sees(Conditions::CLEAR, &ahead, &standing(10., -20.)),
+            "behind the wall"
+        );
+        let behind = [(Vec3::Y * 1.6, Vec3::Z)];
+        assert!(
+            !sees(Conditions::CLEAR, &behind, &in_the_open),
+            "behind you"
+        );
 
         let mut cloud = Smoke::new(vec3(0., 0., -12.));
         cloud.settle(&map);
         cloud.age = 5.;
-        let smoke = Sight {
+        let smoke = Conditions {
             smoke: std::slice::from_ref(&cloud),
-            range: f32::INFINITY,
+            ..Conditions::CLEAR
         };
-        assert!(!sees(smoke, &in_the_open), "through the smoke");
+        assert!(!sees(smoke, &ahead, &in_the_open), "through the smoke");
 
-        let fog = Sight {
-            smoke: &[],
-            range: 15.,
+        let fog = Conditions {
+            visibility: crate::bot::Visibility::range_only(15.),
+            ..Conditions::CLEAR
         };
-        assert!(!sees(fog, &in_the_open), "beyond the fog");
-        assert!(sees(fog, &at(0., -10.)), "inside the fog");
+        assert!(!sees(fog, &ahead, &in_the_open), "beyond the fog");
+        assert!(sees(fog, &ahead, &standing(0., -10.)), "inside the fog");
+    }
+
+    #[test]
+    fn an_enemy_reaches_the_map_only_once_spotted() {
+        let mut tracks = HashMap::new();
+        let foe = Enemy {
+            id: 1,
+            feet: Vec3::NEG_Z * 30.,
+            speed: 0.,
+            alive: true,
+            shots: None,
+        };
+        let shown =
+            |tracks: &HashMap<u64, Track>, now| !marks(tracks, now, EnemyMap::ON).is_empty();
+        // Each scan counts for SCAN seconds of looking, the first included.
+        for scan in 0..5 {
+            let now = scan as f32 * SCAN;
+            observe(&mut tracks, now, &[], std::slice::from_ref(&foe), |_| {
+                Some(0.45)
+            });
+            assert_eq!(shown(&tracks, now), scan == 4, "scan {scan}");
+        }
+        observe(&mut tracks, 0.5, &[], std::slice::from_ref(&foe), |_| None);
+        assert!(shown(&tracks, 0.5), "held where last seen");
     }
 }
