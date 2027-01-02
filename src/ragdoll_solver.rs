@@ -450,6 +450,14 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
         let damping = drag * (1. + strength * 25.) + if l.joint == Joint::Ankle { 1.1 } else { 0. };
         for a in 0..if l.joint.hinge() { 1 } else { 3 } {
             let j = tree.start[i] + a;
+            // A folded, unloaded knee resists deep flexion even after
+            // the active drive ends. Let it unfold past the balance
+            // point, then gravity carries the boot to the next contact.
+            if l.joint == Joint::Knee && !project && strength == 0. && free_shin(b, contacts, i) {
+                let stretch = (l.q.x - 0.55).max(0.);
+                mass.m[j][j] += H * H * 8.;
+                momentum[j] -= H * 8. * stretch;
+            }
             if l.joint == Joint::Neck && !project {
                 // Passive resistance from the collar continues after
                 // the motor shuts off. Yaw stays freer than roll.

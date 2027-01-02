@@ -2125,3 +2125,66 @@ fn powered_hits_keep_the_current_action_and_hand_off_recovery_velocity() {
         }
     }
 }
+
+#[test]
+fn the_unloaded_shin_falls_after_the_knee_catches_on_a_step() {
+    let mut m = floor();
+    let yaw = 90f32.to_radians();
+    let base = Transform::from_xyz(0.1, 0.16, -3.4).with_rotation(Quat::from_rotation_y(yaw));
+    m.block(
+        "stair",
+        base.transform_point(vec3(0., -0.08, 0.88)),
+        vec3(1.7, 0.16, 2.),
+        0,
+    );
+    m.solids_mut()[1].pose.rotation = base.rotation;
+    let pose = |time| {
+        let phase = 0.618;
+        let mut f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+        f.plant([0.; 2], [0.; 2], Figure::rest_load(phase, 1.));
+        f.habit(phase, 1.);
+        f.look_around(time, phase, 1.);
+        kit::AimSpring::default().pose_with(&mut f, 0., Some((phase, 0.)));
+        f.breathe(time, phase, 0.);
+        f
+    };
+    let dt = 1. / 30.;
+    for seed in 0..10 {
+        let mut history = History::default();
+        history.sample(&pose(5.3 - dt), yaw, dt);
+        history.sample(&pose(5.3), yaw, dt);
+        let mut c = Collapse::with_impact(
+            Some(Region::Chest),
+            Some(Quat::from_rotation_y(yaw + std::f32::consts::PI) * Vec3::Z),
+            Vec3::ZERO,
+            yaw,
+            seed,
+        )
+        .from_live(&mut history);
+        let mut audit = ContactAudit::default();
+        for tick in 0..=360 {
+            c.advance(&m, base, if tick == 0 { 0. } else { H });
+            let island = c.island.as_ref().unwrap();
+            let b = &island.links;
+            let cs = contacts(b, &island.shapes, &m, base, island.released, H);
+            audit.sample(island, &cs, tick);
+            if island.sleep.is_some() {
+                // Both feet can land at different levels. A raised boot
+                // must have its own contact beyond the grounded knee.
+                for j in THIGH {
+                    let rise = b[j + 2].at.translation.y - b[j + 1].at.translation.y;
+                    let boot = cs
+                        .iter()
+                        .any(|c| (c.a == j + 2 || c.b == j + 2) && c.gap < 0.005);
+                    assert!(
+                        rise <= 0.10 || boot,
+                        "seed {seed} link {j} suspended {rise} m"
+                    );
+                }
+                break;
+            }
+        }
+        assert!(c.island.as_ref().unwrap().sleep.is_some(), "seed {seed}");
+        audit.verify("stairs");
+    }
+}

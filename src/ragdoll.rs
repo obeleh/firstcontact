@@ -31,6 +31,23 @@ const H: f32 = 1. / 120.;
 const POWERED: f32 = 0.36;
 const SLEEP: f32 = 0.14;
 
+// A grounded kneepad carries the thigh, but it does not support a raised
+// boot. Count a second contact only beyond the pad, including another
+// limb or a stair under the calf.
+fn free_shin(b: &RigBodies, contacts: &[Contact], shin: usize) -> bool {
+    let knee = b[shin].at.translation;
+    let leg = b[shin + 1].at.translation - knee;
+    leg.y > 0.10
+        && b[shin].q.x > 0.68
+        && !contacts.iter().any(|c| {
+            c.gap < 0.005
+                && (c.a == shin + 1
+                    || c.b == shin + 1
+                    || ((c.a == shin || c.b == shin)
+                        && (c.point - knee).dot(leg) > 0.25 * leg.length_squared()))
+        })
+}
+
 // Keep the two most recent rendered poses, including the stride, lean,
 // weapon lag and flinch. Root travel comes from the incoming velocity:
 // remote interpolation and the in-place parade need not move the root.
@@ -563,8 +580,17 @@ impl Collapse {
             });
             let settling = self.elapsed > 2. && (landed || supported(SEAT) || braced);
             let landed = landed || (braced && self.elapsed > 1.4);
+            let mut free = [false; GUN];
+            for j in THIGH {
+                let raised = free_shin(b, &c, j + 1);
+                free[j + 1] = raised;
+                free[j + 2] = raised;
+            }
             if landed || settling {
-                for l in &mut b[..GUN] {
+                for (i, l) in b[..GUN].iter_mut().enumerate() {
+                    if free[i] {
+                        continue;
+                    }
                     let drag = if settling && speed < 0.85 {
                         0.46
                     } else if settling {
@@ -590,6 +616,7 @@ impl Collapse {
                 l.body.linear_velocity.length() < 0.15 && l.body.angular_velocity.length() < 1.15
             });
             if resting
+                && !free.contains(&true)
                 && !island.cache.pushed
                 && island
                     .grips
