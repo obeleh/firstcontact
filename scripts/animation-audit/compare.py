@@ -71,9 +71,8 @@ def capture(directory, tree, binary, cfg, inputs):
         result = sp.run(
             [
                 SLOT,
-                "perl",
-                "-e",
-                "alarm 600; exec @ARGV or die $!",
+                sys.executable,
+                ROOT / "scripts/animation-audit/watch_capture.py",
                 binary,
                 "--map",
                 "range",

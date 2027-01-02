@@ -513,28 +513,34 @@ def main():
     settings()
     binary = ROOT / "target/release/first-contact"
     game = sp.check_output(["scripts/background-app.sh", binary], text=True).strip()
-    with binary.open("rb") as f:
+    record(args.out, game, groups, args.actor or ACTORS, args.view or views)
+
+
+def record(out, game, groups, actors, views):
+    """Reuse the same app bundle for every take in a judge set."""
+    cfg = settings()
+    with Path(game).open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    args.out.mkdir(parents=True)
+    out.mkdir(parents=True)
     manifest = {"commit": revision("HEAD"), "binary": digest, "inputs": {}}
     # One GPU slot at a time. Overlap encoding with the next capture,
     # keeping at most two sets of raw images on disk.
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = None
         for (prefix, case), actor, view in itertools.product(
-            groups.items(), args.actor or ACTORS, args.view or views
+            groups.items(), actors, views
         ):
             name = "-".join(filter(None, [prefix, actor, view]))
-            folder = args.out / name
+            folder = out / name
             folder.mkdir()
             env = inputs(case, actor, view)
             manifest["inputs"][name] = env
-            (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+            (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
             print(f"Recording {name}", flush=True)
             scratch = tempfile.TemporaryDirectory(dir=ROOT / "tmp")
             raw = Path(scratch.name) / name
             try:
-                capture(raw, ROOT, game, settings(), env)
+                capture(raw, ROOT, game, cfg, env)
                 (raw / "game.log").replace(folder / "game.log")
                 if pending:
                     pending.result()
@@ -544,8 +550,8 @@ def main():
                 raise
         if pending:
             pending.result()
-    summarize(args.out)
-    compare_variants(args.out)
+    summarize(out)
+    compare_variants(out)
 
 
 if __name__ == "__main__":
