@@ -263,7 +263,15 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         f.chest.rotation = bend * f.chest.rotation;
         f.pelvis *= bend.inverse();
         let shoulder = f.arms.transform_point(vec3(0., 0.446, -0.015));
-        f.arms.translation += (bend * (shoulder - pivot)) - (shoulder - pivot);
+        // The low-ready rifle follows the shoulder down until the hands
+        // take over to pitch the butt forward. Preserve the sight line
+        // when aiming, and leave the other held actions to their solvers.
+        let ready = 1. - (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
+        let weight = ready * (1. - ease((t - 0.16) / 0.26)) * rifle_support(f, p);
+        let follow = Quat::from_rotation_x(-0.29 * reach * weight);
+        f.arms.translation =
+            pivot + bend * (shoulder - pivot) + follow * (f.arms.translation - shoulder);
+        f.arms.rotation = follow * f.arms.rotation;
     }
     f.chest.translation += translation;
     f.arms.translation += translation;
@@ -272,18 +280,22 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
     }
 }
 
+fn rifle_support(f: &Figure, p: &Pose) -> f32 {
+    if f.climbing || f.hold.is_some() || p.rocket {
+        return 0.;
+    }
+    ease((f.reload - 0.90) / 0.10) * (1. - ease((f.look.abs() - 0.04) / 0.22))
+}
+
 /// Plant the butt beside the firing shoulder on the way down and
 /// push off the same point on the way up. Run after the final grip solve
 /// so the stock, receiver and both gloves move as a single piece.
 pub fn brace_rifle(f: &mut Figure, p: &Pose) {
-    if f.prone == 0. || f.prone == 1. || f.climbing || f.hold.is_some() || p.rocket {
+    if f.prone == 0. || f.prone == 1. {
         return;
     }
     let t = (1.25 - p.height) / 0.57;
-    let load = ease((t - 0.17) / 0.39)
-        * (1. - ease((t - 0.62) / 0.38))
-        * ease((f.reload - 0.90) / 0.10)
-        * (1. - ease((f.look.abs() - 0.04) / 0.22));
+    let load = ease((t - 0.17) / 0.39) * (1. - ease((t - 0.62) / 0.38)) * rifle_support(f, p);
     if load <= 0. {
         return;
     }
