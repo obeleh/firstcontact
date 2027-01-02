@@ -136,13 +136,18 @@ impl Leg {
         f.thighs[i] = Limb::between(self.hip + by, knee);
         let shin = |height: f32| Limb::between(knee, knee + reach(self.line, height - knee.y));
         f.shins[i] = shin(self.height);
-        // Only a rolling boot needs a second solve. Its orientation
-        // depends on the shin, which itself depends on the floor.
-        if f.prone < 1. {
-            for _ in 0..2 {
-                let up = f.boot(SIDES[i]).inverse() * Vec3::Y;
-                f.shins[i] = shin(self.height.max(clearance(up)));
-            }
+        // The boot's orientation depends on the shin, which itself
+        // depends on the floor. Lying down, rest the boot's lowest edge
+        // on the ground, `height` less the 104 mm of a flat inside edge
+        // above it.
+        for _ in 0..2 {
+            let up = f.boot(SIDES[i]).inverse() * Vec3::Y;
+            let floor = clearance(up);
+            f.shins[i] = shin(if f.prone < 1. {
+                self.height.max(floor)
+            } else {
+                floor + self.height - 0.104
+            });
         }
     }
 }
@@ -373,7 +378,10 @@ mod tests {
                         assert!((f.shins[j].length - LEG).abs() < 1e-5);
                     }
                     assert!(f.shins[hurt].at.translation.y > PAD + 0.02);
-                    assert!((f.shins[hurt].end().y - 0.105).abs() < 1e-5);
+                    // The dragged boot lies on its inside edge.
+                    let up = f.boot(SIDES[hurt]).inverse() * Vec3::Y;
+                    let rest = f.shins[hurt].end().y - clearance(up);
+                    assert!((rest - 0.001).abs() < 0.003, "hurt boot {rest}");
                     let knee = f.shins[good].at.translation;
                     high = high.max(knee.y);
                     if (knee.y - PAD).abs() < 1e-5 {
