@@ -35,6 +35,18 @@ MSAA and SMAA never run together. With MSAA selected, turning on ambient occlusi
 
 Close grass is on in every preset, so a player on Performance cannot see through grass that hides them on another preset.
 
+## Options in settings.cfg
+
+These options have no preset of their own. Set them in `settings.cfg` while the game is closed, then start it.
+
+- **Anti-aliasing**: the setting is MSAA 4× by default (see the table for when SMAA replaces it). If foliage, railings or distant walls shimmer as you move, set `anti_aliasing = taa`. Temporal anti-aliasing calms the shimmer but softens the image a little and can leave faint trails behind fast movement.
+- **Soft sun shadows**: sun shadows use a fixed filter by default. To try variable shadow softness, set `pcss = true`. PCSS works only on the High preset, which has full shadow resolution, and can introduce grain along shadow edges with MSAA.
+- **Occlusion culling**: in built-up areas, `occlusion_culling = true` makes the graphics card skip scenery hidden behind walls, buildings and terrain. It is off by default because Bevy still calls it experimental. If an object goes missing while it should be visible, set it back to `false` and report where it happened.
+
+The High preset adds HDR colour and bloom. Shaded areas and interiors pick up light bounced from their surroundings, surfaces reflect the sky and bright spots glow slightly. The bounced light appears a few seconds after a map loads. HDR takes effect after a restart and lowers the frame rate by about a fifth on an M5 Pro at 1440p (see [Cost of HDR](#cost-of-hdr)).
+
+## Settings that override a preset
+
 Some settings override a preset:
 
 - Setting ambient occlusion to On turns it on in Performance as well, at low quality and half resolution, with SMAA Medium.
