@@ -2314,7 +2314,8 @@ impl Figure {
         // square over the hips instead of rolling forward with it.
         let pivot = vec3(0., 0.446, -0.015);
         let shoulders = self.arms.transform_point(pivot);
-        self.arms.rotation *= Quat::from_rotation_x(-profile.muzzle_rad * idle);
+        self.arms.rotation =
+            (self.arms.rotation * Quat::from_rotation_x(-profile.muzzle_rad * idle)).normalize();
         self.arms.translation = shoulders - self.arms.rotation * pivot;
         // Some stand taller, some sink into their knees.
         self.move_hips(Vec3::NEG_Y * (profile.sink * idle));
