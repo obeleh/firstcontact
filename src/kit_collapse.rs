@@ -17,6 +17,16 @@ use crate::{
 use bevy::prelude::*;
 
 impl Collapse {
+    pub(in crate::client) fn local(
+        p: &crate::sim::Player,
+        link: Option<&crate::net::Client>,
+    ) -> Self {
+        let fatal = link.and_then(|l| recorded_hit(&l.recording, l.id));
+        Self::from_hit(fatal, p.health.last, p.feet, p.speed, p.yaw, 0)
+            .with_stance(p.height)
+            .with_stride(p.stride)
+    }
+
     pub(super) fn from_hit(
         hit: Option<PendingWound>,
         fallback: Option<Region>,

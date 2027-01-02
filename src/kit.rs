@@ -561,15 +561,8 @@ pub fn local_shadow(
             actor.magazine = default();
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
-            let fatal = link
-                .as_ref()
-                .and_then(|l| collapse::recorded_hit(&l.recording, l.id));
-            actor.collapse = Some(
-                Collapse::from_hit(fatal, p.health.last, p.feet, p.speed, p.yaw, 0)
-                    .with_stance(p.height)
-                    .with_stride(p.stride)
-                    .from_live(&mut actor.motion),
-            );
+            actor.collapse =
+                Some(Collapse::local(&p, link.as_deref()).from_live(&mut actor.motion));
             actor.alive = false;
         }
         let base = Transform::from_translation(actor.rest_feet)

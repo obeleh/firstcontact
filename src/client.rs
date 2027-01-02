@@ -2976,11 +2976,9 @@ struct DeathView {
     base: Transform,
 }
 impl DeathView {
-    fn new(p: &Player, start: Transform) -> Self {
+    fn new(p: &Player, start: Transform, link: Option<&net::Client>) -> Self {
         Self {
-            fall: kit::collapse::Collapse::new(p.health.last, p.speed, p.yaw)
-                .with_stance(p.height)
-                .with_stride(p.stride),
+            fall: kit::collapse::Collapse::local(p, link),
             start,
             base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
         }
@@ -3491,7 +3489,7 @@ fn display(
         });
     }
     if dead {
-        let view = death.get_or_insert_with(|| DeathView::new(&p, *camera.0));
+        let view = death.get_or_insert_with(|| DeathView::new(&p, *camera.0, link.as_deref()));
         *camera.0 = view.pose(&map, time.delta_secs());
     } else {
         *death = None;
@@ -3866,7 +3864,7 @@ mod tests {
     fn death_camera_settles_at_the_head_and_duplicate_hits_are_silent() {
         let map = Range::layout();
         let p = Player::default();
-        let mut view = DeathView::new(&p, Transform::from_translation(p.eye()));
+        let mut view = DeathView::new(&p, Transform::from_translation(p.eye()), None);
         assert_eq!(view.pose(&map, 0.).translation, p.eye());
         for _ in 0..180 {
             view.pose(&map, 1. / 60.);
