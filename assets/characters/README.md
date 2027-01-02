@@ -4,7 +4,10 @@ Copy a JSON file here, give it a unique file name and restart the game.
 The file stem is the profile name. To preview one soldier in a range shot,
 set `FC_PARADE_PROFILE=operator` and `FC_PARADE_COUNT=1` alongside
 `FC_SHOT` and `FC_SHOT_GAIT`. The override applies only to the offline
-parade. `FC_PARADE_FIRST` still sets the soldier ID and therefore its idle seed.
+parade. For four repeats of a mixed group, use
+`FC_PARADE_PROFILE=rifleman,ghillie,veteran,operator` and `FC_PARADE_COUNT=16`.
+The list cycles by soldier ID. `FC_PARADE_FIRST` offsets both the starting
+ID and the idle seed. Hold it constant to compare profiles on the same soldier.
 
 The live rotation is rifleman, ghillie, veteran, repeated by peer ID starting
 at 1. Dummies start at index 0. No profile ID is transmitted. The three
@@ -50,10 +53,22 @@ Use metres (`_m`), seconds (`_s`), radians (`_rad`) and cycles per second
   `shift_m` is sideways travel at full load.
 - `idle` draws ranges for `load` (weight on the favoured foot, 0–1),
   `shift_period_s`, `shift_depth_m` and `breath_hz`. `sink_m` and `yaw_rad`
-  are symmetric limits on knee sink and trunk yaw.
+  are symmetric limits on knee sink and trunk yaw. Add `sink_bias_m` to
+  the seeded sink, positive down. `scan_rate` multiplies head scan speed.
+  `muzzle_rad` draws a low-ready depression at rest, before lean and breathing.
+- `movement` affects the displayed soldier. At a tactical walk,
+  `tactical_drop_m` lowers the hips and `tactical_dip_rad` sets the base
+  rifle depression. Signed `stride_reach_m` shifts only the free boot
+  along the travel direction. These adjustments fade as the sights come
+  up. A `brake_rate` above 1 settles the lean faster during deceleration.
+  `recovery_s` is the exertion decay time constant. After one time constant
+  at rest, about 37% of the starting effort remains.
+- `face_driver.fixation_scale` multiplies the time between gaze shifts.
+  The mouth follows the body's breathing phase and effort. A standalone
+  face preview uses `face_driver.breath_hz` when the body clock is absent.
 - `face_driver` sets eye `rest_pitch_rad`, full lid travel `lid_pitch_rad`,
-  resting blink weight `lid_drift`, interval range `blink_gap_s`, and mouth
-  breathing `breath_hz` and `jaw_open`. The remaining 0–1 weights are idle
+  resting blink weight `lid_drift`, interval range `blink_gap_s`, and
+  `jaw_open` for the resting breath. The remaining 0–1 weights are idle
   peaks for outer and inner brow lift, brow lowering, squint, cheek lift,
   lower lip roll and lip press.
 
