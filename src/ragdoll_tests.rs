@@ -1195,6 +1195,16 @@ fn mirrored_frontal_impacts_select_the_posed_limb_and_turn_it_about_its_centre()
             assert!(body.linear_velocity.z > speed.z + 0.1);
             assert!(body.angular_velocity.y * SIDES[i] < -0.1);
             assert!(body.angular_velocity.length() <= 12.001);
+            // The spin cap can reduce the impulse. Its moment must
+            // still use the confirmed entry point on the moving limb.
+            let impulse = (body.linear_velocity - speed) * initial[j].mass;
+            let turn = initial[j].at.rotation;
+            let moment = turn * (initial[j].inertia * (turn.inverse() * body.angular_velocity));
+            let expected = (hit - initial[j].centre()).cross(impulse);
+            assert!(
+                moment.distance(expected) < 1e-4,
+                "{region:?} {i} {moment:?} {expected:?}"
+            );
             (body.linear_velocity, body.angular_velocity)
         });
         assert!(
