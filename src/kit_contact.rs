@@ -86,10 +86,10 @@ pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
 
     // Leave room under the clavicle until the plate is below the arm.
     let reach = (1. - aim.powi(3)) * grip;
-    // The firing socket also bears the stock. Let some of the walking
-    // swing through, but do not take the whole idle shoulder offset
-    // out in a single frame when the soldier starts moving again.
-    shoulders[1].z = shoulders[1].z.lerp(-0.032, 0.65 * low);
+    // Brace the firing socket at its natural depth under the stock.
+    // Pulling it forward here flares the elbow on the way into a fall.
+    // The socket can still rise and roll with the walking shoulder.
+    shoulders[1].z = shoulders[1].z.lerp(injury::shoulder(1.).z, low);
     let left = &mut shoulders[0];
     left.x = left.x.lerp(-0.215, reach);
     left.z = left.z.lerp(-0.066 + (left.z + 0.03) * 0.12, reach);
