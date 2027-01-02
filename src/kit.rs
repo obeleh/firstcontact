@@ -2182,16 +2182,10 @@ impl Joint {
     fn pose(&self, figure: &Figure) -> Transform {
         match *self {
             Self::Head => figure.head(),
-            Self::Pelvis => Transform::from_rotation(figure.pelvis),
-            Self::Chest => {
-                // Keep the jacket's counter-turn through the handoff to
-                // the ragdoll. Steady the grip in this moving frame.
-                let mut chest = figure.chest;
-                let stride = figure.shins[0].end().z - figure.shins[1].end().z;
-                let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
-                chest.rotation *= Quat::from_rotation_y((stride * 0.11).clamp(-0.1, 0.1) * upright);
-                chest
-            }
+            Self::Pelvis => Transform::from_rotation(figure.seat()),
+            // Keep the jacket's counter-turn through the handoff to the
+            // ragdoll. Steady the grip in this moving frame.
+            Self::Chest => figure.jacket(),
             Self::Boot(side) => {
                 let ankle = figure.shins[usize::from(side > 0.)].end();
                 Transform::from_translation(ankle).with_rotation(figure.boot(side))
