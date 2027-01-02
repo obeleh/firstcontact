@@ -76,6 +76,8 @@ mod sign;
 #[path = "character_profile_client.rs"]
 mod character_profile;
 use character_profile::Profiles;
+#[path = "eye_optics.rs"]
+mod eye_optics;
 #[path = "skin.rs"]
 mod skin;
 #[path = "trace.rs"]
@@ -1360,6 +1362,7 @@ fn launch(
         .add_plugins((
             view_finish::plugin,
             garment::plugin,
+            eye_optics::plugin,
             foliage::wind_plugin,
             foliage::glow_plugin,
             instances::plugin,
