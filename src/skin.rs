@@ -940,6 +940,8 @@ struct Cue<'a> {
     speed: f32,
     /// Each eye's yaw right and pitch up, subject's left eye first.
     gaze: [Vec2; 2],
+    /// When a large shift of his gaze started, which he blinks with.
+    glanced: Option<f32>,
     /// Time into a callout, in TalkingHead's relative units, and its line.
     speech: Option<(f32, &'a [Spoken])>,
 }
@@ -968,7 +970,12 @@ fn mix_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
     }
     let calm = 1. - cue.flinch.max(cue.ads).clamp(0., 1.);
     idle(&mut rig, cue.seconds, cue.id, calm, driver);
-    let blink = blink_with(cue.seconds, cue.id, driver).max(0.8 * cue.shot);
+    let glance = cue
+        .glanced
+        .map_or(0., |start| blink_shape(cue.seconds - start));
+    let blink = blink_with(cue.seconds, cue.id, driver)
+        .max(glance)
+        .max(0.8 * cue.shot);
     let shut = blink.max(cue.flinch);
     let lid = driver.lid_drift * lid_drift(cue.seconds, cue.id);
     rig.both(BLINK, lid + (1. - lid) * shut);
@@ -1120,6 +1127,8 @@ pub(super) struct Face {
     soldier: Option<Entity>,
     /// Each eye's gaze, subject's left eye first, set by `eyes`.
     gaze: [Vec2; 2],
+    /// When a large shift of its gaze started, set by `eyes`.
+    glanced: Option<f32>,
     /// Its last weights before `FaceRig::shut_lids`: what a face beyond
     /// `FACE_FREEZE` keeps.
     pub(super) rig: FaceRig,
@@ -1298,6 +1307,7 @@ pub(super) fn face(
             commands.entity(entity).insert(Face {
                 soldier,
                 gaze: [Vec2::ZERO; 2],
+                glanced: None,
                 rig: FaceRig::default(),
                 alive: true,
             });
@@ -1326,6 +1336,7 @@ pub(super) fn face(
             ads: remote.ads(),
             speed: remote.speed(),
             gaze: face.gaze,
+            glanced: face.glanced,
             speech: Speech::at(speech.as_deref(), id, now),
         };
         let driver = &profiles.all[remote.profile].face_driver;
@@ -1448,6 +1459,7 @@ pub(super) fn eyes(
     globals: Query<&GlobalTransform>,
     mut balls: Query<(&mut Eye, &mut Transform, &ChildOf)>,
     mut faces: Query<(&ChildOf, &mut Face)>,
+    mut attention: Local<std::collections::HashMap<Entity, (f32, Attention, Option<f32>)>>,
 ) {
     for (entity, name) in &new {
         if profiles
@@ -1467,21 +1479,46 @@ pub(super) fn eyes(
     let now = time.elapsed_secs();
     let ease = 1. - (-30. * time.delta_secs()).exp();
     let viewer = camera.translation();
+    // Forget the soldiers gone or no longer drawn.
+    attention.retain(|_, (stamp, _, _)| now - *stamp < 5.);
     for (mut eye, mut transform, parent) in &mut balls {
-        let Some(remote) = eye.soldier.and_then(|e| remotes.get(e).ok()) else {
+        let Some((soldier, remote)) = eye
+            .soldier
+            .and_then(|e| remotes.get(e).ok().map(|r| (e, r)))
+        else {
             continue;
         };
         let Ok(head) = globals.get(parent.parent()) else {
             continue;
         };
         let driver = &profiles.all[remote.profile].face_driver;
+        let mut glanced = None;
         let aim = if let Some(held) = held_gaze().or_else(trace::sequence::gaze) {
             vec2(held.x, held.y + driver.rest_pitch_rad)
         } else if remote.alive() {
+            // Both eyes share one target, chosen once a frame.
+            let held = attention.get(&soldier).copied();
+            let attending = match held {
+                Some((stamp, held, _)) if stamp == now => held,
+                _ => {
+                    let mid = transform.translation.with_x(0.);
+                    let last = held.map(|(_, a, _)| a);
+                    let next = attend(last, head, mid, viewer, now, remote.id());
+                    let mid = head.transform_point(mid);
+                    let glanced = held.and_then(|(_, _, g)| g);
+                    let glanced = match last {
+                        Some(last) if glances(&last, &next, mid, remote.id()) => Some(now),
+                        _ => glanced,
+                    };
+                    attention.insert(soldier, (now, next, glanced));
+                    next
+                }
+            };
+            glanced = attention.get(&soldier).and_then(|(_, _, g)| *g);
             gaze_with(
                 head,
                 transform.translation,
-                viewer,
+                &attending,
                 now,
                 remote.id(),
                 driver,
@@ -1497,6 +1534,7 @@ pub(super) fn eyes(
         for (face_parent, mut face) in &mut faces {
             if face_parent.parent() == parent.parent() {
                 face.gaze[usize::from(transform.translation.x > 0.)] = eye.gaze;
+                face.glanced = glanced;
             }
         }
     }
@@ -1529,43 +1567,144 @@ fn lids_with(gaze: Vec2, right: bool, driver: &FaceDriver) -> [(&'static str, f3
     ]
 }
 
+/// What a soldier looks at: a point in the world, held until `until`.
+/// Held in the world, not the head, his eyes stay on it as his head
+/// turns, and a spectator who walks into view does not pull them off it
+/// before then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Attention {
+    target: Vec3,
+    until: f32,
+    /// Whether he looks at the viewer, whom he follows while in view.
+    viewer: bool,
+}
+
+/// The viewer, this far in front of a head at most and within this cone
+/// of its front, catches his eye.
+const CONTACT_M: f32 = 12.;
+const CONTACT_CONE: f32 = 40.;
+/// How far round his eyes turn to a target before he looks for another.
+const REACH_RAD: f32 = 0.4;
+
+/// Where a soldier whose eyes' midpoint is `mid` in a head placed by
+/// `head` looks next: what he looked at, until its time is up or it leaves
+/// his eyes' reach, then the viewer if close and in front of him, else a
+/// point 6 to 25 m out round the way his head faces.
+fn attend(
+    held: Option<Attention>,
+    head: &GlobalTransform,
+    mid: Vec3,
+    viewer: Vec3,
+    seconds: f32,
+    id: u64,
+) -> Attention {
+    let (_, rotation, _) = head.to_scale_rotation_translation();
+    let from = head.transform_point(mid);
+    let local = |p: Vec3| rotation.inverse() * (p - from);
+    let contact = {
+        let to = local(viewer);
+        to.length() < CONTACT_M && to.normalize_or(Vec3::Z).z < -CONTACT_CONE.to_radians().cos()
+    };
+    let reach = |p: Vec3| {
+        let to = local(p).normalize_or(Vec3::Z);
+        to.z < -REACH_RAD.cos()
+    };
+    if let Some(mut held) = held.filter(|h| seconds < h.until) {
+        if held.viewer && contact {
+            held.target = viewer;
+            return held;
+        }
+        // The viewer he looked at stepped out of view, or the point he
+        // scanned left his eyes' reach: he holds the last place a
+        // moment, as far as his eyes reach.
+        if reach(held.target) {
+            return held;
+        }
+    }
+    let mut n = id
+        .wrapping_mul(0xA24B_AED4_963E_E407)
+        .wrapping_add((seconds * 1000.) as u64)
+        .wrapping_mul(0x9FB2_1C65_1E98_DF25);
+    let mut draw = || {
+        n = n
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (n >> 40) as f32 / (1u64 << 24) as f32
+    };
+    if contact {
+        return Attention {
+            target: viewer,
+            until: seconds + 1.5 + 2. * draw(),
+            viewer: true,
+        };
+    }
+    let (yaw, pitch) = (0.24 * draw() - 0.12, 0.08 * draw() - 0.04);
+    let distance = 6. + 19. * draw();
+    let ahead = Quat::from_rotation_y(-yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z;
+    Attention {
+        target: from + rotation * ahead * distance,
+        until: seconds + 0.6 + 1.6 * draw(),
+        viewer: false,
+    }
+}
+
+/// A turn of the eyes this large, radians, from one target to the next
+/// comes with a blink about half the time, as a large saccade does.
+const GLANCE_BLINK_RAD: f32 = 0.15;
+
+/// Whether a soldier whose eyes' midpoint is at `mid` blinks as his
+/// attention moves from `last` to `next`.
+fn glances(last: &Attention, next: &Attention, mid: Vec3, id: u64) -> bool {
+    if last == next || last.viewer && next.viewer {
+        return false;
+    }
+    let turn = (last.target - mid).angle_between(next.target - mid);
+    let coin = (u64::from(next.until.to_bits()) ^ id).wrapping_mul(0xD6E8_FEB8_6659_FD93) >> 63;
+    turn > GLANCE_BLINK_RAD && coin == 0
+}
+
 /// Where an eye at `at` in a head placed by `head` looks, as yaw right and
-/// pitch up: at the viewer when the viewer is close and in front of him,
-/// else straight ahead, glancing about every second or so.
+/// pitch up: at `attention`'s point, which both eyes solve for from the
+/// same midpoint so they converge on it, with small shared microsaccades.
 fn gaze_with(
     head: &GlobalTransform,
     at: Vec3,
-    viewer: Vec3,
+    attention: &Attention,
     seconds: f32,
     id: u64,
     driver: &FaceDriver,
 ) -> Vec2 {
     let (_, rotation, _) = head.to_scale_rotation_translation();
-    // Make the contact decision and saccade once in the mid-eye
-    // frame. Independent cutoffs make one eye look away before the other.
-    let to = rotation.inverse() * (viewer - head.transform_point(at.with_x(0.)));
+    // Solve in the mid-eye frame, so one eye does not cut off before the
+    // other.
+    let to = rotation.inverse() * (attention.target - head.transform_point(at.with_x(0.)));
     let local = to.normalize_or(Vec3::NEG_Z);
-    let contact = to.length() < 12. && local.z < -(40f32.to_radians().cos());
     let (glance, size) = saccade(seconds, id);
-    let g = if contact {
-        // Focus through a very close camera to limit convergence. Clamp
-        // the shared target before solving either eye's horizontal angle.
-        let depth = (-to.z).max(0.9);
-        let yaw = (local.x.atan2(-local.z) + glance.x * size * 0.2).clamp(-0.26, 0.26);
-        vec2(
-            (depth * yaw.tan() - at.x).atan2(depth),
-            local.y.clamp(-1., 1.).asin() + glance.y * size * 0.2,
-        )
+    let micro = glance * size * MICROSACCADE;
+    // Focus through a very close target to limit convergence. Clamp the
+    // shared target before solving either eye's horizontal angle.
+    let depth = (-to.z).max(0.9);
+    let yaw = local.x.atan2(-local.z) + micro.x;
+    let yaw = if attention.viewer {
+        yaw.clamp(-0.26, 0.26)
     } else {
-        glance * size
+        yaw
     };
+    let g = vec2(
+        (depth * yaw.tan() - at.x).atan2(depth),
+        local.y.clamp(-1., 1.).asin() + micro.y,
+    );
     // The lids follow the eye up and down (see `lids`), so it may turn a
     // little further than the opening alone would allow.
     vec2(
-        g.x.clamp(-0.4, 0.4),
+        g.x.clamp(-REACH_RAD, REACH_RAD),
         (g.y + driver.rest_pitch_rad).clamp(-0.4, 0.3),
     )
 }
+
+/// Of a glance's size, the share a microsaccade within a fixation turns:
+/// 0.06 rad by 0.2, under 0.7 degrees.
+const MICROSACCADE: f32 = 0.2;
 
 /// A small, held change of gaze: a new one every 0.4 to 1.8 seconds.
 fn saccade(seconds: f32, id: u64) -> (Vec2, f32) {
@@ -1610,9 +1749,15 @@ fn blink_with(seconds: f32, id: u64, driver: &FaceDriver) -> f32 {
         }
         start += gap;
     }
-    let t = seconds - start;
-    // Shut in 50 ms, hold 30 ms, open in 90 ms.
-    if t < 0.05 {
+    blink_shape(seconds - start)
+}
+
+/// How shut a blink `t` seconds in leaves the eyes: shut in 50 ms, held
+/// 30 ms, open in 90 ms.
+fn blink_shape(t: f32) -> f32 {
+    if t < 0. {
+        0.
+    } else if t < 0.05 {
         t / 0.05
     } else if t < 0.08 {
         1.
@@ -1651,10 +1796,11 @@ fn blink(seconds: f32, id: u64) -> f32 {
 
 #[cfg(test)]
 fn gaze(head: &GlobalTransform, at: Vec3, viewer: Vec3, seconds: f32, id: u64) -> Vec2 {
+    let attention = attend(None, head, at.with_x(0.), viewer, seconds, id);
     gaze_with(
         head,
         at,
-        viewer,
+        &attention,
         seconds,
         id,
         &fc_sim::character_profile::standard().face_driver,
@@ -1696,10 +1842,10 @@ mod eye_tests {
         for gaze in [l, r] {
             assert!(gaze.y.abs() < 0.02, "{gaze}");
         }
-        // Behind him, or far off: ahead, give or take a glance.
+        // Behind him, or far off: about ahead, at a point he scans.
         for viewer in [vec3(0., 1.6, 3.), vec3(2., 1.6, -30.)] {
             let g = gaze(&head, left, viewer, 0., 7);
-            assert!(g.x.abs() < 0.07, "{g}");
+            assert!(g.x.abs() < 0.14, "{g}");
         }
         // The iris never turns out of the lid opening: the lids follow it
         // up to 2.7 mm at `LID_PITCH`.
@@ -1829,6 +1975,154 @@ mod eye_tests {
         assert!(sunk > 1000, "{sunk}");
     }
 
+    /// Each eye's line of sight in the world, for a gaze in a head placed
+    /// by `head`.
+    fn sight(head: &GlobalTransform, gaze: Vec2) -> Vec3 {
+        let (_, rotation, _) = head.to_scale_rotation_translation();
+        rotation * look(vec2(gaze.x, gaze.y - REST_PITCH)) * Vec3::NEG_Z
+    }
+
+    #[test]
+    fn a_fixation_holds_its_point_in_the_world_as_the_head_turns() {
+        let eyes = [vec3(-0.032, 0., 0.), vec3(0.032, 0., 0.)];
+        let viewer = vec3(0., 1.6, 40.);
+        let driver = fc_sim::character_profile::standard().face_driver;
+        for id in [3, 7, 11] {
+            let head = GlobalTransform::from_translation(vec3(0., 1.6, 0.));
+            let held = attend(None, &head, Vec3::ZERO, viewer, 0., id);
+            assert!(!held.viewer);
+            // His head turns 0.1 rad right and dips 0.05: his eyes turn
+            // back, still on the point, both within a degree.
+            let turned = GlobalTransform::from(
+                Transform::from_xyz(0., 1.6, 0.)
+                    .with_rotation(Quat::from_rotation_y(-0.1) * Quat::from_rotation_x(-0.05)),
+            );
+            let now = attend(Some(held), &turned, Vec3::ZERO, viewer, 0.3, id);
+            assert_eq!(now, held);
+            for eye in eyes {
+                let g = gaze_with(&turned, eye, &now, 0.3, id, &driver);
+                let from = turned.transform_point(eye);
+                let miss = sight(&turned, g)
+                    .angle_between(now.target - from)
+                    .to_degrees();
+                assert!(miss < 1., "{id}: {miss}°");
+            }
+        }
+    }
+
+    #[test]
+    fn a_spectator_walking_into_view_waits_for_the_fixation_to_end() {
+        let head = GlobalTransform::from_translation(vec3(0., 1.6, 0.));
+        let away = vec3(0., 1.6, 5.);
+        let held = attend(None, &head, Vec3::ZERO, away, 0., 7);
+        assert!(!held.viewer && held.until > 0.5, "{held:?}");
+        // A spectator 2 m in front of him, walking across.
+        let mut caught = None;
+        for i in 1..80 {
+            let t = i as f32 * 0.05;
+            let viewer = vec3(-0.5 + 0.02 * i as f32, 1.6, -2.);
+            let now = attend(Some(held), &head, Vec3::ZERO, viewer, t, 7);
+            if t < held.until {
+                assert_eq!(now, held, "{t}");
+            } else {
+                // Then he looks at the spectator and follows him.
+                caught = Some(now);
+                assert!(now.viewer && now.target == viewer, "{t}: {now:?}");
+                let later = vec3(viewer.x + 0.1, 1.6, -2.);
+                let next = attend(Some(now), &head, Vec3::ZERO, later, t + 0.05, 7);
+                assert_eq!(next.target, later);
+                break;
+            }
+        }
+        assert!(caught.is_some());
+    }
+
+    #[test]
+    fn both_eyes_converge_on_a_near_point_he_attends() {
+        let driver = fc_sim::character_profile::standard().face_driver;
+        let head = GlobalTransform::from_translation(vec3(0., 1.6, 0.));
+        let eyes = [vec3(-0.032, 0., 0.), vec3(0.032, 0., 0.)];
+        for target in [
+            vec3(0.3, 1.5, -1.2),
+            vec3(-0.6, 1.7, -2.),
+            vec3(0., 1.6, -4.),
+        ] {
+            let attention = Attention {
+                target,
+                until: 1.,
+                viewer: false,
+            };
+            for eye in eyes {
+                let g = gaze_with(&head, eye, &attention, 0.5, 7, &driver);
+                let miss = sight(&head, g)
+                    .angle_between(target - head.transform_point(eye))
+                    .to_degrees();
+                assert!(miss < 1., "{target}: {miss}°");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_out_of_his_eyes_reach_gives_way_to_another() {
+        let head = GlobalTransform::from_translation(vec3(0., 1.6, 0.));
+        let away = vec3(0., 1.6, 5.);
+        let held = attend(None, &head, Vec3::ZERO, away, 0., 7);
+        // He turns his head half a right angle: his eyes cannot follow.
+        let turned = GlobalTransform::from(
+            Transform::from_xyz(0., 1.6, 0.).with_rotation(Quat::from_rotation_y(0.8)),
+        );
+        let now = attend(Some(held), &turned, Vec3::ZERO, away, 0.1, 7);
+        assert_ne!(now.target, held.target);
+        let (_, rotation, _) = turned.to_scale_rotation_translation();
+        let to = (rotation.inverse() * (now.target - turned.translation())).normalize();
+        assert!(to.z < -REACH_RAD.cos(), "{to}");
+    }
+
+    #[test]
+    fn about_half_his_large_gaze_shifts_come_with_a_blink() {
+        let mid = vec3(0., 1.6, 0.);
+        let at = |yaw: f32, until: f32| Attention {
+            target: mid + Quat::from_rotation_y(yaw) * Vec3::NEG_Z * 10.,
+            until,
+            viewer: false,
+        };
+        let (mut large, mut small) = (0, 0);
+        for i in 0..200 {
+            let until = 1. + i as f32 * 0.37;
+            large += usize::from(glances(&at(0., 0.5), &at(0.25, until), mid, 7));
+            small += usize::from(glances(&at(0., 0.5), &at(0.08, until), mid, 7));
+        }
+        assert!((60..=140).contains(&large), "{large}");
+        assert_eq!(small, 0);
+        // The blink shuts both eyes 60 ms after the shift starts, and is
+        // over 0.2 s after.
+        let standard = fc_sim::character_profile::standard().face_driver;
+        let cue = |seconds: f32| Cue {
+            seconds,
+            id: 7,
+            alive: true,
+            flinch: 0.,
+            shot: 0.,
+            ads: 0.,
+            speed: 0.,
+            gaze: [vec2(0., REST_PITCH); 2],
+            glanced: Some(10.),
+            speech: None,
+        };
+        let shut = mix_with(&cue(10.06), &standard);
+        assert_eq!(shut.get("eyeBlinkLeft"), 1.);
+        assert_eq!(shut.get("eyeBlinkRight"), 1.);
+        let open = mix_with(&cue(10.2), &standard);
+        let unglanced = mix_with(
+            &Cue {
+                glanced: None,
+                ..cue(10.2)
+            },
+            &standard,
+        );
+        assert_eq!(open, unglanced);
+    }
+
     #[test]
     fn eyes_glance_about_every_second_or_so() {
         let glances = (0..600)
@@ -1881,6 +2175,7 @@ mod rig_tests {
         Face {
             soldier: None,
             gaze: [Vec2::ZERO; 2],
+            glanced: None,
             rig: FaceRig::default(),
             alive: true,
         }
@@ -1903,6 +2198,7 @@ mod rig_tests {
                             alive: true,
                             flinch,
                             gaze: [vec2(0.2, pitch); 2],
+                            glanced: None,
                             ..default()
                         };
                         let held = [(BLINK[0], blink), (BLINK[1], blink), (smile, smiling)];
@@ -1945,6 +2241,7 @@ mod rig_tests {
             id: 3,
             alive: true,
             gaze: [vec2(0., 0.3); 2],
+            glanced: None,
             ..default()
         };
         let before = mix_with(&cue, &standard());
@@ -1952,7 +2249,11 @@ mod rig_tests {
         assert_eq!(after, drive(&cue));
         let b = before.0[BLINK[0]];
         for &k in &LID_SHAPES[0] {
-            assert!((after.0[k] - before.0[k] * give(b)).abs() < 1e-6, "{}", ARKIT[k]);
+            assert!(
+                (after.0[k] - before.0[k] * give(b)).abs() < 1e-6,
+                "{}",
+                ARKIT[k]
+            );
         }
     }
 
@@ -1987,7 +2288,10 @@ mod rig_tests {
             let back = face.compose(&living(3.), &standard(), &[], distance);
             assert_eq!(back, drive(&living(3.)), "respawned at {distance} m");
             let again = face.compose(&living(3.5), &standard(), &[], distance);
-            assert!(again.0[JAW_OPEN] < 0.12 && again.0[BLINK[0]] < 0.75, "{distance} m");
+            assert!(
+                again.0[JAW_OPEN] < 0.12 && again.0[BLINK[0]] < 0.75,
+                "{distance} m"
+            );
         }
     }
 
@@ -1997,6 +2301,7 @@ mod rig_tests {
             id: 7,
             alive: true,
             gaze: [vec2(0., REST_PITCH); 2],
+            glanced: None,
             ..default()
         }
     }
@@ -2030,6 +2335,7 @@ mod rig_tests {
     fn the_lids_let_go_of_the_gaze_as_they_shut() {
         let up = Cue {
             gaze: [vec2(0., REST_PITCH + 0.3); 2],
+            glanced: None,
             ..cue(0.3)
         };
         assert!(drive(&up).get("eyeLookUpLeft") > 0.6);
