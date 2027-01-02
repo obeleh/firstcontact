@@ -1497,7 +1497,8 @@ fn launch(
                         .after(kit::local_shadow)
                         .after(kit::react),
                     skin::callouts.after(kit::remotes).before(skin::face),
-                    skin::face.after(kit::remotes),
+                    // Lids and brows read the gaze that eyes writes for this frame.
+                    skin::face.after(skin::eyes),
                     skin::eyes.after(kit::remotes),
                 ),
                 (
