@@ -733,8 +733,10 @@ impl HeadFollow {
             let goal = if to.z < -0.5 {
                 let yaw = (-to.x).atan2(-to.z);
                 let pitch = to.y.clamp(-1., 1.).asin();
+                // Keep a 30 degree look inside the eyes' 0.26 rad
+                // viewer cone even when the idle glance turns away.
                 vec2(
-                    (yaw * 0.5).clamp(-0.19, 0.19),
+                    (yaw * 0.55).clamp(-0.27, 0.27),
                     (pitch * 0.4).clamp(-0.07, 0.07),
                 )
             } else {
@@ -2371,8 +2373,9 @@ mod tests {
         for hz in [30, 60, 120] {
             let mut follow = HeadFollow::default();
             let dt = 1. / hz as f32;
-            for (yaw, distance) in [(0.32, 1.1), (-0.28, 15.)] {
+            for (yaw, distance) in [(0.32, 1.1), (-0.28, 15.), (0.523, 1.3)] {
                 let before = follow.turn;
+                let expected = (yaw * 0.55_f32).clamp(-0.27, 0.27);
                 for i in 0..hz {
                     let mut f = neutral;
                     follow.fixate(target(yaw, distance), i == 0);
@@ -2383,10 +2386,11 @@ mod tests {
                         assert_eq!(follow.turn, before);
                     }
                     if t >= 0.2 {
-                        assert!((f.glance - yaw * 0.5).abs() < (before.x - yaw * 0.5).abs());
+                        assert!((f.glance - expected).abs() < (before.x - expected).abs());
                     }
                     if t >= 0.8 {
-                        assert!((f.glance - yaw * 0.5).abs() < 0.001);
+                        assert!((f.glance - expected).abs() < 0.001);
+                        assert!((yaw - f.glance).abs() < 0.26);
                         assert!((f.head_pitch() - neutral.head_pitch() - 0.04).abs() < 0.001);
                     }
                 }
