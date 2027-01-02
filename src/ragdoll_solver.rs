@@ -345,7 +345,13 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
         Step::Tick(motor) => (false, motor),
         _ => (true, 0.),
     };
-    let handoff = matches!(step, Step::Handoff);
+    // Only redistribute an arm/carrier overlap. Loading an already
+    // seated arm changes the balance of a foot-only correction and can
+    // leave the staggered stance braced on the helmet after the catch.
+    let arm_overlap = matches!(step, Step::Handoff)
+        && contacts
+            .iter()
+            .any(|c| c.b == CHEST && (ARM[0]..GUN).contains(&c.a) && c.gap < -collision::SKIN);
     let tree = Tree::new(b);
     let mut mass = Mass {
         m: [[0.; N]; N],
@@ -373,11 +379,16 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
             // Preserve the bend as well as the end of each visible
             // chain. Otherwise most of a shoulder overlap comes out of
             // the light forearm, or the knee swings around a buried toe.
-            (true, Joint::Knee) if l.q.x > 1.8 => {
-                (l.at.translation, if handoff { 48. } else { 18. })
-            }
-            (true, Joint::Elbow(_)) if handoff => (l.at.translation, 8.),
-            (true, Joint::Wrist(_)) if handoff => (l.at.translation, 3.),
+            (true, Joint::Knee) if l.q.x > 1.8 => (
+                l.at.translation,
+                if matches!(step, Step::Handoff) {
+                    48.
+                } else {
+                    18.
+                },
+            ),
+            (true, Joint::Elbow(_)) if arm_overlap => (l.at.translation, 8.),
+            (true, Joint::Wrist(_)) if arm_overlap => (l.at.translation, 3.),
             (true, Joint::Wrist(_)) => (l.at.translation, 1.),
             _ => (l.centre(), l.mass),
         };
