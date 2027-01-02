@@ -86,6 +86,10 @@ pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
 
     // Leave room under the clavicle until the plate is below the arm.
     let reach = (1. - aim.powi(3)) * grip;
+    // The firing socket also bears the stock. Let some of the walking
+    // swing through, but do not take the whole idle shoulder offset
+    // out in a single frame when the soldier starts moving again.
+    shoulders[1].z = shoulders[1].z.lerp(-0.032, 0.65 * low);
     let left = &mut shoulders[0];
     left.x = left.x.lerp(-0.215, reach);
     left.z = left.z.lerp(-0.066 + (left.z + 0.03) * 0.12, reach);
@@ -334,6 +338,29 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
 mod tests {
     use super::*;
     use crate::injury::{Figure, Rig};
+
+    #[test]
+    fn loaded_shoulder_does_not_whip_the_forearm_on_restart() {
+        let phase = 1.854;
+        let mut worst = 0f32;
+        for i in 0..32 {
+            let at = |speed: f32| {
+                let mut f = Figure::new(
+                    &Rig::new(1.75, 0., 0.),
+                    i as f32 * std::f32::consts::TAU / 32.,
+                    Vec3::NEG_Z * speed,
+                    0.,
+                );
+                f.habit(phase, 1. - speed / 2.);
+                super::super::AimSpring::default().pose_with(&mut f, 0., Some((phase, speed)));
+                solve(&f.drivers())[LOWERARM01_R].rotation
+            };
+            let rest = at(0.);
+            let start = at(0.75);
+            worst = worst.max(rest.angle_between(start).to_degrees() * 30.);
+        }
+        assert!(worst <= 400., "{worst} deg/s");
+    }
 
     #[test]
     fn carry_clears_the_carrier_before_the_first_physics_tick() {
