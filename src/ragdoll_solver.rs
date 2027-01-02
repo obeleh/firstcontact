@@ -86,6 +86,27 @@ impl Tree {
         tree
     }
 
+    // A landing can add the trunk, shoulder, elbow and wrist speeds
+    // in the same direction. Oppose the excess at the hand through
+    // the whole articulated mass, while contacts and stops can react.
+    fn brake_hand(&self, wrist: usize, mass: &Mass, v: &mut Row) {
+        let path = self.path[wrist];
+        let spin: Vec3 = each(path).map(|j| self.axes[j].angular * v[j]).sum();
+        // Leave room for finite rotation over the 120 Hz step.
+        let limit = limits::RATE * 0.96;
+        let rate = spin.length();
+        if rate <= limit {
+            return;
+        }
+        let mut row = [0.; N];
+        let axis = spin / rate;
+        for j in each(path) {
+            row[j] = self.axes[j].angular.dot(axis);
+        }
+        let response = mass.solve(row);
+        apply(v, &response, (limit - rate) / dot(&row, &response));
+    }
+
     fn row(&self, a: usize, b: usize, p: Vec3, axis: Vec3) -> Row {
         let mut row = [0.; N];
         let other = self.path.get(b).copied().unwrap_or(0);
@@ -356,6 +377,7 @@ pub(super) enum Step<'a> {
     Handoff { recovery: Option<&'a Recovery> },
     Spawn,
     Tick(f32),
+    LooseHands(f32),
 }
 
 pub(super) fn step(
@@ -365,7 +387,7 @@ pub(super) fn step(
     cache: &mut Cache,
 ) -> u32 {
     let (project, strength) = match step {
-        Step::Tick(motor) => (false, motor),
+        Step::Tick(motor) | Step::LooseHands(motor) => (false, motor),
         _ => (true, 0.),
     };
     // Only redistribute an arm/carrier overlap. Loading an already
@@ -540,6 +562,11 @@ pub(super) fn step(
         let old = v;
         for c in &mut constraints {
             c.solve(&mut v, project);
+        }
+        if matches!(step, Step::LooseHands(_)) {
+            for j in ARM {
+                tree.brake_hand(j + 2, &mass, &mut v);
+            }
         }
         for s in &mut stops {
             s.solve(&mass, &mut v);

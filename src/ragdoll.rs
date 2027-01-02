@@ -177,6 +177,7 @@ struct Island {
     props: props::Props,
     fingers: Option<Vec<fingers::Finger>>,
     optics: bool,
+    reloading: bool,
     grips: [Grip; 2],
     links: RigBodies,
     shapes: Vec<Shape>,
@@ -506,6 +507,7 @@ impl Collapse {
             props: default(),
             fingers: None,
             optics,
+            reloading: injury::reload_phases(f.reload).0 > 0.,
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes,
             links: b,
@@ -587,12 +589,16 @@ impl Collapse {
                 .map(|l| l.body.linear_velocity.length())
                 .fold(0., f32::max);
             let fade = ((POWERED - self.elapsed) / 0.15).clamp(0., 1.);
-            let slipped = solver::step(
-                b,
-                &c,
-                solver::Step::Tick((speed * 0.1).min(0.8) * fade),
-                &mut island.cache,
-            );
+            let motor = (speed * 0.1).min(0.8) * fade;
+            // A hand caught mid-transfer can whip around the forearm
+            // before the carrier lands. The braced rifle keeps its
+            // usual constraints.
+            let step = if island.reloading {
+                solver::Step::LooseHands(motor)
+            } else {
+                solver::Step::Tick(motor)
+            };
+            let slipped = solver::step(b, &c, step, &mut island.cache);
             island.plants.release(slipped);
             self.elapsed += H;
             // Dissipate rolling and rocking once the trunk is supported.

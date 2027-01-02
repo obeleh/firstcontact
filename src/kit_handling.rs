@@ -947,6 +947,55 @@ mod tests {
     }
 
     #[test]
+    fn support_wrist_settles_after_an_interrupted_reload() {
+        let mut map = sim::Range::default();
+        map.block("floor", vec3(0., -0.1, 0.), vec3(40., 0.2, 40.), 0);
+        let dt = 1. / 30.;
+        let mut h = Handling::default();
+        let mut history = collapse::History::default();
+        // Cancel extraction for the glasses, switch back and take the
+        // hit while the support hand is returning to the magazine.
+        for i in 0..62 {
+            let request = Request {
+                item: if (19..44).contains(&i) {
+                    Item::Glasses
+                } else {
+                    Item::Rifle
+                },
+                reload: if i < 19 {
+                    sim::RELOAD_SECONDS - (i + 1) as f32 * dt
+                } else {
+                    0.
+                },
+                ..default()
+            };
+            let f = h.advance_at(request, i as f64 * (dt / sim::DT) as f64, dt, pose);
+            history.sample(&f, 0., dt);
+            h.finish();
+        }
+        let mut fall = collapse::Collapse::with_impact(
+            Some(injury::Region::Chest),
+            Some(Vec3::Z),
+            Vec3::ZERO,
+            0.,
+            3,
+        )
+        .from_live(&mut history);
+        let mut d = pose(h).drivers();
+        let mut peak = 0_f32;
+        for frame in 0..90 {
+            let previous = d.hands[0];
+            fall.advance(&map, Transform::IDENTITY, dt);
+            fall.release_hands(&mut d);
+            if frame > 0 {
+                peak = peak.max(previous.angle_between(d.hands[0]).to_degrees() / dt);
+            }
+        }
+        println!("Interrupted reload landing, world wrist {peak:.2} deg/s");
+        assert!(peak <= 400.);
+    }
+
+    #[test]
     fn free_wrist_stays_in_range_through_a_complete_interrupted_exchange() {
         use skeleton::{LOWERARM01_L, WRIST_L};
         let dt = 1. / 30.;
