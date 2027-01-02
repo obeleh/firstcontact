@@ -9,12 +9,12 @@ fn ease(t: f32) -> f32 {
 }
 
 /// The well is clear when the old magazine leaves the support hand.
-const DROP: f32 = 0.34;
-const TAKE: f32 = 0.45;
-const CLEAR: f32 = 0.565;
+pub(super) const DROP: f32 = 0.34;
+pub(super) const TAKE: f32 = 0.45;
+pub(super) const CLEAR: f32 = 0.565;
 const SEAT: f32 = 0.77;
 
-fn pouch(f: &Figure) -> Transform {
+pub(super) fn pouch(f: &Figure) -> Transform {
     let relative = f.arms.rotation.inverse();
     let chest = Transform::from_translation(relative * (f.chest.translation - f.arms.translation))
         .with_rotation(relative * f.chest.rotation);
@@ -32,25 +32,17 @@ fn insertion(t: f32) -> Vec3 {
     vec3(0., -0.070, -0.041) * (4. * t * (1. - t))
 }
 
-pub(super) fn magazine(f: &Figure, spare: bool) -> Transform {
-    let at = |t: f32| {
-        let pivot = injury::RIFLE + injury::GRIP + f.raise;
-        let (mag, angle, ..) = injury::reload_pose(t);
-        let turn = injury::reload_cant(t);
-        Transform::from_translation(pivot + turn * (mag - injury::GRIP))
-            .with_rotation(turn * Quat::from_rotation_x(angle))
-    };
-    if spare {
-        // The discarded magazine retains the downward velocity of the pull.
-        // Fall vertically even with the rifle canted or aiming up a slope.
-        let seconds = ((f.reload - DROP) * sim::RELOAD_SECONDS).max(0.);
-        let mut old = at(DROP);
-        old.translation += vec3(-0.15, 0., -0.18) * seconds
-            + f.arms.rotation.inverse() * Vec3::NEG_Y * (seconds + 4.905 * seconds * seconds);
-        old.rotation *= Quat::from_rotation_x(-5. * seconds);
-        return old;
-    }
-    let mag = at(f.reload);
+pub(super) fn pulled(f: &Figure, phase: f32) -> Transform {
+    let pivot = injury::RIFLE + injury::GRIP + f.raise;
+    let (mag, angle, ..) = injury::reload_pose(phase);
+    let turn = injury::reload_cant(phase);
+    Transform::from_translation(pivot + turn * (mag - injury::GRIP))
+        .with_rotation(turn * Quat::from_rotation_x(angle))
+}
+
+pub(super) fn magazine(f: &Figure) -> Transform {
+    let mag = pulled(f, f.reload);
+
     if f.reload < DROP || f.reload >= SEAT || f.prone > 0.5 {
         return mag;
     }
@@ -130,13 +122,6 @@ pub(super) fn toss(f: &mut Figure, charge: f32, cooldown: f32) {
     }
 }
 
-pub(super) fn falling(f: &Figure) -> bool {
-    f.prone <= 0.5
-        && f.reload >= DROP
-        && f.reload < 0.7
-        && f.arms.transform_point(magazine(f, true).translation).y > 0.05
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +130,8 @@ mod tests {
     #[test]
     fn spent_magazine_falls_clear_while_the_replacement_comes_up() {
         let mut previous = f32::INFINITY;
+        let mut spent = super::super::handling::Magazine::default();
+        let map = sim::Range::default();
         let mut apart = 0;
         let mut last: Option<Vec3> = None;
         let mut reach = f32::INFINITY;
@@ -160,7 +147,7 @@ mod tests {
             );
             let before = f.hands[0];
             super::super::AimSpring::default().pose(&mut f, 0.);
-            let active = magazine(&f, false);
+            let active = magazine(&f);
             let palm = f.hands[0];
             if let Some(prev) = last {
                 assert!(
@@ -191,10 +178,10 @@ mod tests {
                     under_well |= delta.z.abs() < 0.035 && delta.y < -0.07;
                 }
             }
-            if falling(&f) {
-                let discarded = magazine(&f, true);
+            if let Some(discarded) = spent.update(Transform::IDENTITY, &f, f.reload, 1. / 60., &map)
+            {
                 let y = f.arms.transform_point(discarded.translation).y;
-                assert!(y < previous && y > 0.);
+                assert!(y <= previous + 1e-5 && y > 0.);
                 previous = y;
                 if active.translation.distance(discarded.translation) > 0.20 {
                     apart += 1;
@@ -212,7 +199,7 @@ mod tests {
                 );
             }
             if frame == 90 {
-                assert!(!falling(&f));
+                assert!(previous < 0.08);
                 assert!(
                     active
                         .translation

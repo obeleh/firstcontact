@@ -1,0 +1,598 @@
+//! Draw-time weapon changes. Keep the action on its authored path even
+//! when the next snapshot has already cleared the simulation timer.
+use super::{AimSpring, ArmJoint, Figure, actions, binoculars, bolt_hand};
+use crate::{injury, net::Pose, sim, skeleton};
+use bevy::prelude::*;
+use fc_sim::character_profile::Gait;
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(super) enum Item {
+    #[default]
+    Rifle,
+    Glasses,
+    Grenade,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(super) struct Handling {
+    pub item: Item,
+    pub draw: f32,
+    pub sights: f32,
+    pub lift: f32,
+    pub charge: f32,
+    pub through: f32,
+    pub bolt: f32,
+    pub release: f32,
+    pub reload: f32,
+}
+
+impl Handling {
+    pub fn new(p: &Pose) -> Self {
+        Self {
+            item: if p.glasses {
+                Item::Glasses
+            } else {
+                Item::Rifle
+            },
+            draw: f32::from(p.glasses),
+            lift: f32::from(p.glasses && p.aiming),
+            reload: if p.rifle_reload() > 0. {
+                injury::reload_progress(p.reload)
+            } else {
+                0.
+            },
+            ..default()
+        }
+    }
+
+    pub fn at_rifle(self) -> bool {
+        self.draw == 0. && self.reload == 0. && self.bolt == 0.
+    }
+
+    // Only one path changes at a time. On reversal, walk back from the
+    // last drawn sample, including when a second switch cancels the first.
+    pub fn advance(
+        &mut self,
+        request: Request,
+        dt: f32,
+        sample: impl Fn(Self) -> Figure,
+    ) -> Figure {
+        let start = *self;
+        let dt = dt.min(1. / 30.);
+        let goal = self.next(request, dt);
+        if start == goal {
+            return sample(start);
+        }
+        let from = sample(start);
+        let mut t = 1.;
+        // Limit the clock, not the wrists. Clipping either hand separately
+        // would pull it off a turning receiver or a rising binocular barrel.
+        for _ in 0..6 {
+            let at = start.between(goal, t);
+            let f = sample(at);
+            let cost = seconds(&from, &f);
+            if cost <= dt + 1e-5 {
+                *self = at;
+                return f;
+            }
+            t *= (dt / cost) * 0.98;
+        }
+        from
+    }
+
+    fn between(self, mut goal: Self, t: f32) -> Self {
+        if t == 1. {
+            return goal;
+        }
+        goal.draw = self.draw.lerp(goal.draw, t);
+        goal.sights = self.sights.lerp(goal.sights, t);
+        goal.lift = self.lift.lerp(goal.lift, t);
+        goal.charge = self.charge.lerp(goal.charge, t);
+        goal.through = self.through.lerp(goal.through, t);
+        goal.bolt = self.bolt.lerp(goal.bolt, t);
+        goal.release = self.release.lerp(goal.release, t);
+        goal.reload = self.reload.lerp(goal.reload, t);
+        goal
+    }
+
+    fn next(mut self, r: Request, dt: f32) -> Self {
+        let approach = |a: f32, b: f32, rate: f32| a + (b - a).clamp(-dt * rate, dt * rate);
+        if self.sights > 0. && (r.item != Item::Rifle || r.reload > 0. || r.bolt > 0.) {
+            self.sights = approach(self.sights, 0., 4.);
+            return self;
+        }
+        if self.draw > 0. {
+            let keep = self.item == r.item;
+            if self.item == Item::Glasses && self.draw == 1. && (self.lift > 0. || keep) {
+                self.lift = binoculars::travel(self.lift, if keep { r.aim } else { 0. }, dt);
+            } else if self.item == Item::Grenade
+                && self.draw == 1.
+                && (keep || self.charge > 0. || self.through > 0.)
+            {
+                if r.released || self.through > 0. {
+                    self.through = (self.through + dt).min(1.);
+                } else {
+                    self.charge = approach(self.charge, if keep { r.charge } else { 0. }, 1.);
+                }
+            } else {
+                self.draw = approach(self.draw, f32::from(keep), 2.);
+            }
+            return self;
+        }
+        if self.bolt > 0. || (r.bolt > 0. && r.item == Item::Rifle && self.reload == 0.) {
+            if r.item != Item::Rifle || r.bolt == 0. || self.release > 0. {
+                self.release = approach(self.release, 1., 4.);
+            } else {
+                self.bolt = approach(self.bolt, r.bolt, 1.);
+            }
+            return self;
+        }
+        let switching = r.item != Item::Rifle;
+        if self.reload > 0. || (r.reload > 0. && !switching) {
+            // Before release the old magazine can be pushed straight back.
+            // After release park the replacement in the pouch or finish
+            // seating it if it has already cleared the lip.
+            let goal = if r.reload > 0. && !switching {
+                injury::reload_progress(r.reload).max(self.reload)
+            } else if self.reload < actions::DROP {
+                0.
+            } else if switching && self.reload < actions::CLEAR {
+                actions::TAKE
+            } else {
+                1.
+            };
+            if !switching || self.reload != goal {
+                self.reload = approach(self.reload, goal, 1.35);
+                return self;
+            }
+        }
+        self.item = r.item;
+        if switching {
+            self.draw = (dt * 2.).min(1.);
+        }
+        self
+    }
+
+    pub fn finish(&mut self) {
+        if self.bolt == 1. || self.release == 1. {
+            self.bolt = 0.;
+            self.release = 0.;
+        }
+        if self.reload == 1. {
+            self.reload = 0.;
+        }
+        if self.through == 1. {
+            self.through = 0.;
+            self.charge = 0.;
+        }
+    }
+
+    pub fn pose(
+        self,
+        p: &Pose,
+        gait: Gait,
+        lag: &AimSpring,
+        held: f32,
+        habit: Option<(f32, injury::IdleProfile)>,
+    ) -> Figure {
+        let ads = self.sights;
+        let mut rifle = *p;
+        rifle.glasses = false;
+        rifle.reload = if self.reload == 0. {
+            0.
+        } else {
+            (1. - self.reload) * sim::RELOAD_SECONDS
+        };
+        let speed = p.speed.length();
+        let mut f = fc_server::rewind::body_with_gait(&rifle, ads, gait).figure;
+        if let Some((phase, idle)) = habit {
+            f.habit_with(
+                phase,
+                (1. - ads) * (1. - speed / 2.) * (1. - self.draw),
+                idle,
+            );
+        }
+        lag.pose_with(&mut f, held, habit.map(|(phase, _)| (phase, speed)));
+        if self.bolt > 0. {
+            bolt(&mut f, self.bolt, self.release);
+        }
+        if self.draw == 0. {
+            return f;
+        }
+        let other = if self.item == Item::Glasses {
+            binoculars::remote(p, self.lift, gait)
+        } else {
+            let mut other = fc_server::rewind::body_with_gait(
+                &Pose {
+                    reload: 0.,
+                    ..rifle
+                },
+                0.,
+                gait,
+            )
+            .figure;
+            let cooldown = if self.through > 0. {
+                sim::FRAG_COOLDOWN_SECONDS - self.through
+            } else {
+                0.
+            };
+            actions::toss(
+                &mut other,
+                if self.through == 1. { 0. } else { self.charge },
+                cooldown,
+            );
+            other
+        };
+        exchange(f, other, self.draw)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Request {
+    pub item: Item,
+    pub aim: f32,
+    pub reload: f32,
+    pub bolt: f32,
+    pub charge: f32,
+    pub released: bool,
+}
+
+fn seconds(a: &Figure, b: &Figure) -> f32 {
+    let a = a.drivers();
+    let b = b.drivers();
+    let mut time = 0f32;
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let frame = |d: &skeleton::Drivers| {
+            let wrist = skeleton::wrist(side, d.held[i], d.hands[i]);
+            let upper = (d.elbows[i] - d.shoulders[i]).normalize();
+            let lower = (wrist - d.elbows[i]).normalize();
+            let hinge = upper.cross(lower).normalize_or(Vec3::X);
+            let turn = Quat::from_mat3(&Mat3::from_cols(upper, hinge.cross(upper), hinge));
+            let bend = upper.angle_between(lower);
+            (wrist, turn, bend, turn * Quat::from_rotation_z(bend))
+        };
+        let (w, u, t, l) = frame(&a);
+        let (x, v, s, m) = frame(&b);
+        let distance = w.distance(x).max(a.held[i].distance(b.held[i]));
+        let rotation = u
+            .angle_between(v)
+            .max(l.angle_between(m))
+            .max((s - t).abs())
+            .max(a.hands[i].angle_between(b.hands[i]))
+            .max((l.inverse() * a.hands[i]).angle_between(m.inverse() * b.hands[i]));
+        time = time.max(distance / 0.80).max(rotation / 6.);
+    }
+    time
+}
+
+// Follow the existing M24 knob, including the scale of the receiver.
+fn bolt(f: &mut Figure, t: f32, release: f32) {
+    let length = sim::RifleVariant::SniperBolt.specs().barrel_scale;
+    let offset = f.hands[1] - injury::RIFLE - f.raise;
+    let grip = Transform::from_translation(offset.with_z(offset.z / length));
+    let hand = bolt_hand(grip, t);
+    let mut delta = hand.translation - grip.translation;
+    delta.z *= length;
+    f.hands[1] += delta * (1. - release);
+    f.rolls[1] = hand.rotation.slerp(Quat::IDENTITY, release) * f.rolls[1];
+    // Roll about the forearm as the bolt comes back towards the shoulder.
+    // Re-solve the wrist because its pivot is behind the palm.
+    let pole = f.elbows[1];
+    for _ in 0..4 {
+        let turn = f.hand_rotations()[1];
+        let w = skeleton::wrist(1., f.hands[1], turn);
+        let elbow = skeleton::elbow(f.shoulders[1], w, pole);
+        f.elbows[1] = elbow;
+        let upper = (elbow - f.shoulders[1]).normalize();
+        let lower = (w - elbow).normalize();
+        let twist =
+            super::collapse::limits::forearm_twist(1., upper, lower, turn).unwrap_or_default();
+        let roll = twist.clamp(-1.27, 1.27) - twist;
+        if roll.abs() < 0.001 {
+            break;
+        }
+        f.rolls[1] = Quat::from_axis_angle(lower, roll) * f.rolls[1];
+    }
+}
+
+// Both endpoints are sampled on today's body. Move the receiver to its
+// sling across the front of the jacket and let the support arm unfold.
+fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
+    let mut f = b;
+    let start = a.drivers();
+    let end = b.drivers();
+    let gun = a.arms * ArmJoint::Rifle.pose(&a) * Transform::from_translation(injury::RIFLE);
+    let stow = b.chest
+        * Transform::from_xyz(0.148, 0.287, -0.215).with_rotation(Quat::from_euler(
+            EulerRot::YXZ,
+            1.31,
+            -0.92,
+            0.,
+        ));
+    let rot = gun.rotation.slerp(stow.rotation, t);
+    f.arms = Transform::from_translation(
+        gun.translation.lerp(stow.translation, t) - rot * injury::RIFLE,
+    )
+    .with_rotation(rot);
+    f.raise = Vec3::ZERO;
+    f.reload = 1.;
+    let local = |v: Vec3| rot.inverse() * (v - f.arms.translation);
+    f.chest.translation = a.chest.translation.lerp(b.chest.translation, t);
+    f.chest.rotation = a.chest.rotation.slerp(b.chest.rotation, t);
+    let turns = f.hand_rotations();
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let turn = rot.inverse() * start.hands[i].slerp(end.hands[i], t);
+        f.rolls[i] = turn * turns[i].inverse() * f.rolls[i];
+        f.shoulders[i] = local(start.shoulders[i].lerp(end.shoulders[i], t));
+        f.hands[i] = local(start.held[i].lerp(end.held[i], t));
+        let wrist = skeleton::wrist(side, f.hands[i], turn);
+        f.elbows[i] = skeleton::elbow(
+            f.shoulders[i],
+            wrist,
+            local(start.elbows[i].lerp(end.elbows[i], t)),
+        );
+    }
+    if let Some(h) = &mut f.hold {
+        // The pair is in the chest pouch until the right hand reaches it.
+        // Pull the cups out with the glove, then lift them with both hands.
+        let pair = b.arms * h.pair;
+        let pocket = f.chest.transform_point(vec3(0.11, 0.30, -0.065));
+        let turn = rot.inverse() * pair.rotation;
+        let in_hand =
+            f.hands[1] - turn * (pair.rotation.inverse() * (end.held[1] - pair.translation));
+        let lift = ((t - 0.24) / 0.38).clamp(0., 1.);
+        h.pair = Transform::from_translation(
+            local(pocket).lerp(in_hand, lift * lift * (3. - 2. * lift)),
+        )
+        .with_rotation(turn);
+    }
+    f
+}
+
+// A released magazine no longer inherits the owner's translation, turn,
+// breathing, or reload clock. Convert back only for the existing mesh parent.
+#[derive(Default)]
+pub(super) struct Magazine {
+    released: Option<Drop>,
+    previous: f32,
+}
+
+struct Drop {
+    origin: Transform,
+    velocity: Vec3,
+    elapsed: f32,
+    landing: f32,
+}
+
+impl Magazine {
+    pub fn props(
+        &mut self,
+        root: Transform,
+        f: &Figure,
+        h: Handling,
+        dt: f32,
+        map: &sim::Range,
+    ) -> super::Props {
+        super::Props {
+            spent: self.update(root, f, h.reload, dt, map),
+            pouched: h.reload >= actions::DROP && h.reload <= actions::TAKE && f.prone <= 0.5,
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        root: Transform,
+        f: &Figure,
+        phase: f32,
+        dt: f32,
+        map: &sim::Range,
+    ) -> Option<Transform> {
+        if self.previous < actions::DROP
+            && (actions::DROP..actions::TAKE).contains(&phase)
+            && f.prone <= 0.5
+        {
+            let origin = root * (f.arms * actions::pulled(f, actions::DROP));
+            let velocity = root.rotation * f.arms.rotation * vec3(-0.15, 0., -0.18) - Vec3::Y;
+            let floor = map
+                .ray(origin.translation, Vec3::NEG_Y, 4.)
+                .map_or(root.translation.y, |hit| hit.point.y);
+            let height = (origin.translation.y - floor - 0.045).max(0.);
+            let landing = (velocity.y + (velocity.y * velocity.y + 19.62 * height).sqrt()) / 9.81;
+            self.released = Some(Drop {
+                origin,
+                velocity,
+                elapsed: 0.,
+                landing,
+            });
+        }
+        self.previous = phase;
+        let drop = self.released.as_mut()?;
+        // Keep the most recent empty on the ground until the next ejection.
+        let t = drop.elapsed;
+        drop.elapsed = (t + dt).min(drop.landing);
+        let point = drop.origin.translation + drop.velocity * t - Vec3::Y * (4.905 * t * t);
+        let spin = drop.origin.rotation * Quat::from_rotation_x(-5. * t);
+        let at = root.rotation.inverse() * (point - root.translation) / root.scale;
+        Some(
+            Transform::from_translation(f.arms.rotation.inverse() * (at - f.arms.translation))
+                .with_rotation((root.rotation * f.arms.rotation).inverse() * spin),
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::super::collapse;
+    use super::*;
+    use skeleton::{
+        LOWERARM01_L, LOWERARM01_R, UPPERARM01_L, UPPERARM01_R, WRIST_L, WRIST_R, solve,
+    };
+
+    fn pose(stage: Handling) -> Figure {
+        let p = Pose::of(1, &sim::Player::default());
+        let seed = 1.854;
+        stage.pose(
+            &p,
+            fc_sim::character_profile::standard().gait,
+            &AimSpring::default(),
+            0.,
+            Some((seed, injury::IdleProfile::of(seed))),
+        )
+    }
+
+    #[test]
+    fn cancelled_actions_keep_their_reach_and_bend_continuous() {
+        let glasses = Request {
+            item: Item::Glasses,
+            ..default()
+        };
+        let raised = Request { aim: 1., ..glasses };
+        let rifle = Request::default();
+        for t in [0.09, 0.28, 0.42, 0.54, 0.83] {
+            let optics = Handling {
+                item: Item::Glasses,
+                draw: 1.,
+                ..default()
+            };
+            for (name, mut stage, request) in [
+                (
+                    "reload",
+                    Handling {
+                        reload: t,
+                        ..default()
+                    },
+                    glasses,
+                ),
+                (
+                    "bolt",
+                    Handling {
+                        bolt: t,
+                        ..default()
+                    },
+                    glasses,
+                ),
+                ("raise", Handling { lift: t, ..optics }, rifle),
+                (
+                    "lower",
+                    Handling {
+                        lift: 1. - t,
+                        ..optics
+                    },
+                    raised,
+                ),
+                (
+                    "throw",
+                    Handling {
+                        item: Item::Grenade,
+                        draw: 1.,
+                        charge: t,
+                        ..default()
+                    },
+                    rifle,
+                ),
+                ("switch", Handling { draw: t, ..optics }, rifle),
+            ] {
+                let mut last = pose(stage).drivers();
+                let mut prev = solve(&last);
+                let mut peak = 0f32;
+                let mut step = 0f32;
+                for frame in 0..210 {
+                    let dt = 1. / 30.;
+                    let f = stage.advance(if frame < 90 { request } else { rifle }, dt, pose);
+                    stage.finish();
+                    collapse::tests::check_action(&f);
+                    let d = f.drivers();
+                    let b = solve(&d);
+                    for (i, [u, e, w]) in [
+                        [UPPERARM01_L, LOWERARM01_L, WRIST_L],
+                        [UPPERARM01_R, LOWERARM01_R, WRIST_R],
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        step = step
+                            .max(d.held[i].distance(last.held[i]))
+                            .max(b[w].translation.distance(prev[w].translation));
+                        let bend = |bones: &[Transform]| {
+                            (bones[e].translation - bones[u].translation)
+                                .angle_between(bones[w].translation - bones[e].translation)
+                        };
+                        let flex = bend(&b);
+                        assert!(flex.to_degrees() <= 145.);
+                        peak = peak.max((flex - bend(&prev)).abs().to_degrees() / dt);
+                        for j in [u, e, w] {
+                            peak = peak.max(
+                                b[j].rotation.angle_between(prev[j].rotation).to_degrees() / dt,
+                            );
+                        }
+                    }
+                    assert!(
+                        step <= 0.03 && peak <= 400.,
+                        "{name} {t} frame {frame}: {step} m, {peak} deg/s"
+                    );
+                    last = d;
+                    prev = b;
+                    if frame == 89 {
+                        assert_eq!(
+                            stage.draw,
+                            f32::from(request.item == Item::Glasses),
+                            "{name} {stage:?}"
+                        );
+                        assert_eq!(stage.lift, request.aim);
+                    }
+                    if frame >= 90 && stage.at_rifle() {
+                        break;
+                    }
+                }
+                assert!(stage.at_rifle(), "{name} {stage:?}");
+                println!("{name} cut {t:.2}: {:.2} mm, {peak:.1} deg/s", step * 1000.);
+            }
+        }
+    }
+
+    #[test]
+    fn dropped_magazine_keeps_world_trajectory_through_a_moving_switch() {
+        let map = sim::Range::default();
+        let mut a = Magazine::default();
+        let mut b = Magazine::default();
+        let mut stage = Handling {
+            reload: actions::DROP,
+            ..default()
+        };
+        let mut start = None;
+        for i in 0..35 {
+            let t = i as f32 / 30.;
+            let f = pose(stage);
+            let root =
+                Transform::from_xyz(2. * t, 0., 0.).with_rotation(Quat::from_rotation_y(3. * t));
+            let fixed = a
+                .update(Transform::IDENTITY, &f, stage.reload, 1. / 30., &map)
+                .unwrap();
+            let moved = b.update(root, &f, stage.reload, 1. / 30., &map).unwrap();
+            let world = f.arms * fixed;
+            let other = root * (f.arms * moved);
+            assert!(world.translation.distance(other.translation) < 0.0001);
+            assert!(world.rotation.angle_between(other.rotation) < 0.002);
+            let y = *start.get_or_insert(world.translation.y);
+            if i == 0 {
+                assert!(
+                    world
+                        .translation
+                        .distance((f.arms * actions::pulled(&f, actions::DROP)).translation)
+                        < 0.0001
+                );
+            } else if i == 6 {
+                assert!(world.translation.y < y - 0.25);
+            } else if i == 34 {
+                assert!((0. ..0.08).contains(&world.translation.y));
+            }
+            stage.advance(
+                Request {
+                    item: Item::Glasses,
+                    ..default()
+                },
+                1. / 30.,
+                pose,
+            );
+        }
+    }
+}

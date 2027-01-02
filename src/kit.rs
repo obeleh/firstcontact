@@ -5,6 +5,9 @@ use bevy::mesh::morph::MeshMorphWeights;
 
 #[path = "kit_actions.rs"]
 mod actions;
+#[path = "kit_handling.rs"]
+mod handling;
+use handling::{Handling, Item, Request};
 #[path = "kit_breath.rs"]
 mod respiration;
 use respiration::Breath;
@@ -321,8 +324,9 @@ pub fn animate(
 
 #[derive(Component)]
 pub struct LocalShadowBody {
-    optics: f32,
-    windup: f32,
+    retained: Option<frag::Held>,
+    handling: Handling,
+    magazine: handling::Magazine,
     alive: bool,
     pub(super) collapse: Option<Collapse>,
     motion: collapse::History,
@@ -334,8 +338,9 @@ pub struct LocalShadowBody {
 impl Default for LocalShadowBody {
     fn default() -> Self {
         Self {
-            optics: 0.,
-            windup: 0.,
+            retained: None,
+            handling: default(),
+            magazine: default(),
             alive: true,
             collapse: None,
             motion: default(),
@@ -474,7 +479,18 @@ pub fn local_shadow(
 ) {
     let (actor, root, children) = &mut *body;
     let dt = time.delta_secs();
-    let held = held_item(&p);
+    // A cancelled wind-up still owns the grenade until the hand has
+    // returned to the carrier. Actual throws release at the simulation edge.
+    if p.health.hp == 0
+        || p.frag_cooldown > 0.
+        || actor.handling.draw < 0.6
+        || actor.handling.item != Item::Grenade
+    {
+        actor.retained = None;
+    } else if let Some(item) = held_item(&p) {
+        actor.retained = Some(item);
+    }
+    let held = actor.retained;
     for (item, mut visibility) in &mut items {
         visibility.set_if_neq(if Some(*item) == held {
             Visibility::Inherited
@@ -492,43 +508,60 @@ pub fn local_shadow(
         root.rotation = Quat::from_rotation_y(p.yaw);
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
-        let mut figure = if p.slot == WeaponSlot::Binoculars {
-            actor.optics = super::binoculars::travel(actor.optics, p.ads, dt);
-            super::binoculars::local(&p, actor.optics)
+        let pose = net::Pose::of(0, &p);
+        let mut figure = if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
+            let mut f = injury::Body::player(&p).figure;
+            super::rocket_launcher::hold(&mut f, carry);
+            f
         } else {
-            actor.optics = 0.;
-            injury::Body::player(&p).figure
-        };
-        if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
-            super::rocket_launcher::hold(&mut figure, carry);
-        } else if rifle_in_hand(p.slot) {
-            AimSpring::default().pose(&mut figure, 0.);
-        } else if p.slot == WeaponSlot::Sensor {
-            actions::toss(&mut figure, 0., 0.);
-        } else if matches!(p.slot, WeaponSlot::Frag | WeaponSlot::Smoke) {
-            if p.frag_cooldown <= 0. {
-                actor.windup = p.throw_strength();
+            let item = match p.slot {
+                WeaponSlot::Frag | WeaponSlot::Smoke | WeaponSlot::Sensor => Item::Grenade,
+                WeaponSlot::Binoculars => Item::Glasses,
+                _ => Item::Rifle,
+            };
+            let request = Request {
+                item,
+                aim: p.ads,
+                reload: p.reload,
+                charge: p.throw_strength(),
+                released: p.frag_cooldown > 0.,
+                bolt: super::rifle_models::cycle(&p, 0.).unwrap_or_default(),
+            };
+            if item == Item::Rifle && actor.handling.at_rifle() {
+                actor.handling.sights = p.ads;
             }
-            actions::toss(&mut figure, actor.windup, p.frag_cooldown);
-        }
+            actor.handling.advance(request, dt, |stage| {
+                stage.pose(
+                    &pose,
+                    fc_sim::character_profile::standard().gait,
+                    &AimSpring::default(),
+                    0.,
+                    None,
+                )
+            })
+        };
+        actor.handling.finish();
         actor
             .breath
             .advance(dt, injury::IdleProfile::of(0.).breath_hz, p.speed.length());
         actor.breath.apply(&mut figure, time.elapsed_secs(), 0.);
         actor.motion.sample(&figure, p.yaw, dt);
+        let handling = actor.handling;
+        let props = actor.magazine.props(**root, &figure, handling, dt, &map);
         for child in children.iter() {
             if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                 *transform = joint.pose(&figure);
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(arm_children, &mut arm_joints, &figure, None);
+                    update_arm_joints(arm_children, &mut arm_joints, &figure, None, props);
                 }
             }
         }
     } else {
         if actor.alive || actor.collapse.is_none() {
-            actor.optics = 0.;
+            actor.handling = default();
+            actor.magazine = default();
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
             let fatal = link
@@ -555,7 +588,13 @@ pub fn local_shadow(
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(arm_children, &mut arm_joints, &figure, Some(collapse));
+                    update_arm_joints(
+                        arm_children,
+                        &mut arm_joints,
+                        &figure,
+                        Some(collapse),
+                        default(),
+                    );
                 }
             }
         }
@@ -582,6 +621,8 @@ pub struct Remote {
     reload: f32,
     /// The change of pace the drawn upper body leans into.
     surge: injury::Surge,
+    handling: Handling,
+    magazine: handling::Magazine,
     lag: AimSpring,
     /// The feet through turns on the spot.
     footing: injury::Footing,
@@ -783,7 +824,7 @@ pub fn soldier(
                 Transform::from_translation(rifle + MAG),
             ));
         }
-        if remote.is_some() {
+        if owner != Owner::Fixed {
             upper
                 .spawn((
                     ArmJoint::SpentMagazine,
@@ -927,11 +968,7 @@ pub fn remotes(
     };
     let dt = time.delta_secs();
     launchers.update(&poses);
-    held.0 = poses
-        .iter()
-        .filter(|p| p.alive() && p.glasses)
-        .map(|p| (p.id, p.aiming))
-        .collect();
+    held.0.clear();
     lit.0 = poses
         .iter()
         .filter(|p| p.alive() && p.torch)
@@ -954,6 +991,8 @@ pub fn remotes(
             if !actor.alive || actor.collapse.is_some() {
                 actor.ads = 0.;
                 actor.breath = Breath::new(phase);
+                actor.handling = Handling::new(pose);
+                actor.magazine = default();
                 actor.lag = AimSpring {
                     pitch: pose.pitch,
                     ..default()
@@ -980,42 +1019,78 @@ pub fn remotes(
             actor.rest_feet = pose.feet;
             actor.rest_yaw = pose.yaw;
             actor.reload = pose.rifle_reload();
-            // The network only carries the binocular endpoints. Time the
-            // reach here so a reversal starts at the current drawn pose.
             let profile = &profiles.all[actor.profile];
-            let mut figure = if pose.glasses {
-                actor.ads = super::binoculars::travel(actor.ads, f32::from(pose.aiming), dt);
-                super::binoculars::remote(pose, actor.ads, profile.gait)
+            let idle = injury::IdleProfile::draw(phase, profile.idle);
+            let held_turn = actor.footing.turning();
+            let aim = super::killcam::ease_sights(
+                if actor.handling.draw > 0. {
+                    0.
+                } else {
+                    actor.ads
+                },
+                pose.aiming && !pose.glasses && actor.handling.at_rifle(),
+                crate::sim::RifleVariant::default(),
+                dt,
+            );
+            let action =
+                !pose.rocket && (!actor.handling.at_rifle() || pose.glasses || actor.reload > 0.);
+            let mut figure = if !action {
+                let mut f = fc_server::rewind::body_with_gait(pose, aim, profile.gait).figure;
+                if pose.rocket {
+                    super::rocket_launcher::hold(&mut f, super::rocket_launcher::Carry::of(pose));
+                }
+                f
             } else {
-                actor.ads = super::killcam::ease_sights(
-                    actor.ads,
-                    pose.aiming,
-                    crate::sim::RifleVariant::default(),
-                    dt,
-                );
-                fc_server::rewind::body_with_gait(pose, actor.ads, profile.gait).figure
+                let request = Request {
+                    item: if pose.glasses {
+                        Item::Glasses
+                    } else {
+                        Item::Rifle
+                    },
+                    aim: f32::from(pose.aiming),
+                    reload: actor.reload,
+                    ..default()
+                };
+                let actor = &mut *actor;
+                actor.handling.advance(request, dt, |stage| {
+                    stage.pose(
+                        pose,
+                        profile.gait,
+                        &actor.lag,
+                        held_turn,
+                        Some((phase, idle)),
+                    )
+                })
             };
-            if pose.rocket {
-                super::rocket_launcher::hold(&mut figure, super::rocket_launcher::Carry::of(pose));
+            actor.handling.finish();
+            if !action {
+                actor.handling.sights = aim;
+            }
+            actor.ads = if actor.handling.draw > 0. {
+                actor.handling.lift
+            } else {
+                actor.handling.sights
+            };
+            if figure.hold.is_some() {
+                held.0.push((pose.id, actor.ads > 0.5, figure.prone > 0.5));
             }
             // Prone and on ladders the feet do not step round.
             let settled = figure.prone > 0. || figure.climbing;
             let pace = if settled { 9. } else { actor.speed.length() };
             let (turn, lift) = actor.footing.follow_with(pose.yaw, pace, dt, profile.turn);
-            let at_ease = if settled || pose.glasses {
+            let at_ease = if settled {
                 0.
             } else {
                 (1. - actor.ads) * (1. - actor.speed.length() / 1.5)
             };
-            let idle = injury::IdleProfile::draw(phase, profile.idle);
-            let rest = idle.load * at_ease.clamp(0., 1.);
+            let rest = idle.load * at_ease.clamp(0., 1.) * (1. - actor.handling.draw);
             figure.plant_with(
                 turn,
                 lift,
                 (actor.footing.load() + rest).clamp(-1., 1.),
                 profile.turn,
             );
-            if !pose.glasses {
+            if !action {
                 figure.habit_with(
                     phase,
                     (1. - actor.ads) * (1. - actor.speed.length() / 2.),
@@ -1031,7 +1106,7 @@ pub fn remotes(
             );
             if pose.rocket {
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
-            } else if !pose.glasses {
+            } else if !action {
                 actor.lag.pose_with(
                     &mut figure,
                     actor.footing.turning(),
@@ -1050,6 +1125,8 @@ pub fn remotes(
                 collapse::stagger(flinch, &root, &mut figure);
             }
             actor.motion.sample(&figure, pose.yaw, dt);
+            let handling = actor.handling;
+            let props = actor.magazine.props(*root, &figure, handling, dt, &map);
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&figure);
@@ -1058,7 +1135,7 @@ pub fn remotes(
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(arm_children, &mut arm_joints, &figure, None);
+                        update_arm_joints(arm_children, &mut arm_joints, &figure, None, props);
                     }
                 }
             }
@@ -1081,10 +1158,14 @@ pub fn remotes(
             let base = Transform::from_translation(actor.rest_feet)
                 .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
             let scale = root.scale;
+            let actor = &mut *actor;
             let collapse = actor.collapse.as_mut().unwrap();
             *root = collapse.advance(&map, base, dt).with_scale(scale);
             let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
             let figure = collapse.figure(&rig);
+            let props = actor
+                .magazine
+                .props(*root, &figure, actor.handling, dt, &map);
             let dressed = collapse::dressed(collapse, &figure);
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
@@ -1092,7 +1173,13 @@ pub fn remotes(
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(arm_children, &mut arm_joints, &figure, Some(collapse));
+                        update_arm_joints(
+                            arm_children,
+                            &mut arm_joints,
+                            &figure,
+                            Some(collapse),
+                            props,
+                        );
                     }
                 }
             }
@@ -1128,6 +1215,8 @@ pub fn remotes(
                     ads: f32::from(pose.glasses && pose.aiming),
                     reload: 0.,
                     surge: default(),
+                    handling: Handling::new(pose),
+                    magazine: default(),
                     lag: AimSpring {
                         pitch: pose.pitch,
                         ..default()
@@ -1536,18 +1625,36 @@ fn snap(posed: &mut Transform, turn: Quat) {
     posed.translation = pivot - posed.rotation * injury::HEAD_PIVOT;
 }
 
+#[derive(Clone, Copy, Default)]
+struct Props {
+    spent: Option<Transform>,
+    pouched: bool,
+}
+
 fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     children: &Children,
     arm_joints: &mut Query<(&ArmJoint, &mut Transform, Option<&mut Visibility>), F>,
     figure: &Figure,
     fall: Option<&Collapse>,
+    props: Props,
 ) {
     for child in children.iter() {
         if let Ok((part, mut transform, visible)) = arm_joints.get_mut(child) {
+            if matches!(part, ArmJoint::Binoculars) {
+                if let Some(mut visible) = visible {
+                    visible.set_if_neq(if figure.hold.is_some() && fall.is_none() {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                }
+                *transform = part.pose(figure);
+                continue;
+            }
             if matches!(part, ArmJoint::SpentMagazine)
                 && let Some(mut visible) = visible
             {
-                let show = fall.is_none() && actions::falling(figure);
+                let show = props.spent.is_some();
                 visible.set_if_neq(if show {
                     Visibility::Inherited
                 } else {
@@ -1557,9 +1664,18 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
                     continue;
                 }
             }
-            *transform = part.pose(figure);
+            *transform = match *part {
+                ArmJoint::SpentMagazine => props.spent.unwrap_or_default(),
+                ArmJoint::Magazine if props.pouched => {
+                    let mut parked = *figure;
+                    parked.reload = actions::TAKE;
+                    actions::pouch(&parked)
+                }
+                _ => part.pose(figure),
+            };
             if let Some(fall) = fall
-                && matches!(part, ArmJoint::Rifle | ArmJoint::Magazine)
+                && (matches!(part, ArmJoint::Rifle)
+                    || (matches!(part, ArmJoint::Magazine) && !props.pouched))
             {
                 let pivot = muzzle_flash::THIRD_PERSON_RIFLE + figure.raise;
                 let spin = fall.weapon_rotation(figure);
@@ -1590,8 +1706,8 @@ impl ArmJoint {
                 figure.shoulders[side_index(side)],
                 figure.elbows[side_index(side)],
             ),
-            Self::Magazine => actions::magazine(figure, false),
-            Self::SpentMagazine => actions::magazine(figure, true),
+            Self::Magazine => actions::magazine(figure),
+            Self::SpentMagazine => actions::pulled(figure, actions::DROP),
             Self::Rifle => cant(Transform::from_translation(figure.raise)),
             Self::Binoculars => figure.hold.map_or(Transform::IDENTITY, |h| h.pair),
             Self::SupportHand | Self::GripHand => {
@@ -1764,7 +1880,13 @@ pub fn react(
                 if matches!(joint, Joint::Arms)
                     && let Some(children) = children
                 {
-                    update_arm_joints(children, &mut arm_joints, &figure, dummy.collapse.as_ref());
+                    update_arm_joints(
+                        children,
+                        &mut arm_joints,
+                        &figure,
+                        dummy.collapse.as_ref(),
+                        default(),
+                    );
                 }
                 let goal = dressed
                     .as_ref()
@@ -2479,6 +2601,9 @@ mod tests {
         }
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f32(1. / 30.),
+            ))
             .init_resource::<Player>()
             .init_asset::<Mesh>()
             .init_asset::<Image>()
@@ -2513,9 +2638,12 @@ mod tests {
                 assert_eq!(*shown == Visibility::Inherited, Some(*item) == expected);
             }
             let drawn = world
-                .query_filtered::<&Visibility, With<RifleLook>>()
+                .query_filtered::<(&Visibility, &ChildOf), With<RifleLook>>()
                 .iter(world)
-                .filter(|v| **v == Visibility::Inherited)
+                .filter(|(v, parent)| {
+                    **v == Visibility::Inherited
+                        && world.get::<Visibility>(parent.parent()) != Some(&Visibility::Hidden)
+                })
                 .count();
             let in_hand = world.resource::<Player>().slot == WeaponSlot::Rifle;
             assert_eq!(drawn, if in_hand { 2 } else { 0 }, "rifle and magazine");
@@ -2523,21 +2651,39 @@ mod tests {
         };
         let grip = check(&mut app, None);
         assert!(player(&mut app).switch_weapon(WeaponSlot::Frag));
+        for _ in 0..35 {
+            app.update();
+        }
         let ready = check(&mut app, Some(frag::Held::Grenade));
         assert_ne!(ready, grip);
         player(&mut app).equip = 0.;
         player(&mut app).charge_throw(crate::sim::THROW_CHARGE_SECONDS);
+        for _ in 0..35 {
+            app.update();
+        }
         let raised = check(&mut app, Some(frag::Held::Grenade));
         assert!(raised.y > ready.y && raised.z > ready.z);
         let map = Range::default();
         assert!(player(&mut app).throw_frag(&map).is_some());
         check(&mut app, None);
         player(&mut app).frag_cooldown = 0.;
+        for _ in 0..90 {
+            app.update();
+        }
         check(&mut app, Some(frag::Held::Grenade));
         assert!(player(&mut app).throw_frag(&map).is_some());
+        // The arm must first follow through and then return to the grip.
+        assert_ne!(check(&mut app, None), grip);
+        for _ in 0..120 {
+            app.update();
+        }
         assert_eq!(check(&mut app, None), grip);
 
+        player(&mut app).frag_cooldown = 0.;
         assert!(player(&mut app).switch_weapon(WeaponSlot::Sensor));
+        for _ in 0..35 {
+            app.update();
+        }
         check(&mut app, Some(frag::Held::Sensor));
         player(&mut app).frag_cooldown = 0.;
         assert!(player(&mut app).switch_weapon(WeaponSlot::Smoke));

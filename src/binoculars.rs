@@ -83,11 +83,12 @@ fn hand_pose(side: f32) -> Transform {
 /// The remote soldiers holding binoculars this frame, and whether each has
 /// them at the eyes, as their poses show.
 #[derive(Resource, Default)]
-pub struct Held(pub Vec<(u64, bool)>);
+pub struct Held(pub Vec<(u64, bool, bool)>);
 
 impl Held {
+    // Only the prone hold replaces the rifle. Upright it hangs from the sling.
     pub fn get(&self, id: u64) -> Option<bool> {
-        self.0.iter().find(|h| h.0 == id).map(|h| h.1)
+        self.0.iter().find(|h| h.0 == id && h.2).map(|h| h.1)
     }
 }
 
@@ -229,7 +230,7 @@ fn holding(owner: rifle_models::Owner, p: &Player, held: &Held) -> Option<bool> 
         rifle_models::Owner::Local => {
             (p.health.hp > 0 && p.slot == WeaponSlot::Binoculars).then_some(p.binoculars_up())
         }
-        rifle_models::Owner::Remote(id) => held.get(id),
+        rifle_models::Owner::Remote(id) => held.0.iter().find(|h| h.0 == id).map(|h| h.1),
         rifle_models::Owner::Fixed => None,
     }
 }
@@ -237,6 +238,11 @@ fn holding(owner: rifle_models::Owner, p: &Player, held: &Held) -> Option<bool> 
 /// Shows each soldier's binoculars while they hold them, raised or low.
 pub fn in_hand(p: Res<Player>, held: Res<Held>, mut glasses: Query<(&InHand, &mut Visibility)>) {
     for (owner, mut visibility) in &mut glasses {
+        // The local shadow follows the rendered hand, including the
+        // return to the carrier after the player changes slots.
+        if owner.0 == rifle_models::Owner::Local {
+            continue;
+        }
         let state = holding(owner.0, &p, &held);
         visibility.set_if_neq(if state.is_some() {
             Visibility::Inherited
@@ -277,6 +283,7 @@ pub(super) fn travel(current: f32, target: f32, dt: f32) -> f32 {
     current + (target - current).clamp(-step, step)
 }
 
+#[cfg(test)]
 pub(super) fn local(p: &Player, raise: f32) -> crate::injury::Figure {
     let rig = crate::injury::Rig::new(p.height, p.lean, 0.)
         .looking(p.pitch)
@@ -970,7 +977,7 @@ mod tests {
     #[test]
     fn binoculars_show_only_in_the_hands_that_hold_them() {
         let mut p = Player::default();
-        let held = Held(vec![(7, true), (9, false)]);
+        let held = Held(vec![(7, true, false), (9, false, true)]);
         use rifle_models::Owner;
         assert_eq!(holding(Owner::Local, &p, &held), None, "the rifle first");
         assert!(p.switch_weapon(WeaponSlot::Binoculars));
