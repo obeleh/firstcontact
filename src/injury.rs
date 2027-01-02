@@ -2087,7 +2087,6 @@ impl FootLock {
                     // ground at about the gait's height, pivots there from
                     // the next frame instead of dragging it.
                     let stood = gait[i] + ball(figure, i);
-                    let ground = stood.y.min((gait[i] + back(figure, i)).y);
                     // A free boot's heel and ball stay out of the ground
                     // under them: the gait's pitches its heel up over
                     // level ground, into a bank rising ahead of it. Turning
@@ -2136,16 +2135,21 @@ impl FootLock {
                         self.ease[i] = Ease::default();
                     } else if step > 0. {
                         // A stepping boot carries its toe clear of the
-                        // ground the gait's stands on, tipping up if the
-                        // gait's is pointed down into it.
+                        // ground under it, tipping up if the gait's is
+                        // pointed down into it, not clear of the gait's
+                        // sole: a running boot swinging back high, toe
+                        // down, keeps its pitch with the shin.
                         let side = [-1., 1.][i];
-                        let tip = |f: &Figure| (ankles[i] + f.boot(side) * TOE_POINT).y;
+                        let tip = |f: &Figure| {
+                            let at = ankles[i] + f.boot(side) * TOE_POINT;
+                            at.y - floor(at)
+                        };
                         let pitch = figure.boots[i];
-                        if pitch > 0. && tip(figure) < ground + TOE_CLEAR {
+                        if pitch > 0. && tip(figure) < TOE_CLEAR {
                             let (mut low, mut high) = (0f32, pitch);
                             for _ in 0..12 {
                                 figure.boots[i] = 0.5 * (low + high);
-                                if tip(figure) < ground + TOE_CLEAR {
+                                if tip(figure) < TOE_CLEAR {
                                     high = figure.boots[i];
                                 } else {
                                     low = figure.boots[i];
@@ -2180,6 +2184,37 @@ impl FootLock {
         if moved.contains(&true) || self.drop + sink > 1e-4 {
             let reach = [0, 1].map(|i| if moved[i] { reach[i] } else { f32::MAX });
             figure.reach_ankles(ankles, reach, (self.drop + sink).min(MAX_HIP_DROP));
+        }
+        // A boot moved off the gait's and swinging clear of the ground
+        // bends at the ankle no further up the shin than a swinging ankle
+        // does (Perry 1992: 20 deg): the shin it is drawn on leans
+        // otherwise than the gait's.
+        for i in (0..2).filter(|&i| moved[i] && self.pins[i].is_none()) {
+            let side = [-1., 1.][i];
+            let ankle = figure.shins[i].end();
+            let up = (figure.shins[i].at.translation - ankle).normalize_or(Vec3::Y);
+            let bent = |f: &Figure| (f.boot(side) * Vec3::NEG_Z).dot(up).clamp(-1., 1.).asin();
+            let clear = |f: &Figure| {
+                [ball(f, i), back(f, i), f.boot(side) * TOE_POINT]
+                    .map(|sole| ankle + sole)
+                    .map(|at| at.y - floor(at))
+                    .into_iter()
+                    .fold(f32::MAX, f32::min)
+            };
+            if bent(figure) <= SWING_DORSI || clear(figure) < TOE_CLEAR {
+                continue;
+            }
+            let pitch = figure.boots[i];
+            let (mut low, mut high) = (pitch, pitch + 1.2);
+            for _ in 0..12 {
+                figure.boots[i] = 0.5 * (low + high);
+                if bent(figure) > SWING_DORSI && clear(figure) >= TOE_CLEAR {
+                    low = figure.boots[i];
+                } else {
+                    high = figure.boots[i];
+                }
+            }
+            figure.boots[i] = low.max(pitch);
         }
     }
 }
