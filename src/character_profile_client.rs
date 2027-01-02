@@ -12,7 +12,7 @@ pub(super) const VETERAN: usize = 2;
 #[derive(Resource)]
 pub(super) struct Profiles {
     pub all: Vec<Profile>,
-    parade: Option<usize>,
+    parade: Vec<usize>,
 }
 
 impl Default for Profiles {
@@ -72,27 +72,30 @@ impl Profiles {
             files.insert(name.to_owned(), p);
         }
         let mut all = Vec::new();
-        let mut selected = None;
+        let mut indices = BTreeMap::new();
         for name in STOCK {
             let profile = files
                 .remove(name)
                 .ok_or_else(|| format!("missing characters/{name}.json"))?;
-            if parade == Some(name) {
-                selected = Some(all.len());
-            }
+            indices.insert(name.to_owned(), all.len());
             all.push(profile);
         }
         for (name, p) in files {
-            if parade == Some(&name) {
-                selected = Some(all.len());
-            }
+            indices.insert(name, all.len());
             all.push(p);
         }
-        if let Some(name) = parade
-            && selected.is_none()
-        {
-            return Err(format!("unknown FC_PARADE_PROFILE {name:?}"));
-        }
+        // A comma-separated cast repeats in soldier ID order. A single
+        // name still selects one look for the whole parade.
+        let selected = parade
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .map(|name| {
+                indices
+                    .get(name.trim())
+                    .copied()
+                    .ok_or_else(|| format!("unknown FC_PARADE_PROFILE {name:?}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         // The glTF material is shared across instances of each scan.
         for (i, p) in all.iter().enumerate() {
             if all[..i]
@@ -116,8 +119,8 @@ impl Profiles {
     }
 
     pub fn index(&self, appearance: usize, parade: bool) -> usize {
-        if parade && let Some(id) = self.parade {
-            return id;
+        if parade && !self.parade.is_empty() {
+            return self.parade[appearance % self.parade.len()];
         }
         appearance % STOCK.len()
     }
@@ -182,6 +185,17 @@ fn check_nodes(torso: &serde_json::Value, p: &Profile) -> Result<(), String> {
 mod tests {
     use super::*;
     use fc_sim::reference::{Paths, Reference};
+
+    #[test]
+    fn character_profiles_cycle_only_in_preview() {
+        let p = Profiles::load(Path::new("assets"), Some("operator, veteran")).unwrap();
+        assert_eq!(p.all[p.index(0, true)].head.scene, 1);
+        assert!(p.index(0, true) >= STOCK.len());
+        assert_eq!(p.index(1, true), VETERAN);
+        assert_eq!(p.index(2, true), p.index(0, true));
+        assert_eq!(p.index(3, false), 0);
+        assert!(Profiles::load(Path::new("assets"), Some("operator,missing")).is_err());
+    }
 
     #[test]
     fn character_profiles_match_rig_and_motion_sources() {

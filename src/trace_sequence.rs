@@ -1,4 +1,4 @@
-//! Optional, single-actor input track for fixed-clock parade reviews.
+//! Optional input track for fixed-clock parade reviews.
 //! The parade still drives locomotion, ground, appearance and death.
 use super::{COMPILED, RECORDING_RATE, Shots, sample};
 use crate::{
@@ -155,11 +155,16 @@ pub(in crate::client) fn parade(shots: &Shots, map: &Range) -> Option<Vec<Pose>>
         return shots.parade_on(map);
     };
     let mut poses = shots.parade_on(map)?;
-    let [pose] = poses.as_mut_slice() else {
-        panic!("FC_PARADE_SEQUENCE requires one soldier");
-    };
     let index = shots.recorded_frame()?;
-    let shot = plan.apply(index, pose, map);
+    // The trigger cue is shared. Only a single actor can own a shot.
+    assert!(
+        poses.len() == 1 || plan.fire[0] >= plan.fire[1],
+        "FC_PARADE_SEQUENCE fire requires one soldier"
+    );
+    let mut shot = false;
+    for pose in &mut poses {
+        shot |= plan.apply(index, pose, map);
+    }
     sample(|s| s.cue = Cue { index, shot });
     Some(poses)
 }
