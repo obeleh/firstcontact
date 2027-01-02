@@ -103,6 +103,49 @@ impl Peak {
     }
 }
 
+// The solver runs four times per 30 Hz draw. Compare each joint with its
+// parent at every step, including the first after waking an island.
+#[derive(Default)]
+struct JointAudit {
+    previous: Option<[Quat; GUN]>,
+    rate: Peak,
+}
+
+impl JointAudit {
+    fn sample(&mut self, b: &RigBodies, tick: usize) {
+        let turns = std::array::from_fn(|i| {
+            let l = &b[i];
+            let (lo, hi) = l.joint.bounds();
+            assert!(
+                l.q.cmpge(lo).all() && l.q.cmple(hi).all(),
+                "tick {tick} link {i} {:?}",
+                l.q
+            );
+            let q = b[l.parent].at.rotation.inverse() * l.at.rotation;
+            if i != CHEST {
+                assert!(
+                    (q * l.joint.rotation(l.q).inverse())
+                        .to_scaled_axis()
+                        .length()
+                        < 1e-4
+                );
+                if let Some(old) = &self.previous {
+                    let rate = (q * old[i].inverse())
+                        .to_scaled_axis()
+                        .length()
+                        .to_degrees()
+                        / H;
+                    self.rate
+                        .record(rate, || format!("link {i} {:?} tick {tick}", l.joint));
+                    assert!(rate <= 400., "{} {rate}", self.rate.at);
+                }
+            }
+            q
+        });
+        self.previous = Some(turns);
+    }
+}
+
 fn sweep(h: f32, speed: f32) {
     let m = floor();
     let mut peaks: [Peak; 9] = std::array::from_fn(|_| Peak::default());
@@ -121,7 +164,7 @@ fn sweep(h: f32, speed: f32) {
                         .with_stance(h)
                         .with_stride(seed as f32 * 1.17);
                 let mut last_grip = 0.;
-                let mut last = [Quat::IDENTITY; COUNT];
+                let mut audit = JointAudit::default();
                 let mut plants = [None; COUNT];
                 for frame in 0..=360 {
                     let root = c.advance(&m, Transform::IDENTITY, if frame == 0 { 0. } else { H });
@@ -173,22 +216,10 @@ fn sweep(h: f32, speed: f32) {
                             }
                         }
                     }
-                    for (i, l) in b.iter().enumerate().take(GUN).skip(1) {
-                        let q = b[l.parent].at.rotation.inverse() * l.at.rotation;
-                        let (lo, hi) = l.joint.bounds();
-                        assert!(l.q.cmpge(lo).all() && l.q.cmple(hi).all(), "{}", at(i));
-                        if frame > 0 {
-                            peaks[2].record(
-                                (q * last[i].inverse())
-                                    .to_scaled_axis()
-                                    .length()
-                                    .to_degrees()
-                                    / H,
-                                || at(i),
-                            );
-                        }
-                        last[i] = q;
-                    }
+                    audit.sample(b, frame);
+                    peaks[2].record(audit.rate.value, || {
+                        format!("{region:?}, hit {n}, seed {seed}, {}", audit.rate.at)
+                    });
                     for (k, a) in island
                         .shapes
                         .iter()
@@ -1263,6 +1294,212 @@ fn sleeping_island_wakes_when_its_support_moves_breaks_or_disappears() {
     }
 }
 
+#[derive(Default)]
+struct ContactAudit {
+    joints: JointAudit,
+    last: f32,
+    depth: Peak,
+    gain: Peak,
+    ratio: f32,
+    warm: usize,
+    iterations: usize,
+}
+
+impl ContactAudit {
+    fn sample(&mut self, island: &Island, cs: &[Contact], tick: usize) {
+        self.joints.sample(&island.links, tick);
+        if island.sleep.is_some() {
+            assert!(
+                cs.iter()
+                    .any(|c| c.a != GUN && c.b == COUNT && c.normal.y > 0.4 && c.gap < 0.005),
+                "unsupported at tick {tick}"
+            );
+        }
+        for p in cs {
+            if p.b == COUNT || p.a != GUN {
+                self.depth
+                    .record(-p.gap, || format!("tick {tick} {} vs {}", p.a, p.b));
+            }
+        }
+        let e = energy(&island.links);
+        assert!(e.is_finite());
+        // Compare total mechanical energy once both grips and all
+        // powered joint drives have faded.
+        if tick > 72 {
+            self.gain.record(e - self.last, || format!("tick {tick}"));
+        }
+        self.last = e;
+        self.ratio = self.ratio.max(island.cache.ratio);
+        self.iterations = self.iterations.max(island.cache.iterations);
+        self.warm = self.warm.max(island.cache.warm);
+    }
+
+    fn verify(&self, case: &str) {
+        println!(
+            "{case} residual {:.5} m {}, peak gain {:.5} J {}, mass ratio {:.1}, max iterations {}, peak reused {}, joint {:.3} {}",
+            self.depth.value,
+            self.depth.at,
+            self.gain.value,
+            self.gain.at,
+            self.ratio,
+            self.iterations,
+            self.warm,
+            self.joints.rate.value,
+            self.joints.rate.at
+        );
+        assert!(self.warm > 0 && self.ratio.is_finite() && self.iterations <= 90);
+        assert!(self.depth.value < 0.01 && self.gain.value < 0.25);
+    }
+}
+
+#[test]
+fn the_crate_edge_and_a_slow_door_wake_the_whole_body_and_settle_again() {
+    for (case, interval) in [("crate", 1), ("door", 1), ("crate", 4), ("door", 4)] {
+        let crate_edge = case == "crate";
+        let mut m = floor();
+        let base = Transform::from_xyz(0., if crate_edge { 0.4 } else { 0. }, 0.);
+        if crate_edge {
+            m.block("crate", vec3(0., 0.2, -0.38), vec3(1.4, 0.4, 1.8), 0);
+        } else {
+            m.block("door", vec3(0.82, 0.45, 0.8), vec3(0.08, 0.9, 1.75), 0);
+        }
+        let dir = if crate_edge { Vec3::NEG_Z } else { Vec3::Z };
+        let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., 0);
+        let mut audit = ContactAudit::default();
+        let mut start = Vec3::ZERO;
+        let mut touched = false;
+        let mut woke = false;
+        let mut at_rest = None;
+        for tick in 0usize..=900 {
+            if tick == 360 {
+                let island = c.island.as_ref().unwrap();
+                assert!(island.sleep.is_some(), "{case} never settled");
+                start = island.links[CHEST].centre();
+                if crate_edge {
+                    let edge = -0.38 - 0.9;
+                    assert!(island.links[SKULL].centre().z < edge && start.z > edge);
+                }
+            }
+            // The same 0.52 m/s door can arrive smoothly at physics
+            // frequency or jump 17 mm between 30 Hz world updates.
+            if tick > 360 && tick <= 540 {
+                let d = ((tick - 360).div_ceil(interval) * interval) as f32 * H;
+                let p = &mut m.solids_mut()[1].pose.translation;
+                if crate_edge {
+                    p.y = 0.2 - (d * 1.5).min(0.45);
+                } else {
+                    p.x = 0.82 - d * 0.52;
+                }
+            }
+            c.advance(&m, base, if tick == 0 { 0. } else { H });
+            let island = c.island.as_ref().unwrap();
+            let b = &island.links;
+            let cs = contacts(b, &island.shapes, &m, base, island.released, 0.);
+            audit.sample(island, &cs, tick);
+            touched |= cs
+                .iter()
+                .filter(|p| p.a != GUN && p.b == COUNT && p.gap < 0.005)
+                .any(|p| {
+                    if crate_edge {
+                        tick == 360 && p.normal.y > 0.8 && p.point.y > -0.01
+                    } else {
+                        tick > 360 && p.normal.x < -0.8
+                    }
+                });
+            woke |= tick > 360 && island.sleep.is_none();
+            if tick >= 540 && island.sleep.is_some() && at_rest.is_none() {
+                at_rest = Some((tick, b.each_ref().map(|l| l.at)));
+            }
+            if let Some((_, rest)) = &at_rest {
+                assert!(island.sleep.is_some());
+                assert_eq!(*rest, b.each_ref().map(|l| l.at));
+            }
+        }
+        let end = c.island.as_ref().unwrap().links[CHEST].centre();
+        let shift = start - end;
+        println!(
+            "{case} at {} Hz shift {shift:?}, asleep {:?}",
+            120 / interval,
+            at_rest.map(|p| p.0)
+        );
+        audit.verify(case);
+        assert!(woke && touched);
+        assert!(if crate_edge {
+            (0.39..0.41).contains(&shift.y)
+        } else {
+            (0.2..0.8).contains(&shift.x)
+        });
+        assert!(at_rest.is_some_and(|(tick, _)| tick <= 780));
+    }
+}
+
+#[test]
+fn replacing_or_lowering_the_support_surface_wakes_a_sleeping_body() {
+    use crate::sim::maps::{TerrainMesh, Texture};
+    use avian3d::prelude::Collider;
+    let base = Transform::IDENTITY;
+    for mesh in [false, true] {
+        let mut m = floor();
+        let surface = |y| {
+            Collider::trimesh(
+                vec![
+                    vec3(-4., y, -4.),
+                    vec3(-4., y, 4.),
+                    vec3(4., y, -4.),
+                    vec3(4., y, 4.),
+                ],
+                vec![[0, 1, 2], [2, 1, 3]],
+            )
+        };
+        if mesh {
+            m.5.collision_trimesh = Some(surface(0.));
+        } else {
+            m.5.terrain = Some(TerrainMesh {
+                origin: [-4., -4.],
+                cell_size: 8.,
+                cols: 2,
+                rows: 2,
+                heights: vec![0.; 4],
+                texture: Texture::Soil,
+                color: 0,
+                uv_scale: 1.,
+                wear: vec![],
+            });
+        }
+        m.solids_mut()[0].pose.translation.y -= 0.5;
+        let mut c = Collapse::new(None, Vec3::ZERO, 0.);
+        let mut audit = ContactAudit::default();
+        let mut old = 0.;
+        for tick in 0..=720 {
+            if tick == 361 {
+                if mesh {
+                    m.5.collision_trimesh = Some(surface(-0.4));
+                } else {
+                    m.5.terrain.as_mut().unwrap().heights.fill(-0.4);
+                }
+            }
+            c.advance(&m, base, if tick == 0 { 0. } else { H });
+            let island = c.island.as_ref().unwrap();
+            let b = &island.links;
+            let cs = contacts(b, &island.shapes, &m, base, island.released, 0.);
+            audit.sample(island, &cs, tick);
+            match tick {
+                360 => {
+                    assert!(island.sleep.is_some());
+                    old = b[CHEST].centre().y;
+                }
+                361 => assert!(island.sleep.is_none()),
+                720 => {
+                    assert!(island.sleep.is_some());
+                    assert!(old - b[CHEST].centre().y > 0.3);
+                }
+                _ => {}
+            }
+        }
+        audit.verify(if mesh { "mesh" } else { "terrain" });
+    }
+}
+
 #[test]
 fn only_a_nearby_moving_door_disturbs_a_sleeping_body() {
     let mut m = floor();
@@ -1327,6 +1564,17 @@ fn an_overloaded_pad_loses_its_anchor_instead_of_snapping_back() {
     pad.plant = None;
     plants.update(std::slice::from_mut(&mut pad), &b);
     assert_eq!(pad.plant, Some((pad.point, Vec3::ZERO)));
+
+    // A shifted support can leave the old point near the new plane
+    // but far from the load, or the boot can roll onto the next face.
+    for (travel, normal) in [(0.025, Vec3::Y), (0.003, vec3(0., 0.8, 0.6))] {
+        b[ankle].at.translation.x += travel;
+        pad.point.x += travel;
+        pad.normal = normal;
+        pad.plant = None;
+        plants.update(std::slice::from_mut(&mut pad), &b);
+        assert_eq!(pad.plant, Some((pad.point, Vec3::ZERO)));
+    }
 }
 
 fn energy(b: &RigBodies) -> f32 {
@@ -1358,15 +1606,14 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
             _ => Vec3::NEG_Z,
         };
         let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), Vec3::ZERO, 0., 0);
-        let mut last = 0.;
+        let mut audit = ContactAudit::default();
         let mut touched = false;
-        let (mut depth, mut gain, mut ratio) = (0f32, 0f32, 0f32);
-        let (mut warm, mut iterations) = (0, 0);
-        for tick in 1..=360 {
-            c.advance(&m, base, H);
+        for tick in 0..=360 {
+            c.advance(&m, base, if tick == 0 { 0. } else { H });
             let island = c.island.as_ref().unwrap();
             let b = &island.links;
             let cs = contacts(b, &island.shapes, &m, base, island.released, H);
+            audit.sample(island, &cs, tick);
             let ground = |i| {
                 cs.iter()
                     .any(|p| p.a == i && p.b == COUNT && p.gap < 0.003 && p.normal.y > 0.5)
@@ -1391,32 +1638,13 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
                     }
                 }),
             };
-            for p in &cs {
-                if p.b == COUNT || p.a != GUN {
-                    depth = depth.max(-p.gap);
-                }
-            }
-            let e = energy(b);
-            assert!(e.is_finite());
-            // Compare total mechanical energy once both grips and
-            // all powered joint drives have faded.
-            if tick > 72 {
-                gain = gain.max(e - last);
-            }
-            last = e;
-            ratio = ratio.max(island.cache.ratio);
-            iterations = iterations.max(island.cache.iterations);
-            warm += island.cache.warm;
             if island.sleep.is_some() {
                 break;
             }
         }
-        println!(
-            "{case} residual {depth:.5} m, peak gain {gain:.5} J, mass ratio {ratio:.1}, max iterations {iterations}, reused {warm}, sleep {:.3} s",
-            c.elapsed
-        );
-        assert!(touched && warm > 0 && ratio.is_finite() && iterations <= 90);
-        assert!(depth < 0.01 && gain < 0.25);
+        println!("{case} sleep {:.3} s", c.elapsed);
+        assert!(touched);
+        audit.verify(case);
         let island = c.island.as_ref().unwrap();
         assert!(island.sleep.is_some());
         let pose = island.links.each_ref().map(|l| l.at);

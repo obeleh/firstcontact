@@ -195,12 +195,23 @@ struct Feature {
 #[derive(Default)]
 pub(super) struct Cache {
     features: Vec<Feature>,
+    woke: bool,
+    pub pushed: bool,
     #[cfg(test)]
     pub iterations: usize,
     #[cfg(test)]
     pub ratio: f32,
     #[cfg(test)]
     pub warm: usize,
+}
+
+impl Cache {
+    pub fn after_wake() -> Self {
+        Self {
+            woke: true,
+            ..Default::default()
+        }
+    }
 }
 
 struct Constraint<'a> {
@@ -472,8 +483,18 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
         let smallest = masses.clone().fold(f32::INFINITY, f32::min);
         cache.ratio = masses.fold(0., f32::max) / smallest;
     }
+    let grounded_after_wake = cache.woke
+        && contacts
+            .iter()
+            .any(|c| c.a != GUN && c.b == COUNT && c.normal.y > 0.4 && c.gap < 0.005);
     if !project {
         for c in &mut constraints {
+            // After sleep the world can move into a stationary limb
+            // between frames. Separate the intrusion with the positional
+            // pass below rather than feeding it back as launch velocity.
+            if grounded_after_wake && c.contact.b == COUNT && c.contact.normal.y.abs() < 0.4 {
+                c.gap = c.gap.max(0.);
+            }
             c.warm_start(cache, &mut v);
         }
     }
@@ -553,20 +574,42 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
             });
         }
     }
-    let mut correction = [Vec3::ZERO; 2];
-    for c in contacts.iter().filter(|c| c.b == COUNT) {
-        let l = &b[c.a];
-        let offset = &mut correction[usize::from(c.a == GUN)];
-        let old = previous[c.a];
-        let movement =
-            l.at.transform_point(old.rotation.inverse() * (c.point - old.translation)) - c.point;
-        let gap = c.gap + c.normal.dot(movement + *offset);
-        if gap < -0.002 {
-            *offset -= c.normal * (gap + 0.002);
+    let separate = |gun: bool, mut offset: Vec3| {
+        for c in contacts
+            .iter()
+            .filter(|c| c.b == COUNT && (c.a == GUN) == gun)
+        {
+            let old = previous[c.a];
+            let movement = b[c.a]
+                .at
+                .transform_point(old.rotation.inverse() * (c.point - old.translation))
+                - c.point;
+            let gap = c.gap + c.normal.dot(movement + offset);
+            if gap < -0.002 {
+                offset -= c.normal * (gap + 0.002);
+            }
+        }
+        offset
+    };
+    let body = separate(false, Vec3::ZERO);
+    let mut gun = Vec3::ZERO;
+    const PUSH: f32 = 0.0005;
+    if grounded_after_wake && body.xz().length_squared() > PUSH * PUSH {
+        // A lateral push unloads old plants. Project only the additional
+        // stock overlap or sling tension caused by this displacement.
+        slipped = u32::MAX;
+        for c in contacts.iter().filter(|c| c.a == GUN && c.b != COUNT) {
+            let gap = c.gap.max(0.) + c.normal.dot(gun - body);
+            gun -= c.normal * gap.min(0.);
         }
     }
-    for (i, l) in b.iter_mut().enumerate() {
-        l.at.translation += correction[usize::from(i == GUN)];
+    gun = separate(true, gun);
+    for l in &mut b[..GUN] {
+        l.at.translation += body;
     }
+    b[GUN].at.translation += gun;
+    // Projection does not appear in velocity. A door can still be
+    // pushing a quiet island, so do not freeze it during the slide.
+    cache.pushed = body.length_squared().max(gun.length_squared()) > PUSH * PUSH;
     slipped
 }

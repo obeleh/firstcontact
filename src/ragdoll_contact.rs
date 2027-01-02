@@ -431,19 +431,27 @@ pub(super) fn contacts(
             }
         }
         if let Some(mesh) = &map.5.collision_trimesh {
-            // An imported mesh can meet a shaft anywhere between
-            // the ends. Avian returns the point in the capsule frame.
-            if let Ok(Some(c)) = contact(
-                &s.capsule,
-                Vec3::ZERO,
-                world_at.rotation,
-                mesh,
-                -world_at.translation,
-                Quat::IDENTITY,
-                PREDICT,
-            ) {
+            // On a triangle seam the deepest point can alternate ends
+            // or drop out. Keep both cap contacts, even on a flat mesh.
+            obstacle(mesh, Transform::IDENTITY, None);
+            // A ridge can also meet the interior of a long shaft.
+            if x != y
+                && let Ok(Some(c)) = contact(
+                    &s.capsule,
+                    Vec3::ZERO,
+                    world_at.rotation,
+                    mesh,
+                    -world_at.translation,
+                    Quat::IDENTITY,
+                    PREDICT,
+                )
+            {
                 let n = -(world_at.rotation * c.local_normal1);
-                world(world_at.transform_point(c.local_point1), n, -c.penetration);
+                let point = world_at.transform_point(c.local_point1);
+                let axis = point + n * s.radius;
+                if axis.distance_squared(x).min(axis.distance_squared(y)) > SKIN * SKIN {
+                    world(point, n, -c.penetration);
+                }
             }
         }
     }
@@ -459,18 +467,23 @@ pub(super) struct Sleep {
     half: Vec3,
     nearby: Vec<u32>,
     solids: Vec<(u32, Transform, Vec3)>,
-    terrain: bool,
-    mesh: bool,
+    terrain: Vec<(Vec2, Option<(f32, Vec3)>)>,
+    mesh: Option<avian3d::parry::shape::SharedShape>,
 }
 
 impl Sleep {
     pub fn new(map: &Range, base: Transform, b: &RigBodies, shapes: &[Shape]) -> Self {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
+        let mut terrain = Vec::new();
         for s in shapes {
-            let frame = base * b[s.link].at;
             for end in s.ends {
-                let p = frame.transform_point(end);
+                let p = base.transform_point(b[s.link].at.transform_point(end));
+                // Terrain can change in place without any change in
+                // the solid index. Watch the same samples as contacts().
+                if let Some(t) = &map.5.terrain {
+                    terrain.push((p.xz(), t.sample(p.x, p.z)));
+                }
                 lo = lo.min(p - (s.radius + 0.01));
                 hi = hi.max(p + (s.radius + 0.01));
             }
@@ -485,8 +498,12 @@ impl Sleep {
             half,
             nearby,
             solids,
-            terrain: map.5.terrain.is_some(),
-            mesh: map.5.collision_trimesh.is_some(),
+            terrain,
+            mesh: map
+                .5
+                .collision_trimesh
+                .as_ref()
+                .map(|m| m.shape_scaled().clone()),
         }
     }
 
@@ -515,9 +532,23 @@ impl Sleep {
     }
 
     pub fn unchanged(&mut self, map: &Range, base: Transform) -> bool {
+        let same_mesh = match (&self.mesh, &map.5.collision_trimesh) {
+            (Some(old), Some(current)) => std::sync::Arc::ptr_eq(&old.0, &current.shape_scaled().0),
+            (None, None) => true,
+            _ => false,
+        };
         base == self.base
-            && self.terrain == map.5.terrain.is_some()
-            && self.mesh == map.5.collision_trimesh.is_some()
+            && same_mesh
+            && match &map.5.terrain {
+                Some(t) => {
+                    !self.terrain.is_empty()
+                        && self
+                            .terrain
+                            .iter()
+                            .all(|&(at, sample)| t.sample(at.x, at.y) == sample)
+                }
+                None => self.terrain.is_empty(),
+            }
             && Self::obstacles(map, self.centre, self.half, &mut self.nearby)
                 .eq(self.solids.iter().copied())
     }
@@ -527,7 +558,13 @@ impl Sleep {
 // material point while it bears on the same plane. Let go as soon as
 // the link rolls off it or lifts away. The other points slide normally.
 #[derive(Default)]
-pub(super) struct Plants([Option<(Vec3, Vec3)>; COUNT]);
+pub(super) struct Plants([Option<Anchor>; COUNT]);
+
+struct Anchor {
+    origin: Vec3,
+    local: Vec3,
+    normal: Vec3,
+}
 
 impl Plants {
     pub fn release(&mut self, slipped: u32) {
@@ -551,19 +588,27 @@ impl Plants {
                 };
                 let link = b[i].at;
                 let plane = c.point - c.normal * (c.gap + SKIN);
-                if let Some((origin, local)) = self.0[i] {
-                    let p = link.transform_point(local);
-                    if (p - plane).dot(c.normal) < 0.006 && c.gap < 0.0031 {
-                        c.plant = Some((p, (origin - p) * (0.4 / H)));
+                if let Some(anchor) = &self.0[i] {
+                    let p = link.transform_point(anchor.local);
+                    let drift = anchor.origin - p;
+                    // Do not pull back to a tread left on another face
+                    // or turn a large positional error into a launch.
+                    if anchor.normal.dot(c.normal) > 0.995
+                        && drift.length_squared() < 0.015 * 0.015
+                        && (p - plane).dot(c.normal).abs() < 0.006
+                        && c.gap < 0.0031
+                    {
+                        c.plant = Some((p, drift * (0.4 / H)));
                         continue;
                     }
                     self.0[i] = None;
                 }
                 if c.gap < 0.001 {
-                    self.0[i] = Some((
-                        c.point,
-                        link.rotation.inverse() * (c.point - link.translation),
-                    ));
+                    self.0[i] = Some(Anchor {
+                        origin: c.point,
+                        local: link.rotation.inverse() * (c.point - link.translation),
+                        normal: c.normal,
+                    });
                     c.plant = Some((c.point, Vec3::ZERO));
                 }
             }

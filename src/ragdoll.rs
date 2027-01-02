@@ -519,7 +519,7 @@ impl Collapse {
                 island.sleep = None;
                 island.quiet = 0.;
                 island.plants = Default::default();
-                island.cache = Default::default();
+                island.cache = solver::Cache::after_wake();
             }
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
@@ -590,6 +590,7 @@ impl Collapse {
                 l.body.linear_velocity.length() < 0.15 && l.body.angular_velocity.length() < 1.15
             });
             if resting
+                && !island.cache.pushed
                 && island
                     .grips
                     .iter()
@@ -599,6 +600,19 @@ impl Collapse {
             {
                 island.quiet += H;
                 if island.quiet >= SLEEP {
+                    // The last solve may have carried the final support
+                    // off an edge. A taut sling is not a resting surface.
+                    let rest = contacts(b, &island.shapes, map, base, island.released, 0.);
+                    if !rest
+                        .iter()
+                        .any(|p| p.a != GUN && p.b == COUNT && p.normal.y > 0.4 && p.gap < 0.005)
+                        || !rest.iter().any(|p| {
+                            p.a == GUN && p.gap < 0.005 && (p.b != COUNT || p.normal.y > 0.4)
+                        })
+                    {
+                        island.quiet = 0.;
+                        continue;
+                    }
                     island.sleep = Some(collision::Sleep::new(map, base, b, &island.shapes));
                     for l in b {
                         l.body.linear_velocity = Vec3::ZERO;
