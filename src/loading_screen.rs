@@ -154,6 +154,8 @@ pub(super) struct Loading {
     leaving: Option<Instant>,
     /// Since when the world fades in after the screen.
     unveiling: Option<Instant>,
+    /// The map the player was last in the world on, while a link lasts.
+    playing: Option<Key>,
 }
 
 /// The mode a window opened hidden and windowed takes once it is painted.
@@ -180,7 +182,10 @@ pub(super) fn install(app: &mut App, reveal: Option<bevy::window::WindowMode>) {
                 setup(commands, images, assets)
             },
         )
-        .add_systems(Update, update.after(scene::scenery));
+        .add_systems(
+            Update,
+            (update.after(scene::scenery), hold_world.after(update)),
+        );
     #[cfg(target_os = "macos")]
     app.add_systems(PreStartup, dark_window)
         .add_systems(First, dark_window);
@@ -280,6 +285,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<
         clear: None,
         leaving: None,
         unveiling: None,
+        playing: None,
     });
     let backdrop = loading_file(&assets, STARTUP_ART);
     // Shown from the first frame: the first map is built right after it.
@@ -404,12 +410,26 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<
 
 /// Whether the screen must stay up: a joined map is loading, a reconnection
 /// or switch is under way, or, away from a server, the map's world is not
-/// finished yet.
-fn needed(link: Option<&net::Client>, ready: bool) -> bool {
+/// finished yet. A reload or rejoin of the map the player is in keeps its
+/// finished world on screen instead.
+fn needed(link: Option<&net::Client>, state: &Loading, key: Key) -> bool {
+    let ready = state.ready == Some(key);
     match link {
-        Some(l) if l.error.is_none() => l.loading() || l.join_progress().is_some(),
+        Some(l) if l.error.is_none() => {
+            (l.loading() || l.join_progress().is_some()) && !(ready && stays(l, state, key))
+        }
         _ => !ready,
     }
+}
+
+/// Whether the link stays on the map the player is in: a switch to the
+/// server's current map, or a new connection that joined that same map.
+fn stays(link: &net::Client, state: &Loading, key: Key) -> bool {
+    state.playing == Some(key)
+        && match link.map_switching() {
+            Some(slug) => link.maps().is_some_and(|(_, current)| current == slug),
+            None => link.loading(),
+        }
 }
 
 /// Run condition for the map build: wait until the screen has been drawn,
@@ -422,11 +442,43 @@ pub(super) fn may_build(
     let Some(state) = state else {
         return true;
     };
-    !needed(link.as_deref(), state.ready == Some((map.3, map.4)))
-        || state.since.is_some_and(|at| at.elapsed() >= BUILD_AFTER)
-            && state.shown.is_some_and(|(frame, at)| {
-                at.elapsed() >= FADE && state.frames >= frame + SHOWN_BEFORE_BUILD
-            })
+    !needed(link.as_deref(), &state, (map.3, map.4))
+        || state.since.is_some_and(|at| at.elapsed() >= BUILD_AFTER) && state.faded_in()
+}
+
+impl Loading {
+    /// Whether the art has faded in and that frame has reached the window.
+    fn faded_in(&self) -> bool {
+        self.shown.is_some_and(|(frame, at)| {
+            at.elapsed() >= FADE && self.frames >= frame + SHOWN_BEFORE_BUILD
+        })
+    }
+}
+
+/// Keeps the world's cameras off while the screen fades in. On macOS the
+/// renderer compiles every pipeline a camera asks for before it presents the
+/// frame, so the world's prewarmed materials behind the screen would hold
+/// the first frames for many seconds on a cold shader cache, and the window
+/// would stay blank. Once the art shows, they compile behind it.
+fn hold_world(
+    state: Res<Loading>,
+    mut cameras: Query<(Entity, &mut Camera), Without<IsDefaultUiCamera>>,
+    mut held: Local<Vec<Entity>>,
+) {
+    if state.since.is_some() && !state.faded_in() {
+        for (entity, mut camera) in &mut cameras {
+            if camera.is_active {
+                camera.is_active = false;
+                held.push(entity);
+            }
+        }
+    } else {
+        for entity in held.drain(..) {
+            if let Ok((_, mut camera)) = cameras.get_mut(entity) {
+                camera.is_active = true;
+            }
+        }
+    }
 }
 
 /// The map's name as a file stem.
@@ -478,7 +530,7 @@ fn unfinished(compiling: usize, relighting: bool, streaming: bool) -> Option<&'s
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update(
-    link: Option<ResMut<net::Client>>,
+    mut link: Option<ResMut<net::Client>>,
     map: Res<Range>,
     time: Res<Time<Real>>,
     scenery: Query<&scene::Scenery>,
@@ -522,9 +574,22 @@ fn update(
         state.ready = Some(key);
         state.unveiling = Some(now);
     }
-    if !needed(link.as_deref(), state.ready == Some(key)) {
+    if !needed(link.as_deref(), &state, key) {
         // The map in use needs no screen if the link drops back to it.
         state.ready = Some(key);
+        match link.as_deref_mut() {
+            // The same map again: its world is finished, so play on.
+            Some(l) if l.error.is_none() && l.loading() => {
+                if let Err(e) = l.spawn() {
+                    l.error = Some(e.to_string());
+                }
+            }
+            Some(l) if l.error.is_none() && l.join_progress().is_none() => {
+                state.playing = Some(key);
+            }
+            Some(_) => {}
+            None => state.playing = None,
+        }
         if let Some(world) = state.clear.take() {
             clear.0 = world;
         }
@@ -685,13 +750,89 @@ mod tests {
         assert!(settle.observe(start + Duration::from_millis(1950), false));
     }
 
+    fn state(ready: Option<Key>) -> Loading {
+        Loading {
+            system: None,
+            sampled: None,
+            settle: default(),
+            drawn: None,
+            ready,
+            chart: default(),
+            frames: 0,
+            since: None,
+            shown: None,
+            clear: None,
+            leaving: None,
+            unveiling: None,
+            playing: None,
+        }
+    }
+
     #[test]
     fn the_screen_stays_up_until_the_world_is_finished() {
-        assert!(needed(None, false));
-        assert!(!needed(None, true));
+        let key = (crate::sim::Level::Embassy, None);
+        assert!(needed(None, &state(None), key));
+        assert!(!needed(None, &state(Some(key)), key));
         assert_eq!(unfinished(2, true, true), Some("Compiling shaders"));
         assert_eq!(unfinished(0, true, false), Some("Baking the light"));
         assert_eq!(unfinished(0, false, true), Some("Loading textures"));
         assert_eq!(unfinished(0, false, false), None);
+    }
+
+    /// A reload of the map the player is in keeps its finished world on
+    /// screen and needs nothing built, but a switch to another map does.
+    #[test]
+    fn only_another_map_brings_the_screen_back() {
+        /// Runs the link until `done`, with the key of the map it plays.
+        fn run(
+            link: &mut net::Client,
+            world: &mut (Range, crate::sim::Player),
+            mut done: impl FnMut(&mut net::Client, Key) -> bool,
+        ) -> bool {
+            for _ in 0..500 {
+                link.update(default(), &mut world.1, &mut world.0).unwrap();
+                assert!(link.error.is_none(), "{:?}", link.error);
+                if done(link, (world.0.3, world.0.4)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (level, mode) = (crate::sim::Level::Embassy, net::GameMode::Deathmatch);
+            net::serve(listener, level, &[], mode)
+        });
+        let mut link = net::Client::join_held(&address, 0, None, |_| {}).unwrap();
+        let mut world = link.world();
+        let key = (world.0.3, world.0.4);
+        let mut loading = state(Some(key));
+        // Joining from the menu shows the screen, even over the same map.
+        assert!(needed(Some(&link), &loading, key));
+        link.spawn().unwrap();
+        loading.playing = Some(key);
+        let admin = |l: &mut net::Client, _| l.admin() && l.maps().is_some();
+        assert!(run(&mut link, &mut world, admin));
+        link.say("/map reload".into());
+        let mut switched = false;
+        let joined = run(&mut link, &mut world, |l, key| {
+            switched |= l.map_switching().is_some();
+            if l.map_switching().is_some() || l.loading() {
+                assert!(!needed(Some(l), &loading, key));
+            }
+            l.loading()
+        });
+        assert!(switched && joined, "switched {switched}, joined {joined}");
+        link.spawn().unwrap();
+        // The server takes one chat line a second.
+        let said = Instant::now();
+        let wait = Duration::from_millis(1100);
+        assert!(run(&mut link, &mut world, |_, _| said.elapsed() > wait));
+        link.say("/map range".into());
+        assert!(run(&mut link, &mut world, |l, key| {
+            l.map_switching().is_some() && needed(Some(l), &loading, key)
+        }));
     }
 }
