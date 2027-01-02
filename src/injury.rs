@@ -5281,9 +5281,12 @@ mod tests {
             (muzzle, bend(0).max(bend(1)).to_degrees())
         };
         let rank: Vec<_> = (0..16).map(stance).collect();
+        // The rifleman's low ready spans 0.3 rad and neighbours' draws are at
+        // least 0.382 of it apart, 0.115 rad: 8-9 cm at the muzzle, less the
+        // centimetre or two one may stand lower in the knees.
         for pair in rank.windows(2) {
             let gap = (pair[0].0 - pair[1].0).abs();
-            assert!(gap > 0.08, "neighbours' muzzles only {gap} m apart");
+            assert!(gap > 0.07, "neighbours' muzzles only {gap} m apart");
         }
         let knees = rank.iter().map(|r| r.1);
         let range = knees.clone().fold(0., f32::max) - knees.fold(180., f32::min);
