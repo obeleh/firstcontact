@@ -469,8 +469,8 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
         .max(d.fingers[1][1] / BARREL_INDEX)
         .min(1.);
     let palm = d.hands[1] * grip_rotation(1.).inverse();
-    let mut at = b[index].translation + palm * vec3(0.008, 0.009, -0.002) * (1. - t);
-    for (j, slope) in [vec2(0.17, 0.31), vec2(0.045, 0.13), vec2(-0.05, -0.05)]
+    let mut at = b[index].translation + palm * vec3(0.007, 0.007, 0.004) * (1. - t);
+    for (j, slope) in [vec2(0.145, 0.14), vec2(0.045, 0.045), vec2(-0.05, -0.085)]
         .into_iter()
         .enumerate()
     {
@@ -518,7 +518,9 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
                 let rest = BONES[bone].tail - BONES[bone].head;
                 let length = rest.length();
                 let forward = if finger == 0 {
-                    [0.76, 0.91, 0.985][j]
+                    // Run along the web, then hook the thumb pad back
+                    // around the ribs rather than flattening the tip.
+                    [0.99, 0.89, 0.655][j]
                 } else {
                     [0., 0.08, -0.025, -0.075, -0.14][finger]
                 };
@@ -927,6 +929,28 @@ mod tests {
     }
 
     #[test]
+    fn loaded_digits_curve_over_the_ribs_and_along_the_receiver() {
+        for height in [1.75, 1.25, 0.5] {
+            for aim in [0., 1.] {
+                let mut f = Figure::with_aim(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, 0., aim);
+                super::super::AimSpring::default().pose(&mut f, 0.);
+                let b = action_grip(&f, 0.);
+                for (first, range) in [(FINGER1_1_L, 15. ..=35.), (FINGER2_1_R, 5. ..=15.)] {
+                    let [a, b, c] = [first, first + 1, first + 2]
+                        .map(|i| b[i].rotation * (BONES[i].tail - BONES[i].head));
+                    for bend in [a.angle_between(b), b.angle_between(c)] {
+                        let degrees = bend.to_degrees();
+                        assert!(
+                            range.contains(&degrees),
+                            "{height} m aim {aim} finger {first}: {degrees}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fingertip_pads_contact_the_rifle_and_binocular_capsules() {
         let mut worst = 0f32;
         for glasses in [false, true] {
@@ -953,6 +977,15 @@ mod tests {
                     if glasses && !high && i == 0 {
                         continue;
                     }
+                    let local = |p: Vec3| at.rotation.inverse() * (p - at.translation);
+                    if glasses && ((high && i == 0) || (!high && i == 1)) {
+                        // The middle pad wraps farther than the ring on
+                        // both barrels and farther than the raised index.
+                        let [_, index, middle, ring, little] =
+                            FIRST[i].map(|j| local(tip(&b, j)).y);
+                        assert!(ring - middle > 0.003 && little - ring > 0.003);
+                        assert!(index - middle > 0.003);
+                    }
                     for (j, base) in FIRST[i].into_iter().enumerate() {
                         let shape = if glasses {
                             barrel(side)
@@ -963,11 +996,10 @@ mod tests {
                         } else {
                             GRIP
                         };
-                        let local = |p: Vec3| at.rotation.inverse() * (p - at.translation);
                         let p = local(tip(&b, base));
                         let gap = shape.gap(p);
                         if !glasses && (i, j) == (1, 1) {
-                            // The trigger finger lies straight outside the receiver.
+                            // The trigger finger rests along the receiver.
                             assert!(p.x > 0.035 && p.y > -0.105);
                             continue;
                         }
