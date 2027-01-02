@@ -495,7 +495,14 @@ impl Strip {
                 let y = free.y;
                 let around = free.x.atan2(free.z - HOOD_AXIS_Z);
                 // Strands keep about a centimetre back from the rim.
-                let gap = std::f32::consts::PI - face_opening(y) - 0.11;
+                // Short tufts stop above the glasses. Let them hang over
+                // the brow instead of turning along its horizontal rim.
+                let opening = if self.root.y - self.fall > 0.697 {
+                    0.
+                } else {
+                    face_opening(y)
+                };
+                let gap = std::f32::consts::PI - opening - 0.11;
                 // Keep a cheek knot on its sewn side of the opening. A
                 // crossing at the atan2 seam would stretch a single edge
                 // across the face. Let it curl back along the binding.
@@ -588,6 +595,13 @@ fn hood_at(y: f32, around: f32) -> Vec3 {
 fn face_opening(y: f32) -> f32 {
     let u = (y - 0.615) / 0.1;
     0.86 * (1. - u.powi(4)).max(0.).sqrt().sqrt()
+}
+
+/// Cut the firing side back below the cheek. A closed bib stretches
+/// one column of net across the stock as its neighbours part around it.
+/// Tuck behind the ear, then widen again at the collar.
+fn stock_opening(y: f32) -> f32 {
+    1.87 * ((0.69 - y) / 0.106).clamp(0., 1.) - 0.85 * ((0.55 - y) / 0.088).clamp(0., 1.)
 }
 
 /// How far the radio pack and vest stand behind the spine, chest frame.
@@ -780,7 +794,8 @@ fn cape_shell() -> Mesh {
             let fold = lap + gather + sway;
             let p = cape_at(y, around) + cape_normal(around) * (fold + 0.002);
             positions.push(p.to_array());
-            uv.push([arc * 9., y * 9.]);
+            // The bias shifts where the net gathers into folds.
+            uv.push([arc * 9. + 1.8 * fold, y * 9. + 0.036 * wander.sin()]);
             let patch = (p.x * 23.).sin() * (p.y * 19. + p.z * 13.).cos() * 0.5 + 0.5;
             // Darker in the folds' hollows, with the weave's coarse slubs.
             let slub = ((p.x * 211.).sin() * (p.y * 157.).sin() * 0.5 + 0.5).powi(3);
@@ -790,7 +805,9 @@ fn cape_shell() -> Mesh {
                 .zip(JUTE[4])
                 .map(|(a, b)| a + (b - a) * patch)
                 .collect::<Vec<_>>();
-            let value = 0.68 + 0.26 * grain;
+            // The exposed lower folds fade to a lighter olive. Retain
+            // the deep dye inside the gathers under the pack.
+            let value = 0.68 + 0.26 * grain + hang * (0.25 + 0.32 * grain);
             colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
         }
     }
@@ -828,12 +845,12 @@ fn jute_yarn() -> Image {
     let mut warp = [0.; 64];
     let mut left = &mut warp[..];
     while !left.is_empty() {
-        let n = (rng.range(4., 11.) as usize).min(left.len());
+        let n = (rng.range(3., 9.) as usize).min(left.len());
         let shade = rng.range(0.76, 1.1);
         for (i, fibre) in left[..n].iter_mut().enumerate() {
             *fibre = match i {
-                0 => 0.33,
-                1 => 0.59,
+                0 => 0.17,
+                1 => 0.60,
                 _ => shade * rng.range(0.78, 1.18),
             };
         }
@@ -847,7 +864,8 @@ fn jute_yarn() -> Image {
         };
         // The plies wander about a millimetre either side of the warp.
         let wave = std::f32::consts::TAU * y as f32 / 128.;
-        let offset = 1.3 * wave.sin() + 0.7 * (3. * wave + 0.8).cos();
+        let lay = std::f32::consts::TAU * x as f32 / 64.;
+        let offset = 1.6 * (wave + lay).sin() + 0.8 * (3. * wave - 2. * lay).cos();
         let thread = (x as i32 + offset.round() as i32).rem_euclid(64);
         let nap = warp[thread as usize] * weft * rng.range(0.78, 1.22);
         let c = (255. * nap) as u8;
@@ -860,22 +878,29 @@ fn jute_yarn() -> Image {
 /// and opaque so the soldier's head never shows through the net. One
 /// repeat spans roughly 11 cm on the cape and 15 cm on the hood.
 fn jute_net() -> Image {
-    const SIZE: u32 = 128;
+    const SIZE: u32 = 256;
     let mut rng = Lcg(573);
+    // Hand-tied knots pull both diagonals off line. Interpolate the
+    // tension across cell boundaries and wrap at the swatch edges.
+    // Z varies the thickness where a ply has worked loose.
+    let knots: [[Vec3; 16]; 16] = std::array::from_fn(|_| {
+        std::array::from_fn(|_| vec3(rng.range(-0.48, 0.48), rng.range(-0.48, 0.48), rng.next()))
+    });
     let texels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
         let u = x as f32 / SIZE as f32;
         let v = y as f32 / SIZE as f32;
-        let yarn = |along: f32, across: f32| {
-            let wave = (std::f32::consts::TAU * along).sin();
-            let cell = across * 12. + wave * 0.13;
-            let d = cell - cell.round();
-            let ridge = (1. - d.abs() * 3.8).max(0.);
-            let twist = (std::f32::consts::TAU * (along * 38. + d)).sin();
-            ridge.sqrt() * (0.63 + 0.15 * twist)
+        let (i, j) = ((u * 16.) as usize, (v * 16.) as usize);
+        let row = |k: usize| knots[k % 16][i].lerp(knots[k % 16][(i + 1) % 16], (u * 16.).fract());
+        let pull = row(j).lerp(row(j + 1), (v * 16.).fract());
+        let yarn = |along: f32, across: f32, wear: f32| {
+            let d = across - across.round();
+            let ridge = (1. - d.abs() / (0.13 + 0.23 * wear)).max(0.);
+            let twist = (std::f32::consts::TAU * (along * 38. + d + wear)).sin();
+            ridge.sqrt() * (0.35 + 0.56 * wear + 0.18 * twist)
         };
-        let warp = yarn(v, u + v);
-        let weft = yarn(u, v - u);
-        let value = (0.31 + warp.max(weft) + 0.2 * warp.min(weft)) * rng.range(0.86, 1.12);
+        let warp = yarn(v, (u + v) * 12. + pull.x, pull.z);
+        let weft = yarn(u, (v - u) * 12. + pull.y, 1. - pull.z);
+        let value = (0.30 + warp.max(weft) + 0.2 * warp.min(weft)) * rng.range(0.79, 1.18);
         let c = (255. * value) as u8;
         image::Rgba([c, c, c, 255])
     });
@@ -907,7 +932,8 @@ fn hood_shell() -> Mesh {
                 let v = (row - SKIRT_ROWS) as f32 / (ROWS - SKIRT_ROWS) as f32;
                 NECK + (HOOD_TOP - NECK) * v
             };
-            let around = (2. * u - 1.) * (std::f32::consts::PI - face_opening(y));
+            let notch = if u > 0.5 { stock_opening(y) } else { 0. };
+            let around = (2. * u - 1.) * (std::f32::consts::PI - face_opening(y).max(notch));
             // Bias-cut fabric gathers obliquely at the temple. Fade
             // out at the pole so the crown stays closed.
             let bias = around * 11. + 53. * y + 1.7 * (around * 4. - y * 24.).sin();
@@ -925,7 +951,7 @@ fn hood_shell() -> Mesh {
                 + crease;
             let p = hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * fold;
             positions.push(p.to_array());
-            uv.push([u * 6., (y - NECK) * 6.]);
+            uv.push([u * 6. + 1.8 * fold, (y - NECK) * 6. + 0.025 * bias.sin()]);
             // Broad dyed patches over a dark weave.
             let patch = (p.x * 31.).sin() * (p.y * 23. + p.z * 17.).cos() * 0.5 + 0.5;
             // The weave's grain, and darker in the folds' hollows.
@@ -1434,9 +1460,10 @@ fn hood_strips() -> Vec<Strip> {
         let height = rng.range(0.775, 0.808);
         for j in 0..3 + (rng.next() * 4.) as usize {
             let angle = centre + rng.range(-0.24, 0.24);
+            // Stagger the top two rings around the folded crown seam.
             let y = match j {
-                0 => 0.823,
-                2 => 0.817,
+                0 => 0.822 + 0.005 * (angle * 5.).sin(),
+                2 => 0.815 + 0.006 * (angle * 7.).cos(),
                 _ => height,
             };
             let (s, c) = angle.sin_cos();
@@ -1474,6 +1501,17 @@ fn hood_strips() -> Vec<Strip> {
     }
     // Above the firing hand, keep long hanging ends off the receiver.
     for strip in &mut strips {
+        // Move firing-side knots onto the new binding. Carry the
+        // direction with each knot so the ends still fan out freely.
+        if strip.root.x > 0. && (0.54..0.69).contains(&strip.root.y) {
+            let at = strip.root.x.atan2(strip.root.z - HOOD_AXIS_Z);
+            let edge = PI - stock_opening(strip.root.y) - 0.11;
+            if at > edge {
+                let sewn = edge - 0.27 * (at - edge);
+                strip.root = hood_at(strip.root.y, sewn);
+                strip.out = Quat::from_rotation_y(sewn - at) * strip.out;
+            }
+        }
         let tip = strip.at(1.);
         if strip.root.x > 0. && strip.root.z < -0.07 && strip.root.y < 0.58 {
             // Keep the bib between the cheek and the stock short enough
@@ -1723,6 +1761,7 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
     let mut colors = Vec::new();
     let mut along = Vec::new();
     let mut yarn = Vec::new();
+    let mut roll = Vec::new();
     let mut indices = Vec::new();
     for (i, strip) in strips.iter().enumerate() {
         // The strip's own phase for the sway shader.
@@ -1737,16 +1776,18 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             strip.flat || (matches!(strip.lie, Lie::Hood | Lie::Pleat) && strip.root.y > 0.67);
         let rear =
             (strip.lie == Lie::Pack && !shoulder) || (strip.lie == Lie::Cape && strip.bend != 0.);
-        let torn = strip.width > 0.006 || (shoulder && phase > 0.18) || crown || rear;
-        let tear = if crown {
-            1 + (phase * 3.) as usize
-        } else if rear {
-            2 + (phase * 3.) as usize
+        // Preserve the width of short trouser ties and sewn patches
+        // at range. Their plies only part across the final third.
+        let short =
+            matches!(strip.lie, Lie::Leg(_)) || (strip.lie == Lie::Cape && strip.bend == 0.);
+        let tear = if short {
+            3 + (phase * 2.) as usize
         } else {
-            5
+            1 + (phase * 2.4) as usize
         };
         let ragged = shoulder || matches!(strip.lie, Lie::Leg(_) | Lie::Cape | Lie::Hood);
         let root = strip.at(0.);
+        let curl = side * (0.34 + 0.16 * phase);
         let section = |t: f32, w: f32| {
             // Average over a few centimetres of the path to turn
             // smoothly over the edge of the pack. Preserve both ends.
@@ -1754,15 +1795,12 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             let rib = strip
                 .at(t)
                 .lerp(strip.at(t - span).midpoint(strip.at(t + span)), 0.48);
-            // Roll selected ends 20–40 degrees from the centre fold.
-            // Rotate the edge instead of widening it as it twists.
-            let edge = if (ragged || crown || rear) && phase > 0.42 {
-                let turn = (0.35 + (phase - 0.42) * 0.6).copysign(strip.twist);
-                let (s, c) = (turn * (2. * t - 1.)).sin_cos();
-                side * c + fold * s
-            } else {
-                side + fold * (strip.twist * (3. * t - 1.5))
-            } * (strip.width * w);
+            // Reverse the twist partway down the bundle. Rotate the
+            // edge about the rib so the strip never widens as it rolls.
+            let lay = std::f32::consts::TAU * (phase + t * (0.8 + strip.twist.abs()));
+            let turn = strip.twist * (2.4 * t - 1.2) + 0.39 * lay.sin();
+            let (s, c) = turn.sin_cos();
+            let edge = (side * c + fold * s) * (strip.width * w);
             let slant = if rear {
                 // Tear one side back along the fold, without dropping
                 // the other below the backing into the stride.
@@ -1789,14 +1827,19 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             0.28 + 0.5 * phase
         } else if crown {
             0.22 + 0.52 * strip.twist.abs()
-        } else if ragged && torn {
+        } else if ragged {
             0.36 + 0.44 * phase
-        } else if torn {
-            0.34 + 0.12 * phase
         } else {
-            0.16
+            0.34 + 0.12 * phase
         };
-        let [r, g, b] = JUTE[strip.jute].map(|c| c * strip.value);
+        // Sun-bleached fibres stand out against the lower net.
+        let fade = match strip.lie {
+            Lie::Cape => ((0.18 - strip.root.y) / 0.2).clamp(0., 1.) * (0.2 + 0.65 * phase),
+            // Preserve a broken straw edge down each outside seam.
+            Lie::Leg(_) if strip.jute >= 6 => 0.6 * (-strip.out.z).max(0.),
+            _ => 0.,
+        };
+        let [r, g, b] = JUTE[strip.jute].map(|c| c * strip.value * (1. + fade));
         for (s, (t, w)) in [
             (0., if panel { 0.82 } else { 0.35 }),
             (0.25, 0.95),
@@ -1814,10 +1857,11 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             let value = (0.62 + 0.38 * t) * 1.34;
             let reach = strip.at(t).distance(root) * if panel { 0.9 } else { 1. };
             let [left, mid, right] = section(t, w);
-            let fork = torn && s >= tear;
-            let prev_fork = torn && s > tear;
+            let fork = s >= tear;
+            let prev_fork = s > tear;
             let base = positions.len() as u32;
-            let mut add = |v: Vec3, shade: f32| {
+            let mut add = |v: Vec3, shade: f32, tilt: f32| {
+                roll.push(curl * tilt);
                 let value = value * shade;
                 positions.push(v.to_array());
                 colors.push([r * value, g * value, b * value, 1.]);
@@ -1827,21 +1871,15 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
                 let across = (v - mid).dot(side);
                 yarn.push([phase + across / 0.032, phase + reach / 0.064]);
             };
-            add(left, 0.74);
+            add(left, 0.74, -1.);
             if fork {
-                let split = if crown || rear {
-                    0.12 + (0.25 + 0.35 * phase) * t * t
-                } else if t < 1. {
-                    0.19
-                } else {
-                    0.58
-                };
-                add(mid.lerp(left, split), 1.08);
-                add(mid.lerp(right, split), 0.92);
+                let split = 0.15 + (0.19 + 0.32 * phase) * t;
+                add(mid.lerp(left, split), 1.08, 1.);
+                add(mid.lerp(right, split), 0.92, -1.);
             } else {
-                add(mid, 1.12);
+                add(mid, 1.12, 0.);
             }
-            add(right, 0.86);
+            add(right, 0.86, 1.);
             if s > 0 {
                 let last = base - 3 - u32::from(prev_fork);
                 for k in 0..2 {
@@ -1852,7 +1890,7 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             }
         }
     }
-    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, along)
@@ -1860,7 +1898,20 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
         .with_inserted_indices(bevy::mesh::Indices::U32(indices))
         // A short strip has millimetre-wide triangles. Bevy's angle
         // weighting discards tiny corners, leaving black, unlit folds.
-        .with_computed_area_weighted_normals()
+        .with_computed_area_weighted_normals();
+    // Round each ply separately across the split. Keep the curve
+    // continuous along the strip without adding another row of faces.
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        unreachable!()
+    };
+    for (normal, offset) in normals.iter_mut().zip(roll) {
+        *normal = (Vec3::from(*normal) + offset)
+            .normalize_or_zero()
+            .to_array();
+    }
+    mesh
 }
 
 /// How tall the ribbed spring between the radio mount and the whip stands.
@@ -2580,6 +2631,49 @@ mod ghillie_tests {
             uneven >= 48,
             "{uneven} pack ties with a centimetre of stagger"
         );
+    }
+
+    #[test]
+    fn shoulder_and_hem_ties_open_into_rounded_plies() {
+        use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3};
+        let cape = cape_strips();
+        let mesh = strip_mesh(&cape);
+        let (Some(Float32x2(uv)), Some(Float32x3(vertices)), Some(Float32x3(normals))) = (
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        ) else {
+            panic!("missing strip attributes")
+        };
+        let mut rows = vec![vec![]; cape.len()];
+        for (i, &[u, _]) in uv.iter().enumerate() {
+            // At half length, a pair of separate plies should already
+            // have distinct edges and roll the highlight across each.
+            if u.fract() == 0.5 {
+                rows[u as usize].push(i);
+            }
+        }
+        let mut counts = [(0, 0); 2];
+        for (strip, row) in cape.iter().zip(rows) {
+            let group = match strip.lie {
+                Lie::Pack if strip.root.x.abs() > 0.19 => 0,
+                Lie::Cape if strip.root.y < 0. => 1,
+                _ => continue,
+            };
+            let (total, open) = &mut counts[group];
+            *total += 1;
+            let rounded = |a, b| Vec3::from(normals[a]).dot(Vec3::from(normals[b])) < 0.94;
+            if let &[a, b, c, d] = row.as_slice()
+                && Vec3::from(vertices[b]).distance(Vec3::from(vertices[c])) > 0.001
+                && rounded(a, b)
+                && rounded(c, d)
+            {
+                *open += 1;
+            }
+        }
+        for (total, open) in counts {
+            assert!(open * 3 > total * 2, "{open} open, rounded ties of {total}");
+        }
     }
 
     #[test]
