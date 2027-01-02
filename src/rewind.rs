@@ -19,6 +19,7 @@ use std::collections::{HashMap, VecDeque};
 
 #[path = "ragdoll_prone.rs"]
 mod prone;
+pub use prone::brace_rifle;
 
 /// The furthest back a shot can rewind by default, 16 ticks or 250 ms at 64 Hz.
 pub const MAX_TICKS: u64 = 16;
@@ -347,7 +348,9 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
 fn live_body(p: &Player) -> Body {
     let mut body = Body::player(p);
     if body.figure.prone > 0. {
-        prone::legs(&mut body.figure, &Pose::of(0, p));
+        let pose = Pose::of(0, p);
+        prone::legs(&mut body.figure, &pose);
+        brace_rifle(&mut body.figure, &pose);
     }
     body
 }
@@ -359,10 +362,12 @@ pub fn body(p: &Pose) -> Body {
 /// Playback eases the rifle onto the sights. Binoculars always follow the
 /// snapshot flag, just like the held prop and the server's rewind.
 pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
-    body_with_gait(p, rifle_aim, fc_sim::character_profile::standard().gait)
+    let mut body = body_with_gait(p, rifle_aim, fc_sim::character_profile::standard().gait);
+    brace_rifle(&mut body.figure, p);
+    body
 }
 
-/// A rendered profile uses the same pose reconstruction as server rewind.
+/// Shared base pose. Renderers finish with [brace_rifle] after weapon handling.
 pub fn body_with_gait(p: &Pose, rifle_aim: f32, gait: fc_sim::character_profile::Gait) -> Body {
     let mut body = Body::from_pose_limping(
         p.feet,

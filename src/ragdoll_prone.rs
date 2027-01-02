@@ -6,6 +6,8 @@ use bevy::prelude::*;
 
 const LEG: f32 = 0.4;
 const PAD: f32 = 0.088;
+// Lowest corner of the four modular stocks with the muzzle up.
+const BUTT: Vec3 = vec3(0., -0.13024, -0.0668);
 
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
@@ -249,14 +251,82 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         }
         // After the toe roll the sound knee takes the weight. Let the
         // body pass over the fixed pad before the leg slides out behind.
-        let load = ease((t - 0.32) / 0.11) * ease((0.67 - t) / 0.16);
-        let plant = Vec3::X * side * 0.28;
+        let load = ease((t - 0.12) / 0.18) * (1. - ease((t - 0.62) / 0.34));
+        let plant = vec3(side * 0.28, 0., 0.025);
         translation += (plant - legs[lead].knee).with_y(0.) * load * (1. - moving);
+
+        // Fold at the hip as the knee takes the load. Keep the pelvis
+        // over the pad and carry the shoulder sockets down with the ribs.
+        let reach = ease((t - 0.01) / 0.36) * (1. - ease((t - 0.38) / 0.62));
+        let bend = Quat::from_rotation_x(-0.65 * reach);
+        let pivot = f.chest.translation;
+        f.chest.rotation = bend * f.chest.rotation;
+        f.pelvis *= bend.inverse();
+        let shoulder = f.arms.transform_point(vec3(0., 0.446, -0.015));
+        f.arms.translation += (bend * (shoulder - pivot)) - (shoulder - pivot);
     }
     f.chest.translation += translation;
     f.arms.translation += translation;
     for (i, leg) in legs.iter().enumerate() {
         leg.apply(f, i, translation);
+    }
+}
+
+/// Plant the butt beside the firing shoulder on the way down and
+/// push off the same point on the way up. Run after the final grip solve
+/// so the stock, receiver and both gloves move as a single piece.
+pub fn brace_rifle(f: &mut Figure, p: &Pose) {
+    if f.prone == 0. || f.prone == 1. || f.climbing || f.hold.is_some() || p.rocket {
+        return;
+    }
+    let t = (1.25 - p.height) / 0.57;
+    let load = ease((t - 0.11) / 0.45)
+        * (1. - ease((t - 0.62) / 0.38))
+        * ease((f.reload - 0.90) / 0.10)
+        * (1. - ease((f.look.abs() - 0.04) / 0.22));
+    if load <= 0. {
+        return;
+    }
+    let old = f.arms;
+    let butt = injury::RIFLE + f.raise + BUTT;
+    let plant = vec3(0.12, 0., -0.45);
+    let tilt = Quat::from_rotation_y(0.48) * Quat::from_rotation_x(0.55);
+    let q = old.rotation.slerp(tilt, load);
+    f.arms.rotation = q;
+    f.arms.translation = old.transform_point(butt).lerp(plant, load) - q * butt;
+    for (i, side) in SIDES.into_iter().enumerate() {
+        let local = |v| q.inverse() * (v - f.arms.translation);
+        let start = old.transform_point(f.shoulders[i]);
+        let hint = old.transform_point(f.elbows[i]);
+        // Lead with the support elbow. Keeping its pole forward avoids
+        // changing sides of the elbow circle as the wrist passes the ribs.
+        let pole = start
+            + if i == 0 {
+                vec3(-0.38, -0.23, -0.16)
+            } else {
+                vec3(0.35, -0.29, -0.07)
+            };
+        f.shoulders[i] = local(start);
+        let up = q.inverse() * Vec3::Y;
+        let floor = 0.075 + 0.009 * load - f.arms.translation.y;
+        let pole = local(hint.lerp(pole, load));
+        // The palm stays on the grip. Allow it to turn there as the
+        // forearm swings past, then solve again about the shifted wrist.
+        for pass in 0..3 {
+            let hand = f.hand_rotations()[i];
+            let wrist = fc_sim::skeleton::wrist(side, f.hands[i], hand);
+            let e = fc_sim::skeleton::elbow(f.shoulders[i], wrist, pole);
+            f.elbows[i] = injury::prop_elbow(f.shoulders[i], wrist, e, up, e.dot(up).max(floor));
+            let axis = hand * fc_sim::skeleton::forearm(side);
+            let forearm = wrist - f.elbows[i];
+            let excess = axis.angle_between(forearm) - 1.13;
+            if pass == 2 || excess <= 0. {
+                break;
+            }
+            f.rolls[i] =
+                Quat::from_scaled_axis(axis.cross(forearm).normalize_or_zero() * (excess * load))
+                    * f.rolls[i];
+        }
     }
 }
 
@@ -316,6 +386,54 @@ mod tests {
     }
 
     #[test]
+    fn both_grips_follow_the_planted_stock_as_the_knee_unloads() {
+        use fc_sim::skeleton;
+        for limp in [Limp::None, Limp::Left, Limp::Right] {
+            let mut last: Option<Figure> = None;
+            let mut contacts = 0;
+            for k in (0..=120).chain((0..120).rev()) {
+                let t = k as f32 / 120.;
+                let mut player = Player {
+                    height: 1.25 - 0.57 * t,
+                    ..default()
+                };
+                player.health.limp = limp;
+                let pose = Pose::of(1, &player);
+                let f = super::super::body(&pose).figure;
+                let live = super::super::live_body(&player).figure;
+                let stock = |f: &Figure| f.arms.transform_point(injury::RIFLE + f.raise + BUTT);
+                let pad = stock(&f);
+                assert!(pad.distance(stock(&live)) < 1e-4);
+                assert!(pad.y >= -1e-4);
+                if (0.56..=0.62).contains(&t) {
+                    let lead = usize::from(limp != Limp::Right);
+                    assert!(pad.distance(vec3(0.12, 0., -0.45)) < 1e-4);
+                    assert!((f.shins[lead].at.translation.y - PAD).abs() < 0.001);
+                    assert!(f.chest.translation.y > 0.30);
+                    let head = f.head().transform_point(vec3(0., 0.60, -0.035));
+                    let bore = f.arms.rotation.inverse() * (head - pad);
+                    assert!(bore.xy().distance(vec2(0., 0.051)) > 0.16);
+                    contacts += 1;
+                }
+                for (i, side) in SIDES.into_iter().enumerate() {
+                    let elbow = |f: &Figure| f.arms.transform_point(f.elbows[i]);
+                    let wrist = skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
+                    let arm = f.elbows[i] - f.shoulders[i];
+                    let fore = wrist - f.elbows[i];
+                    assert!((arm.length() - skeleton::UPPER_ARM).abs() < 1e-4);
+                    assert!((fore.length() - skeleton::FOREARM).abs() < 1e-4);
+                    assert!(arm.angle_between(fore).to_degrees() <= 145.);
+                    if let Some(old) = last {
+                        assert!(elbow(&old).distance(elbow(&f)) < 0.035);
+                    }
+                }
+                last = Some(f);
+            }
+            assert!(contacts >= 12);
+        }
+    }
+
+    #[test]
     fn the_knee_takes_the_weight_before_the_chest_reaches_the_floor() {
         for limp in [Limp::None, Limp::Left, Limp::Right] {
             let lead = usize::from(limp != Limp::Right);
@@ -330,14 +448,16 @@ mod tests {
                 player.health.limp = limp;
                 let p = Pose::of(1, &player);
                 let f = super::super::body(&p).figure;
-                if (0.43..0.51).contains(&t) {
+                if (0.39..0.62).contains(&t) {
                     let pad = f.shins[lead].at.translation;
                     let planted = *contact.get_or_insert(pad);
                     assert!(
                         pad.distance(planted) < 0.001 && (pad.y - PAD).abs() < 0.001,
                         "{limp:?} t {t} pad {pad:?}"
                     );
-                    assert!(f.chest.translation.y > 0.38);
+                    if t <= 0.51 {
+                        assert!(f.chest.translation.y > 0.38);
+                    }
                 }
                 for i in [0, 1] {
                     let knee = f.shins[i].at.translation;

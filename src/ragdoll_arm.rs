@@ -118,6 +118,7 @@ impl History {
         } else {
             state.observe(p, f, hit);
         }
+        fc_server::rewind::brace_rifle(f, p);
         state.apply(f, p, dt.max(0.));
     }
 }
