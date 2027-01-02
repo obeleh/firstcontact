@@ -1307,7 +1307,8 @@ pub fn remotes(
             // server's hit volumes do (2.8), and hold their spot while
             // they bear weight (2.10).
             let ground = map.footing(&root, figure.soles());
-            actor.footing.stand(&mut figure, ground, &root, dt);
+            let under = |p| map.ground_under(&root, p);
+            actor.footing.stand(&mut figure, ground, &under, &root, dt);
             trace::sequence::action(actor.id, &mut figure, &mut flashes);
             let hit = wound_queue.flinches.get(&actor.id);
             actor.motion.arm_support(&mut figure, pose, hit, None, dt);

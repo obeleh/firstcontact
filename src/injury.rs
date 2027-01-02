@@ -1444,19 +1444,22 @@ impl Footing {
 
     /// Stands `figure`'s boots on `ground` ([`Figure::stand_on`]) and holds
     /// each on its spot of ground while it bears weight ([`FootLock`]),
-    /// drawn only: `root` is where the soldier's feet and yaw are drawn in
-    /// the world this frame, `dt` seconds after the last.
+    /// drawn only: `under` is the ground under a point in the soldier frame
+    /// as `Range::ground_under` gives it, `root` is where the soldier's feet
+    /// and yaw are drawn in the world this frame, `dt` seconds after the
+    /// last.
     pub fn stand(
         &mut self,
         figure: &mut Figure,
         ground: [[(Vec3, Vec3); 2]; 2],
+        under: &dyn Fn(Vec3) -> (Vec3, Vec3),
         root: &Transform,
         dt: f32,
     ) {
         let contact = figure.sole_contact();
         figure.stand_on(ground);
         self.lock
-            .hold(figure, contact, root, self.pace, self.lift_m, dt);
+            .hold(figure, contact, under, root, self.pace, self.lift_m, dt);
     }
 }
 
@@ -1651,10 +1654,12 @@ impl Ease {
 impl FootLock {
     /// See [`Footing::stand`]; `contact` is each boot's
     /// [`Figure::sole_contact`] before it stood on the ground.
+    #[allow(clippy::too_many_arguments)]
     fn hold(
         &mut self,
         figure: &mut Figure,
         contact: [[f32; 2]; 2],
+        under: &dyn Fn(Vec3) -> (Vec3, Vec3),
         root: &Transform,
         pace: f32,
         lift_m: f32,
@@ -1699,6 +1704,10 @@ impl FootLock {
             depth * u * (1. - u).exp()
         });
         self.last = Some((root.translation, yaw));
+        // Stopping from a walk, the gait's stand comes in over a frame or
+        // two while the pace falls: from then on the boot on the ground
+        // carries the body where it stands.
+        let stopping = pace < 0.2 || pace < 0.5 * self.cruise && pace < 0.6;
         // Turning, starting or stopping the gait's boots move further.
         let radius = if self.speed < 0.5 || self.spin.abs() > 1. {
             PIN_RADIUS_TURNING
@@ -1711,6 +1720,16 @@ impl FootLock {
         let ball = |f: &Figure, i: usize| f.boot([-1., 1.][i]) * BOOT_BALL;
         // A boot held flat is held by its heel, so it rolls down about it.
         let back = |f: &Figure, i: usize| f.boot([-1., 1.][i]) * SOLE[0];
+        // How high the ground is under `at`, in the soldier frame: a held
+        // boot's spot may stand higher or lower than the gait's.
+        let floor = |at: Vec3| under(at).0.y;
+        // How high boot `i`'s heel at `heel` stands on the ground: on the
+        // highest ground under it, as `Figure::stand_on` stands the gait's,
+        // not down a stair its heel overhangs.
+        let rest = |f: &Figure, i: usize, heel: Vec3| {
+            let toe = heel - back(f, i) + ball(f, i);
+            floor(heel).max(floor(toe) + heel.y - toe.y)
+        };
         // The ankle of a boot pivoting on its toe tip at `tip`, its ball at
         // the gait's height.
         // Past the leg's reach the ball rises higher round the toe, up to
@@ -1756,7 +1775,8 @@ impl FootLock {
                 .all(|p| p.is_some_and(|p| !p.ball || p.tip.is_some() || p.planted)))
         .then(|| usize::from(drift[1] > drift[0]));
         // How far each gait's ankle jumped in the world this frame, and,
-        // if it was coming down, how far it moved each frame before.
+        // if it was coming down or the soldier stopped, how far it moved
+        // each frame before.
         let mut jump = [None; 2];
         for i in 0..2 {
             let at = root.transform_point(gait[i]);
@@ -1765,7 +1785,7 @@ impl FootLock {
             if let Some((was, Some(v))) = was {
                 let off = at - (was + v * dt);
                 if off.length() > GAIT_JUMP.max(v.length() * dt) {
-                    jump[i] = Some((off, (v.y < 0.).then_some(v * dt)));
+                    jump[i] = Some((off, (v.y < 0. || pace < 0.2).then_some(v * dt)));
                     self.gait_was[i] = Some((at, None));
                 }
             }
@@ -1787,7 +1807,7 @@ impl FootLock {
             // A boot standing on its heel as the soldier stops bears the
             // weight where it stands; the other steps up.
             if let Some(pin) = &mut self.pins[i]
-                && pace < 0.2
+                && stopping
                 && !pin.ball
                 && pin.tip.is_none()
                 && drift[i] <= PIN_PLANTED
@@ -1802,12 +1822,12 @@ impl FootLock {
                             tipped(f, i, local(tip)).unwrap_or(local(pin.toe) - ball(f, i))
                         }
                         None if pin.ball => local(pin.at) - ball(f, i),
-                        None => local(pin.at).with_y(gait[i].y + back(f, i).y) - back(f, i),
+                        None => local(pin.at) - back(f, i),
                     }
                 };
                 let lifted = !(heel || toe);
                 let twisted = wrap(pin.yaw - turned).abs() > PIN_TWIST;
-                let radius = if pin.planted && pace < 0.2 {
+                let radius = if pin.planted && stopping {
                     PIN_PLANTED
                 } else {
                     radius
@@ -1821,6 +1841,9 @@ impl FootLock {
                     down
                 };
                 let lag = |f: &mut Figure| drawn(f).distance(gait[i]);
+                // Standing, a boot steps off only once the other bears the
+                // weight: the soldier never stands in the air.
+                let alone = pace < 0.2 && self.pins[1 - i].is_none();
                 let tip_off = pin.tip.is_some_and(|tip| {
                     twisted
                         || settle == Some(i)
@@ -1854,9 +1877,10 @@ impl FootLock {
                         tip: Some(tip),
                         ..pin
                     });
-                } else if tip_off
-                    || pin.tip.is_none()
-                        && (drift[i] > radius || twisted || settle == Some(i) || lifted)
+                } else if !alone
+                    && (tip_off
+                        || pin.tip.is_none()
+                            && (drift[i] > radius || twisted || settle == Some(i) || lifted))
                 {
                     let mut from = drawn(figure) - gait[i];
                     if pin.tip.is_some() {
@@ -1892,16 +1916,20 @@ impl FootLock {
                     if settle == Some(i) {
                         self.waited = 0.;
                     }
-                } else if pin.tip.is_none() && pin.ball == heel {
+                } else if pin.tip.is_none()
+                    && pin.ball == heel
+                    && !(pin.planted && !pin.ball && (drawn(figure) - gait[i]).z < 0.)
+                {
                     // The heel rising, the boot is held on its ball where
                     // it stood, at the gait's height; coming down, on its
-                    // heel.
+                    // heel. A stopping stride put down ahead of the gait's
+                    // stays flat: its shin leans back from the gait's.
                     let at = if heel {
-                        let ankle = drawn(figure);
-                        root.transform_point(ankle + back(figure, i))
+                        let heel = drawn(figure) + back(figure, i);
+                        root.transform_point(heel.with_y(rest(figure, i, heel)))
                     } else {
-                        let sole = root.transform_point(gait[i] + ball(figure, i));
-                        pin.toe.with_y(sole.y)
+                        let toe = local(pin.toe);
+                        root.transform_point(toe.with_y(floor(toe)))
                     };
                     self.pins[i] = Some(Pin {
                         at,
@@ -1926,12 +1954,11 @@ impl FootLock {
                         // where it was going and bears the weight there,
                         // rolling down about its heel; the other steps up.
                         let gait_pitch = figure.boots[i];
-                        let flat = back(figure, i);
                         figure.boots[i] = self.pitch_was[i];
                         let bent = back(figure, i);
                         figure.boots[i] = gait_pitch;
                         let heel = root.transform_point(gait[i] + ease.from + bent) - moved;
-                        let height = ease.from.y + bent.y - flat.y;
+                        let height = local(heel).y - rest(figure, i, local(heel));
                         ease.anchor = Some((heel, height.max(0.), self.pitch_was[i] - gait_pitch));
                         ease.step = ease.step.max(ease.from.with_y(0.).length());
                     } else if ease.anchor.is_none() {
@@ -1954,10 +1981,11 @@ impl FootLock {
                     let land = 0.5f32.powf(dt / PIN_LANDING);
                     let (height, pitch) = (height * land, pitch * land);
                     ease.anchor = Some((heel, height, pitch));
-                    let flat = back(figure, i);
                     figure.boots[i] += pitch;
                     let bent = back(figure, i);
-                    ease.from = (local(heel) - bent - gait[i]).with_y(height + flat.y - bent.y);
+                    let on = local(heel);
+                    let floor = rest(figure, i, on);
+                    ease.from = (on - bent - gait[i]).with_y(floor + height - bent.y - gait[i].y);
                 } else if ease.step > 0. {
                     // A stepping boot lifts, carries and comes down on the
                     // gait's in a step's time, not creeping over the ground
@@ -1984,7 +2012,8 @@ impl FootLock {
                     || ease.anchor.is_none() && stepped && heel && ease.from.length() < PIN_REPLANT
                 {
                     figure.foot_yaw[i] = turned - yaw + ease.twist;
-                    let at = root.transform_point(gait[i] + ease.from.with_y(0.) + back(figure, i));
+                    let heel = gait[i] + ease.from.with_y(0.) + back(figure, i);
+                    let at = root.transform_point(heel.with_y(rest(figure, i, heel)));
                     self.pins[i] = Some(Pin {
                         at,
                         yaw: turned + ease.twist,
@@ -2004,7 +2033,27 @@ impl FootLock {
                             .unwrap_or(local(pin.toe) - ball(figure, i)),
                         None if pin.ball => local(pin.at) - ball(figure, i),
                         None => {
-                            local(pin.at).with_y(gait[i].y + back(figure, i).y) - back(figure, i)
+                            // Held flat on its heel where the gait's stands
+                            // on its ball, the boot lies on the ground under
+                            // it rather than pointing its ball into it.
+                            let heel = local(pin.at);
+                            let under = |f: &Figure| {
+                                let at = heel - back(f, i) + ball(f, i);
+                                at.y - floor(at)
+                            };
+                            if under(figure) < 0. {
+                                let (mut low, mut high) = (figure.boots[i] - 0.8, figure.boots[i]);
+                                for _ in 0..12 {
+                                    figure.boots[i] = 0.5 * (low + high);
+                                    if under(figure) < 0. {
+                                        high = figure.boots[i];
+                                    } else {
+                                        low = figure.boots[i];
+                                    }
+                                }
+                                figure.boots[i] = low;
+                            }
+                            heel - back(figure, i)
                         }
                     };
                     let toe = root.transform_point(ankles[i] + ball(figure, i));
@@ -8040,6 +8089,9 @@ mod foot_lock {
         /// How far the drawn hips sit below the hit volumes' each measured
         /// frame, m.
         sinks: Vec<f32>,
+        /// The furthest a heel or ball moved over the ground in one frame
+        /// within 1 cm of it, m: a boot sliding on the ground.
+        scuff: f32,
     }
 
     /// Drives a soldier on level ground through `plan`, legs of
@@ -8065,6 +8117,7 @@ mod foot_lock {
         let mut footing = Footing::default();
         let mut out = Drive::default();
         let mut grounded: [[Option<(Vec3, f32)>; 2]; 2] = default();
+        let mut low: [[Option<Vec3>; 2]; 2] = default();
         for &(seconds, pace, turn, sights, measured) in plan {
             for _ in 0..(seconds / dt).round() as usize {
                 p.yaw += turn.to_radians() * dt;
@@ -8078,7 +8131,7 @@ mod foot_lock {
                 figure.plant(turns, lift, footing.load().clamp(-1., 1.));
                 let ground = figure.soles().map(|s| s.map(|at| (at.with_y(0.), Vec3::Y)));
                 if held {
-                    footing.stand(&mut figure, ground, &root, dt);
+                    footing.stand(&mut figure, ground, &|p| (p.with_y(0.), Vec3::Y), &root, dt);
                 } else {
                     figure.stand_on(ground);
                 }
@@ -8101,6 +8154,11 @@ mod foot_lock {
                     for (k, sole) in SOLE.iter().enumerate() {
                         let at = root.transform_point(ankle + boot * *sole);
                         out.sunk = out.sunk.max(p.feet.y - at.y);
+                        let near = at.y - p.feet.y < 0.01;
+                        if near && let Some(was) = low[i][k] {
+                            out.scuff = out.scuff.max(at.with_y(0.).distance(was.with_y(0.)));
+                        }
+                        low[i][k] = near.then_some(at);
                         grounded[i][k] = (at.y - p.feet.y < 0.003).then(|| {
                             let (was, slid) = grounded[i][k].unwrap_or((at, 0.));
                             let slid = slid + at.with_y(0.).distance(was.with_y(0.));
@@ -8181,15 +8239,38 @@ mod foot_lock {
                     (1., 3.0, 0., false, true),
                 ],
             ),
+            (
+                "stop 30 fps",
+                vec![
+                    (1.925, 1.4, 0., false, false),
+                    (0.2, 1.4, 0., false, true),
+                    (2., 0., 0., false, true),
+                ],
+            ),
         ] {
             // A recording draws a frame every 1/30 s: a boot's heel comes
             // up further between two frames, and the boot stays held on
             // the ball it stood on.
-            let fps = if name == "jog 30 fps" { 30. } else { 60. };
+            let fps = if name.ends_with("30 fps") { 30. } else { 60. };
             let (gait, held) = (drive_at(&plan, false, fps), drive_at(&plan, true, fps));
             eprintln!(
-                "{name}: gait slide {} off {}; held slide {} off {} for {} s, end {}",
-                gait.slide, gait.off, held.slide, held.off, held.long, held.end
+                "{name}: gait slide {} off {}; held slide {} off {} for {} s, end {}, scuff {} (gait {})",
+                gait.slide,
+                gait.off,
+                held.slide,
+                held.off,
+                held.long,
+                held.end,
+                held.scuff,
+                gait.scuff
+            );
+            // Within a centimetre of the ground a held heel or ball moves
+            // no further in a frame than the gait's would.
+            assert!(
+                held.scuff <= gait.scuff.max(0.005) + 0.001,
+                "{name}: a held boot scuffs {} m over the ground in a frame, the gait's {} m",
+                held.scuff,
+                gait.scuff
             );
             assert!(
                 held.slide < 0.006,
