@@ -280,7 +280,7 @@ pub fn brace_rifle(f: &mut Figure, p: &Pose) {
         return;
     }
     let t = (1.25 - p.height) / 0.57;
-    let load = ease((t - 0.11) / 0.45)
+    let load = ease((t - 0.17) / 0.39)
         * (1. - ease((t - 0.62) / 0.38))
         * ease((f.reload - 0.90) / 0.10)
         * (1. - ease((f.look.abs() - 0.04) / 0.22));
@@ -423,6 +423,9 @@ mod tests {
                     assert!((arm.length() - skeleton::UPPER_ARM).abs() < 1e-4);
                     assert!((fore.length() - skeleton::FOREARM).abs() < 1e-4);
                     assert!(arm.angle_between(fore).to_degrees() <= 145.);
+                    // Leave room to bend on the return, even with
+                    // the stance knee on the support side.
+                    assert!(wrist.distance(f.shoulders[i]) < 0.55);
                     if let Some(old) = last {
                         assert!(elbow(&old).distance(elbow(&f)) < 0.035);
                     }
