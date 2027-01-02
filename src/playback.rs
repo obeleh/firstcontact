@@ -452,6 +452,7 @@ mod tests {
                     torch: false,
                     rocket: false,
                     limp: crate::injury::Limp::None,
+                    action: Default::default(),
                 };
                 playback.push_at(tick, vec![pose], arrivals[next].1);
                 next += 1;
@@ -626,6 +627,7 @@ mod tests {
                     torch: false,
                     rocket: false,
                     limp: crate::injury::Limp::None,
+                    action: Default::default(),
                 }],
             );
         }
@@ -663,6 +665,7 @@ mod tests {
             torch: false,
             rocket: false,
             limp: crate::injury::Limp::None,
+            action: Default::default(),
         };
         let mut recording = Recording::default();
         // Down at 100, back up at 300, down again at 2000.

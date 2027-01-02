@@ -1278,6 +1278,7 @@ mod tests {
             torch: false,
             rocket: false,
             limp: crate::injury::Limp::None,
+            action: Default::default(),
         };
         let red = scene::color(hud_style::ALERT_RED);
         for (mine, opponent) in [

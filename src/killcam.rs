@@ -729,6 +729,7 @@ mod tests {
             torch: false,
             rocket: false,
             limp: crate::injury::Limp::None,
+            action: Default::default(),
         }
     }
 

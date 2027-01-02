@@ -388,6 +388,53 @@ pub struct Event {
     #[serde(skip)]
     pub rewind: rewind::Clock,
 }
+/// The action the remote soldier’s hands should follow. The reload timer stays
+/// independent: a rifle can begin a magazine change during a bolt cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum HandAction {
+    #[default]
+    None,
+    Bolt(f32),
+    Frag(f32),
+    Smoke(f32),
+    /// Seconds since release, even if the last grenade emptied its slot.
+    Throw(f32),
+}
+
+impl HandAction {
+    fn of(p: &Player) -> Self {
+        if p.health.hp == 0 {
+            return Self::None;
+        }
+        let specs = p.rifle.specs();
+        match p.slot {
+            // A switch to optics or a launcher takes precedence over a
+            // previous throw. An empty grenade slot returns to the rifle.
+            WeaponSlot::Rifle | WeaponSlot::Frag | WeaponSlot::Smoke if p.frag_cooldown > 0. => {
+                Self::Throw(FRAG_COOLDOWN_SECONDS - p.frag_cooldown)
+            }
+            WeaponSlot::Frag => Self::Frag(p.throw_strength()),
+            WeaponSlot::Smoke => Self::Smoke(p.throw_strength()),
+            WeaponSlot::Rifle if specs.bolt_action && p.cooldown > 0. => {
+                Self::Bolt((1. - p.cooldown / specs.cooldown).clamp(0., 1.))
+            }
+            _ => Self::None,
+        }
+    }
+
+    /// Interpolate within a stroke only. Keep the release, switch and
+    /// start of the next cycle on their actual snapshot boundaries.
+    pub(crate) fn blend(self, next: Self, t: f32) -> Self {
+        match (self, next) {
+            (Self::Bolt(a), Self::Bolt(b)) if b >= a => Self::Bolt(a.lerp(b, t)),
+            (Self::Frag(a), Self::Frag(b)) if b >= a => Self::Frag(a.lerp(b, t)),
+            (Self::Smoke(a), Self::Smoke(b)) if b >= a => Self::Smoke(a.lerp(b, t)),
+            (Self::Throw(a), Self::Throw(b)) if b >= a => Self::Throw(a.lerp(b, t)),
+            _ => self,
+        }
+    }
+}
+
 /// Another soldier as a snapshot shows them. Fields only drawn, not
 /// simulated, travel coarsened so a full server's snapshot fits one datagram.
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -427,6 +474,7 @@ pub struct Pose {
     pub rocket: bool,
     /// The leg a wound makes the soldier favour, so everyone sees the limp.
     pub limp: injury::Limp,
+    pub action: HandAction,
 }
 impl Pose {
     /// Seconds left on the rifle's own reload; `reload` times the rocket
@@ -436,6 +484,12 @@ impl Pose {
     }
     pub fn alive(&self) -> bool {
         self.hp > 0
+    }
+
+    /// Round-trip an offline observer sample through the live snapshot codec.
+    #[cfg(feature = "client")]
+    pub fn as_sent(self) -> Self {
+        transport::decode(&transport::encode(&self).expect("encode pose")).expect("decode pose")
     }
 
     /// Soldier `id` as a snapshot shows them.
@@ -460,6 +514,7 @@ impl Pose {
             torch: p.torch && p.can_light(),
             rocket: p.slot == WeaponSlot::Rocket,
             limp: p.health.limp,
+            action: HandAction::of(p),
         }
     }
 }
@@ -472,8 +527,7 @@ const RECOIL_STEP: f32 = 0.002;
 #[derive(Serialize, Deserialize)]
 struct WirePose {
     stride: f32,
-    #[serde(with = "packed::speed")]
-    speed: Vec3,
+    speed: [u8; 6],
     /// Health in bits 0 to 6 (it never passes 100), aiming in bit 7 (#496).
     hp: u8,
     #[serde(with = "packed::id")]
@@ -494,7 +548,7 @@ struct WirePose {
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
-    /// Rounds in bits 0 to 5 (no magazine holds more than 63), the flashlight
+    /// Rounds in bits 0 to 4 (at most 30), action present in bit 5, flashlight
     /// in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
     /// flags clear. A light needs a rifle in hand, so both flags together
     /// mean the rocket launcher.
@@ -502,9 +556,10 @@ struct WirePose {
 }
 impl From<Pose> for WirePose {
     fn from(p: Pose) -> Self {
+        let (speed, active) = packed::speed::pack(p.speed, p.action);
         WirePose {
             stride: p.stride,
-            speed: p.speed,
+            speed,
             hp: p.hp.min(127) | u8::from(p.aiming) << 7,
             id: p.id,
             feet: p.feet,
@@ -516,7 +571,8 @@ impl From<Pose> for WirePose {
                 | u8::from(p.shuffle) << 1
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
-            ammo: p.ammo.min(63)
+            ammo: p.ammo.min(31)
+                | u8::from(active) << 5
                 | u8::from(p.torch || p.rocket) << 6
                 | u8::from(p.glasses || p.rocket) << 7,
         }
@@ -524,9 +580,11 @@ impl From<Pose> for WirePose {
 }
 impl From<WirePose> for Pose {
     fn from(w: WirePose) -> Self {
+        let (speed, action) = packed::speed::unpack(w.speed, w.ammo & 32 != 0);
         Pose {
             stride: w.stride,
-            speed: w.speed,
+            speed,
+            action,
             hp: w.hp & 127,
             id: w.id,
             feet: w.feet,
@@ -538,7 +596,7 @@ impl From<WirePose> for Pose {
             jumped: w.flags & 1 != 0,
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
-            ammo: w.ammo & 63,
+            ammo: w.ammo & 31,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
             glasses: w.ammo & 192 == 128,
@@ -649,16 +707,58 @@ mod packed {
     /// running soldier turned through an axis, shifting every byte after it
     /// and spoiling the snapshot delta (#160).
     pub mod speed {
+        use super::super::HandAction;
         use super::*;
-        pub fn serialize<S: Serializer>(v: &Vec3, s: S) -> Result<S::Ok, S::Error> {
-            let axis = |a: f32| ((a * 100.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
-            let [x, y, z] = [axis(v.x), axis(v.y), axis(v.z)];
-            serde::Serialize::serialize(&[x[0], x[1], y[0], y[1], z[0], z[1]], s)
+
+        const BOLT_TICKS: f32 =
+            crate::sim::RifleVariant::SniperBolt.specs().cooldown / crate::sim::DT;
+        const CHARGE_TICKS: f32 = crate::sim::THROW_CHARGE_SECONDS / crate::sim::DT;
+
+        // While acting, use the three redundant sign bits per component
+        // for two bits of kind and seven of phase (76 ticks for the M24).
+        // Even fast flight is only 24 m/s. Preserve extreme velocities and
+        // old recordings verbatim when the ammo marker is clear.
+        pub fn pack(v: Vec3, action: HandAction) -> ([u8; 6], bool) {
+            let (kind, ticks) = match action {
+                HandAction::None => (0, 0.),
+                HandAction::Bolt(t) => (0, t * BOLT_TICKS),
+                HandAction::Frag(t) => (1, t * CHARGE_TICKS),
+                HandAction::Smoke(t) => (2, t * CHARGE_TICKS),
+                HandAction::Throw(t) => (3, t / crate::sim::DT),
+            };
+            let bits = kind << 7 | ticks.round().clamp(0., 127.) as u16;
+            let active = action != HandAction::None && v.abs().max_element() <= 40.95;
+            let axis = |a: f32, shift: u32| {
+                let cm = (a * 100.).round().clamp(-32767., 32767.) as i16;
+                if active {
+                    ((cm as u16 & 0x1fff) | (bits >> shift) << 13).to_le_bytes()
+                } else {
+                    cm.to_le_bytes()
+                }
+            };
+            let [x, y, z] = [axis(v.x, 0), axis(v.y, 3), axis(v.z, 6)];
+            ([x[0], x[1], y[0], y[1], z[0], z[1]], active)
         }
-        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec3, D::Error> {
-            let b = <[u8; 6]>::deserialize(d)?;
-            let axis = |i: usize| f32::from(i16::from_le_bytes([b[i], b[i + 1]]));
-            Ok(Vec3::new(axis(0), axis(2), axis(4)) / 100.)
+
+        pub fn unpack(b: [u8; 6], active: bool) -> (Vec3, HandAction) {
+            let [x, y, z] = [0, 2, 4].map(|i| i16::from_le_bytes([b[i], b[i + 1]]));
+            let axis = |a: i16| f32::from(if active { (a << 3) >> 3 } else { a }) / 100.;
+            let action = if active {
+                let high = |a: i16| (a as u16) >> 13;
+                let bits = high(x) | high(y) << 3 | high(z) << 6;
+                let ticks = f32::from(bits & 127);
+                match bits >> 7 {
+                    0 => HandAction::Bolt((ticks / BOLT_TICKS).min(1.)),
+                    1 => HandAction::Frag((ticks / CHARGE_TICKS).min(1.)),
+                    2 => HandAction::Smoke((ticks / CHARGE_TICKS).min(1.)),
+                    _ => HandAction::Throw(
+                        (ticks * crate::sim::DT).min(crate::sim::FRAG_COOLDOWN_SECONDS),
+                    ),
+                }
+            } else {
+                HandAction::None
+            };
+            (Vec3::new(axis(x), axis(y), axis(z)), action)
         }
     }
     /// A soldier id as a zigzag varint. Humans count up from one and bots
@@ -10999,6 +11099,104 @@ mod tests {
     }
 
     #[test]
+    fn hand_actions_round_trip_every_tick_without_growing_or_moving_a_pose() {
+        let map = Range::default();
+        let mut p = Player {
+            speed: vec3(-3.56, 2.8, -24.),
+            yaw: 2.1,
+            ..default()
+        };
+        p.health.limp = injury::Limp::Left;
+        let width = transport::encode(&Pose::of(7, &p)).unwrap().len();
+        let check = |p: &Player, expected: HandAction| {
+            let pose = Pose::of(7, p);
+            let mut bytes = transport::encode(&pose).unwrap();
+            assert_eq!(bytes.len(), width);
+            let back: Pose = transport::decode(&bytes).unwrap();
+            assert_eq!((back.id, back.ammo, back.limp), (7, pose.ammo, pose.limp));
+            assert_eq!(back.speed, p.speed);
+            assert!((back.reload - pose.reload).abs() <= 0.01001);
+            assert_eq!(transport::encode(&back).unwrap(), bytes);
+            bytes[..4].copy_from_slice(b"FC83");
+            assert!(transport::decode::<Pose>(&bytes).is_err());
+            assert_eq!(back.action, expected);
+        };
+        check(&p, HandAction::None);
+        for speed in [vec3(-40.95, 40.95, -0.01), vec3(0., 0., 327.)] {
+            let (bytes, active) = packed::speed::pack(speed, HandAction::Frag(1.));
+            let (back, action) = packed::speed::unpack(bytes, active);
+            assert_eq!(back, speed);
+            assert_eq!(
+                action,
+                if speed.z > 40.95 {
+                    HandAction::None
+                } else {
+                    HandAction::Frag(1.)
+                }
+            );
+        }
+        p.select_rifle(RifleVariant::SniperBolt);
+        assert!(p.tick(&map, true, false, DT).is_some());
+        for i in 0..76 {
+            check(&p, HandAction::Bolt(i as f32 / 76.));
+            p.tick(&map, false, i == 6, DT);
+        }
+        assert!(p.reload > 0.);
+        check(&p, HandAction::None);
+        for slot in [WeaponSlot::Frag, WeaponSlot::Smoke] {
+            p.frags = 1;
+            assert!(p.switch_weapon(slot));
+            p.equip = 0.;
+            for i in 0..=64 {
+                let t = i as f32 / 64.;
+                check(
+                    &p,
+                    if slot == WeaponSlot::Frag {
+                        HandAction::Frag(t)
+                    } else {
+                        HandAction::Smoke(t)
+                    },
+                );
+                p.charge_throw(DT);
+            }
+            if slot == WeaponSlot::Frag {
+                p.throw_frag(&map).unwrap();
+            } else {
+                p.throw_smoke(&map).unwrap();
+            }
+            assert_eq!(p.slot, WeaponSlot::Rifle);
+            for i in 0..64 {
+                check(&p, HandAction::Throw(i as f32 * DT));
+                p.tick(&map, false, false, DT);
+            }
+            check(&p, HandAction::None);
+        }
+    }
+
+    #[test]
+    fn hand_actions_keep_release_and_cancellation_on_snapshot_edges() {
+        use HandAction::*;
+        assert_eq!(Bolt(0.25).blend(Bolt(0.75), 0.5), Bolt(0.5));
+        assert_eq!(Frag(0.).blend(Frag(1.), 0.5), Frag(0.5));
+        assert_eq!(Frag(1.).blend(Throw(0.), 0.9), Frag(1.));
+        assert_eq!(Smoke(0.5).blend(None, 0.9), Smoke(0.5));
+        assert_eq!(Throw(0.95).blend(Throw(0.05), 0.5), Throw(0.95));
+        let map = Range::default();
+        let mut p = Player::default();
+        assert!(p.switch_weapon(WeaponSlot::Frag));
+        assert!(p.switch_weapon(WeaponSlot::Rifle));
+        assert_eq!(Pose::of(7, &p).action, None);
+        p.equip = 0.;
+        p.throw_frag(&map).unwrap();
+        assert_eq!(Pose::of(7, &p).action, Throw(0.));
+        p.slot = WeaponSlot::Binoculars;
+        assert_eq!(Pose::of(7, &p).action, None);
+        p.slot = WeaponSlot::Frag;
+        p.health.hp = 0;
+        assert_eq!(Pose::of(7, &p).action, None);
+    }
+
+    #[test]
     fn grenades_carry_their_kind_without_a_visible_shift() {
         for (pos, smoke) in [
             (vec3(-120.5, 3.2, 88.1), true),
@@ -11034,6 +11232,7 @@ mod tests {
             torch: false,
             rocket: false,
             limp: injury::Limp::Right,
+            action: HandAction::Bolt(0.35),
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -14205,6 +14404,7 @@ mod tests {
         let (mut map_b, mut b) = listener.world();
         let mut heard_by_shooter = vec![];
         let mut heard_by_listener = vec![];
+        let mut bolt_seen = false;
         let mut respawned = None;
         // Chat allows one message a second.
         for tick in 0..700 {
@@ -14238,6 +14438,9 @@ mod tests {
             let id = shooter.id;
             heard_by_shooter.extend(fired(shooter.update(input, &mut a, &mut map_a).unwrap()));
             let events = listener.update(default(), &mut b, &mut map_b).unwrap();
+            bolt_seen |= listener.others.iter().any(|o| {
+                o.id == id && matches!(o.action, HandAction::Bolt(t) if (0.2..0.6).contains(&t))
+            });
             heard_by_listener.extend(fired(
                 events.into_iter().filter(|e| e.shooter == id).collect(),
             ));
@@ -14250,6 +14453,7 @@ mod tests {
             respawned.is_some(),
             "the sniper came back for the second shot"
         );
+        assert!(bolt_seen, "the listener sees the M24 worked between shots");
         let expected = [
             RifleVariant::SniperBolt,
             RifleVariant::SniperBolt,
@@ -14277,6 +14481,7 @@ mod tests {
         let (mut other_map, mut other) = watcher.world();
         let (mut blasts, mut slots, mut clouds) = (0, vec![], vec![]);
         let mut ignitions = Vec::new();
+        let (mut held, mut released) = (false, false);
         let mut canisters = 0;
         for tick in 0..400 {
             let cmd = Input {
@@ -14292,6 +14497,10 @@ mod tests {
                 ..default()
             };
             watcher.update(idle, &mut other, &mut other_map).unwrap();
+            if let Some(o) = watcher.others.iter().find(|o| o.id == client.id) {
+                held |= matches!(o.action, HandAction::Smoke(_));
+                released |= held && matches!(o.action, HandAction::Throw(_));
+            }
             ignitions.extend(watcher.grenade_cues().iter().filter_map(|cue| match cue {
                 GrenadeCue::Ignite(pos) => Some(*pos),
                 _ => None,
@@ -14318,6 +14527,10 @@ mod tests {
             "observer hears a single ignition at the cloud"
         );
         assert_eq!(blasts, 0, "smoke does not explode");
+        assert!(
+            released,
+            "the observer sees the hand release the last smoke"
+        );
         assert!(canisters > 0, "the other client sees a canister fly (#777)");
         assert_eq!(player.health.hp, 100, "smoke does not hurt");
         assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());
