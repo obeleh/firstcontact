@@ -112,16 +112,18 @@ impl Grip {
         let gun = b[GUN].at;
         let hand = b[ARM[i] + 2].centre();
         let phase = (((seed % 101) * 37 + i as u64 * 29) % 101) as f32 / 100.;
+        // Open only the hand that already left the guard. On an
+        // ordinary rifle fall the grip releases against the ground
+        // and needs the curled padding represented by the hand shape.
+        let empty = i == 0 && injury::reload_phases(f.reload).0 > 0.;
         Self {
             socket: gun.rotation.inverse() * (hand - gun.translation),
-            // The empty support hand was already off the guard during
-            // extraction. Do not remake a rifle fist on the way down.
-            fingers: if i == 0 && injury::reload_phases(f.reload).0 > 0. {
+            fingers: if empty {
                 injury::glasses_fingers(false)[0]
             } else {
                 f.drivers().fingers[i]
             },
-            rest: if i == 0 {
+            rest: if empty {
                 [0.20, 0.055, 0.08, 0.105, 0.135]
             } else {
                 SLACK
