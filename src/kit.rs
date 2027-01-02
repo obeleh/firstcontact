@@ -380,7 +380,9 @@ pub struct ShadowOnlyMaterial(Handle<ShadowOnly>);
 pub fn shadow_only_plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        sling::draw.before(bevy::transform::TransformSystems::Propagate),
+        (collapse::show_prop, sling::draw)
+            .chain()
+            .before(bevy::transform::TransformSystems::Propagate),
     );
     app.add_plugins(MaterialPlugin::<ShadowOnly>::default());
     app.world_mut()
@@ -1678,6 +1680,14 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
                 if !show {
                     continue;
                 }
+            }
+            if let Some(fall) = fall
+                && fall.has_optics()
+                && matches!(part, ArmJoint::Binoculars)
+            {
+                *transform = Transform::from_translation(injury::RIFLE + figure.raise)
+                    .with_rotation(fall.weapon_rotation(figure));
+                continue;
             }
             *transform = match *part {
                 ArmJoint::SpentMagazine => props.spent.unwrap_or_default(),

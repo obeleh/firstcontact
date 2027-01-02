@@ -2,7 +2,7 @@
 #[path = "ragdoll.rs"]
 mod ragdoll;
 pub use ragdoll::{Collapse, collapsed_rig};
-pub(super) use ragdoll::{History, SLING, chest_capsules, dressed};
+pub(super) use ragdoll::{History, SLING, arm_capsules, chest_capsules, dressed};
 
 #[path = "kit_joint_limits.rs"]
 pub(super) mod limits;
@@ -45,6 +45,41 @@ impl Collapse {
         match hit {
             Some(h) => c.at_point(h.world_point, feet, yaw),
             None => c,
+        }
+    }
+}
+
+// The live inventory systems run in Update and clear binoculars on death.
+// Keep the sampled prop on the drawing rig, including replay and shadow.
+// Hide the rifle parent as well as the independently mounted magazine.
+pub(super) fn show_prop(
+    mut parts: Query<(&super::ArmJoint, &ChildOf, &mut Visibility)>,
+    parents: Query<&ChildOf, With<super::Joint>>,
+    soldiers: Query<(Option<&super::Remote>, Option<&super::LocalShadowBody>)>,
+) {
+    use super::ArmJoint::*;
+    for (part, parent, mut visible) in &mut parts {
+        if !matches!(part, Rifle | Magazine | Binoculars) {
+            continue;
+        }
+        let Ok(body) = parents.get(parent.parent()) else {
+            continue;
+        };
+        let Ok((remote, shadow)) = soldiers.get(body.parent()) else {
+            continue;
+        };
+        let optics = remote
+            .and_then(|r| r.collapse.as_ref())
+            .or_else(|| shadow.and_then(|s| s.collapse.as_ref()))
+            .is_some_and(Collapse::has_optics);
+        // Only this system hides the mount. The inventory systems
+        // restore the pair and magazines on respawn.
+        if optics || matches!(part, Rifle) {
+            visible.set_if_neq(if optics && !matches!(part, Binoculars) {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
         }
     }
 }

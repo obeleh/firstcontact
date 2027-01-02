@@ -742,7 +742,7 @@ fn the_pack_and_plate_carrier_are_inside_the_rigid_chest_contacts() {
     // Check indexed mesh vertices, including the rear corners the old
     // spine capsule missed. Exclude the straps above the shoulder line.
     let f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
-    let shapes = collision::shapes(&spawn(&f));
+    let shapes = collision::shapes(&spawn(&f), false);
     let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
     for name in ["Comms and webbing0", "Veteran 18", "carrier", "Veteran 20"] {
         let mesh = kit
@@ -1445,6 +1445,49 @@ fn the_dressed_handoff_is_independent_of_impact_before_the_first_tick() {
             "{name} worst pre-tick correction {} {:.2} mm",
             worst.1,
             worst.0 * 1000.
+        );
+    }
+}
+
+#[test]
+fn the_free_prop_starts_on_the_live_binoculars_without_a_rifle_impulse() {
+    let map = floor();
+    for lift in [0., 0.25, 0.5, 0.75, 1.] {
+        let f = crate::client::binoculars::local(&crate::sim::Player::default(), lift);
+        let pair = f.arms * f.hold.unwrap().pair;
+        let mut history = History::default();
+        history.sample(
+            &Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.),
+            0.,
+            H,
+        );
+        history.sample(&f, 0., H);
+        let c = Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).from_live(&mut history);
+        assert!(c.has_optics());
+        let island = c.island.as_ref().unwrap();
+        let prop = &island.links[GUN];
+        assert_eq!(prop.at, pair);
+        assert_eq!(prop.body.linear_velocity, Vec3::ZERO);
+        assert_eq!(prop.body.angular_velocity, Vec3::ZERO);
+        for shape in island.shapes.iter().filter(|s| s.link == GUN) {
+            assert!(
+                shape
+                    .ends
+                    .into_iter()
+                    .all(|p| p.length() + shape.radius < 0.16)
+            );
+        }
+        history.sample(&f, 0., H);
+        history.sample(&f, 0., H);
+        // The reviewed hit drives the head back away from the cups.
+        // On a forward fall the helmet can strike them in the first tick.
+        let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., 0)
+            .from_live(&mut history);
+        c.advance(&map, Transform::IDENTITY, 1. / 30.);
+        let at = c.island.as_ref().unwrap().links[GUN].at;
+        assert!(
+            at.translation.distance(pair.translation) < 0.03,
+            "{lift}: {at:?} vs {pair:?}"
         );
     }
 }

@@ -17,8 +17,8 @@ mod rig;
 mod solver;
 #[path = "trace_ragdoll.rs"]
 mod trace;
-pub(in crate::client::kit) use collision::chest_capsules;
 use collision::{Contact, Shape, contacts};
+pub(in crate::client::kit) use collision::{arm_capsules, chest_capsules};
 use rig::*;
 
 const H: f32 = 1. / 120.;
@@ -100,6 +100,7 @@ impl Grip {
 }
 
 struct Island {
+    optics: bool,
     grips: [Grip; 2],
     links: RigBodies,
     shapes: Vec<Shape>,
@@ -276,7 +277,13 @@ impl Collapse {
         let mut b = spawn(f);
         if let Some((old, turn, dt)) = previous.filter(|p| (0.001..=0.15).contains(&p.2)) {
             let rotate = Quat::from_rotation_y(turn);
-            for (link, prev) in b.iter_mut().zip(spawn(&old)) {
+            // Never estimate velocity across two different props.
+            let common = if f.hold.is_some() == old.hold.is_some() {
+                COUNT
+            } else {
+                GUN
+            };
+            for (link, prev) in b.iter_mut().zip(spawn(&old)).take(common) {
                 link.body.linear_velocity =
                     ((link.centre() - rotate * prev.centre()) / dt).clamp_length_max(8.);
                 link.body.angular_velocity =
@@ -289,7 +296,8 @@ impl Collapse {
             link.body.linear_velocity += self.speed;
         }
         let dir = self.direction;
-        let shapes = collision::shapes(&b);
+        let optics = f.hold.is_some();
+        let shapes = collision::shapes(&b, optics);
         let (struck, side, point) = self.strike(&b, &shapes);
         let variant = ((self.seed % 5) as f32 - 2.) * 0.06;
         // Transfer momentum to the loaded trunk as well as the struck
@@ -392,6 +400,7 @@ impl Collapse {
             }
         }
         self.island = Some(Box::new(Island {
+            optics,
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes,
             links: b,
@@ -457,7 +466,9 @@ impl Collapse {
             for (i, grip) in island.grips.iter_mut().enumerate() {
                 grip.pull(b, i, &c, self.elapsed);
             }
-            collision::sling(&mut c, b);
+            if !island.optics {
+                collision::sling(&mut c, b);
+            }
             island.plants.update(&mut c, b);
             let speed = b[..GUN]
                 .iter()
@@ -587,6 +598,10 @@ impl Collapse {
                 d.arms.rotation.inverse() * d.hands[i] * skeleton::grip_rotation(s).inverse();
         }
         f
+    }
+
+    pub(in crate::client::kit) fn has_optics(&self) -> bool {
+        self.island.as_ref().is_some_and(|island| island.optics)
     }
 
     pub(in crate::client::kit) fn weapon_rotation(&self, f: &Figure) -> Quat {

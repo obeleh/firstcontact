@@ -118,7 +118,23 @@ pub(in crate::client::kit) fn chest_capsules() -> impl Iterator<Item = ([Vec3; 2
         .map(|s| (s.ends, s.radius))
 }
 
-pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
+// Same dimensions for the local link shapes and a posed sleeve in the
+// sling solver. The shoulder end starts beyond the clavicle.
+const UPPER_START: f32 = 0.06;
+const UPPER_RADIUS: f32 = 0.072;
+const FORE_RADIUS: f32 = 0.058;
+
+pub(in crate::client::kit) fn arm_capsules(
+    [shoulder, elbow, wrist]: [Vec3; 3],
+) -> [([Vec3; 2], f32); 2] {
+    let start = shoulder.lerp(elbow, UPPER_START / sk::UPPER_ARM);
+    [
+        ([start, elbow], UPPER_RADIUS),
+        ([elbow, wrist], FORE_RADIUS),
+    ]
+}
+
+pub(super) fn shapes(b: &RigBodies, optics: bool) -> Vec<Shape> {
     let mut shapes = Vec::with_capacity(TRUNK.len() + 26);
     shapes.extend_from_slice(&TRUNK);
     let mut add = |link, a, z, radius| shapes.push(Shape::new(link, a, z, radius));
@@ -157,8 +173,13 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
         }
 
         let j = ARM[i];
-        add(j, Vec3::X * s * 0.06, Vec3::X * s * sk::UPPER_ARM, 0.072);
-        add(j + 1, Vec3::ZERO, Vec3::X * s * sk::FOREARM, 0.058);
+        add(
+            j,
+            Vec3::X * s * UPPER_START,
+            Vec3::X * s * sk::UPPER_ARM,
+            UPPER_RADIUS,
+        );
+        add(j + 1, Vec3::ZERO, Vec3::X * s * sk::FOREARM, FORE_RADIUS);
         let wrist = &b[j + 2];
         let local = |p| wrist.at.rotation.inverse() * (p - wrist.at.translation);
         let [index, pinky, middle] = [
@@ -170,6 +191,13 @@ pub(super) fn shapes(b: &RigBodies) -> Vec<Shape> {
         add(j + 2, tip(index), tip(pinky), 0.025);
         let thumb = [sk::FINGER1_3_L, sk::FINGER1_3_R][i];
         add(j + 2, tip(thumb), tip(middle), 0.018);
+    }
+    if optics {
+        // binoculars::parts, from the rubber eyecups to the objective bells.
+        for x in [-0.034, 0.034] {
+            add(GUN, vec3(x, 0., -0.03), vec3(x, 0., -0.119), 0.031);
+        }
+        return shapes;
     }
     add(
         GUN,

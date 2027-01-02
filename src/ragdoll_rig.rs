@@ -332,19 +332,27 @@ pub(super) fn spawn(f: &Figure) -> RigBodies {
             vec3(0.15, 0.14, 0.15),
         ));
     }
-    let mut gun = Link::new(
-        Free,
-        GUN,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        3.8,
-        vec3(0., -0.08, -0.38),
-        vec3(0.08, 0.25, 0.94),
-    );
-    let frame = f.arms * kit::ArmJoint::Rifle.pose(f);
-    gun.at =
-        Transform::from_translation(frame.transform_point(RIFLE)).with_rotation(frame.rotation);
-    bodies.push(gun);
+    // The free link follows the prop actually in hand. A rifle mount
+    // under the optics pose is only a hidden render parent.
+    let (at, mass, com, size) = if let Some(hold) = f.hold {
+        (
+            f.arms * hold.pair,
+            0.85,
+            vec3(0., 0., -0.08),
+            vec3(0.13, 0.063, 0.15),
+        )
+    } else {
+        let frame = f.arms * kit::ArmJoint::Rifle.pose(f);
+        (
+            Transform::from_translation(frame.transform_point(RIFLE)).with_rotation(frame.rotation),
+            3.8,
+            vec3(0., -0.08, -0.38),
+            vec3(0.08, 0.25, 0.94),
+        )
+    };
+    let mut prop = Link::new(Free, GUN, Vec3::ZERO, Vec3::ZERO, mass, com, size);
+    prop.at = at;
+    bodies.push(prop);
     for j in 1..GUN {
         let parent = bodies[bodies[j].parent].at;
         bodies[j].place(parent);
