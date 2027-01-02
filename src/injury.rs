@@ -1724,11 +1724,15 @@ impl FootLock {
         // boot's spot may stand higher or lower than the gait's.
         let floor = |at: Vec3| under(at).0.y;
         // How high boot `i`'s heel at `heel` stands on the ground: on the
-        // highest ground under it, as `Figure::stand_on` stands the gait's,
-        // not down a stair its heel overhangs.
+        // ground under it, or, where the ground under its ball rises above
+        // the slope under the heel, as a stair's tread its heel overhangs,
+        // as much higher, so the sole lies on the tread.
         let rest = |f: &Figure, i: usize, heel: Vec3| {
             let toe = heel - back(f, i) + ball(f, i);
-            floor(heel).max(floor(toe) + heel.y - toe.y)
+            let (on, normal) = under(heel);
+            let run = (toe - on).with_y(0.);
+            let slope = on.y - (normal.x * run.x + normal.z * run.z) / normal.y.max(0.2);
+            on.y + (floor(toe) - slope).max(0.)
         };
         // The ankle of a boot pivoting on its toe tip at `tip`, its ball at
         // the gait's height.
@@ -2082,10 +2086,12 @@ impl FootLock {
                     let stood = gait[i] + ball(figure, i);
                     let ground = stood.y.min((gait[i] + back(figure, i)).y);
                     // A stepping boot's heel and ball stay out of the ground
-                    // the gait's stands on.
+                    // under them.
                     let clear = |f: &Figure, ankle: Vec3| {
-                        let low = (ankle + ball(f, i)).y.min((ankle + back(f, i)).y);
-                        ankle + Vec3::Y * (ground - low).max(0.)
+                        let low = [ball(f, i), back(f, i)]
+                            .map(|sole| ankle + sole)
+                            .map(|at| at.y - floor(at));
+                        ankle + Vec3::Y * (-low[0].min(low[1])).max(0.)
                     };
                     if step > 0. {
                         ankles[i] = clear(figure, ankles[i]);
