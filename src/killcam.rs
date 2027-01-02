@@ -1,5 +1,5 @@
 //! Killcam (#252): after a rifle or grenade kill, the camera replays the
-//! last twelve seconds from the killer's eyes (#872), with their crosshair, name,
+//! last nine seconds from the killer's eyes (#872), with their crosshair, name,
 //! weapon and the hits that brought you down, and their health and rounds
 //! left as the replay runs (#341), which the bottom-right health and ammo
 //! HUD show too (#414). A fall, a team switch or your own grenade has
@@ -919,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rifle_kill_replays_the_last_twelve_seconds_and_counts_the_killers_hits() {
+    fn a_rifle_kill_replays_the_last_nine_seconds_and_counts_the_killers_hits() {
         let rifle = Cause::Rifle {
             weapon: "M16A4".into(),
             headshot: false,
@@ -930,8 +930,8 @@ mod tests {
         assert_eq!(replay.weapon, "M16A4");
         // The hit before the window and the other shooter's hit don't count.
         assert_eq!((replay.hits, replay.damage), (2, 110));
-        assert_eq!(replay.tick(0.), 1000. - 768.);
-        assert_eq!(replay.length(), 928);
+        assert_eq!(replay.tick(0.), 1000. - 576.);
+        assert_eq!(replay.length(), 736);
         let grenade = replay_of(Cause::Grenade).unwrap();
         assert_eq!(grenade.weapon, "Grenade");
     }
@@ -1172,7 +1172,7 @@ mod tests {
         };
         let replay = replay(&kill(2, rifle), 1, &recording, None).unwrap();
         let start = replay.tick(0.) as u64;
-        assert_eq!(start, death - 768);
+        assert_eq!(start, death - 576);
         for step in 0..=replay.length() {
             let tick = start + step;
             let killer = recording.at(tick as f64)[1];

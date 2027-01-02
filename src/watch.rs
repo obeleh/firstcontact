@@ -1990,18 +1990,18 @@ mod tests {
         watch.killcam = true;
         assert_eq!(look(&mut watch, 10.), (Some(ME), 10., true));
         assert_eq!(look(&mut watch, 21.), (None, 21., false), "the fall first");
-        // Twelve seconds before the kill, through the killer's eyes.
-        assert_eq!(look(&mut watch, 21.5), (Some(9), 8., true));
-        assert_eq!(look(&mut watch, 33.), (Some(9), 19.5, true));
-        assert_eq!(look(&mut watch, 34.), (Some(9), 20.5, false));
+        // Nine seconds before the kill, through the killer's eyes.
+        assert_eq!(look(&mut watch, 21.5), (Some(9), 11., true));
+        assert_eq!(look(&mut watch, 30.), (Some(9), 19.5, true));
+        assert_eq!(look(&mut watch, 31.), (Some(9), 20.5, false));
         let cam = watch.killcam_shown().unwrap();
         assert_eq!((cam.name.as_str(), cam.weapon.as_str()), ("P9", "M16A4"));
         assert_eq!(watch.killer().unwrap().id, 9);
         // The timeline stays at the playhead.
-        assert_eq!(watch.playback.as_ref().unwrap().time(), 34.);
-        assert_eq!(look(&mut watch, 36.5), (None, 36.5, false), "over");
+        assert_eq!(watch.playback.as_ref().unwrap().time(), 31.);
+        assert_eq!(look(&mut watch, 33.5), (None, 33.5, false), "over");
         assert_eq!(
-            look(&mut watch, 30.),
+            look(&mut watch, 27.),
             (Some(9), 16.5, true),
             "skipping back"
         );

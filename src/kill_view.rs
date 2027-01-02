@@ -3,7 +3,7 @@
 use super::{Peer, transport::Reply};
 use serde::{Deserialize, Serialize};
 
-pub const BEFORE: u64 = 12 * 64;
+pub const BEFORE: u64 = 9 * 64;
 pub const AFTER: u64 = 160;
 // Earlier seconds already exist in the victim's snapshot history.
 const DETAIL: u64 = 5 * 64;

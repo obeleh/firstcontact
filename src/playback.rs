@@ -259,7 +259,7 @@ impl Playback {
 /// before it, with a margin (#252, #872).
 pub const RECORDED_TICKS: u64 = crate::net::KILL_LEAD + 4 * 64;
 
-/// The last sixteen seconds of every soldier's pose, the player's own included,
+/// The last thirteen seconds of every soldier's pose, the player's own included,
 /// and of every shot, for the killcam (#252).
 #[derive(Default)]
 pub struct Recording {
