@@ -8,10 +8,12 @@ from pathlib import Path
 
 from PIL import Image
 from sequence import (
+    ACTIONS,
     ACTORS,
     ADVERSARIAL,
     JUDGE,
     VIEWS,
+    action_marks,
     compare_variants,
     encode,
     inputs,
@@ -23,6 +25,54 @@ from sequence import (
 
 
 class Sequence(unittest.TestCase):
+    def test_remote_actions_use_the_working_side_and_complete_the_exchange(self):
+        for name, case in ACTIONS.items():
+            for view in VIEWS:
+                env = inputs(case, "rifleman", view)
+                self.assertEqual(json.loads(env["FC_PARADE_SEQUENCE"]), case["track"])
+                self.assertEqual(int(env["FC_SHOT_SETTLE"]), 150 + case["frames"])
+                if view == "side":
+                    self.assertEqual(
+                        env["FC_PARADE_TURN"],
+                        "270" if name in ("bolt", "throw") else "90",
+                    )
+        rows = [
+            {
+                "handling": {"reload": 0.0},
+                "input": {"ammo": 1, "shot": False, "reload": 0.0},
+            }
+            for _ in range(103)
+        ]
+        rows[8]["input"].update(shot=True, ammo=0)
+        rows[22]["input"].update(ammo=0, reload=1.48)
+        rows[-1]["input"]["ammo"] = 20
+        track = ACTIONS["magazine"]["track"]
+        with self.assertRaisesRegex(ValueError, "Missing drawn reload"):
+            action_marks(rows, track)
+        for i in range(45):
+            rows[22 + i]["handling"]["reload"] = i / 45
+        marks = action_marks(rows, track)
+        self.assertLess(marks["drop"], marks["draw"])
+        self.assertLess(marks["clear"], marks["seat"])
+        with self.assertRaisesRegex(ValueError, "Incomplete magazine"):
+            action_marks(rows, ACTIONS["reload"]["track"])
+
+    def test_throw_requires_release_and_recovery(self):
+        track = ACTIONS["throw"]["track"]
+        rows = [
+            {"handling": {"held": False, "through": 0.0, "charge": 0.0}}
+            for _ in range(205)
+        ]
+        rows[98]["handling"].update(held=True, charge=1.0)
+        with self.assertRaisesRegex(ValueError, "Missing drawn through"):
+            action_marks(rows, track)
+        rows[120]["handling"]["through"] = 0.4
+        rows[142]["handling"]["through"] = 0.6
+        self.assertEqual(action_marks(rows, track)["reach"], 120)
+        rows[99]["handling"]["held"] = True
+        with self.assertRaisesRegex(ValueError, "late release"):
+            action_marks(rows, track)
+
     def test_terminal_still_and_variant_clock(self):
         with tempfile.TemporaryDirectory(dir="tmp") as name:
             folder = Path(name)

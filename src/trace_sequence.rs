@@ -5,7 +5,7 @@ use crate::{
     client::muzzle_flash::MuzzleFlashes,
     injury::Figure,
     net::Pose,
-    sim::{DT, Player, Range, WeaponSlot},
+    sim::{DT, Player, Range, RifleVariant, WeaponSlot},
 };
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -18,11 +18,29 @@ struct Plan {
     aim: [u32; 2],
     fire: [u32; 2],
     reload: Option<u32>,
+    // Row 4.4. Single action, fixed camera, one real simulation clock.
+    action: Option<Action>,
+    // Select frag, begin charging, release.
+    grenade: Option<[u32; 3]>,
     binoculars: Option<[u32; 2]>,
     flinch: Option<u32>,
     pitch: Vec<(u32, f32)>,
     head: Vec<(u32, f32)>,
     eyes: Vec<(u32, f32)>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Reload,
+    Magazine,
+    Bolt,
+    Throw,
+}
+
+// Offline parades have no scoreboard to supply the remote rifle label.
+pub(in crate::client) fn parade_rifle() -> Option<&'static str> {
+    (plan()?.action == Some(Action::Bolt)).then(|| RifleVariant::SniperBolt.specs().label)
 }
 
 static PLAN: OnceLock<Plan> = OnceLock::new();
@@ -56,8 +74,7 @@ fn angle(keys: &[(u32, f32)], i: u32) -> Option<f32> {
 }
 
 impl Plan {
-    // Reconstruct from the trigger edge so querying a frame twice cannot
-    // fire twice. All shooting here is stationary under settled sights.
+    // Reconstruct from the start so querying a frame twice cannot fire twice.
     fn apply(&self, i: u32, pose: &mut Pose, map: &Range) -> bool {
         let aiming = |f| (self.aim[0]..self.aim[1]).contains(&f);
         pose.aiming = pose.alive() && aiming(i);
@@ -65,7 +82,7 @@ impl Plan {
             pose.pitch = pitch;
         }
         let [first, end] = self.fire;
-        if first >= end || i < first {
+        if self.action.is_none() && (first >= end || i < first) {
             return false;
         }
         let mut p = Player {
@@ -75,11 +92,18 @@ impl Plan {
             pitch: pose.pitch,
             ..default()
         };
+        match self.action {
+            Some(Action::Bolt) => p.select_rifle(RifleVariant::SniperBolt),
+            Some(Action::Magazine) => p.ammo = 1,
+            Some(Action::Throw) => p.frags = 1, // Last frag returns to rifle on release.
+            _ => {}
+        }
+        let start = if self.action.is_some() { 0 } else { first };
         let mut next = 0;
         let mut fired = false;
-        for frame in first..=i {
+        for frame in start..=i {
             // Assign every sim tick to exactly one recorded interval.
-            let last = ((frame - first) as f32 / RECORDING_RATE / DT).round() as u32;
+            let last = ((frame - start) as f32 / RECORDING_RATE / DT).round() as u32;
             p.ads = f32::from(aiming(frame));
             if let Some([on, off]) = self.binoculars {
                 if frame == on {
@@ -88,16 +112,32 @@ impl Plan {
                     p.switch_weapon(WeaponSlot::Rifle);
                 }
             }
+            if let Some([on, _, _]) = self.grenade
+                && frame == on
+            {
+                p.switch_weapon(WeaponSlot::Frag);
+            }
             while next <= last {
+                if let Some([_, charge, release]) = self.grenade {
+                    if (charge..release).contains(&frame) {
+                        p.charge_throw(DT);
+                    } else if frame == release && p.charge > 0. {
+                        p.throw_frag(map).expect("recorded throw");
+                    }
+                }
                 let shot = p.tick(
                     map,
-                    frame < end,
+                    (first..end).contains(&frame),
                     pose.alive() && self.reload == Some(frame),
                     DT,
                 );
                 fired |= frame == i && shot.is_some();
                 next += 1;
             }
+        }
+        if self.action.is_some() {
+            *pose = Pose::of(pose.id, &p).as_sent();
+            return fired;
         }
         pose.glasses = p.slot == WeaponSlot::Binoculars;
         pose.ammo = p.ammo;
@@ -166,6 +206,28 @@ pub(in crate::client) fn gaze() -> Option<Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_actions_sample_the_wire_and_trigger_only_at_the_recorded_edge() {
+        use crate::net::HandAction;
+        let map = Range::default();
+        let sample = |spec: &str, i| {
+            let plan: Plan = serde_json::from_str(spec).unwrap();
+            let mut pose = Pose::of(1, &Player::default());
+            let fired = plan.apply(i, &mut pose, &map);
+            (fired, pose)
+        };
+        let bolt = r#"{"action":"bolt","fire":[10,11]}"#;
+        assert!(sample(bolt, 10).0);
+        let (shot, p) = sample(bolt, 23);
+        assert!(!shot && matches!(p.action, HandAction::Bolt(t) if (0.3..0.4).contains(&t)));
+        assert_eq!(sample(bolt, 48).1.action, HandAction::None);
+        let toss = r#"{"action":"throw","grenade":[8,45,99]}"#;
+        assert_eq!(sample(toss, 8).1.action, HandAction::Frag(0.));
+        assert_eq!(sample(toss, 98).1.action, HandAction::Frag(1.));
+        assert!(matches!(sample(toss, 99).1.action, HandAction::Throw(t) if t < 0.06));
+        assert_eq!(sample(toss, 131).1.action, HandAction::None);
+    }
+
     #[test]
     fn each_round_triggers_once_and_reload_is_interrupted() {
         let map = Range::default();

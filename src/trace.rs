@@ -399,6 +399,7 @@ fn write_frame(
             })
             .flatten();
         let ground = out.intent.get("FC_PARADE_GROUND").is_some_and(|v| v == "1");
+        let [reload, bolt, charge, through] = actor.action_phases();
         let row = json!({
             "version":1,"actor":id,"shot":shot,"frame":frame,"image":path,"fps":RECORDING_RATE,
             "index":out.frames - (settle-frame) - 1,"frames":out.frames,"pose_frame":s.clock,
@@ -408,6 +409,8 @@ fn write_frame(
                      "limp":p.limp.bits(),"flinch":wounds.flinches.get(&id).map(|f| f.elapsed),
                      "ammo":p.ammo,"recoil":p.recoil,"shot":s.cue.shot,
                      "height":p.height,"aim":p.aiming,"glasses":p.glasses,"reload":p.reload},
+            "handling":{"reload":reload,"bolt":bolt,"charge":charge,"through":through,
+                        "held":actor.grenade_smoke.is_some()},
             "solved":updated,"veteran":skin.map(|v| v.veteran),
             "pre":skin.map(|v|drivers(*root,&v.drivers)), "post":skin.map(|v|solved(*root,&v.bones)),
             "rewind":rewind,"agreement":detail,"physics":physics,"contacts":contacts(*root,children,&parts,&arms,p,skin,ground.then_some(&map)),

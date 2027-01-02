@@ -116,6 +116,27 @@ measurements.json and game.log. The run manifest records inputs and the binary
 hash. worst.json links per-step maxima across views to their take, zero-based
 video index and game frame number. Decode time is index / 30 seconds.
 
+### Remote weapon actions (4.4)
+
+```bash
+scripts/animation-audit/sequence.sh tmp/actions --actions --actor rifleman
+scripts/animation-audit/sequence.sh tmp/bolt --action bolt --view side --actor veteran
+scripts/animation-audit/judge-set.sh tmp/row44 --actions-only
+```
+
+Choose one or more `--action` values (`reload`, `magazine`, `bolt`, `throw`) or
+`--actions` for all four. The judge set includes the rifleman from the close
+(1.8 m), side (3.2 m) and gameplay (11 m) cameras under `actions/`. These are
+forward distances. Each camera is offset to keep the observer's weapon clear.
+The first two takes fire one round from a full and a last-round magazine,
+respectively. The third fires an M24. The fourth selects the last frag, holds
+the trigger and releases it. The offline parade serializes and decodes each
+simulated pose before feeding the normal remote renderer. No projectile
+flight or network delay is staged. The `handling` trace records the drawn
+reload, bolt, charge and follow-through phases and whether a grenade is held.
+
+### Continuous take controls
+
 The motion plan uses the existing parade movement legs, ground ray, ADS easing,
 fatal hit and ragdoll. The extra `FC_PARADE_SEQUENCE` JSON is for one traced
 soldier. Intervals are zero-based, end exclusive. Head and eye keyframes are
@@ -275,7 +296,8 @@ prompt.md. It rejects existing destinations and cleans temporary frames.
 3. For the named pass, give the reviewer the root prompt.md. The 30 legacy
    sheets keep the round 23 names. The 16 motion/ movies include the terminal
    still and allow adjacent-frame checks. sequence/index.html links all nine
-   uncut takes, event sheets and traces. Score the continuous action and
+   uncut takes, event sheets and traces. actions/index.html links the twelve
+   remote weapon takes. Score the continuous action and
    military posture independently. The PM retains the frame and test gates.
 
 The pivot and start/stop pairs use portions of the same running reversal.

@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 sys.dont_write_bytecode = True
 from blind import check_local, packet
 from compare import ROOT, SLOT, capture, controls, revision, settings
-from sequence import ACTORS, JUDGE, VIEWS, encode, record
+from sequence import ACTIONS, ACTORS, JUDGE, VIEWS, encode, record
 
 
 def still(turns, distance, pitch, *, first=0, count=1, height=1.8, **extra):
@@ -288,6 +288,12 @@ def run_sequence(out, game):
     return round(time.monotonic() - start, 2)
 
 
+def run_actions(out, game):
+    start = time.monotonic()
+    record(out / "actions", game, ACTIONS, ["rifleman"], VIEWS)
+    return round(time.monotonic() - start, 2)
+
+
 def write_prompt(out, refs):
     template = Path(__file__).with_name("judge.md").read_text()
     rubric = Path(__file__).with_name("rubric.md").read_text()
@@ -303,14 +309,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, help="New folder in local ignored scratch")
     parser.add_argument("--refs", type=Path, default=SLOT.parents[1] / "gasp-ref")
+    parser.add_argument(
+        "--actions-only",
+        action="store_true",
+        help="Only the twelve row 4.4 observer takes",
+    )
     args = parser.parse_args()
     out, refs = args.out.resolve(), args.refs.resolve()
     os.chdir(ROOT)
     cfg = settings()
-    for path in [
-        SLOT,
-        *(refs / f for f in ("pivot.png", "coat.png", "traverse.png", "gasp.mp4")),
-    ]:
+    required = [SLOT]
+    if not args.actions_only:
+        required.extend(
+            refs / f for f in ("pivot.png", "coat.png", "traverse.png", "gasp.mp4")
+        )
+    for path in required:
         if not path.is_file():
             parser.error(f"Missing local dependency {path}")
     check_local(out)
@@ -336,6 +349,10 @@ def main():
     game = sp.check_output(
         ["scripts/background-app.sh", ROOT / "target/release/first-contact"], text=True
     ).strip()
+    if args.actions_only:
+        run_actions(out, game)
+        print(out / "actions/index.html")
+        return
     with Path(game).open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     timings = {"build": round(time.monotonic() - start, 2)}
@@ -358,19 +375,22 @@ def main():
     begin = time.monotonic()
     with ThreadPoolExecutor(max_workers=4) as pool:
         seq = pool.submit(run_sequence, out, game)
+        actions = pool.submit(run_actions, out, game)
         jobs = {k: pool.submit(render, out, game, cfg, k) for k in [*STILLS, *MOTION]}
         timings["sheets"] = {name: job.result() for name, job in jobs.items()}
         timings["sequence"] = seq.result()
+        timings["actions"] = actions.result()
     timings["capture_wall"] = round(time.monotonic() - begin, 2)
     save()
-    seq_manifest = json.loads((out / "sequence/manifest.json").read_text())
+    for folder in ("sequence", "actions"):
+        run = json.loads((out / folder / "manifest.json").read_text())
+        if run["commit"] != commit or run["binary"] != digest:
+            raise RuntimeError(f"Mismatched {folder} recording")
     with Path(game).open("rb") as binary:
         if (
             revision("HEAD") != commit
             or settings() != cfg
             or hashlib.file_digest(binary, "sha256").hexdigest() != digest
-            or seq_manifest["commit"] != commit
-            or seq_manifest["binary"] != digest
         ):
             raise RuntimeError("Revision, game or settings changed during recording")
     begin = time.monotonic()

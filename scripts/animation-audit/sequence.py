@@ -116,6 +116,28 @@ ADVERSARIAL = {
 }
 
 
+# Row 4.4. A partial magazine and an empty one go through the same
+# authored exchange. Start the second take with the last round in the gun.
+ACTIONS = {
+    name: {
+        "frames": 103,
+        "track": {"action": name, "fire": [8, 9], "reload": 22},
+        "steps": {name: 0},
+    }
+    for name in ("reload", "magazine")
+}
+ACTIONS["bolt"] = {
+    "frames": 67,
+    "track": {"action": "bolt", "fire": [10, 11]},
+    "steps": {"bolt": 0},
+}
+ACTIONS["throw"] = {
+    "frames": 205,
+    "track": {"action": "throw", "grenade": [8, 45, 99]},
+    "steps": {"throw": 0},
+}
+
+
 # Row 2.12. Face across the grade, walk through several changes of
 # support, stop and pivot. No sequence track, so this also exercises
 # FC_PARADE_GROUND without the optional action plan.
@@ -161,6 +183,30 @@ def inputs(case, actor, view):
         env["FC_SHOT"] = (
             f"{x + d * math.sin(a)},{height},{z + d * math.cos(a)},{yaw},{pitch}"
         )
+        return env
+
+    if "action" in case["track"]:
+        # Look into the working hand. The bolt and throwing arm are on
+        # the right, the pouch and magazine on the left.
+        right = case["track"]["action"] in ("bolt", "throw")
+        turn, distance, pitch = {
+            "close": (230 if right else 130, 1.8, -8),
+            "side": (270 if right else 90, 3.2, -10),
+            "gameplay": (215 if right else 145, 11, -3),
+        }[view]
+        # Keep the 10 m target and the observer's rifle off the silhouette.
+        shift = {"close": -0.42, "side": -0.7, "gameplay": -1.6}[view]
+        env = controls(
+            str(turn),
+            distance,
+            pitch,
+            case["frames"],
+            ACTORS[actor],
+            FC_PARADE_X=str(shift),
+            FC_SHOT_WEATHER="day,clear,sun50",
+            FC_PARADE_SEQUENCE=json.dumps(case["track"], separators=(",", ":")),
+        )
+        env["FC_SHOT"] = f"{-1.9 - shift},0,0,0,{pitch}"
         return env
 
     # Hold the subject's world path constant when changing the camera.
@@ -321,6 +367,66 @@ def peaks(rows):
     return result
 
 
+def action_marks(rows, track):
+    """Mark the actual drawn stroke. An input alone cannot pass the review."""
+    phases = [r["handling"] for r in rows]
+
+    def first(key, threshold):
+        for i, stage in enumerate(phases):
+            if stage[key] >= threshold:
+                return i
+        raise ValueError(f"Missing drawn {key} at {threshold}")
+
+    marks = {"ready": len(rows) - 4}
+    if "fire" in track:
+        i = marks["fire"] = track["fire"][0]
+        if not (
+            rows[i]["input"]["shot"]
+            and rows[i]["input"]["ammo"] == rows[i - 1]["input"]["ammo"] - 1
+        ):
+            raise ValueError("Missing action shot")
+    if "reload" in track:
+        i = marks["reload"] = track["reload"]
+        if not (
+            (rows[i]["input"]["ammo"] == 0) == (track["action"] == "magazine")
+            and rows[i]["input"]["reload"] > 1.4
+            and rows[-1]["input"]["reload"] == 0
+            and rows[-1]["input"]["ammo"] > rows[i]["input"]["ammo"]
+        ):
+            raise ValueError("Incomplete magazine exchange")
+        # kit_actions.rs drop, take, clear and seat thresholds.
+        marks.update(
+            drop=first("reload", 0.34),
+            draw=first("reload", 0.45),
+            clear=first("reload", 0.565),
+            seat=first("reload", 0.77),
+        )
+    elif track["action"] == "bolt":
+        marks.update(
+            lift=first("bolt", 0.17),
+            back=first("bolt", 0.30),
+            home=first("bolt", 0.58),
+            lock=first("bolt", 0.70),
+        )
+    else:
+        draw, wind, release = track["grenade"]
+        if not (
+            phases[release - 1]["held"] and not any(h["held"] for h in phases[release:])
+        ):
+            raise ValueError("Missing grenade in hand or late release")
+        marks.update(
+            draw=draw,
+            wind=wind,
+            cocked=first("charge", 0.95),
+            release=release,
+            reach=first("through", 0.34),
+            recover=first("through", 0.59),
+        )
+    if any(phases[-1].values()):
+        raise ValueError("Unfinished weapon action")
+    return marks
+
+
 def verify(rows, case):
     if len(rows) != case["frames"] or any(
         not r["post"] or r["fps"] != 30 or r["frame"] != r["pose_frame"] for r in rows
@@ -345,7 +451,9 @@ def verify(rows, case):
             and all(not r["alive"] for r in rows[i:])
         ):
             raise ValueError("Missing live-to-physics handoff")
-    if "fire" in case["track"]:
+    if "action" in case["track"]:
+        return action_marks(rows, case["track"])
+    elif "fire" in case["track"]:
         i = case["track"]["fire"][0]
         if not (
             rows[i]["input"]["shot"]
@@ -410,9 +518,9 @@ def export(raw, case, actor, folder):
         raise ValueError(f"Unexpected actor {key}")
     rows = tracks[key]
     analyze(rows)
-    verify(rows, case)
+    drawn = verify(rows, case)
     steps = case["steps"]
-    marks = {**steps, **case.get("marks", {})}
+    marks = {**steps, **case.get("marks", {}), **(drawn or {})}
     # Case windows include the lead-in. Label the actual input edges.
     if case is ADVERSARIAL["movement"]:
         marks.update({"start-cancel": 8, "stop-restart": 42})
@@ -553,6 +661,10 @@ def main():
         action="store_true",
         help="Row 8.13 grouped movement, weapon and crawl cases",
     )
+    parser.add_argument(
+        "--actions", action="store_true", help="Row 4.4 remote weapon actions"
+    )
+    parser.add_argument("--action", choices=ACTIONS, action="append")
     parser.add_argument("--group", choices=ADVERSARIAL, action="append")
     parser.add_argument("--view", choices=[*VIEWS, "difficult"], action="append")
     parser.add_argument(
@@ -566,7 +678,11 @@ def main():
     args = parser.parse_args()
     groups = {"": JUDGE}
     views = list(VIEWS)
-    if args.terrain:
+    if args.actions or args.action:
+        if args.adversarial or args.group or args.terrain:
+            parser.error("Choose actions, terrain or adversarial")
+        groups = {k: ACTIONS[k] for k in args.action or ACTIONS}
+    elif args.terrain:
         if args.adversarial or args.group:
             parser.error("Choose terrain or adversarial")
         groups = {name: terrain_case(name) for name in TERRAIN}

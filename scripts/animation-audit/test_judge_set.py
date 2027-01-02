@@ -59,6 +59,17 @@ class JudgeSet(unittest.TestCase):
             7,
         )
 
+    def test_named_review_includes_all_twelve_remote_weapon_takes(self):
+        with patch.object(judge, "record") as record:
+            judge.run_actions(self.root, "game")
+            folder, _, groups, actors, views = record.call_args.args
+        self.assertEqual(folder, self.root / "actions")
+        self.assertEqual(set(groups), {"reload", "magazine", "bolt", "throw"})
+        self.assertEqual(actors, ["rifleman"])
+        self.assertEqual(set(views), {"close", "side", "gameplay"})
+        judge.write_prompt(self.root, self.root)
+        self.assertIn("actions/index.html", (self.root / "prompt.md").read_text())
+
     def test_inventory_and_manual_clock(self):
         judge.write_prompt(self.root, self.root / "references")
         text = (self.root / "prompt.md").read_text()

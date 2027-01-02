@@ -27,6 +27,18 @@ Report the six dimensions and an overall sequence score per take. Keep the
 minimum visible score and responsible take and frame for each dimension and
 the overall sequence. A broken transition in any view blocks sign-off.
 
+## Remote weapon actions · 4.4
+
+Review actions/index.html and all twelve actions/{reload,magazine,bolt,throw}-rifleman-{close,side,gameplay}/take.mp4
+files and their events.jpg sheets. These are separate fixed-clock observer takes
+through the snapshot codec. Compare a partial reload with the empty magazine
+swap. Check old magazine release, pouch retrieval, insertion and return to grip.
+Follow the M24 hand and handle through lift, pull, push and lock. Check the
+grenade in the hand, wind-up, release, follow-through and rifle recovery.
+Identify the weakest view and timestamp per action. Score visible movement
+under actions. Mark obscured contact unseen. These takes do not show grenade
+flight, live network latency or the other two soldier variants.
+
 ## Movement standard · 0.6 and 0.7
 
 Open all three local UE5 Game Animation Sample Project sheets. GASP is the

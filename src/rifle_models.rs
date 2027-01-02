@@ -1251,6 +1251,9 @@ pub fn show(
     let replay = watch.as_deref().and_then(watch::Watch::recorded_scores);
     let scores = replay.unwrap_or_else(|| link.as_ref().map_or(&[][..], |l| l.scores()));
     let weapon = |id| {
+        if link.is_none() && replay.is_none() {
+            return trace::sequence::parade_rifle();
+        }
         scores
             .iter()
             .find(|s| s.id == id)
