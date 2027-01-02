@@ -134,6 +134,9 @@ the trigger and releases it. The offline parade serializes and decodes each
 simulated pose before feeding the normal remote renderer. No projectile
 flight or network delay is staged. The `handling` trace records the drawn
 reload, bolt, charge and follow-through phases and whether a grenade is held.
+For throws, `trigger` marks the input edge. The drawn `release` must coincide
+with `reach` at phase 0.34. Watch the fingers open and stay open until the
+arm starts to recover.
 
 ### Continuous take controls
 

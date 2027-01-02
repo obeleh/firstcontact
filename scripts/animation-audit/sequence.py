@@ -409,17 +409,19 @@ def action_marks(rows, track):
             lock=first("bolt", 0.70),
         )
     else:
-        draw, wind, release = track["grenade"]
-        if not (
-            phases[release - 1]["held"] and not any(h["held"] for h in phases[release:])
-        ):
-            raise ValueError("Missing grenade in hand or late release")
+        draw, wind, trigger = track["grenade"]
+        reach = first("through", 0.34)
+        if reach <= trigger or not all(h["held"] for h in phases[trigger - 1 : reach]):
+            raise ValueError("Missing grenade before forward reach")
+        if any(h["held"] for h in phases[reach:]):
+            raise ValueError("Grenade still held after forward reach")
         marks.update(
             draw=draw,
             wind=wind,
             cocked=first("charge", 0.95),
-            release=release,
-            reach=first("through", 0.34),
+            trigger=trigger,
+            release=reach,
+            reach=reach,
             recover=first("through", 0.59),
         )
     if any(phases[-1].values()):

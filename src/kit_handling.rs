@@ -83,6 +83,29 @@ impl Handling {
         self.draw == 0. && self.reload == 0. && self.bolt == 0.
     }
 
+    /// The launcher takes both hands immediately and skips advance().
+    /// A suspended grenade would otherwise reappear when it is lowered.
+    pub fn stow_grenade(&mut self) {
+        if self.item == Item::Grenade {
+            self.item = Item::Rifle;
+            self.draw = 0.;
+            self.charge = 0.;
+            self.through = 0.;
+        }
+    }
+
+    /// Use the same drawn stroke for the local shadow and the observer.
+    /// On cancellation keep the item until the glove reaches the carrier.
+    pub fn held<T>(self, previous: Option<T>, selected: Option<T>) -> Option<T> {
+        if self.item != Item::Grenade || self.draw < 0.6 || self.through >= actions::THROW_RELEASE {
+            None
+        } else if self.through > 0. {
+            previous.or(selected)
+        } else {
+            selected.or(previous)
+        }
+    }
+
     // Only one path changes at a time. On reversal, walk back from the
     // last drawn sample, including when a second switch cancels the first.
     pub fn advance(
@@ -112,7 +135,7 @@ impl Handling {
         for iteration in 0..16 {
             let at = start.between(goal, t);
             let f = sample(at);
-            let mut cost = seconds(&from, &f);
+            let mut cost = seconds(&from, &f, start.through, at.through);
             if start.reload != at.reload
                 || (start.draw != at.draw && (from.hold.is_some() || f.hold.is_some()))
             {
@@ -332,10 +355,16 @@ impl Request {
     }
 }
 
-fn seconds(a: &Figure, b: &Figure) -> f32 {
+fn seconds(a: &Figure, b: &Figure, before: f32, after: f32) -> f32 {
     let a = a.drivers();
     let b = b.drivers();
     let mut time = 0f32;
+    if before != after {
+        // Three hinges sum to 3.65 radians per unit of curl. Opening
+        // by up to 0.7 adds 2.56 radians to the wrist's rotation.
+        let opening = (actions::opening(after) - actions::opening(before)).abs();
+        time = (a.hands[1].angle_between(b.hands[1]) + 2.6 * opening) / 6.4;
+    }
     for (i, side) in [-1., 1.].into_iter().enumerate() {
         let frame = |d: &skeleton::Drivers| {
             let wrist = skeleton::wrist(side, d.held[i], d.hands[i]);
@@ -624,6 +653,59 @@ mod tests {
     }
 
     #[test]
+    fn grenade_leaves_the_opening_hand_at_forward_reach() {
+        use skeleton::*;
+        for fps in [30, 60, 120] {
+            for charge in [0., 0.1, 1.] {
+                let mut h = Handling {
+                    item: Item::Grenade,
+                    draw: 1.,
+                    charge,
+                    ..default()
+                };
+                let dt = 1. / fps as f32;
+                let mut previous = None;
+                let mut peak = [0f32; 2];
+                let mut held = Some(true);
+                let request = Request {
+                    item: Item::Grenade,
+                    released: true,
+                    ..default()
+                };
+                for frame in 0..fps * 4 {
+                    let f = h.advance(request, dt, pose);
+                    held = h.held(held, (frame < fps).then_some(false));
+                    assert_eq!(held, (h.through < 0.34).then_some(true));
+                    let mut d = f.drivers();
+                    d.rifle = None;
+                    d.fingers[1] = [0.55, 0.65, 0.75, 0.8, 0.85];
+                    actions::throw_fingers(h.through, &mut d);
+                    if (0.34..=0.59).contains(&h.through) {
+                        assert!(d.fingers[1].iter().all(|v| *v < 0.4), "{:?}", d.fingers[1]);
+                    }
+                    let b = solve(&d);
+                    let current = [b, local(&b)];
+                    if let Some(last) = previous.replace(current) {
+                        for i in 0..2 {
+                            for j in FINGER1_1_R..=FINGER5_3_R {
+                                let delta =
+                                    current[i][j].rotation.angle_between(last[i][j].rotation);
+                                peak[i] = peak[i].max(delta.to_degrees() / dt);
+                            }
+                        }
+                    }
+                    if h.through == 1. {
+                        break;
+                    }
+                }
+                println!("{fps} Hz, charge {charge}, peak world / parent {peak:?}");
+                assert_eq!(h.through, 1.);
+                assert!(peak.into_iter().all(|speed| speed <= 400.));
+            }
+        }
+    }
+
+    #[test]
     fn remote_actions_start_mid_stroke_and_recover_after_a_quick_throw() {
         let mut p = Pose::of(1, &sim::Player::default());
         p.action = HandAction::Bolt(0.35);
@@ -633,7 +715,12 @@ mod tests {
         assert_eq!(smoke.item, Item::Grenade);
         assert_eq!((smoke.draw, smoke.charge), (1., 0.65));
         p.action = HandAction::Throw(0.3);
-        assert_eq!(Handling::new(&p).through, 0.3);
+        let mut interrupted = Handling::new(&p);
+        assert_eq!(interrupted.through, 0.3);
+        interrupted.stow_grenade();
+        assert!(interrupted.at_rifle());
+        assert_eq!(interrupted.through, 0.);
+        assert_eq!(interrupted.held(Some(true), None), None);
         for fps in [30, 60, 120] {
             let mut h = Handling::default();
             let dt = 1. / fps as f32;

@@ -80,6 +80,23 @@ pub(super) fn reload(f: &mut Figure, support: Quat, pad: Vec3) {
     }
 }
 
+/// The glove reaches the end of the forward stroke on the drawn clock.
+pub(super) const THROW_RELEASE: f32 = 0.34;
+const RECOVER: f32 = 0.59;
+
+pub(super) fn opening(through: f32) -> f32 {
+    // Roll the grenade off the fingertips, then keep the hand open until
+    // the arm has swept down across the body.
+    ((through - 0.18) / 0.24).clamp(0., 1.) * (1. - ease((through - RECOVER) / 0.4))
+}
+
+pub(super) fn throw_fingers(through: f32, d: &mut skeleton::Drivers) {
+    let open = opening(through);
+    for (curl, relaxed) in d.fingers[1].iter_mut().zip([0.16, 0.03, 0.06, 0.10, 0.15]) {
+        *curl = curl.lerp(relaxed, open);
+    }
+}
+
 /// A bent arm leads a charged throw. The other reaches forward to balance
 /// it and comes back as the throwing arm crosses the shoulder line.
 pub(super) fn toss(f: &mut Figure, charge: f32, cooldown: f32) {
@@ -88,9 +105,9 @@ pub(super) fn toss(f: &mut Figure, charge: f32, cooldown: f32) {
     } else {
         0.
     };
-    let through = ease(elapsed / 0.34);
+    let through = ease(elapsed / THROW_RELEASE);
     let down = ease((elapsed - 0.27) / 0.32);
-    let recover = ease((elapsed - 0.59) / 0.4);
+    let recover = ease((elapsed - RECOVER) / 0.4);
     let wind = ease(charge);
     let free = vec3(0.06, -0.22, -0.30);
     let ready = vec3(0.05, -0.14, -0.32);

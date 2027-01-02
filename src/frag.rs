@@ -335,6 +335,13 @@ fn model(parent: &mut ChildSpawnerCommands, looks: &Looks, smoke: bool) {
     }
 }
 
+// The hand joint is the grasp centre. Seat the shell inside the curled
+// fingers and turn the fuse up along the knuckles toward the index.
+fn in_glove() -> Transform {
+    Transform::from_xyz(-0.032, 0.046, -0.006)
+        .with_rotation(Quat::from_rotation_x(0.19) * Quat::from_rotation_z(-0.10))
+}
+
 pub(super) fn remote_items(
     mut commands: Commands,
     looks: Res<Looks>,
@@ -354,11 +361,7 @@ pub(super) fn remote_items(
         }
         if let Some(smoke) = kind {
             let item = commands
-                .spawn((
-                    ChildOf(entity),
-                    Transform::from_xyz(-0.02, 0.045, -0.035),
-                    Visibility::Inherited,
-                ))
+                .spawn((ChildOf(entity), in_glove(), Visibility::Inherited))
                 .with_children(|g| model(g, &looks, smoke))
                 .id();
             grip.held = Some((smoke, item));
@@ -385,7 +388,10 @@ pub(super) fn shadow_items(
                 item,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(looks.paint.clone()),
-                Transform::from_xyz(-0.02, 0.045, -0.035),
+                match item {
+                    Held::Grenade => in_glove(),
+                    Held::Sensor => Transform::from_xyz(-0.02, 0.045, -0.035),
+                },
                 Visibility::Hidden,
             ));
         }

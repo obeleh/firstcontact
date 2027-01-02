@@ -453,6 +453,21 @@ pub fn shadow_casters(
     }
 }
 
+/// Open only the live throwing hand, after fitting the ordinary grip.
+pub(super) fn throw_fingers(
+    remote: Option<&Remote>,
+    shadow: Option<&LocalShadowBody>,
+    d: &mut crate::skeleton::Drivers,
+) {
+    if let Some(h) = remote
+        .map(|r| r.handling)
+        .or_else(|| shadow.map(|s| s.handling))
+        && h.through > 0.
+    {
+        actions::throw_fingers(h.through, d);
+    }
+}
+
 fn held_item(p: &Player) -> Option<frag::Held> {
     if p.health.hp == 0 || !p.carries(p.slot) {
         return None;
@@ -487,25 +502,6 @@ pub fn local_shadow(
 ) {
     let (actor, root, children) = &mut *body;
     let dt = time.delta_secs();
-    // A cancelled wind-up still owns the grenade until the hand has
-    // returned to the carrier. Actual throws release at the simulation edge.
-    if p.health.hp == 0
-        || p.frag_cooldown > 0.
-        || actor.handling.draw < 0.6
-        || actor.handling.item != Item::Grenade
-    {
-        actor.retained = None;
-    } else if let Some(item) = held_item(&p) {
-        actor.retained = Some(item);
-    }
-    let held = actor.retained;
-    for (item, mut visibility) in &mut items {
-        visibility.set_if_neq(if Some(*item) == held {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
     if p.health.hp > 0 {
         if !actor.alive || actor.collapse.is_some() {
             actor.collapse = None;
@@ -518,11 +514,13 @@ pub fn local_shadow(
         actor.rest_yaw = p.yaw;
         let pose = net::Pose::of(0, &p);
         let mut figure = if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
+            actor.handling.stow_grenade();
             let mut f = injury::Body::player(&p).figure;
             super::rocket_launcher::hold(&mut f, carry);
             f
         } else {
             let item = match p.slot {
+                WeaponSlot::Rifle if p.frag_cooldown > 0. => Item::Grenade,
                 WeaponSlot::Frag | WeaponSlot::Smoke | WeaponSlot::Sensor => Item::Grenade,
                 WeaponSlot::Binoculars => Item::Glasses,
                 _ => Item::Rifle,
@@ -546,6 +544,12 @@ pub fn local_shadow(
                 )
             })
         };
+        let selected = if matches!(pose.action, net::HandAction::Throw(_)) {
+            Some(frag::Held::Grenade)
+        } else {
+            held_item(&p)
+        };
+        actor.retained = actor.handling.held(actor.retained, selected);
         actor.handling.finish();
         actor
             .breath
@@ -570,6 +574,7 @@ pub fn local_shadow(
             }
         }
     } else {
+        actor.retained = None;
         if actor.alive || actor.collapse.is_none() {
             actor.handling = default();
             actor.magazine = default();
@@ -602,6 +607,14 @@ pub fn local_shadow(
                 }
             }
         }
+    }
+    let held = actor.retained;
+    for (item, mut visibility) in &mut items {
+        visibility.set_if_neq(if Some(*item) == held {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
     fit_belts(std::iter::once(*children), &joints, &mut belts);
 }
@@ -1057,6 +1070,7 @@ pub fn remotes(
             // for the final rifle pose. Steady carries need no previews.
             let mut lag = actor.lag;
             let mut figure = if pose.rocket {
+                actor.handling.stow_grenade();
                 actor.handling.pitch = None;
                 actor.handling.sights = actor.handling.aim(request.aim, dt);
                 let mut f =
@@ -1091,18 +1105,16 @@ pub fn remotes(
                         .figure
                 }
             };
+            // Throw carries elapsed time only. Keep the last observed kind
+            // through the stroke. A quick throw from the rifle is a frag.
+            let selected = match pose.action {
+                net::HandAction::Smoke(_) => Some(true),
+                net::HandAction::Frag(_) => Some(false),
+                net::HandAction::Throw(_) => Some(actor.grenade_smoke.unwrap_or(false)),
+                _ => None,
+            };
+            actor.grenade_smoke = actor.handling.held(actor.grenade_smoke, selected);
             actor.handling.finish();
-            // The same carrier threshold as the local shadow. Putting a
-            // grenade away keeps it in the glove. Release removes it now.
-            if actor.handling.item != Item::Grenade
-                || actor.handling.draw < 0.6
-                || request.released
-                || actor.handling.through > 0.
-            {
-                actor.grenade_smoke = None;
-            } else if request.item == Item::Grenade {
-                actor.grenade_smoke = Some(matches!(pose.action, net::HandAction::Smoke(_)));
-            }
             actor.ads = if actor.handling.draw > 0. {
                 actor.handling.lift
             } else {
@@ -3260,15 +3272,32 @@ mod tests {
         assert!(raised.y > ready.y && raised.z > ready.z);
         let map = Range::default();
         assert!(player(&mut app).throw_frag(&map).is_some());
-        check(&mut app, None);
+        check(&mut app, Some(frag::Held::Grenade));
+        // Even when the input timer clears early, follow the drawn hand.
         player(&mut app).frag_cooldown = 0.;
+        let mut open = false;
         for _ in 0..90 {
             app.update();
+            let world = app.world_mut();
+            let actor = world.query::<&LocalShadowBody>().single(world).unwrap();
+            let t = actor.handling.through;
+            if t > 0. {
+                assert_eq!(actor.retained.is_some(), t < actions::THROW_RELEASE);
+            }
+            if (actions::THROW_RELEASE..0.59).contains(&t) {
+                open = true;
+                let mut d = crate::skeleton::rest_drivers();
+                d.fingers[1] = [0.85; 5];
+                throw_fingers(None, Some(actor), &mut d);
+                assert!(d.fingers[1].iter().all(|v| *v < 0.4));
+            }
         }
+        assert!(open);
         check(&mut app, Some(frag::Held::Grenade));
         assert!(player(&mut app).throw_frag(&map).is_some());
         // The arm must first follow through and then return to the grip.
-        assert_ne!(check(&mut app, None), grip);
+        assert_ne!(check(&mut app, Some(frag::Held::Grenade)), grip);
+        player(&mut app).frag_cooldown = 0.;
         for _ in 0..120 {
             app.update();
         }

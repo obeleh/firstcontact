@@ -69,9 +69,16 @@ class Sequence(unittest.TestCase):
             action_marks(rows, track)
         rows[120]["handling"]["through"] = 0.4
         rows[142]["handling"]["through"] = 0.6
-        self.assertEqual(action_marks(rows, track)["reach"], 120)
-        rows[99]["handling"]["held"] = True
-        with self.assertRaisesRegex(ValueError, "late release"):
+        with self.assertRaisesRegex(ValueError, "before forward reach"):
+            action_marks(rows, track)
+        for h in rows[99:120]:
+            h["handling"]["held"] = True
+        marks = action_marks(rows, track)
+        self.assertEqual(
+            (marks["trigger"], marks["release"], marks["reach"]), (99, 120, 120)
+        )
+        rows[120]["handling"]["held"] = True
+        with self.assertRaisesRegex(ValueError, "still held"):
             action_marks(rows, track)
 
     def test_terminal_still_and_variant_clock(self):
