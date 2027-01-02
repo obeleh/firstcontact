@@ -30,6 +30,16 @@ Every tiled surface texture needs a parallax decision in `src/parallax.rs`. The 
 - Spawners must hand textured materials to `parallax::register` with the texture's world period, and the mesh needs UVs and tangents (`Mesh::generate_tangents`). Without tangents Bevy draws neither normal nor depth maps.
 - Compare matched screenshots with `FC_PARALLAX=0` and without, up close and at a grazing angle.
 
+## Paths that work on Windows, macOS and Linux
+
+The game ships for Windows, macOS and Linux. Every path in code, scripts, tests, tools and documentation must work on each of them.
+
+- Never commit an absolute or user-specific path such as `/Users/<name>/...`, `C:\Users\...` or `~/...`. Resolve paths from the repository, the running executable or the script instead. In Rust, use `game_root()` and the per-platform config folder in `src/settings.rs`, or `std::env::current_exe()`. In Python, use `Path(__file__).resolve().parent`.
+- Build paths with `Path::join` or `pathlib`, never by concatenating strings with `/` or `\`. Store paths in data files such as maps, manifests and JSON with `/` separators, and join them into a native path only when you open the file.
+- Match the case of every file name exactly. The default macOS and Windows file systems ignore case, but Linux does not, so a wrong case works locally and fails on Linux.
+- Keep file names portable: no `< > : " | ? *` or `\`, no trailing dot or space, and no reserved Windows names such as `CON`, `NUL` or `COM1`.
+- Give a command for each platform in documentation, or use one that runs on all three, such as a Python script.
+
 ## Required commit workflow
 
 Use Conventional Commits. Install once per clone and repeat after hook changes with `python3 scripts/fc_version.py install` (Python 3.9+). Stage your changes and use `git fc-commit "fix(net): preserve queued movement"`. Never skip the hooks.
