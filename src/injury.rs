@@ -1510,11 +1510,27 @@ const TIP_CATCH: [f32; 2] = [0.01, PIN_REPLANT];
 /// gait changes from its stride to a stand in one frame as the soldier
 /// stops.
 const GAIT_JUMP: f32 = 0.06;
+/// How long a boot takes to step off its spot and down on the gait's,
+/// seconds: a walking swing lasts about 0.4 s (40% of a 1.1 s cycle), a
+/// short step less.
+const STEP_SECONDS: f32 = 0.25;
+/// How high a boot stepping back under the body standing still lifts at
+/// most, metres: a shuffled step clears the ground by about 5 cm.
+const SETTLE_LIFT: f32 = 0.05;
+/// How far a boot put down as the soldier stopped may stand off the
+/// gait's before it steps after it, metres: the stopping stride stays
+/// where it landed ahead of the body, short of a lunge.
+const PIN_PLANTED: f32 = 0.3;
+/// Half-life of a landing boot's height over the ground, seconds.
+const PIN_LANDING: f32 = 0.03;
 /// How straight a held boot's leg reaches at most, a share of its length:
 /// GASP's hyperextension limit. The hips drop for the rest, smoothed over
 /// `PIN_DROP_SECONDS`.
 const PIN_REACH: f32 = 0.98;
 const PIN_DROP_SECONDS: f32 = 0.2;
+/// The same while a boot lands ahead as the soldier stops: the knees give
+/// as the heel strikes, within 0.1 s.
+const PIN_LANDING_DROP: f32 = 0.05;
 
 /// How far the drawn hips sink as a soldier stops from a walk and from a
 /// 3 m/s run, metres, and when the sink is deepest, seconds: the knees
@@ -1550,6 +1566,8 @@ pub struct FootLock {
     /// Where each gait's ankle was in the world last frame, and how fast
     /// it moved, unknown the frame after a jump.
     gait_was: [Option<(Vec3, Option<Vec3>)>; 2],
+    /// How far each drawn boot's toes pointed down last frame.
+    pitch_was: [f32; 2],
     /// The soldier's smoothed speed over the ground, m/s, and turn rate.
     speed: f32,
     spin: f32,
@@ -1572,6 +1590,10 @@ struct Pin {
     /// Once the ball lifts, where the bent toe box still touches the
     /// ground in the world: the boot pivots about it until toe-off.
     tip: Option<Vec3>,
+    /// Put down where the last stride landed as the soldier stopped: it
+    /// bears the weight where it stands until the soldier steps it back
+    /// under the body or moves off (`PIN_PLANTED`).
+    planted: bool,
 }
 
 /// How far the toe box reaches past the ball, metres: the skin bends it
@@ -1595,6 +1617,33 @@ struct Ease {
     /// How far the ankle was when a boot stepped off its spot: the height
     /// of the arc it steps through. Zero for one that lifted.
     step: f32,
+    /// Where a stepping boot stepped from, off the gait's, and its twist
+    /// and its ankle's height over the soldier's feet, and how far through
+    /// its `STEP_SECONDS` it is.
+    start: (Vec3, f32, f32),
+    done: f32,
+    /// How high its arc lifts it at most, metres.
+    lift: f32,
+    /// Where in the world the heel of a boot coming down as the gait stood
+    /// still lands, how high over the ground it still is and how much
+    /// further its toes still point up than the gait's, metres and radians.
+    anchor: Option<(Vec3, f32, f32)>,
+}
+
+impl Ease {
+    /// A boot stepping `from` the gait's ankle at `gait` with `twist`,
+    /// lifting `lift` at most.
+    fn stepping(from: Vec3, twist: f32, lift: f32, gait: Vec3) -> Self {
+        Self {
+            from,
+            twist,
+            step: from.length(),
+            start: (from, twist, gait.y + from.y),
+            done: 0.,
+            lift,
+            anchor: None,
+        }
+    }
 }
 
 impl FootLock {
@@ -1693,7 +1742,8 @@ impl FootLock {
             })
         });
         // Standing still, the boot furthest off its spot steps back under
-        // the body once the other is down, flat or on its toe.
+        // the body once the other is down, flat, on its toe or where it
+        // landed.
         let still = self.speed < 0.05 && self.spin.abs() < 0.2;
         let off = drift[0].max(drift[1]) > PIN_SETTLE;
         self.waited = if still && off { self.waited + dt } else { 0. };
@@ -1701,9 +1751,10 @@ impl FootLock {
             && self
                 .pins
                 .iter()
-                .all(|p| p.is_some_and(|p| !p.ball || p.tip.is_some())))
+                .all(|p| p.is_some_and(|p| !p.ball || p.tip.is_some() || p.planted)))
         .then(|| usize::from(drift[1] > drift[0]));
-        // How far each gait's ankle jumped in the world this frame.
+        // How far each gait's ankle jumped in the world this frame, and,
+        // if it was coming down, how far it moved each frame before.
         let mut jump = [None; 2];
         for i in 0..2 {
             let at = root.transform_point(gait[i]);
@@ -1712,7 +1763,7 @@ impl FootLock {
             if let Some((was, Some(v))) = was {
                 let off = at - (was + v * dt);
                 if off.length() > GAIT_JUMP.max(v.length() * dt) {
-                    jump[i] = Some(off);
+                    jump[i] = Some((off, (v.y < 0.).then_some(v * dt)));
                     self.gait_was[i] = Some((at, None));
                 }
             }
@@ -1731,6 +1782,16 @@ impl FootLock {
                 };
             }
             let [heel, toe] = self.down[i];
+            // A boot standing on its heel as the soldier stops bears the
+            // weight where it stands; the other steps up.
+            if let Some(pin) = &mut self.pins[i]
+                && pace < 0.2
+                && !pin.ball
+                && pin.tip.is_none()
+                && drift[i] <= PIN_PLANTED
+            {
+                pin.planted = true;
+            }
             if let Some(pin) = self.pins[i] {
                 let drawn = |f: &mut Figure| {
                     f.foot_yaw[i] = wrap(pin.yaw - yaw);
@@ -1744,6 +1805,11 @@ impl FootLock {
                 };
                 let lifted = !(heel || toe);
                 let twisted = wrap(pin.yaw - turned).abs() > PIN_TWIST;
+                let radius = if pin.planted && pace < 0.2 {
+                    PIN_PLANTED
+                } else {
+                    radius
+                };
                 // Where the gait's bent toe box touches the ground, turned
                 // as the held boot.
                 let toe_on = |f: &mut Figure| {
@@ -1805,10 +1871,20 @@ impl FootLock {
                         from.y = from.y.max(0.);
                     }
                     figure.foot_yaw[i] = turned - yaw;
-                    self.ease[i] = Ease {
-                        from,
-                        twist: wrap(pin.yaw - turned),
-                        step,
+                    let twist = wrap(pin.yaw - turned);
+                    self.ease[i] = if step > 0. {
+                        let lift = if settle == Some(i) {
+                            SETTLE_LIFT
+                        } else {
+                            lift_m
+                        };
+                        Ease::stepping(from, twist, lift, gait[i])
+                    } else {
+                        Ease {
+                            from,
+                            twist,
+                            ..Ease::default()
+                        }
                     };
                     self.pins[i] = None;
                     if settle == Some(i) {
@@ -1837,31 +1913,83 @@ impl FootLock {
                 // closes the rest in the air; one the gait has put down
                 // again steps the rest of the way.
                 let ease = &mut self.ease[i];
-                if let Some(jump) = jump[i] {
+                if let Some((jump, landing)) = jump[i] {
                     ease.from -= inv * jump;
                     ease.from.y = ease.from.y.max(0.);
-                    ease.step = ease.step.max(ease.from.length());
+                    if let Some(moved) = landing
+                        && ease.anchor.is_none()
+                        && ease.from.length() <= PIN_PLANTED
+                    {
+                        // A boot coming down as the soldier stops lands
+                        // where it was going and bears the weight there,
+                        // rolling down about its heel; the other steps up.
+                        let gait_pitch = figure.boots[i];
+                        let flat = back(figure, i);
+                        figure.boots[i] = self.pitch_was[i];
+                        let bent = back(figure, i);
+                        figure.boots[i] = gait_pitch;
+                        let heel = root.transform_point(gait[i] + ease.from + bent) - moved;
+                        let height = ease.from.y + bent.y - flat.y;
+                        ease.anchor = Some((heel, height.max(0.), self.pitch_was[i] - gait_pitch));
+                        ease.step = ease.step.max(ease.from.with_y(0.).length());
+                    } else if ease.anchor.is_none() {
+                        *ease =
+                            Ease::stepping(ease.from, ease.twist, ease.lift.max(lift_m), gait[i]);
+                    }
                 }
-                if (heel || toe) && ease.step == 0. && ease.from.length() > PIN_REPLANT {
-                    ease.step = ease.from.length();
+                if (heel || toe)
+                    && ease.step == 0.
+                    && ease.anchor.is_none()
+                    && ease.from.length() > PIN_REPLANT
+                {
+                    *ease = Ease::stepping(ease.from, ease.twist, lift_m, gait[i]);
                 }
-                // A stepping boot comes down as it closes, along its arc.
-                let fall = if ease.step > 0. && ease.from.y > 0. {
-                    decay
+                if ease.anchor.is_some() && pace >= 0.2 {
+                    // Moving off again before it landed, it steps on.
+                    *ease = Ease::stepping(ease.from, ease.twist, lift_m, gait[i]);
+                }
+                if let Some((heel, height, pitch)) = ease.anchor {
+                    let land = 0.5f32.powf(dt / PIN_LANDING);
+                    let (height, pitch) = (height * land, pitch * land);
+                    ease.anchor = Some((heel, height, pitch));
+                    let flat = back(figure, i);
+                    figure.boots[i] += pitch;
+                    let bent = back(figure, i);
+                    ease.from = (local(heel) - bent - gait[i]).with_y(height + flat.y - bent.y);
+                } else if ease.step > 0. {
+                    // A stepping boot lifts, carries and comes down on the
+                    // gait's in a step's time, not creeping over the ground
+                    // the last few centimetres: off the ground before it
+                    // travels, over the spot by 80% of it and then straight
+                    // down, from the height it left at, not the gait's
+                    // swinging ankle's.
+                    ease.done = (ease.done + dt / STEP_SECONDS).min(1.);
+                    let over = 1. - smoothstep((ease.done - 0.1) / 0.7);
+                    let down = 1. - smoothstep(ease.done);
+                    let (from, twist, height) = ease.start;
+                    ease.from = (from * over).with_y((height - gait[i].y) * down);
+                    ease.twist = twist * over;
                 } else {
-                    rise
-                };
-                ease.from = (ease.from * decay).with_y(ease.from.y * fall);
-                ease.twist *= decay;
-                if heel && ease.from.length() < PIN_REPLANT {
+                    ease.from = (ease.from * decay).with_y(ease.from.y * rise);
+                    ease.twist *= decay;
+                }
+                let landed = ease
+                    .anchor
+                    .is_some_and(|(_, height, pitch)| height < 0.002 && pitch.abs() < 0.02)
+                    && (heel || toe);
+                let stepped = ease.step == 0. || ease.done >= 1.;
+                if landed
+                    || ease.anchor.is_none() && stepped && heel && ease.from.length() < PIN_REPLANT
+                {
                     figure.foot_yaw[i] = turned - yaw + ease.twist;
-                    let at = root.transform_point(gait[i] + ease.from + back(figure, i));
+                    let at = root.transform_point(gait[i] + ease.from.with_y(0.) + back(figure, i));
                     self.pins[i] = Some(Pin {
                         at,
                         yaw: turned + ease.twist,
                         ball: false,
                         toe: at,
                         tip: None,
+                        planted: landed,
                     });
                     *ease = Ease::default();
                 }
@@ -1881,17 +2009,37 @@ impl FootLock {
                     self.pins[i] = Some(Pin { toe, ..pin });
                 }
                 None => {
-                    let Ease { from, twist, step } = self.ease[i];
-                    let done = 1. - from.length() / step.max(1e-6);
-                    // Up quickly and held clear, as the gait's turning steps.
-                    let arc = (0.4 * step).min(lift_m)
-                        * (done * std::f32::consts::PI).sin().max(0.).powf(0.55);
+                    let Ease {
+                        from,
+                        twist,
+                        step,
+                        done,
+                        lift,
+                        anchor,
+                        ..
+                    } = self.ease[i];
+                    let arc = if anchor.is_some() {
+                        0.
+                    } else {
+                        (0.4 * step).min(lift) * (done * std::f32::consts::PI).sin().max(0.)
+                    };
                     ankles[i] += from + Vec3::Y * arc;
                     figure.foot_yaw[i] += twist;
                     // A boot closing on the gait's, its toe box bent on the
                     // ground at about the gait's height, pivots there from
                     // the next frame instead of dragging it.
-                    let (drawn, stood) = (ankles[i] + ball(figure, i), gait[i] + ball(figure, i));
+                    let stood = gait[i] + ball(figure, i);
+                    let ground = stood.y.min((gait[i] + back(figure, i)).y);
+                    // A stepping boot's heel and ball stay out of the ground
+                    // the gait's stands on.
+                    let clear = |f: &Figure, ankle: Vec3| {
+                        let low = (ankle + ball(f, i)).y.min((ankle + back(f, i)).y);
+                        ankle + Vec3::Y * (ground - low).max(0.)
+                    };
+                    if step > 0. {
+                        ankles[i] = clear(figure, ankles[i]);
+                    }
+                    let drawn = ankles[i] + ball(figure, i);
                     if twist.abs() <= PIN_TWIST
                         && (drawn.y - stood.y).abs() < TIP_CATCH[0]
                         && ankles[i].distance(gait[i]) < TIP_CATCH[1]
@@ -1905,13 +2053,13 @@ impl FootLock {
                             ball: true,
                             toe,
                             tip: Some(root.transform_point(tip)),
+                            planted: false,
                         });
                         self.ease[i] = Ease::default();
                     } else if step > 0. {
                         // A stepping boot carries its toe clear of the
                         // ground the gait's stands on, tipping up if the
                         // gait's is pointed down into it.
-                        let ground = stood.y.min((gait[i] + back(figure, i)).y);
                         let side = [-1., 1.][i];
                         let tip = |f: &Figure| (ankles[i] + f.boot(side) * TOE_POINT).y;
                         let pitch = figure.boots[i];
@@ -1927,10 +2075,12 @@ impl FootLock {
                             }
                             figure.boots[i] = low;
                         }
+                        ankles[i] = clear(figure, ankles[i]);
                     }
                 }
             }
             moved[i] = ankles[i].distance(gait[i]) > 1e-4;
+            self.pitch_was[i] = figure.boots[i];
         }
         let reach = [0, 1].map(|i| PIN_REACH * (figure.thighs[i].length + figure.shins[i].length));
         let short = (0..2)
@@ -1941,8 +2091,14 @@ impl FootLock {
                 up - (reach[i].powi(2) - level.length_squared()).max(0.).sqrt()
             })
             .fold(0f32, f32::max);
-        self.drop +=
-            (short.clamp(0., MAX_HIP_DROP) - self.drop) * (1. - (-dt / PIN_DROP_SECONDS).exp());
+        // A boot landing ahead as the soldier stops takes the hips down
+        // with it, as the knees give.
+        let drop_s = if self.ease.iter().any(|e| e.anchor.is_some()) {
+            PIN_LANDING_DROP
+        } else {
+            PIN_DROP_SECONDS
+        };
+        self.drop += (short.clamp(0., MAX_HIP_DROP) - self.drop) * (1. - (-dt / drop_s).exp());
         if moved.contains(&true) || self.drop + sink > 1e-4 {
             let reach = [0, 1].map(|i| if moved[i] { reach[i] } else { f32::MAX });
             figure.reach_ankles(ankles, reach, (self.drop + sink).min(MAX_HIP_DROP));
