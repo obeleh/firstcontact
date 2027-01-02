@@ -52,6 +52,7 @@ class Sequence(unittest.TestCase):
         for i in range(45):
             rows[22 + i]["handling"]["reload"] = i / 45
         marks = action_marks(rows, track)
+        self.assertEqual(marks["drop"], 37)  # 15/45, just past separation at 0.32
         self.assertLess(marks["drop"], marks["draw"])
         self.assertLess(marks["clear"], marks["seat"])
         with self.assertRaisesRegex(ValueError, "Incomplete magazine"):

@@ -396,7 +396,7 @@ def action_marks(rows, track):
             raise ValueError("Incomplete magazine exchange")
         # kit_actions.rs drop, take, clear and seat thresholds.
         marks.update(
-            drop=first("reload", 0.34),
+            drop=first("reload", 0.32),
             draw=first("reload", 0.45),
             clear=first("reload", 0.565),
             seat=first("reload", 0.77),
