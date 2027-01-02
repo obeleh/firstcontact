@@ -49,6 +49,40 @@ impl Breath {
         -(std::f32::consts::PI * half).cos()
     }
 
+    /// Carry the stock with the breathing shoulder. Take the chest
+    /// before acceleration or braking as neutral. As the sights rise,
+    /// the arms counter some of that same turn about the heel. Use the
+    /// drawn raise so moving, lowering into a reload and reversing all
+    /// share the same blend, even when the input has already switched.
+    pub(super) fn carry(
+        self,
+        f: &mut Figure,
+        seconds: f32,
+        seed: f32,
+        pose: &crate::net::Pose,
+        neutral: Quat,
+    ) {
+        self.apply(f, seconds, seed);
+        let raised = (f.raise.y / crate::injury::AIM_RAISE.y).clamp(0., 1.);
+        if raised == 0. || f.hold.is_some() || f.climbing || pose.rocket {
+            return;
+        }
+
+        // Give the pitch spring full control during fast sweeps.
+        let aligned = (1. - (pose.pitch - f.look).abs() / 0.15).clamp(0., 1.);
+        let brace = raised * aligned * aligned * (3. - 2. * aligned);
+        let heel = super::contact::stock(f);
+        let at = f.arms.transform_point(heel);
+        let undo = neutral * f.chest.rotation.inverse();
+        f.arms.rotation = Quat::IDENTITY.slerp(undo, 0.65 * brace) * f.arms.rotation;
+
+        // Pose carries recoil magnitude, not a second sight direction.
+        // Compress the pocket along the stock without adding pitch or
+        // a second oscillator. Both grips stay in the receiver frame.
+        let give = (pose.recoil * 0.22).min(0.008) * raised;
+        f.arms.translation = at + f.arms.rotation * (Vec3::Z * give - heel);
+    }
+
     pub(super) fn apply(self, f: &mut Figure, seconds: f32, seed: f32) {
         // Keep the existing slow balance sway independent of breathing.
         // Rotate the chest and both shoulder sockets about the same pelvis.

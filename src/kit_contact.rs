@@ -44,6 +44,10 @@ fn outside_elbow(shoulder: Vec3, wrist: Vec3, hint: Vec3, x: f32, weight: f32) -
     elbow(shoulder, wrist, hint.lerp(lower, weight))
 }
 
+pub(super) fn stock(f: &injury::Figure) -> Vec3 {
+    injury::RIFLE + f.raise + vec3(0., -0.079, -0.045)
+}
+
 /// Seat the stock above the plate and wrap the loaded sleeve around its
 /// outside edge. Move the rifle and both gloves as a unit, then solve both
 /// arms from the jacket. The shooting ray belongs to the simulation.
@@ -66,7 +70,7 @@ pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
     let low = (1. - aim) * grip;
     // At low ready angle the fore-end slightly across the body. Keep
     // some gait motion, and give the sights the full turn at aim.
-    let stock = injury::RIFLE + f.raise + vec3(0., -0.079, -0.045);
+    let stock = stock(f);
     let mut butt = local(stock).lerp(vec3(0.112, 0.529, -0.099), low);
     let q = chest.rotation.inverse() * f.arms.rotation;
     let forward = q * Vec3::NEG_Z;

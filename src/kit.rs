@@ -550,7 +550,10 @@ pub fn local_shadow(
         actor
             .breath
             .advance(dt, injury::IdleProfile::of(0.).breath_hz, p.speed.length());
-        actor.breath.apply(&mut figure, time.elapsed_secs(), 0.);
+        let neutral = figure.chest.rotation;
+        actor
+            .breath
+            .carry(&mut figure, time.elapsed_secs(), 0., &pose, neutral);
         contact::plant_elbows(&mut figure, &root, &map);
         settle_neck(&mut figure);
         actor.motion.sample(&figure, p.yaw, dt);
@@ -1110,6 +1113,7 @@ pub fn remotes(
                     idle,
                 );
             }
+            let neutral = figure.chest.rotation;
             figure.lean_into(actor.surge.follow(root.rotation.inverse() * pose.speed, dt));
             figure.look_around_with(
                 time.elapsed_secs(),
@@ -1139,7 +1143,7 @@ pub fn remotes(
                 .advance(dt, idle.breath_hz, pose.speed.length());
             actor
                 .breath()
-                .apply(&mut figure, time.elapsed_secs(), phase);
+                .carry(&mut figure, time.elapsed_secs(), phase, pose, neutral);
             trace::sequence::action(actor.id, &mut figure, &mut flashes);
             if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
                 flinch.apply(&root, &mut figure);
@@ -1587,7 +1591,7 @@ impl Carry {
                     let wrist = crate::skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
                     f.elbows[i] = crate::skeleton::elbow(f.shoulders[i], wrist, f.elbows[i]);
                 }
-                align_firing_wrist(f);
+                align_wrist(f, 1);
                 let solved = f.drivers();
                 points[4] = yaw * solved.elbows[0];
                 points[5] = yaw * solved.elbows[1];
@@ -1637,7 +1641,12 @@ impl AimSpring {
         }
         contact::carry(f, pitch);
         if f.hold.is_none() && !f.climbing {
-            align_firing_wrist(f);
+            align_wrist(f, 1);
+            // The moving pouch can draw the support wrist too far
+            // toward the thumb as the replacement clears the lip.
+            if f.reload < 1. {
+                align_wrist(f, 0);
+            }
         }
         // Keep the planted support elbow's bend plane. At steep angles
         // the glove must roll around the handguard to avoid overtwist.
@@ -1737,23 +1746,24 @@ impl AimSpring {
     }
 }
 
-fn firing_thumb() -> Vec3 {
-    use crate::skeleton::{BONES, FINGER1_1_R, FINGER5_1_R, forearm};
-    (BONES[FINGER1_1_R].head - BONES[FINGER5_1_R].head)
-        .reject_from_normalized(forearm(1.))
+fn wrist_thumb(i: usize) -> Vec3 {
+    use crate::skeleton::{BONES, FINGER1_1_L, FINGER1_1_R, FINGER5_1_L, FINGER5_1_R, forearm};
+    let (thumb, pinky) = [(FINGER1_1_L, FINGER5_1_L), (FINGER1_1_R, FINGER5_1_R)][i];
+    (BONES[thumb].head - BONES[pinky].head)
+        .reject_from_normalized(forearm([-1., 1.][i]))
         .normalize()
 }
 
-/// Turn the firing elbow on its reach circle, leaving both the grip
+/// Turn the elbow on its reach circle, leaving both the grip
 /// and shoulder fixed. Deviation is the forearm's component toward
 /// the thumb. On that circle it is c + a cos(t) + b sin(t).
-fn align_firing_wrist(f: &mut Figure) {
+fn align_wrist(f: &mut Figure, i: usize) {
     use crate::skeleton::{elbow, wrist};
-    let hand = f.hand_rotations()[1];
-    let thumb = hand * firing_thumb();
-    let end = wrist(1., f.hands[1], hand);
-    let start = f.shoulders[1];
-    let joint = elbow(start, end, f.elbows[1]);
+    let hand = f.hand_rotations()[i];
+    let thumb = hand * wrist_thumb(i);
+    let end = wrist([-1., 1.][i], f.hands[i], hand);
+    let start = f.shoulders[i];
+    let joint = elbow(start, end, f.elbows[i]);
     let fore = (end - joint).normalize_or_zero();
     let limit = 24.5_f32.to_radians().sin();
     let deviation = fore.dot(thumb);
@@ -1766,7 +1776,7 @@ fn align_firing_wrist(f: &mut Figure) {
     let b = axis.cross(fore).dot(thumb);
     let target = (limit.copysign(deviation) - c) / a.hypot(b).max(1e-5);
     let turn = b.atan2(a) - target.clamp(-1., 1.).acos().copysign(b);
-    f.elbows[1] = start + Quat::from_axis_angle(axis, turn) * (joint - start);
+    f.elbows[i] = start + Quat::from_axis_angle(axis, turn) * (joint - start);
 }
 
 fn support_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, down: Vec3) -> Vec3 {
@@ -2268,7 +2278,7 @@ mod tests {
     #[test]
     fn firing_wrist_tracks_the_grip_through_carry_and_aim() {
         use crate::skeleton::{LOWERARM01_R, WRIST_R, solve};
-        let thumb = firing_thumb();
+        let thumb = wrist_thumb(1);
         let mut worst = 0f32;
         for speed in [0., 0.25, 0.75, 1.4, 3.23] {
             for step in 0..32 {
@@ -2484,8 +2494,94 @@ mod tests {
     }
 
     #[test]
+    fn moving_reload_keeps_the_wrist_in_range_through_sprint_recovery() {
+        use crate::skeleton::{LOWERARM01_L, WRIST_L, solve};
+        let seed = 0.618;
+        let idle = injury::IdleProfile::of(seed);
+        let mut worst = 0_f32;
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            let mut handling = Handling::default();
+            let mut breath = Breath::new(seed);
+            breath.advance(3., idle.breath_hz, 4.5);
+            let mut stride = 0.;
+            let mut exchanged = false;
+            for frame in 0..4 * hz {
+                let t = frame as f32 * dt;
+                let speed = if t >= 1.5 { 1.4 } else { 0. };
+                let velocity = Vec3::NEG_Z * speed;
+                stride += dt * speed * injury::gait_rate(velocity, 1.75);
+                let mut pose = net::Pose::of(1, &sim::Player::default());
+                pose.speed = velocity;
+                pose.stride = stride;
+                pose.aiming = t < 1.;
+                pose.reload = if t >= 0.8 {
+                    (sim::RELOAD_SECONDS - t + 0.8).max(0.)
+                } else {
+                    0.
+                };
+                let request = Request {
+                    aim: f32::from(pose.aiming),
+                    reload: pose.reload,
+                    ..default()
+                };
+                let mut f = handling.advance(request, dt, |h| {
+                    h.pose(
+                        &pose,
+                        fc_sim::character_profile::standard().gait,
+                        &AimSpring::default(),
+                        0.,
+                        Some((seed, idle)),
+                    )
+                });
+                handling.finish();
+                let phase = breath.phase();
+                breath.advance(dt, idle.breath_hz, speed);
+                let step = (breath.phase() - phase).rem_euclid(TAU);
+                assert!((0. ..=TAU * (idle.breath_hz + 0.30) * dt).contains(&step));
+                let neutral = f.chest.rotation;
+                breath.carry(&mut f, t, seed, &pose, neutral);
+                let b = solve(&f.drivers());
+                let w = b[WRIST_L];
+                if (actions::TAKE..actions::CLEAR).contains(&f.reload) && speed > 0. {
+                    exchanged = true;
+                    assert_eq!(handling.sights, 0.);
+                    let fresh = f.arms * actions::magazine(&f);
+                    let grip = w.translation - crate::skeleton::wrist(-1., Vec3::ZERO, w.rotation);
+                    // The hand slides from the rim down the magazine.
+                    let local = fresh.rotation.inverse() * (grip - fresh.translation);
+                    assert!(
+                        local.x.abs() < 0.01
+                            && (-0.06..0.02).contains(&local.y)
+                            && (-0.095..0.005).contains(&local.z),
+                        "{local}"
+                    );
+                }
+                let fore = (w.translation - b[LOWERARM01_L].translation).normalize();
+                worst = worst.max(
+                    fore.dot(w.rotation * wrist_thumb(0))
+                        .asin()
+                        .abs()
+                        .to_degrees(),
+                );
+            }
+            assert!(exchanged && handling.at_rifle());
+        }
+        println!("Moving reload worst support deviation {worst:.3} deg");
+        assert!(worst <= 25.);
+    }
+
+    #[test]
     fn sprint_stop_shot_keeps_grip_through_breath_and_recoil() {
+        // The local shadow and the remote with braking lean.
+        for braking in [false, true] {
+            check_sprint_stop(braking);
+        }
+    }
+
+    fn check_sprint_stop(braking: bool) {
         use crate::{net, sim};
+        let mut surge = injury::Surge::default();
         let dt = net::DT;
         let mut range = sim::Range::default();
         range.block("floor", vec3(0., -0.1, 0.), vec3(100., 0.2, 100.), 0);
@@ -2517,23 +2613,44 @@ mod tests {
             let mut f = fc_server::rewind::body_with_aim(&p, handling.sights).figure;
             let speed = p.speed.length();
             fastest = fastest.max(speed);
+            let neutral = f.chest.rotation;
+            if braking {
+                let local = Quat::from_rotation_y(-p.yaw) * p.speed;
+                f.lean_into(surge.follow(local, dt));
+            }
             lag.advance(p.yaw - yaw, p.pitch, dt);
             lag.pose(&mut f, 0.);
-            let before = f.arms.rotation;
-            let chest = f.chest.rotation;
+            let before = f.arms;
+            let heel = contact::stock(&f);
+            let chest = f.chest;
             breath.advance(dt, injury::IdleProfile::of(seed).breath_hz, speed);
-            breath.apply(&mut f, t, seed);
-            let common = f.chest.rotation * chest.inverse();
-            assert!(
-                (f.arms.rotation * Vec3::NEG_Z).distance(common * before * Vec3::NEG_Z) < 0.00001
-            );
+            breath.carry(&mut f, t, seed, &p, neutral);
+            let common = f.chest.rotation * chest.rotation.inverse();
+            let pocket =
+                chest.translation + common * (before.transform_point(heel) - chest.translation);
+            let offset = f.arms.rotation.inverse() * (f.arms.transform_point(heel) - pocket);
+            assert!(offset.xy().length() < 1e-5 && offset.z.abs() < 0.0081);
+            if p.recoil > 0.01 {
+                assert!(offset.z > 0.002, "no compression on firing");
+            }
+            if handling.sights == 1. {
+                let full = f.chest.rotation * neutral.inverse();
+                let carried = Quat::IDENTITY.slerp(full, 0.35) * neutral * chest.rotation.inverse();
+                assert!(
+                    (f.arms.rotation * Vec3::NEG_Z)
+                        .distance(carried * before.rotation * Vec3::NEG_Z)
+                        < 1e-5
+                );
+            }
             check_rifle_contacts(&f, handling.sights == 1.);
             if handling.sights == 1. {
                 let drawn = Quat::from_rotation_y(p.yaw) * f.arms.rotation * Vec3::NEG_Z;
                 drift = drift.max(drawn.angle_between(direction).to_degrees());
             }
         }
-        println!("Sprint {fastest:.2} m/s, {shots} shot, peak ADS drift {drift:.3} deg");
+        println!(
+            "Sprint {fastest:.2} m/s, braking {braking}, {shots} shot, peak ADS drift {drift:.3} deg"
+        );
         assert!(fastest > 4.4 && shots == 1 && drift < 2.);
     }
 
