@@ -1490,6 +1490,26 @@ const PIN_REPLANT: f32 = 0.02;
 /// soldier steps it back under the body, metres, and after how long.
 const PIN_SETTLE: f32 = 0.05;
 const PIN_SETTLE_WAIT: f32 = 0.15;
+/// How far a boot pivoting on its toe may trail the gait's before it
+/// steps off after it, metres: the first step from a stand at a walk
+/// pushes off where the boot stood, 0.15 m behind and 0.11 m outside the
+/// gait's boot and its hit volumes.
+const TIP_LAG: f32 = 0.24;
+/// The tip of a boot's toe box unbent, from its ankle, and how far a
+/// stepping boot carries it over the ground, metres: people's toes clear
+/// it by 1 to 2 cm through a swing.
+const TOE_POINT: Vec3 = vec3(0., -ANKLE, -BALL - TOE_BOX);
+const TOE_CLEAR: f32 = 0.01;
+/// How near the gait's a released boot has to be, its ball in height and
+/// its ankle in all, for it to pivot on its toe where the toe touches,
+/// metres: as near as a flat one is put down again.
+const TIP_CATCH: [f32; 2] = [0.01, PIN_REPLANT];
+/// How far the gait's boot may jump in a frame, past where its last
+/// frame's motion carried it and further than that motion, before a
+/// released boot steps there instead of jumping with it, metres: the
+/// gait changes from its stride to a stand in one frame as the soldier
+/// stops.
+const GAIT_JUMP: f32 = 0.06;
 /// How straight a held boot's leg reaches at most, a share of its length:
 /// GASP's hyperextension limit. The hips drop for the rest, smoothed over
 /// `PIN_DROP_SECONDS`.
@@ -1527,6 +1547,9 @@ pub struct FootLock {
     down: [[bool; 2]; 2],
     /// Where the soldier's feet were last frame, and their yaw.
     last: Option<(Vec3, f32)>,
+    /// Where each gait's ankle was in the world last frame, and how fast
+    /// it moved, unknown the frame after a jump.
+    gait_was: [Option<(Vec3, Option<Vec3>)>; 2],
     /// The soldier's smoothed speed over the ground, m/s, and turn rate.
     speed: f32,
     spin: f32,
@@ -1546,6 +1569,22 @@ struct Pin {
     /// Where the boot's ball was drawn in the world last frame: the heel
     /// rises about it, so the boot stays held there.
     toe: Vec3,
+    /// Once the ball lifts, where the bent toe box still touches the
+    /// ground in the world: the boot pivots about it until toe-off.
+    tip: Option<Vec3>,
+}
+
+/// How far the toe box reaches past the ball, metres: the skin bends it
+/// there to keep the tip on the ground until the ball is this high.
+pub const TOE_BOX: f32 = 0.107;
+
+/// Where boot `i`'s bent toe box touches the ground with its ball at
+/// `ball`, in the soldier frame; None once the toe is off the ground.
+fn toe_down(figure: &Figure, i: usize, ball: Vec3) -> Option<Vec3> {
+    let forward = figure.boot([-1., 1.][i]) * Vec3::NEG_Z;
+    let level = forward.with_y(0.).normalize_or_zero();
+    (ball.y < TOE_BOX && ball.y + TOE_BOX * forward.y < 0. && level != Vec3::ZERO)
+        .then(|| (ball + level * (TOE_BOX * TOE_BOX - ball.y * ball.y).sqrt()).with_y(0.))
 }
 
 /// A released boot's ankle and yaw from the gait's, in the soldier frame.
@@ -1619,26 +1658,65 @@ impl FootLock {
         let local = |w: Vec3| inv * (w - root.translation);
         let gait = [0, 1].map(|i| figure.shins[i].end());
         let ball = |f: &Figure, i: usize| f.boot([-1., 1.][i]) * BOOT_BALL;
+        // A boot held flat is held by its heel, so it rolls down about it.
+        let back = |f: &Figure, i: usize| f.boot([-1., 1.][i]) * SOLE[0];
+        // The ankle of a boot pivoting on its toe tip at `tip`, its ball at
+        // the gait's height.
+        // Past the leg's reach the ball rises higher round the toe, up to
+        // where the toe box runs straight to the ground: there it is off.
+        let tipped = |f: &Figure, i: usize, tip: Vec3| {
+            let forward = f.boot([-1., 1.][i]) * Vec3::NEG_Z;
+            let level = forward.with_y(0.).normalize_or_zero();
+            let hip = f.thighs[i].at.translation;
+            let leg = PIN_REACH * (f.thighs[i].length + f.shins[i].length);
+            let low = (gait[i] + ball(f, i)).y;
+            let high = TOE_BOX * -forward.y;
+            (0..=8)
+                .map(|k| low.lerp(high.max(low), k as f32 / 8.))
+                .map(|height| {
+                    let reach = (TOE_BOX * TOE_BOX - height * height).max(0.).sqrt();
+                    (tip - level * reach).with_y(height) - ball(f, i)
+                })
+                .find(|ankle| ankle.distance(hip) <= leg)
+        };
         // How far each held ankle or ball is from the gait's.
         let drift = [0, 1].map(|i| {
             self.pins[i].map_or(0., |pin| {
                 let gait = gait[i]
-                    + if pin.ball {
+                    + if pin.ball || pin.tip.is_some() {
                         ball(figure, i)
                     } else {
-                        Vec3::ZERO
+                        back(figure, i)
                     };
-                pin.at.distance(root.transform_point(gait))
+                let at = if pin.tip.is_some() { pin.toe } else { pin.at };
+                at.distance(root.transform_point(gait))
             })
         });
         // Standing still, the boot furthest off its spot steps back under
-        // the body once the other is down.
+        // the body once the other is down, flat or on its toe.
         let still = self.speed < 0.05 && self.spin.abs() < 0.2;
         let off = drift[0].max(drift[1]) > PIN_SETTLE;
         self.waited = if still && off { self.waited + dt } else { 0. };
         let settle = (self.waited > PIN_SETTLE_WAIT
-            && self.pins.iter().all(|p| p.is_some_and(|p| !p.ball)))
+            && self
+                .pins
+                .iter()
+                .all(|p| p.is_some_and(|p| !p.ball || p.tip.is_some())))
         .then(|| usize::from(drift[1] > drift[0]));
+        // How far each gait's ankle jumped in the world this frame.
+        let mut jump = [None; 2];
+        for i in 0..2 {
+            let at = root.transform_point(gait[i]);
+            let was = self.gait_was[i].filter(|_| dt > 0.);
+            self.gait_was[i] = Some((at, was.map(|(was, _)| (at - was) / dt.max(1e-6))));
+            if let Some((was, Some(v))) = was {
+                let off = at - (was + v * dt);
+                if off.length() > GAIT_JUMP.max(v.length() * dt) {
+                    jump[i] = Some(off);
+                    self.gait_was[i] = Some((at, None));
+                }
+            }
+        }
         let decay = 0.5f32.powf(dt / PIN_EASE);
         let rise = 0.5f32.powf(dt / PIN_RISE);
         let mut ankles = gait;
@@ -1656,19 +1734,72 @@ impl FootLock {
             if let Some(pin) = self.pins[i] {
                 let drawn = |f: &mut Figure| {
                     f.foot_yaw[i] = wrap(pin.yaw - yaw);
-                    if pin.ball {
-                        local(pin.at) - ball(f, i)
-                    } else {
-                        local(pin.at)
+                    match pin.tip {
+                        Some(tip) => {
+                            tipped(f, i, local(tip)).unwrap_or(local(pin.toe) - ball(f, i))
+                        }
+                        None if pin.ball => local(pin.at) - ball(f, i),
+                        None => local(pin.at).with_y(gait[i].y + back(f, i).y) - back(f, i),
                     }
                 };
-                if drift[i] > radius
-                    || wrap(pin.yaw - turned).abs() > PIN_TWIST
-                    || settle == Some(i)
-                    || !(heel || toe)
+                let lifted = !(heel || toe);
+                let twisted = wrap(pin.yaw - turned).abs() > PIN_TWIST;
+                // Where the gait's bent toe box touches the ground, turned
+                // as the held boot.
+                let toe_on = |f: &mut Figure| {
+                    f.foot_yaw[i] = wrap(pin.yaw - yaw);
+                    let down = toe_down(f, i, gait[i] + ball(f, i));
+                    f.foot_yaw[i] = turned - yaw;
+                    down
+                };
+                let lag = |f: &mut Figure| drawn(f).distance(gait[i]);
+                let tip_off = pin.tip.is_some_and(|tip| {
+                    twisted
+                        || settle == Some(i)
+                        || toe_on(figure).is_none()
+                        || lag(figure) > TIP_LAG
+                        || {
+                            figure.foot_yaw[i] = wrap(pin.yaw - yaw);
+                            tipped(figure, i, local(tip)).is_none()
+                        }
+                });
+                figure.foot_yaw[i] = turned - yaw;
+                if pin.tip.is_none()
+                    && (pin.ball && lifted || drift[i] > radius && drift[i] <= TIP_LAG)
+                    && !twisted
+                    && settle != Some(i)
+                    && toe_on(figure).is_some()
+                {
+                    // The ball lifting, or the gait's heel leaving the
+                    // boot's spot behind, as it does the first step from a
+                    // stand, the boot pivots on its toe where it touches
+                    // the ground until the gait's toe is off. The tip stays
+                    // where the toe box lay on the ground ahead of the
+                    // ball.
+                    figure.foot_yaw[i] = wrap(pin.yaw - yaw);
+                    let level = (figure.boot([-1., 1.][i]) * Vec3::NEG_Z)
+                        .with_y(0.)
+                        .normalize_or_zero();
+                    let tip = root.transform_point(local(pin.toe).with_y(0.) + level * TOE_BOX);
+                    figure.foot_yaw[i] = turned - yaw;
+                    self.pins[i] = Some(Pin {
+                        tip: Some(tip),
+                        ..pin
+                    });
+                } else if tip_off
+                    || pin.tip.is_none()
+                        && (drift[i] > radius || twisted || settle == Some(i) || lifted)
                 {
                     let mut from = drawn(figure) - gait[i];
-                    let step = if heel || toe { from.length() } else { 0. };
+                    if pin.tip.is_some() {
+                        from = from.clamp_length_max(TIP_LAG);
+                    }
+                    // One still on its toe steps off it, clear of the ground.
+                    let step = if heel || toe || pin.tip.is_some() && toe_on(figure).is_some() {
+                        from.length()
+                    } else {
+                        0.
+                    };
                     // A boot lifting off rises with the gait's.
                     if step == 0. {
                         from.y = from.y.max(0.);
@@ -1683,12 +1814,13 @@ impl FootLock {
                     if settle == Some(i) {
                         self.waited = 0.;
                     }
-                } else if pin.ball == heel {
+                } else if pin.tip.is_none() && pin.ball == heel {
                     // The heel rising, the boot is held on its ball where
                     // it stood, at the gait's height; coming down, on its
-                    // ankle.
+                    // heel.
                     let at = if heel {
-                        root.transform_point(drawn(figure))
+                        let ankle = drawn(figure);
+                        root.transform_point(ankle + back(figure, i))
                     } else {
                         let sole = root.transform_point(gait[i] + ball(figure, i));
                         pin.toe.with_y(sole.y)
@@ -1696,6 +1828,7 @@ impl FootLock {
                     self.pins[i] = Some(Pin {
                         at,
                         ball: !heel,
+                        tip: None,
                         ..pin
                     });
                 }
@@ -1704,18 +1837,31 @@ impl FootLock {
                 // closes the rest in the air; one the gait has put down
                 // again steps the rest of the way.
                 let ease = &mut self.ease[i];
+                if let Some(jump) = jump[i] {
+                    ease.from -= inv * jump;
+                    ease.from.y = ease.from.y.max(0.);
+                    ease.step = ease.step.max(ease.from.length());
+                }
                 if (heel || toe) && ease.step == 0. && ease.from.length() > PIN_REPLANT {
                     ease.step = ease.from.length();
                 }
-                ease.from = (ease.from * decay).with_y(ease.from.y * rise);
+                // A stepping boot comes down as it closes, along its arc.
+                let fall = if ease.step > 0. && ease.from.y > 0. {
+                    decay
+                } else {
+                    rise
+                };
+                ease.from = (ease.from * decay).with_y(ease.from.y * fall);
                 ease.twist *= decay;
                 if heel && ease.from.length() < PIN_REPLANT {
-                    let at = root.transform_point(gait[i] + ease.from);
+                    figure.foot_yaw[i] = turned - yaw + ease.twist;
+                    let at = root.transform_point(gait[i] + ease.from + back(figure, i));
                     self.pins[i] = Some(Pin {
                         at,
                         yaw: turned + ease.twist,
                         ball: false,
                         toe: at,
+                        tip: None,
                     });
                     *ease = Ease::default();
                 }
@@ -1723,21 +1869,65 @@ impl FootLock {
             match self.pins[i] {
                 Some(pin) => {
                     figure.foot_yaw[i] = wrap(pin.yaw - yaw);
-                    ankles[i] = local(pin.at)
-                        - if pin.ball {
-                            ball(figure, i)
-                        } else {
-                            Vec3::ZERO
-                        };
+                    ankles[i] = match pin.tip {
+                        Some(tip) => tipped(figure, i, local(tip))
+                            .unwrap_or(local(pin.toe) - ball(figure, i)),
+                        None if pin.ball => local(pin.at) - ball(figure, i),
+                        None => {
+                            local(pin.at).with_y(gait[i].y + back(figure, i).y) - back(figure, i)
+                        }
+                    };
                     let toe = root.transform_point(ankles[i] + ball(figure, i));
                     self.pins[i] = Some(Pin { toe, ..pin });
                 }
                 None => {
                     let Ease { from, twist, step } = self.ease[i];
                     let done = 1. - from.length() / step.max(1e-6);
-                    let arc = (0.4 * step).min(lift_m) * (done * std::f32::consts::PI).sin();
-                    ankles[i] += from + Vec3::Y * arc.max(0.);
+                    // Up quickly and held clear, as the gait's turning steps.
+                    let arc = (0.4 * step).min(lift_m)
+                        * (done * std::f32::consts::PI).sin().max(0.).powf(0.55);
+                    ankles[i] += from + Vec3::Y * arc;
                     figure.foot_yaw[i] += twist;
+                    // A boot closing on the gait's, its toe box bent on the
+                    // ground at about the gait's height, pivots there from
+                    // the next frame instead of dragging it.
+                    let (drawn, stood) = (ankles[i] + ball(figure, i), gait[i] + ball(figure, i));
+                    if twist.abs() <= PIN_TWIST
+                        && (drawn.y - stood.y).abs() < TIP_CATCH[0]
+                        && ankles[i].distance(gait[i]) < TIP_CATCH[1]
+                        && toe_down(figure, i, stood).is_some()
+                        && let Some(tip) = toe_down(figure, i, drawn)
+                    {
+                        let toe = root.transform_point(drawn);
+                        self.pins[i] = Some(Pin {
+                            at: toe,
+                            yaw: yaw + figure.foot_yaw[i],
+                            ball: true,
+                            toe,
+                            tip: Some(root.transform_point(tip)),
+                        });
+                        self.ease[i] = Ease::default();
+                    } else if step > 0. {
+                        // A stepping boot carries its toe clear of the
+                        // ground the gait's stands on, tipping up if the
+                        // gait's is pointed down into it.
+                        let ground = stood.y.min((gait[i] + back(figure, i)).y);
+                        let side = [-1., 1.][i];
+                        let tip = |f: &Figure| (ankles[i] + f.boot(side) * TOE_POINT).y;
+                        let pitch = figure.boots[i];
+                        if pitch > 0. && tip(figure) < ground + TOE_CLEAR {
+                            let (mut low, mut high) = (0f32, pitch);
+                            for _ in 0..12 {
+                                figure.boots[i] = 0.5 * (low + high);
+                                if tip(figure) < ground + TOE_CLEAR {
+                                    high = figure.boots[i];
+                                } else {
+                                    low = figure.boots[i];
+                                }
+                            }
+                            figure.boots[i] = low;
+                        }
+                    }
                 }
             }
             moved[i] = ankles[i].distance(gait[i]) > 1e-4;
@@ -7859,7 +8049,7 @@ mod foot_lock {
                 held.reach
             );
             assert!(
-                held.off < 0.2,
+                held.off < 0.25,
                 "{name}: a drawn ankle stands {} m off",
                 held.off
             );
