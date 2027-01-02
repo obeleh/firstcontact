@@ -2881,6 +2881,7 @@ fn every_interrupted_grip_unloads_from_all_thirty_fitted_bones() {
             a.collapse = Some(c);
             app.update();
             let mut previous = live;
+            let mut wrists = fit.hands;
             for step in 0..=72 {
                 let c = app
                     .world()
@@ -2891,6 +2892,16 @@ fn every_interrupted_grip_unloads_from_all_thirty_fitted_bones() {
                     .unwrap();
                 let island = c.island.as_ref().unwrap();
                 assert_eq!(island.fingers.as_ref().unwrap().len(), 30);
+                if matches!(action, "wind" | "throw") {
+                    // The gloves must ease apart without either wrist
+                    // spinning free after it loses contact.
+                    for (old, arm) in wrists.iter_mut().zip(ARM) {
+                        let hand = island.links[arm + 2].at.rotation;
+                        let rate = old.angle_between(hand).to_degrees() / H;
+                        assert!(rate <= 400., "{action} {progress} step {step}: {rate}°/s");
+                        *old = hand;
+                    }
+                }
                 if step == 72 {
                     assert!(!island.unhooking_gloves, "{action} {progress}");
                 }

@@ -181,7 +181,7 @@ struct Island {
     props: props::Props,
     fingers: Option<Vec<fingers::Finger>>,
     optics: bool,
-    reloading: bool,
+    loose_hands: bool,
     unhooking_gloves: bool,
     grips: [Grip; 2],
     links: RigBodies,
@@ -198,7 +198,7 @@ impl Island {
     // The support hand has left the guard. Brake the loose wrist and
     // let the glove open, preserving the padding on ordinary rifle falls.
     fn release_support(&mut self) {
-        self.reloading = true;
+        self.loose_hands = true;
         self.grips[0].fingers = injury::glasses_fingers(false)[0];
         self.grips[0].rest = [0.20, 0.055, 0.08, 0.105, 0.135];
     }
@@ -328,6 +328,9 @@ impl Collapse {
                 island.release_support();
             }
             island.unhooking_gloves = action.item == kit::Item::Grenade && action.draw > 0.;
+            // Once the hands come apart, neither wrist is braced by
+            // the rifle. Keep braking through the subsequent landing.
+            island.loose_hands |= island.unhooking_gloves;
             if let Some(tube) = history.launcher.take() {
                 island.props = tube.release(island, c.speed, previous);
             } else {
@@ -545,7 +548,7 @@ impl Collapse {
             fingers: None,
             optics,
             unhooking_gloves: false,
-            reloading: false,
+            loose_hands: false,
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes,
             links: b,
@@ -658,7 +661,7 @@ impl Collapse {
             // A hand caught mid-transfer can whip around the forearm
             // before the carrier lands. The braced rifle keeps its
             // usual constraints.
-            let step = if island.reloading {
+            let step = if island.loose_hands {
                 solver::Step::LooseHands(motor)
             } else {
                 solver::Step::Tick(motor)
