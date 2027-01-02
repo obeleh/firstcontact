@@ -15,6 +15,7 @@ pub(super) enum Item {
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(super) struct Handling {
+    pub pitch: Option<Pitch>,
     pub item: Item,
     pub draw: f32,
     pub sights: f32,
@@ -24,6 +25,23 @@ pub(super) struct Handling {
     pub bolt: f32,
     pub release: f32,
     pub reload: f32,
+}
+
+/// Keep the arm spring and the trunk on the same draw clock. The
+/// underlying mouse input and the simulated ray stay instantaneous.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Pitch {
+    pub look: f32,
+    pub rate: f32,
+}
+
+impl Pitch {
+    pub fn new(look: f32, rate: f32) -> Self {
+        Self {
+            look: look.clamp(-1.1, 1.1),
+            rate: rate.clamp(-1., 1.),
+        }
+    }
 }
 
 impl Handling {
@@ -65,9 +83,17 @@ impl Handling {
         dt: f32,
         sample: impl Fn(Self) -> Figure,
     ) -> Figure {
+        let previous = *self.pitch.get_or_insert(request.pitch);
         let start = *self;
         let dt = dt.min(1. / 30.);
-        let goal = self.next(request, dt);
+        let mut goal = self.next(request, dt);
+        // A large mouse delta must not monopolize the action clock.
+        // Propose one short arc, then measure how much fits this frame.
+        let step = 3.5 * dt;
+        goal.pitch = Some(Pitch {
+            look: previous.look + (request.pitch.look - previous.look).clamp(-step, step),
+            rate: request.pitch.rate,
+        });
         if start == goal {
             return sample(start);
         }
@@ -75,7 +101,7 @@ impl Handling {
         let mut t = 1.;
         // Limit the clock, not the wrists. Clipping either hand separately
         // would pull it off a turning receiver or a rising binocular barrel.
-        for _ in 0..6 {
+        for iteration in 0..16 {
             let at = start.between(goal, t);
             let f = sample(at);
             let cost = seconds(&from, &f);
@@ -83,7 +109,9 @@ impl Handling {
                 *self = at;
                 return f;
             }
-            t *= (dt / cost) * 0.98;
+            // A propped elbow can be almost tangent to the floor.
+            // Back off geometrically if the linear estimate stalls.
+            t *= ((dt / cost) * 0.98).min(if iteration < 3 { 1. } else { 0.5 });
         }
         from
     }
@@ -91,6 +119,12 @@ impl Handling {
     fn between(self, mut goal: Self, t: f32) -> Self {
         if t == 1. {
             return goal;
+        }
+        if let (Some(a), Some(b)) = (self.pitch, goal.pitch) {
+            goal.pitch = Some(Pitch {
+                look: a.look.lerp(b.look, t),
+                rate: a.rate.lerp(b.rate, t),
+            });
         }
         goal.draw = self.draw.lerp(goal.draw, t);
         goal.sights = self.sights.lerp(goal.sights, t);
@@ -185,6 +219,13 @@ impl Handling {
         held: f32,
         habit: Option<(f32, injury::IdleProfile)>,
     ) -> Figure {
+        let mut input = *p;
+        let mut lag = *lag;
+        if let Some(pitch) = self.pitch {
+            input.pitch = pitch.look;
+            lag.rate.y = pitch.rate;
+        }
+        let p = &input;
         let ads = self.sights;
         let mut rifle = *p;
         rifle.glasses = false;
@@ -239,6 +280,7 @@ impl Handling {
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Request {
+    pub pitch: Pitch,
     pub item: Item,
     pub aim: f32,
     pub reload: f32,
@@ -263,7 +305,10 @@ fn seconds(a: &Figure, b: &Figure) -> f32 {
         };
         let (w, u, t, l) = frame(&a);
         let (x, v, s, m) = frame(&b);
-        let distance = w.distance(x).max(a.held[i].distance(b.held[i]));
+        let distance = w
+            .distance(x)
+            .max(a.held[i].distance(b.held[i]))
+            .max(a.elbows[i].distance(b.elbows[i]));
         let rotation = u
             .angle_between(v)
             .max(l.angle_between(m))
@@ -452,6 +497,83 @@ mod tests {
             0.,
             Some((seed, injury::IdleProfile::of(seed))),
         )
+    }
+
+    #[test]
+    fn fast_pitch_and_raise_share_the_same_reach_budget() {
+        for height in [1.75, 1.25, 0.68] {
+            for hz in [30, 60, 120] {
+                let mut stage = Handling::default();
+                let mut lag = AimSpring::default();
+                let dt = 1. / hz as f32;
+                let mut previous = None;
+                let mut peak = 0f32;
+                for frame in 0..hz * 6 {
+                    let t = frame as f32 * dt;
+                    // Repeated fast sweeps, a reversal mid-raise, then
+                    // a full mouse flick in a single input sample.
+                    let pitch = if t < 2. {
+                        (t * 3.2).sin()
+                    } else if t < 3. {
+                        1.47
+                    } else if t < 4.5 {
+                        -1.47
+                    } else {
+                        0.
+                    };
+                    lag.advance(0., pitch, dt);
+                    let request = Request {
+                        pitch: Pitch::new(pitch, lag.rate.y),
+                        aim: f32::from((0.2..3.5).contains(&t)),
+                        ..default()
+                    };
+                    let p = Pose::of(
+                        1,
+                        &sim::Player {
+                            pitch,
+                            height,
+                            ..default()
+                        },
+                    );
+                    let f = stage.advance(request, dt, |at| {
+                        at.pose(
+                            &p,
+                            fc_sim::character_profile::standard().gait,
+                            &lag,
+                            0.,
+                            None,
+                        )
+                    });
+                    let d = f.drivers();
+                    let b = solve(&d);
+                    let points = [
+                        d.held[0],
+                        d.held[1],
+                        b[WRIST_L].translation,
+                        b[WRIST_R].translation,
+                        b[LOWERARM01_L].translation,
+                        b[LOWERARM01_R].translation,
+                    ];
+                    if let Some(last) = previous {
+                        for (a, z) in points.into_iter().zip(last) {
+                            peak = peak.max(a.distance(z));
+                        }
+                    }
+                    previous = Some(points);
+                    if frame == hz * 2 {
+                        assert!(stage.sights > 0.99, "{stage:?}");
+                    }
+                    if frame == hz * 6 - 1 {
+                        assert!(
+                            stage.pitch.unwrap().look.abs() < 0.001 && stage.sights < 0.001,
+                            "{stage:?}"
+                        );
+                    }
+                }
+                println!("{height} m, {hz} Hz, peak {} mm", peak * 1000.);
+                assert!(peak <= 0.90 * dt);
+            }
+        }
     }
 
     #[test]

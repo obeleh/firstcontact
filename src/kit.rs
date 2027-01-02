@@ -7,7 +7,7 @@ use bevy::mesh::morph::MeshMorphWeights;
 mod actions;
 #[path = "kit_handling.rs"]
 mod handling;
-use handling::{Handling, Item, Request};
+use handling::{Handling, Item, Pitch, Request};
 #[path = "kit_breath.rs"]
 mod respiration;
 use respiration::Breath;
@@ -529,6 +529,7 @@ pub fn local_shadow(
             };
             let request = Request {
                 item,
+                pitch: Pitch::new(pose.pitch, 0.),
                 aim: p.ads,
                 reload: p.reload,
                 charge: p.throw_strength(),
@@ -1022,43 +1023,53 @@ pub fn remotes(
             let profile = &profiles.all[actor.profile];
             let idle = injury::IdleProfile::draw(phase, profile.idle);
             let held_turn = actor.footing.turning();
-            let aim = actor
-                .handling
-                .aim(f32::from(pose.aiming && !pose.glasses), dt);
             let action =
                 !pose.rocket && (!actor.handling.at_rifle() || pose.glasses || actor.reload > 0.);
-            let mut figure = if !action {
-                let mut f = fc_server::rewind::body_with_gait(pose, aim, profile.gait).figure;
-                if pose.rocket {
-                    super::rocket_launcher::hold(&mut f, super::rocket_launcher::Carry::of(pose));
-                }
+            let request = Request {
+                pitch: Pitch::new(pose.pitch, actor.lag.rate.y),
+                item: if pose.glasses {
+                    Item::Glasses
+                } else {
+                    Item::Rifle
+                },
+                aim: f32::from(pose.aiming),
+                reload: actor.reload,
+                ..default()
+            };
+            // During a sweep sample the same contact solve as a weapon
+            // change. Preserve the normal gait and planted turn order
+            // for the final rifle pose. Steady carries need no previews.
+            let mut lag = actor.lag;
+            let mut figure = if pose.rocket {
+                actor.handling.pitch = None;
+                actor.handling.sights = actor.handling.aim(request.aim, dt);
+                let mut f =
+                    fc_server::rewind::body_with_gait(pose, actor.handling.sights, profile.gait)
+                        .figure;
+                super::rocket_launcher::hold(&mut f, super::rocket_launcher::Carry::of(pose));
                 f
             } else {
-                let request = Request {
-                    item: if pose.glasses {
-                        Item::Glasses
-                    } else {
-                        Item::Rifle
-                    },
-                    aim: f32::from(pose.aiming),
-                    reload: actor.reload,
-                    ..default()
+                let sample = |stage: Handling| {
+                    stage.pose(pose, profile.gait, &lag, held_turn, Some((phase, idle)))
                 };
-                let actor = &mut *actor;
-                actor.handling.advance(request, dt, |stage| {
-                    stage.pose(
-                        pose,
-                        profile.gait,
-                        &actor.lag,
-                        held_turn,
-                        Some((phase, idle)),
-                    )
-                })
+                if action {
+                    actor.handling.advance(request, dt, sample)
+                } else {
+                    if actor.handling.sights != request.aim
+                        || actor.handling.pitch != Some(request.pitch)
+                    {
+                        actor.handling.advance(request, dt, sample);
+                    }
+                    let mut drawn = *pose;
+                    if let Some(pitch) = actor.handling.pitch {
+                        drawn.pitch = pitch.look;
+                        lag.rate.y = pitch.rate;
+                    }
+                    fc_server::rewind::body_with_gait(&drawn, actor.handling.sights, profile.gait)
+                        .figure
+                }
             };
             actor.handling.finish();
-            if !action {
-                actor.handling.sights = aim;
-            }
             actor.ads = if actor.handling.draw > 0. {
                 actor.handling.lift
             } else {
@@ -1100,7 +1111,7 @@ pub fn remotes(
             if pose.rocket {
                 figure.lead_held(actor.lag.rate.x, actor.footing.turning());
             } else if !action {
-                actor.lag.pose_with(
+                lag.pose_with(
                     &mut figure,
                     actor.footing.turning(),
                     Some((phase, actor.speed.length())),
@@ -1511,7 +1522,7 @@ fn seat_stock(f: &mut Figure) {
 /// Critically damped response to the aim rate. The steady yaw gain and
 /// shoulder pivot live in Figure::lead_held. Keep the two axes together so
 /// a diagonal sweep and a reversal have the same decay at any frame rate.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct AimSpring {
     rate: Vec2,
     velocity: Vec2,
