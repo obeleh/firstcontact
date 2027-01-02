@@ -367,7 +367,9 @@ impl Handling {
             return f;
         }
         let other = if self.item == Item::Glasses {
-            binoculars::remote(p, self.lift, gait)
+            let mut other = binoculars::remote(p, self.lift, gait);
+            super::follow_elevation(&mut other, [1.; 2], false);
+            other
         } else {
             let mut other = fc_server::rewind::body_with_gait(
                 &Pose {
@@ -458,10 +460,20 @@ fn seconds(a: &Figure, b: &Figure, before: f32, after: f32) -> f32 {
         };
         let (w, u, t, l) = frame(&a);
         let (x, v, s, m) = frame(&b);
-        let distance = w
+        // Measure the throw from the moving shoulder. The clavicle
+        // raises the whole arm and should not delay the release.
+        let shift = if before != after {
+            let local = |d: &skeleton::Drivers| {
+                d.chest.rotation.inverse() * (d.shoulders[i] - d.chest.translation)
+            };
+            b.chest.rotation * (local(&b) - local(&a))
+        } else {
+            Vec3::ZERO
+        };
+        let distance = (w + shift)
             .distance(x)
-            .max(a.held[i].distance(b.held[i]))
-            .max(a.elbows[i].distance(b.elbows[i]));
+            .max((a.held[i] + shift).distance(b.held[i]))
+            .max((a.elbows[i] + shift).distance(b.elbows[i]));
         let rotation = u
             .angle_between(v)
             .max(l.angle_between(m))
@@ -759,6 +771,82 @@ mod tests {
                 0.,
             )),
         )
+    }
+
+    #[test]
+    fn clavicles_follow_unbraced_arms() {
+        use skeleton::{BONES, CLAVICLE_L, CLAVICLE_R, PELVIS};
+        let measure = |stage, i: usize| {
+            let f = pose(stage);
+            let d = f.drivers();
+            let chest = super::super::Joint::Chest.pose(&f);
+            let q = chest.rotation.inverse();
+            let anchor = BONES[[CLAVICLE_L, CLAVICLE_R][i]].head - PELVIS;
+            let reach = q * (d.shoulders[i] - chest.translation) - anchor;
+            let arm = q * (d.elbows[i] - d.shoulders[i]);
+            (
+                arm.angle_between(Vec3::NEG_Y).to_degrees(),
+                reach.normalize().y.asin().to_degrees(),
+            )
+        };
+        let glasses = Handling {
+            item: Item::Glasses,
+            draw: 1.,
+            ..default()
+        };
+        let grenade = Handling {
+            item: Item::Grenade,
+            draw: 1.,
+            ..default()
+        };
+        for (name, i, start, end) in [
+            (
+                "throw",
+                1,
+                grenade,
+                Handling {
+                    charge: 1.,
+                    through: actions::THROW_RELEASE,
+                    ..grenade
+                },
+            ),
+            (
+                "left barrel",
+                0,
+                glasses,
+                Handling {
+                    lift: 1.,
+                    ..glasses
+                },
+            ),
+            (
+                "right barrel",
+                1,
+                glasses,
+                Handling {
+                    lift: 1.,
+                    ..glasses
+                },
+            ),
+            (
+                "pouch",
+                0,
+                Handling {
+                    reload: actions::TAKE,
+                    ..default()
+                },
+                Handling {
+                    reload: actions::SEAT,
+                    ..default()
+                },
+            ),
+        ] {
+            let a = measure(start, i);
+            let b = measure(end, i);
+            let gain = (b.1 - a.1) / (b.0 - a.0);
+            println!("{name} arm/clavicle {a:.2?} to {b:.2?}, gain {gain:.3}");
+            assert!((0.16..=0.26).contains(&gain), "{name}: {gain}");
+        }
     }
 
     #[test]

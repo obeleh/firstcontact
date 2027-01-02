@@ -1798,11 +1798,16 @@ fn relax_support(f: &mut Figure, phase: f32, speed: f32) {
 /// Re-evaluate the elevation on the loaded arm in the jacket frame,
 /// keeping the reach around the ribs and both grips on the receiver.
 fn follow_raise(f: &mut Figure) {
+    let reach = injury::reload_phases(f.reload).0;
+    let raise = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.) * (1. - reach);
+    follow_elevation(f, [raise + reach, raise], false);
+}
+
+/// Measure the final arm in the jacket frame. A throwing arm can rise as
+/// one unit. For a held prop, keep the wrist fixed and re-solve the elbow.
+fn follow_elevation(f: &mut Figure, weights: [f32; 2], free: bool) {
     use crate::skeleton::{BONES, CLAVICLE_L, CLAVICLE_R, PELVIS, elbow, wrist};
-    let weight = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.)
-        * (1. - f.prone)
-        * (1. - injury::reload_phases(f.reload).0);
-    if weight == 0. {
+    if weights == [0.; 2] || f.prone >= 1. {
         return;
     }
     let chest = Joint::Chest.pose(f);
@@ -1812,6 +1817,10 @@ fn follow_raise(f: &mut Figure) {
         .into_iter()
         .enumerate()
     {
+        let weight = weights[i] * (1. - f.prone);
+        if weight == 0. {
+            continue;
+        }
         let start = f.shoulders[i];
         let upper = turn * (f.elbows[i] - start);
         let elevation = upper.angle_between(Vec3::NEG_Y);
@@ -1824,11 +1833,23 @@ fn follow_raise(f: &mut Figure) {
         let flat = reach.with_y(0.);
         let target = (flat.normalize_or(Vec3::X * side) * goal.cos() + Vec3::Y * goal.sin())
             * reach.length();
+        let delta = (target - reach) * weight;
+        if free {
+            let shift = turn.inverse() * delta;
+            f.shoulders[i] += shift;
+            f.elbows[i] += shift;
+            f.hands[i] += shift;
+            continue;
+        }
         // Leave 2 mm of the 24 mm allowance for the moving brace.
-        let delta = (target - reach).clamp_length_max(0.022) * weight;
+        let delta = delta.clamp_length_max(0.022 * weight);
         let end = wrist(side, f.hands[i], hands[i]);
         let mut next = start + turn.inverse() * delta;
-        if i == 1 {
+        if f.hold.is_some() {
+            let span = start.distance(end);
+            let dir = (next - end).normalize_or_zero();
+            next = end + dir * next.distance(end).clamp(span.min(0.20), span.max(0.57));
+        } else if i == 1 {
             // Do not shrug away from the butt at steep downward aim.
             let heel = contact::stock(f);
             let span = start.distance(heel).max(0.238);

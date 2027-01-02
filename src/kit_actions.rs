@@ -255,14 +255,17 @@ pub(super) fn toss(f: &mut Figure, charge: f32, cooldown: f32) {
         .lerp(tuck, ease(send))
         .lerp(meet, recover);
     arm(f, 0, support);
+    arm(f, 1, send_arm);
+    // Set the shoulders before joining the support index to the ring.
+    super::follow_elevation(f, [1.; 2], true);
     let weight = 1. - clear * (1. - recover);
     if weight > 0. {
         // On a quick release the index withdraws from the original fuse
         // position even as the throwing hand accelerates away.
         arm(f, 1, ready);
         hook(f, pin * (1. - recover), weight);
+        arm(f, 1, send_arm);
     }
-    arm(f, 1, send_arm);
 }
 
 #[cfg(test)]
