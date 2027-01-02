@@ -351,6 +351,7 @@ fn support(d: &Drivers, rifle: Quat) -> [f32; 5] {
 // The sling turns with the receiver. The firing palm turns away
 // from it towards the glasses in the pouch, in either direction.
 const RELEASE_ARC: f32 = 1.18;
+const PISTOL_GRIP: [f32; 5] = [0.535, 0., 0.435, 0.405, 0.385];
 
 fn grip_angle(d: &Drivers, rifle: Quat) -> f32 {
     d.hands[1].angle_between(rifle * grip_rotation(1.))
@@ -379,8 +380,7 @@ fn close_at(d: &mut Drivers, prop: Transform, glassing: bool, draw: f32) {
         if t < 1. {
             let start = support(d, d.arms.rotation);
             d.fingers[0] = std::array::from_fn(|j| start[j].lerp(d.fingers[0][j], t));
-            let pistol = [0.535, 0., 0.435, 0.405, 0.385];
-            d.fingers[1] = std::array::from_fn(|j| pistol[j].lerp(barrel_curl[j], t));
+            d.fingers[1] = std::array::from_fn(|j| PISTOL_GRIP[j].lerp(barrel_curl[j], t));
             return;
         }
     }
@@ -502,11 +502,37 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
     b
 }
 
+pub(super) fn grenade_grip(d: &mut Drivers, draw: f32, through: f32) {
+    let rifle = d.arms.rotation;
+    d.rifle = (draw < 1. && grip_angle(d, rifle) < RELEASE_ARC).then_some(rifle);
+    let start = [support(d, rifle), PISTOL_GRIP];
+    let end = [
+        [0.4, super::actions::HOOK, 0.38, 0.4, 0.42],
+        [0.55, 0.65, 0.75, 0.8, 0.85],
+    ];
+    d.fingers = std::array::from_fn(|i| std::array::from_fn(|j| start[i][j].lerp(end[i][j], draw)));
+    super::actions::throw_fingers(through, d);
+}
+
 // A small change of palm position can uncurl an entire finger. Budget
 // the solved phalanges, both relative to their parent and in the body.
-pub(super) fn finger_seconds(a: &injury::Figure, from: f32, b: &injury::Figure, to: f32) -> f32 {
-    let a = action_grip(a, from);
-    let b = action_grip(b, to);
+pub(super) fn finger_seconds(
+    a: &injury::Figure,
+    from: super::Handling,
+    b: &injury::Figure,
+    to: super::Handling,
+) -> f32 {
+    let grip = |f: &injury::Figure, h: super::Handling| {
+        if h.item == super::Item::Grenade && h.draw > 0. {
+            let mut d = f.drivers();
+            grenade_grip(&mut d, h.draw, h.through);
+            solve_grip(&d)
+        } else {
+            action_grip(f, h.draw)
+        }
+    };
+    let a = grip(a, from);
+    let b = grip(b, to);
     let mut angle = 0f32;
     for (hand, bases) in [WRIST_L, WRIST_R].into_iter().zip(FIRST) {
         for base in bases {

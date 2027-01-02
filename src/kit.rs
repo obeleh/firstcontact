@@ -464,7 +464,7 @@ pub fn shadow_casters(
     }
 }
 
-/// Open only the live throwing hand, after fitting the ordinary grip.
+/// Blend into the pin and shell grips, then open the throwing hand.
 pub(super) fn throw_fingers(
     remote: Option<&Remote>,
     shadow: Option<&LocalShadowBody>,
@@ -473,9 +473,10 @@ pub(super) fn throw_fingers(
     if let Some(h) = remote
         .map(|r| r.handling)
         .or_else(|| shadow.map(|s| s.handling))
-        && h.through > 0.
+        && h.item == Item::Grenade
+        && h.draw > 0.
     {
-        actions::throw_fingers(h.through, d);
+        contact::grenade_grip(d, h.draw, h.through);
     }
 }
 
@@ -756,6 +757,10 @@ impl Remote {
     }
     pub(super) fn bolt(&self) -> f32 {
         self.handling.bolt
+    }
+
+    pub(super) fn pin_pull(&self) -> f32 {
+        actions::pull(self.handling.charge, self.handling.through)
     }
 
     pub(super) fn action_phases(&self) -> [f32; 4] {
@@ -3612,7 +3617,16 @@ mod tests {
                 .query_filtered::<(Entity, &Transform), With<LocalGrip>>()
                 .single(world)
                 .unwrap();
-            let position = pose.translation;
+            // The slung rifle turns with the chest. Compare the hand in
+            // the soldier's frame, not the rotating sling's axes.
+            let arms = world.get::<ChildOf>(hand).unwrap().parent();
+            let position = (
+                pose.translation,
+                world
+                    .get::<Transform>(arms)
+                    .unwrap()
+                    .transform_point(pose.translation),
+            );
             let mut items = world.query_filtered::<(&frag::Held,&Visibility,&ChildOf), With<MeshMaterial3d<ShadowOnly>>>();
             assert_eq!(items.iter(world).count(), 2);
             for (item, shown, parent) in items.iter(world) {
@@ -3631,19 +3645,19 @@ mod tests {
             assert_eq!(drawn, if in_hand { 2 } else { 0 }, "rifle and magazine");
             position
         };
-        let grip = check(&mut app, None);
+        let (grip, _) = check(&mut app, None);
         assert!(player(&mut app).switch_weapon(WeaponSlot::Frag));
         for _ in 0..35 {
             app.update();
         }
-        let ready = check(&mut app, Some(frag::Held::Grenade));
-        assert_ne!(ready, grip);
+        let (ready_grip, ready) = check(&mut app, Some(frag::Held::Grenade));
+        assert_ne!(ready_grip, grip);
         player(&mut app).equip = 0.;
         player(&mut app).charge_throw(crate::sim::THROW_CHARGE_SECONDS);
         for _ in 0..35 {
             app.update();
         }
-        let raised = check(&mut app, Some(frag::Held::Grenade));
+        let (_, raised) = check(&mut app, Some(frag::Held::Grenade));
         assert!(raised.y > ready.y && raised.z > ready.z);
         let map = Range::default();
         assert!(player(&mut app).throw_frag(&map).is_some());
@@ -3671,12 +3685,12 @@ mod tests {
         check(&mut app, Some(frag::Held::Grenade));
         assert!(player(&mut app).throw_frag(&map).is_some());
         // The arm must first follow through and then return to the grip.
-        assert_ne!(check(&mut app, Some(frag::Held::Grenade)), grip);
+        assert_ne!(check(&mut app, Some(frag::Held::Grenade)).0, grip);
         player(&mut app).frag_cooldown = 0.;
         for _ in 0..120 {
             app.update();
         }
-        assert_eq!(check(&mut app, None), grip);
+        assert_eq!(check(&mut app, None).0, grip);
 
         player(&mut app).frag_cooldown = 0.;
         assert!(player(&mut app).switch_weapon(WeaponSlot::Sensor));

@@ -175,13 +175,8 @@ impl Handling {
             let at = start.between(goal, t);
             let f = sample(at);
             let mut cost = seconds(&from, &f, start.through, at.through);
-            if start.reload != at.reload
-                || start.lift != at.lift
-                || (start.draw != at.draw && (from.hold.is_some() || f.hold.is_some()))
-            {
-                cost = cost.max(super::contact::finger_seconds(
-                    &from, start.draw, &f, at.draw,
-                ));
+            if start.reload != at.reload || start.lift != at.lift || start.draw != at.draw {
+                cost = cost.max(super::contact::finger_seconds(&from, start, &f, at));
             }
             if cost <= dt + 1e-5 {
                 *self = at;
@@ -854,6 +849,77 @@ mod tests {
     }
 
     #[test]
+    fn charge_pulls_the_ring_and_releases_above_the_shoulder() {
+        use skeleton::*;
+        let mut h = Handling::default();
+        let dt = 1. / 30.;
+        let mut last = Vec3::ZERO;
+        let mut pulls = 0;
+        let mut release = None;
+        let mut wind = 0.;
+        let mut follow = false;
+        for i in 0..205 {
+            let request = Request {
+                item: if (8..129).contains(&i) {
+                    Item::Grenade
+                } else {
+                    Item::Rifle
+                },
+                charge: ((i as f32 - 44.) / 30.).clamp(0., 1.),
+                released: i >= 99 && i < 129,
+                ..default()
+            };
+            let before = h.through;
+            let f = h.advance_at(request, i as f64 * (dt / sim::DT) as f64, dt, pose);
+            let mut d = f.drivers();
+            super::super::contact::grenade_grip(&mut d, h.draw, h.through);
+            let b = solve(&d);
+            let wrist = b[WRIST_R].translation;
+            let elbow = b[LOWERARM01_R].translation;
+            let shoulder = b[UPPERARM01_R].translation;
+            let flex = (elbow - shoulder).angle_between(wrist - elbow).to_degrees();
+            let chest = f.chest.rotation.to_euler(EulerRot::YXZ).0.to_degrees();
+            let pull = actions::pull(h.charge, h.through);
+            if h.draw == 1. && h.through == 0. && pull < 1. {
+                let grip = f.arms * super::super::ArmJoint::GripHand.pose(&f);
+                let ring = grip.transform_point(super::super::frag::ring_in_glove(pull));
+                let hook = b[FINGER2_2_L]
+                    .translation
+                    .lerp(b[FINGER2_3_L].translation, 0.6);
+                assert!(
+                    ring.distance(hook) < 0.005,
+                    "missed by {} m",
+                    ring.distance(hook)
+                );
+                pulls += usize::from(pull > 0.);
+            }
+            if i == 98 {
+                assert_eq!(h.charge, 1.);
+                assert_eq!(pull, 1.);
+                wind = chest;
+            }
+            if before < actions::THROW_RELEASE && h.through >= actions::THROW_RELEASE {
+                println!(
+                    "Release at {i}, flex {flex:.2} deg, chest turn {:.2} deg, wrist rise {:.3} m/s",
+                    chest - wind,
+                    (wrist.y - last.y) / dt
+                );
+                release = Some(i);
+                assert!(flex < 25. && chest - wind > 25.);
+                assert!(wrist.y > shoulder.y + 0.15 && wrist.y >= last.y);
+                assert!(wrist.z < last.z);
+            }
+            if (0.54..0.64).contains(&h.through) && wrist.x < shoulder.x && wrist.y < shoulder.y {
+                follow = true;
+            }
+            last = wrist;
+            h.finish();
+        }
+        assert!(pulls >= 4 && follow && h.at_rifle());
+        assert_eq!(release, Some(125));
+    }
+
+    #[test]
     fn grenade_leaves_the_opening_hand_at_forward_reach() {
         use skeleton::*;
         for fps in [30, 60, 120] {
@@ -878,9 +944,10 @@ mod tests {
                     held = h.held(held, (frame < fps).then_some(false));
                     assert_eq!(held, (h.through < 0.34).then_some(true));
                     let mut d = f.drivers();
-                    d.rifle = None;
-                    d.fingers[1] = [0.55, 0.65, 0.75, 0.8, 0.85];
-                    actions::throw_fingers(h.through, &mut d);
+                    super::super::contact::grenade_grip(&mut d, h.draw, h.through);
+                    if h.through >= 0.18 {
+                        assert_eq!(actions::pull(h.charge, h.through), 1.);
+                    }
                     if (0.34..=0.59).contains(&h.through) {
                         assert!(d.fingers[1].iter().all(|v| *v < 0.4), "{:?}", d.fingers[1]);
                     }
@@ -888,7 +955,7 @@ mod tests {
                     let current = [b, local(&b)];
                     if let Some(last) = previous.replace(current) {
                         for i in 0..2 {
-                            for j in FINGER1_1_R..=FINGER5_3_R {
+                            for j in (FINGER1_1_R..=FINGER5_3_R).chain(FINGER1_1_L..=FINGER5_3_L) {
                                 let delta =
                                     current[i][j].rotation.angle_between(last[i][j].rotation);
                                 peak[i] = peak[i].max(delta.to_degrees() / dt);

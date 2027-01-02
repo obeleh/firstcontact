@@ -97,48 +97,113 @@ pub(super) fn throw_fingers(through: f32, d: &mut skeleton::Drivers) {
     }
 }
 
-/// A bent arm leads a charged throw. The other reaches forward to balance
-/// it and comes back as the throwing arm crosses the shoulder line.
+const PIN_OUT: f32 = 0.22;
+const QUICK_PULL_RATE: f32 = 2.;
+
+/// Pull the pin along the fuse before separating the hands. On a
+/// quick release the start of the throwing stroke finishes the pull.
+pub(super) fn pull(charge: f32, elapsed: f32) -> f32 {
+    ease((charge + elapsed * QUICK_PULL_RATE) / PIN_OUT)
+}
+
+fn arm(f: &mut Figure, i: usize, angles: Vec4) {
+    // Chest-space azimuth, elevation, elbow plane and bend in degrees.
+    // Defining the plane explicitly keeps the elbow on the same side
+    // of the arm when the hand passes over the shoulder.
+    let [yaw, up, roll, bend] = angles.to_array().map(f32::to_radians);
+    let frame = f.arms.rotation.inverse()
+        * f.chest.rotation
+        * Quat::from_euler(EulerRot::YXZ, -yaw, up, roll);
+    let upper = frame * Vec3::NEG_Z;
+    let fore = frame * Quat::from_rotation_x(bend) * Vec3::NEG_Z;
+    let elbow = f.shoulders[i] + upper * skeleton::UPPER_ARM;
+    let wrist = elbow + fore * skeleton::FOREARM;
+    let side = [-1., 1.][i];
+    let turn = Quat::from_rotation_arc(skeleton::forearm(side), fore);
+    let twist = collapse::limits::forearm_twist(side, upper, fore, turn).unwrap_or_default();
+    let hand = Quat::from_axis_angle(fore, side * 0.32 - twist) * turn;
+    f.rolls[i] = hand * skeleton::grip_rotation(side).inverse();
+    f.hands[i] = wrist - skeleton::wrist(side, Vec3::ZERO, hand);
+    f.elbows[i] = elbow;
+}
+
+/// Seat the support index on the ring while the arms are together.
+/// Use the same curled finger and fuse offset as the drawn glove.
+fn hook(f: &mut Figure, pull: f32, weight: f32) {
+    use skeleton::*;
+    static INDEX: std::sync::LazyLock<Vec3> = std::sync::LazyLock::new(|| {
+        let mut d = rest_drivers();
+        d.fingers[0][1] = HOOK;
+        let b = solve(&d);
+        let at = b[FINGER2_2_L]
+            .translation
+            .lerp(b[FINGER2_3_L].translation, 0.6);
+        b[WRIST_L].rotation.inverse() * (at - b[WRIST_L].translation)
+    });
+    let [left, right] = f.hand_rotations();
+    let grip =
+        Transform::from_translation(f.hands[1]).with_rotation(right * grip_rotation(1.).inverse());
+    let ring = grip.transform_point(super::frag::ring_in_glove(pull));
+    let wrist = wrist(-1., f.hands[0], left);
+    let goal = wrist.lerp(ring - left * *INDEX, weight);
+    f.elbows[0] = elbow(f.shoulders[0], goal, f.elbows[0]);
+    f.hands[0] += goal - wrist;
+}
+
+pub(super) const HOOK: f32 = 0.55;
+
+/// Load the rear shoulder, turn through the hips and extend the arm
+/// overhand. Only start crossing down after the glove releases.
 pub(super) fn toss(f: &mut Figure, charge: f32, cooldown: f32) {
     let elapsed = if cooldown > 0. {
         sim::FRAG_COOLDOWN_SECONDS - cooldown
     } else {
         0.
     };
-    let through = ease(elapsed / THROW_RELEASE);
-    let down = ease((elapsed - 0.27) / 0.32);
-    let recover = ease((elapsed - RECOVER) / 0.4);
-    let wind = ease(charge);
-    let free = vec3(0.06, -0.22, -0.30);
-    let ready = vec3(0.05, -0.14, -0.32);
-    let out = vec3(0.10, -0.06, -0.45);
-    let cocked = vec3(0.225, 0.18, 0.035);
-    let lead = free
-        .lerp(out, wind)
-        .lerp(vec3(-0.05, -0.36, -0.16), through)
-        .lerp(free, recover);
-    let send = ready
-        .lerp(cocked, wind)
-        .slerp(vec3(0.08, 0.15, -0.49), through)
-        .lerp(vec3(-0.14, -0.22, -0.39), down)
-        .lerp(ready, recover);
-    for (i, side) in [-1., 1.].into_iter().enumerate() {
-        let shoulder = f.shoulders[i];
-        let wrist = shoulder + [lead, send][i];
-        let pole = shoulder + vec3(side * 0.18, -0.27, 0.05);
-        let elbow = skeleton::elbow(shoulder, wrist, pole);
-        let upper = (elbow - shoulder).normalize();
-        let fore = (wrist - elbow).normalize();
-        // Keep the thumb up across the crook of the elbow. Both hands
-        // travel with the forearms instead of keeping a rifle-grip bend.
-        let along = skeleton::forearm(side);
-        let turn = Quat::from_rotation_arc(along, fore);
-        let twist = collapse::limits::forearm_twist(side, upper, fore, turn).unwrap_or_default();
-        let hand = Quat::from_axis_angle(fore, side * 0.32 - twist) * turn;
-        f.rolls[i] = hand * skeleton::grip_rotation(side).inverse();
-        f.hands[i] = wrist - skeleton::wrist(side, Vec3::ZERO, hand);
-        f.elbows[i] = elbow;
+    let pin = pull(charge, elapsed);
+    let wind = ease((charge - PIN_OUT) / (1. - PIN_OUT));
+    let wait = (PIN_OUT - charge).max(0.) / QUICK_PULL_RATE;
+    let send = ((elapsed - wait) / (THROW_RELEASE - wait)).clamp(0., 1.);
+    let carry = ((elapsed - THROW_RELEASE) / 0.045).clamp(0., 1.);
+    let down = ease((elapsed - THROW_RELEASE) / 0.31);
+    let recover = ease((elapsed - 0.65) / 0.35);
+    let coil = (-0.32 * wind).lerp(0.23, ease(send)).lerp(0.34, down) * (1. - recover);
+    let old = f.chest.rotation;
+    f.chest.rotation *= Quat::from_rotation_y(coil);
+    let turn = f.chest.rotation * old.inverse();
+    f.pelvis *= turn.inverse();
+    f.glance -= coil;
+    for shoulder in &mut f.shoulders {
+        let at = f.arms.transform_point(*shoulder) - f.chest.translation;
+        *shoulder += f.arms.rotation.inverse() * (turn * at - at);
     }
+
+    let ready = vec4(20., -72., 45., 103.);
+    let cocked = vec4(56., -5., 0., 84.);
+    let release = vec4(15., 0., 15., 32.).lerp(vec4(16., 26., 0., 18.), wind);
+    let across = vec4(-12., -35., 10., 53.);
+    let extension = vec4(-3., 2., 0., -4.) * (carry * (2. - carry));
+    let send_arm = (ready.lerp(cocked, wind).lerp(release, send) + extension)
+        .lerp(across, down)
+        .lerp(ready, recover);
+
+    let meet = vec4(-14., -54., -53., 98.);
+    let lead = vec4(-15., -27., -8., 55.);
+    let tuck = vec4(-22., -78., -32., 90.);
+    let clear = ease((charge + elapsed * QUICK_PULL_RATE - 0.2) / 0.24);
+    let support = meet
+        .lerp(lead, wind)
+        .lerp(tuck, ease(send))
+        .lerp(meet, recover);
+    arm(f, 0, support);
+    let weight = 1. - clear * (1. - recover);
+    if weight > 0. {
+        // On a quick release the index withdraws from the original fuse
+        // position even as the throwing hand accelerates away.
+        arm(f, 1, ready);
+        hook(f, pin * (1. - recover), weight);
+    }
+    arm(f, 1, send_arm);
 }
 
 #[cfg(test)]

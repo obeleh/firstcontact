@@ -107,8 +107,13 @@ fn strip(a: Vec2, b: Vec2, width: f32) -> (Mesh, Transform, Finish) {
     )
 }
 
+const FRAG_PIN: f32 = 0.05;
+const SMOKE_PIN: f32 = 0.07;
+const RING_X: f32 = 0.026;
+const PIN_PARTS: usize = 2;
+
 /// The pin through the fuse at height `y`, and its pull ring off to +X.
-fn pin_and_ring(y: f32) -> [(Mesh, Transform, Finish); 2] {
+fn pin_and_ring(y: f32) -> [(Mesh, Transform, Finish); PIN_PARTS] {
     let across = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
     let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     [
@@ -119,7 +124,7 @@ fn pin_and_ring(y: f32) -> [(Mesh, Transform, Finish); 2] {
         ),
         (
             Torus::new(0.0083, 0.0107).into(),
-            Transform::from_xyz(0.026, y, 0.).with_rotation(upright),
+            Transform::from_xyz(RING_X, y, 0.).with_rotation(upright),
             Finish::Steel,
         ),
     ]
@@ -175,7 +180,7 @@ fn frag_parts() -> Vec<(Mesh, Transform, Finish)> {
         let (from, to) = (40. + 18. * k as f32, 58. + 18. * k as f32);
         parts.push(strip(arc(from), arc(to), 0.011 - 0.0008 * k as f32));
     }
-    parts.extend(pin_and_ring(0.05));
+    parts.extend(pin_and_ring(FRAG_PIN));
     parts
 }
 
@@ -209,7 +214,7 @@ fn smoke_parts() -> Vec<(Mesh, Transform, Finish)> {
     parts.push(strip(vec2(0.0835, -0.002), vec2(0.0835, 0.0245), 0.012));
     parts.push(strip(vec2(0.0835, 0.0245), vec2(0.057, 0.0315), 0.012));
     parts.push(strip(vec2(0.057, 0.0315), vec2(-0.03, 0.0315), 0.012));
-    parts.extend(pin_and_ring(0.07));
+    parts.extend(pin_and_ring(SMOKE_PIN));
     parts
 }
 
@@ -311,7 +316,7 @@ impl Body {
 #[derive(Component)]
 pub(super) struct RemoteGrip {
     id: u64,
-    held: Option<(bool, Entity)>,
+    held: Option<(bool, Entity, Entity)>,
 }
 
 impl RemoteGrip {
@@ -320,12 +325,15 @@ impl RemoteGrip {
     }
 }
 
-fn model(parent: &mut ChildSpawnerCommands, looks: &Looks, smoke: bool) {
-    let parts = if smoke {
+fn parts(looks: &Looks, smoke: bool) -> &[Part] {
+    if smoke {
         &looks.smoke_model
     } else {
         &looks.frag_model
-    };
+    }
+}
+
+fn model(parent: &mut ChildSpawnerCommands, parts: &[Part]) {
     for (mesh, pose, material) in parts {
         parent.spawn((
             Mesh3d(mesh.clone()),
@@ -342,6 +350,26 @@ fn in_glove() -> Transform {
         .with_rotation(Quat::from_rotation_x(0.19) * Quat::from_rotation_z(-0.10))
 }
 
+// Turn the ring toward the support hand. Only the held model uses
+// this frame. Live bodies keep their own pose and projectile clock.
+fn held_pose(smoke: bool) -> Transform {
+    let mut at = in_glove();
+    at.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
+    if smoke {
+        // Hold both fuses at the height of the hooked index.
+        at.translation -= at.rotation * Vec3::Y * (SMOKE_PIN - FRAG_PIN);
+    }
+    at
+}
+
+fn extraction(pull: f32) -> Transform {
+    Transform::from_xyz(0.09 * pull, 0., 0.)
+}
+
+pub(super) fn ring_in_glove(pull: f32) -> Vec3 {
+    (held_pose(false) * extraction(pull)).transform_point(vec3(RING_X, FRAG_PIN, 0.))
+}
+
 pub(super) fn remote_items(
     mut commands: Commands,
     looks: Res<Looks>,
@@ -349,22 +377,35 @@ pub(super) fn remote_items(
     mut grips: Query<(Entity, &mut RemoteGrip)>,
 ) {
     for (entity, mut grip) in &mut grips {
-        let kind = actors
-            .iter()
-            .find(|a| a.id() == grip.id && a.alive())
-            .and_then(|a| a.grenade_smoke);
-        if grip.held.map(|(smoke, _)| smoke) == kind {
-            continue;
+        let actor = actors.iter().find(|a| a.id() == grip.id && a.alive());
+        let kind = actor.and_then(|a| a.grenade_smoke);
+        if grip.held.map(|(smoke, ..)| smoke) != kind {
+            if let Some((_, old, _)) = grip.held.take() {
+                commands.entity(old).despawn();
+            }
+            if let Some(smoke) = kind {
+                // Both models finish with the two pieces from pin_and_ring.
+                let all = parts(&looks, smoke);
+                let (shell, pin) = all.split_at(all.len() - PIN_PARTS);
+                let item = commands
+                    .spawn((ChildOf(entity), held_pose(smoke), Visibility::Inherited))
+                    .with_children(|g| model(g, shell))
+                    .id();
+                let ring = commands
+                    .spawn((ChildOf(item), Transform::default(), Visibility::Inherited))
+                    .with_children(|g| model(g, pin))
+                    .id();
+                grip.held = Some((smoke, item, ring));
+            }
         }
-        if let Some((_, old)) = grip.held.take() {
-            commands.entity(old).despawn();
-        }
-        if let Some(smoke) = kind {
-            let item = commands
-                .spawn((ChildOf(entity), in_glove(), Visibility::Inherited))
-                .with_children(|g| model(g, &looks, smoke))
-                .id();
-            grip.held = Some((smoke, item));
+        if let (Some(actor), Some((_, _, ring))) = (actor, grip.held) {
+            let pull = actor.pin_pull();
+            let visible = if pull < 1. {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            commands.entity(ring).insert((extraction(pull), visible));
         }
     }
 }
@@ -1510,7 +1551,7 @@ pub fn update(
                 body_pose(pos, smoke, 0., 0.),
                 Visibility::default(),
             ))
-            .with_children(|g| model(g, &looks, smoke));
+            .with_children(|g| model(g, parts(&looks, smoke)));
     }
     for launch in std::mem::take(&mut grenades.launches) {
         launch_blast(&mut commands, &mut materials, &looks, &map, *detail, launch);
@@ -1869,6 +1910,25 @@ mod model_tests {
             let up = pose.rotation.inverse() * Vec3::Y;
             assert!((ahead * up).x > 0., "the top rolls ahead, {smoke}");
         }
+    }
+
+    #[test]
+    fn both_held_fuses_line_up_with_the_support_index() {
+        for (smoke, parts, height) in [
+            (false, frag_parts(), FRAG_PIN),
+            (true, smoke_parts(), SMOKE_PIN),
+        ] {
+            let pin = &parts[parts.len() - PIN_PARTS..];
+            for (piece, expected) in pin.iter().zip(pin_and_ring(height)) {
+                assert_eq!(piece.1, expected.1);
+            }
+            for pull in [0., 0.5, 1.] {
+                let pose = held_pose(smoke) * extraction(pull);
+                let ring = pose.transform_point(pin[1].1.translation);
+                assert!(ring.distance(ring_in_glove(pull)) < 1e-5);
+            }
+        }
+        assert!(ring_in_glove(1.).distance(ring_in_glove(0.)) > 0.08);
     }
 
     #[test]
