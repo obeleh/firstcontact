@@ -130,6 +130,22 @@ def events(rows):
         moving = lambda x: math.hypot(*x["speed"]) > 0.05
         if moving(new) != moving(old):
             yield i, "start" if moving(new) else "stop"
+        # Use the measured change of direction, not the command to brake.
+        # A curved run can turn through 90 degrees without reversing.
+        if (
+            moving(old)
+            and moving(new)
+            and sum(old["speed"][j] * new["speed"][j] for j in (0, 2)) < 0
+        ):
+            yield i, "reversal"
+        if new["feet"][1] - old["feet"][1] >= 0.1:
+            yield i, "stair"
+        if new.get("reload", 0) > 0 >= old.get("reload", 0):
+            yield i, "reload"
+        if new.get("flinch") is not None and old.get("flinch") is None:
+            yield i, "hit"
+        if prev.get("handling", {}).get("held") and not row["handling"]["held"]:
+            yield i, "throw"
         yaw = math.remainder(new["yaw"] - old["yaw"], 2 * math.pi)
         spin = (1 if yaw > 0 else -1) if abs(yaw) * row["fps"] > math.radians(1) else 0
         if spin and spin != turning:

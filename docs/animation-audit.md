@@ -64,30 +64,81 @@ FC_ANIMATION_TRACE=1 cargo test -q --locked --release -p fc-client --lib -- clie
 uv run -q --no-project python -B tools/animation-audit/test_audit.py
 ```
 
-## Whole-build A/B
+## Whole-build A/B (8.12)
 
-Run on the capture Mac from the repo root. Supply two trusted local revisions and a fresh output directory. Both commits must include the parade controls for the chosen cases. Motion exports require at least one traced revision. The face sheet also works with two earlier builds.
+On the capture Mac, set `volume = 0` in settings.cfg. Give two trusted local
+Git revisions in baseline, candidate order and a fresh output directory.
+Use the same command for lane merges and judge rounds.
 
 ```bash
-uv run -q scripts/animation-audit/compare.py BASE_SHA CANDIDATE_SHA tmp/ab \
-  --case death --case walk --case turn --case raise --case faces
+uv run -q scripts/animation-audit/compare.py BASE_SHA integrate/r23 tmp/ab
 ```
 
-Open `tmp/ab/index.html`. The top row of each strip is the baseline. Each outlined column marks the transition. Open either speed below a strip to loop the comparison, or use the inspector link to jump directly to that frame and step through the recording. The manifest lists the full SHAs, executable hashes, capture inputs and verification level. The helper uses ffmpeg with libx264 and the shared GPU slot script. Build dependencies are cached under `target/animation-audit`. Each revision gets its own fresh source tree, game, assets and muted settings under `tmp/`. The helper removes these temporary trees and raw PNGs when it exits.
+Open `tmp/ab/index.html` locally. The baseline is left in films and above in
+sheets. The outline marks only the rows where the trace detected that transition. The clock labels show
+seconds from the start of the source take and the original frame counter.
+Open a speed to loop the silent side-by-side film and view its sheet.
+The inspector links jump to the same counter on each build.
 
-| Case | What it exercises |
+| Review | Film | Sheet |
+|---|---|---|
+| Real time | 30 fps, up to 1.2 s each side | Every 12th frame |
+| Quarter speed | Same frames at 7.5 fps | Every third frame |
+| Consecutive | One frame per second | Every frame from −3 to +3 |
+
+The first two sheets sample every 0.4 s of playback. Take boundaries shorten
+the windows. Each sheet uses a single crop around both skeletons. If a
+release moves, both original event times get reviews. The tool never slides
+the takes to align the poses.
+
+### Choosing takes
+
+By default the command uses the candidate's sequence definitions for both
+games. Repeat `--case` to select individual takes. The sequence cases accept
+`--actor rifleman|veteran|ghillie` and `--view side|gameplay|close`. Rifleman
+and side are the defaults. Side uses the low difficult angle for the
+adversarial takes. Stairs always uses the Waldau side camera.
+
+| Case | Recorded transition |
 |---|---|
-| death | Standing rifleman, chest hit, 36 frames |
-| walk | Idle, walk at 1.4 m/s, stop, 48 frames |
-| turn | Idle, 90° turn, walk and stop, 150 frames |
-| raise | Third shot of a held-aim respawn, 36 frames. The first captured frame is already 40% raised on this build. The first observed increase marks the event |
-| faces | Twelve veteran views per build. Three angles at 1.1 and 3 m, then front and three-quarter views of jaw open, smile and blink at 1.1 m |
+| sequence | Unbroken judge take including stop, turn, voluntary aim raise, interrupted reload and death |
+| movement | Start, cancel, restart, curve and actual horizontal velocity reversal |
+| stairs | Each upward step of at least 0.1 m under the actor |
+| crawl | First observed flinch on the wounded crawl |
+| throw | Charged throw, centred on the transition from holding the grenade to releasing it |
+| round23 | Judge set's start-turn-stop and front, back and side deaths, original rifleman views |
 
-Without flags the script runs death and walk. Each motion event exports up to seven consecutive frames as a PNG and up to nineteen paired frames as two silent MP4s, at 30 and 7.5 fps. Clip edges shorten the window. The same images play at both rates.
+A throw requires row 4.4 on both builds. A default run lists an unsupported
+throw as unavailable. An explicit `--case throw` requires it. A baseline
+predating traces defaults to `round23`. With only one trace the tool can
+check the scripted requests and image counters, and uses the traced side's
+events. The manifest reports **zero runtime-matched frames** in this case.
+The historical poses and actual camera cannot be verified from that trace.
 
-The detector marks a start or stop across 0.05 m/s, a turn onset or reversal above 1°/s, the start of increasing ADS, and the first dead frame after a live one. The parade holds a constant ADS request. The raise case uses the existing death and respawn sequence to reset the eased aim with the same request. It captures the remaining lift and a second death. It cannot show the first portion of a voluntary raise from idle.
+The shorter `--case walk`, `death`, `turn` (start-turn-stop), `raise`
+(held-aim respawn) and `faces` (twelve veteran views) remain available.
+The face sheet works without either trace.
 
-With two traces, matching requires identical frame keys, pose clocks, simulation ticks, cameras and inputs. Events from either side are reviewed at the original counters. With a historical uninstrumented build only the scripted controls and image sequences can be checked on that side. The traced build supplies the event times. Never infer baseline joint measurements from candidate telemetry.
+### What matches
+
+Each source tree comes from its own git archive. Traced release builds use
+separate `target/animation-audit/{baseline,candidate}` directories. Reuse
+requires both the full commit and the executable SHA-256 to match the
+record from a successful build. Delete the relevant directory to force a
+clean build after a toolchain change. Only game processes hold a shared GPU
+slot. The command discards raw PNGs after each take and removes the archived
+trees on exit.
+
+The manifest records both builds, muted settings, the common weather and
+controls, map name and map file hash. Motion takes reject differing map files.
+For the five sequence cases both traces are required. The exporter checks
+the recording length, 30 Hz pose clock, simulation tick progression, requested
+intent and required transitions on each side. It compares every image key,
+frame, pose frame, actor, tick, rate, camera pose and field of view, intent
+and full simulation input including speed. The two
+`CASE/{baseline,candidate}/actor-ID.jsonl` files retain the samples.
+Weather is a common launch setting. The trace does not measure rendered light.
+A comparison can disagree visually even when all inputs match.
 
 For two already recorded 1440p parades, keep their raw directories until the following export finishes. Supply each build's torso with `--torsos BASE_GLB CANDIDATE_GLB` if they differ. Use `--actor` and `--shot` to choose a track. The export writes an inspector for each side, paired strips and clips, and `events.json`.
 

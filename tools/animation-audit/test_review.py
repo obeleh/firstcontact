@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from metrics import analyze
+from metrics import analyze, events
 from PIL import Image
 from review import compare, project, synchronized
 from test_audit import row
@@ -37,13 +37,32 @@ class Review(unittest.TestCase):
 
     def test_refuse_shifted_clock_camera_or_speed(self):
         a = take()
-        for key in ["image", "pose_frame", "tick", "camera", "input"]:
+        for key in ["image", "pose_frame", "tick", "intent", "camera", "input"]:
             b = copy.deepcopy(a)
             b[1][key] = None
             with self.assertRaisesRegex(ValueError, key):
                 synchronized([a, b])
         with self.assertRaises(ValueError):
             synchronized([None, None])
+
+    def test_detect_edges_once_and_keep_release_on_each_original_clock(self):
+        rows = [row(i, speed=v) for i, v in enumerate([2, 1, -1, -2])]
+        for i, r in enumerate(rows):
+            r["input"].update(reload=float(i >= 1), flinch=None if i < 3 else 0.0)
+            r["input"]["feet"][1] = [0, 0.02, 0.32, 0.33][i]
+            r["handling"] = {"held": i < 2}
+        self.assertEqual(
+            list(events(rows)),
+            [(1, "reload"), (2, "reversal"), (2, "stair"), (2, "throw"), (3, "hit")],
+        )
+        rows[2]["handling"]["held"] = True
+        self.assertEqual([i for i, e in events(rows) if e == "throw"], [3])
+
+    def test_missing_transition_is_not_hidden_by_other_side(self):
+        before, after = take(), take()
+        after[1]["metrics"]["events"].clear()
+        with self.assertRaisesRegex(ValueError, "Missing transitions.*raise"):
+            compare(None, [], [], [before, after], {"raise"})
 
     def test_raise_at_clip_edge_retains_both_sides_and_every_sample(self):
         rows = take()
@@ -60,9 +79,18 @@ class Review(unittest.TestCase):
                     )
             result = compare(folder, sides, ["A", "B"], [rows, rows])
             self.assertEqual(
-                result["events"], [{"name": "0152-raise", "start": 151, "end": 153}]
+                result["events"],
+                [
+                    {
+                        "name": "0152-raise",
+                        "start": 151,
+                        "end": 153,
+                        "seconds": 1 / 30,
+                        "observed": ["baseline", "candidate"],
+                    }
+                ],
             )
-            for speed, rate in [("1x", "30/1"), ("quarter", "15/2")]:
+            for speed, rate in [("1x", "30/1"), ("quarter", "15/2"), ("step", "1/1")]:
                 video = folder / f"0152-raise-{speed}.mp4"
                 actual = sp.check_output(
                     [

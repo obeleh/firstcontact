@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess as sp
 import sys
 import tempfile
@@ -39,14 +40,17 @@ def build(sha, dest):
     # Protect the copy out of the private target directory from another A/B.
     with (ROOT / "tmp/animation-build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        sp.run([ROOT / "scripts/animation-audit/build.sh", sha, dest], check=True)
+        sp.run(
+            [ROOT / "scripts/animation-audit/build.sh", sha, dest, dest.name],
+            check=True,
+        )
     return sp.check_output(
         ["scripts/background-app.sh", "./first-contact"], cwd=dest, text=True
     ).strip()
 
 
-def fingerprint(tree):
-    with (tree / "first-contact").open("rb") as binary:
+def fingerprint(path):
+    with path.open("rb") as binary:
         return hashlib.file_digest(binary, "sha256").hexdigest()
 
 
@@ -140,9 +144,6 @@ CASES = {
         ),
         "FC_SHOT_SETTLE": "36",
     },
-    "turn": controls(
-        "240", 4, -6, 150, FC_PARADE_PLAN="0.5:0:0;0.9:0:100;1.6:1.4:0;1.5:0:0"
-    ),
 }
 
 FACE = {
@@ -213,29 +214,136 @@ def faces(trees, binaries, hashes, cfg, scratch, out, manifest):
     sheet.save(out / "faces.png")
 
 
-def motion(name, trees, binaries, hashes, cfg, scratch, out, manifest):
+# Require these transitions on each side, even when their timings differ.
+REQUIRED = {
+    "sequence": {"stop", "turn", "raise", "reload", "death"},
+    "movement": {"start", "stop", "reversal"},
+    "stairs": {"stair"},
+    "crawl": {"hit"},
+    "throw": {"throw"},
+}
+ROUND23 = ("start-turn-stop", "death-front", "death-back", "death-side")
+
+
+def scenarios(trees, names, actor, view, manifest):
+    # Load the trusted candidate's definitions once. This also lets a newer
+    # candidate supply its own action track before this checkout has it.
+    default = names is None
+    names = list(dict.fromkeys(names or REQUIRED))
+    if set(names) & REQUIRED.keys():
+        script = "scripts/animation-audit/sequence.py"
+        seq = runpy.run_path(str(trees[1] / script))
+        cases = dict(
+            seq["ADVERSARIAL"],
+            sequence=seq["JUDGE"],
+            stairs=seq["terrain_case"]("stairs"),
+            **seq.get("ACTIONS", {}),
+        )
+        if "throw" in names and (
+            "throw" not in cases
+            or "throw" not in runpy.run_path(str(trees[0] / script)).get("ACTIONS", {})
+        ):
+            if not default:
+                raise ValueError("Throw requires remote actions on both commits")
+            manifest["unavailable"] = ["Throw requires remote actions on both commits"]
+            print(manifest["unavailable"][0], file=sys.stderr)
+            names = [name for name in names if name != "throw"]
+    for name in names:
+        if name in REQUIRED:
+            case = cases[name]
+            angle = view
+            if name == "stairs":
+                angle = "side"
+            elif name in ("movement", "crawl") and angle == "side":
+                angle = "difficult"
+            env = seq["inputs"](case, actor, angle)
+            slug = seq["TERRAIN"][name][0] if "terrain" in case else "range"
+            # The action verifier enforces today's release choreography.
+            # Compare the actual transitions even if the old build released early.
+            if name == "throw":
+                case = {**case, "track": {"grenade": case["track"]["grenade"]}}
+            yield name, env, slug, (seq["verify"], case)
+        elif name in ("round23", "turn"):
+            from judge_set import MOTION
+
+            for take in ROUND23 if name == "round23" else ["start-turn-stop"]:
+                label = take if name == "round23" else name
+                yield label, MOTION[take][0], "range", None
+        else:
+            yield name, CASES.get(name), "range", None
+
+
+def verify_take(rows, env, check):
+    verify, case = check
+    verify(rows, case)
+    if "grenade" in case["track"]:
+        trigger = case["track"]["grenade"][-1]
+        if not (
+            rows[trigger - 1]["handling"]["charge"] >= 0.95
+            and any(r["handling"]["through"] > 0 for r in rows[trigger:])
+        ):
+            raise ValueError("Missing charged throw or follow-through")
+    for r in rows:
+        if not (
+            r["camera"]
+            and r["camera"]["pose"]
+            and r["camera"]["fov"]
+            and len(r["input"]["speed"]) == 3
+            and r["frame"] == 151 + r["index"]
+        ):
+            raise ValueError(f"Missing camera, velocity or clock at #{r['frame']}")
+        for key in (
+            "FC_SHOT_GAIT",
+            "FC_PARADE_TURN",
+            "FC_PARADE_PLAN",
+            "FC_PARADE_SEQUENCE",
+            "FC_PARADE_GROUND",
+            "FC_PARADE_DEATH",
+            "FC_PARADE_FALL",
+            "FC_PARADE_FLINCH",
+            "FC_PARADE_LIMP",
+        ):
+            if r["intent"].get(key) != env.get(key):
+                raise ValueError(f"Unexpected {key} at #{r['frame']}")
+
+
+def motion(spec, trees, binaries, hashes, cfg, scratch, out, manifest):
+    name, inputs, slug, check = spec
+    inputs = {"FC_SHOT_WEATHER": "day,clear,sun50", **inputs}
     folder = out / name
     folder.mkdir()
-    inputs = CASES[name]
     manifest["inputs"][name] = inputs
+    maps = [fingerprint(tree / f"assets/maps/{slug}.map.json") for tree in trees]
+    if maps[0] != maps[1]:
+        raise ValueError(f"Different {slug} map data")
     directories = []
-    rows = []
+    tracks = []
+    actor = 1 + int(inputs["FC_PARADE_FIRST"])
     for label, tree, binary in zip(LABELS, trees, binaries):
         directory = scratch / f"{label}-{name}"
-        capture(directory, tree, binary, cfg, inputs)
+        print(f"Recording {name} · {label}", flush=True)
+        capture(directory, tree, binary, cfg, inputs, slug)
         directories.append(directory)
-        if (directory / "trace.jsonl").exists():
-            rows.append(
-                pack(
-                    directory,
-                    folder / label,
-                    shot=2 if name == "raise" else 0,
-                    torso=tree / "assets/kit/torso.glb",
-                )[1]
-            )
-        else:
-            rows.append(None)
-    manifest[name] = compare(folder, directories, hashes, rows)
+        if not check and not (directory / "trace.jsonl").exists():
+            tracks.append(None)
+            continue
+        rows = pack(
+            directory,
+            folder / label,
+            shot=2 if name == "raise" else 0,
+            torso=tree / "assets/kit/torso.glb",
+            actor=actor,
+        )[actor]
+        if check:
+            verify_take(rows, inputs, check)
+        tracks.append(rows)
+    info = compare(folder, directories, hashes, tracks, REQUIRED.get(name, ()))
+    info.update(
+        map=slug,
+        map_sha256=maps[0],
+        matched_frames=len(tracks[0]) if all(tracks) else 0,
+    )
+    manifest[name] = info
 
 
 def main():
@@ -243,7 +351,16 @@ def main():
     parser.add_argument("baseline")
     parser.add_argument("candidate")
     parser.add_argument("out", type=Path)
-    parser.add_argument("--case", choices=[*CASES, "faces"], action="append")
+    parser.add_argument(
+        "--case",
+        choices=[*REQUIRED, "round23", "turn", *CASES, "faces"],
+        action="append",
+        help="Repeat to select takes. Default: all event sequences.",
+    )
+    parser.add_argument(
+        "--actor", choices=["rifleman", "veteran", "ghillie"], default="rifleman"
+    )
+    parser.add_argument("--view", choices=["gameplay", "side", "close"], default="side")
     args = parser.parse_args()
     hashes = [revision(args.baseline), revision(args.candidate)]
     cfg = settings()
@@ -260,16 +377,23 @@ def main():
             "builds": {
                 label: {
                     "sha": sha,
-                    "executable_sha256": fingerprint(tree),
+                    "executable_sha256": fingerprint(tree / "first-contact"),
                 }
                 for label, sha, tree in zip(LABELS, hashes, trees)
             },
         }
-        for name in dict.fromkeys(args.case or ["death", "walk"]):
-            if name == "faces":
-                faces(trees, binaries, hashes, cfg, scratch, out, manifest)
-            else:
-                motion(name, trees, binaries, hashes, cfg, scratch, out, manifest)
+        names = args.case
+        if args.case is None and not (trees[0] / "src/trace.rs").exists():
+            names = ["round23"]
+            manifest["unavailable"] = [
+                "Baseline predates traces. Round 23 scripts and frame names only."
+            ]
+        for spec in scenarios(trees, names, args.actor, args.view, manifest):
+            with tempfile.TemporaryDirectory(dir=scratch) as raw:
+                if spec[0] == "faces":
+                    faces(trees, binaries, hashes, cfg, Path(raw), out, manifest)
+                else:
+                    motion(spec, trees, binaries, hashes, cfg, Path(raw), out, manifest)
             (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
             index(out, manifest)
     print(out / "index.html")

@@ -37,7 +37,7 @@ def synchronized(tracks):
     return "Both traces agree on clock, camera and inputs."
 
 
-def paired(files, hashes, row, focus):
+def paired(files, hashes, row, focus, observed):
     pair = Image.new("RGB", (1920, 584), "#10161d")
     draw = ImageDraw.Draw(pair)
     font = ImageFont.load_default(size=20)
@@ -51,9 +51,10 @@ def paired(files, hashes, row, focus):
         draw.text(
             (960 * i + 15, 8), f"{label}   {hashes[i][:10]}", fill=color, font=font
         )
+        marker = focus if label.lower() in observed else ""
         draw.text(
             (960 * i + 650, 8),
-            f"#{row['frame']}    {row['index'] / row['fps']:.3f} s    {focus}",
+            f"#{row['frame']}    {row['index'] / row['fps']:.3f} s    {marker}",
             fill="white",
             font=font,
         )
@@ -162,49 +163,60 @@ def contact_sheet(directory, rows, marks, path):
     sheet.save(path, quality=94, subsampling=0)
 
 
-def strip(path, pairs, indices, center, rows, labels):
-    # Use a fixed crop for the whole window so a sliding foot stays legible.
-    # The camera looks along -Z in the built-in parade recordings.
-    x = rows[center]["input"]["feet"][0]
-    depth = max(1.0, -rows[center]["input"]["feet"][2])
-    mid = round(480 + 480 * x / depth)
-    left = max(0, min(960 - 500, mid - 250))
-    sheet = Image.new("RGB", (len(indices) * 300, 2 * 360), "#10161d")
+def strip(path, directories, indices, center, tracks, labels, observed):
+    # Bound both skeletons in the original 1440p images. Hold one crop
+    # across the strip so a sliding foot stays legible, even on the stairs.
+    rows = tracks[1] or tracks[0]
+    points = [
+        project(track[i], point)
+        for track in tracks
+        if track
+        for i in indices
+        if (track[i].get("camera") or {}).get("pose")
+        for point, _ in (track[i]["post"] or {}).values()
+    ]
+    box = (560, 0, 2000, 1440)
+    if points:
+        xs, ys, scale = zip(*points)
+        span = min(1440, round(max(max(xs) - min(xs), max(ys) - min(ys)) + max(scale)))
+        left = max(0, min(2560 - span, round((max(xs) + min(xs) - span) / 2)))
+        top = max(0, min(1440 - span, round((max(ys) + min(ys) - span) / 2)))
+        box = (left, top, left + span, top + span)
+    sheet = Image.new("RGB", (len(indices) * 300, 2 * 336), "#10161d")
     draw = ImageDraw.Draw(sheet)
     font = ImageFont.load_default(size=16)
-    for col, (frame, i) in enumerate(zip(pairs, indices, strict=True)):
-        for side in range(2):
-            x0 = 960 * side + left
-            tile = frame.crop((x0, 44, x0 + 500, 584)).resize(
-                (300, 324), Image.Resampling.LANCZOS
-            )
-            x, y = col * 300, side * 360
+    for col, i in enumerate(indices):
+        for side, directory in enumerate(directories):
+            with Image.open(directory / rows[i]["image"]) as image:
+                tile = image.crop(box).resize((300, 300), Image.Resampling.LANCZOS)
+            x, y = col * 300, side * 336
             sheet.paste(tile, (x, y + 36))
             color = ("#ffbf69", "#68e0bc")[side]
             draw.text(
                 (x + 8, y + 7),
-                f"{labels[side][:8]}    #{rows[i]['frame']}",
+                f"{labels[side][:8]}   #{rows[i]['frame']}   {i / rows[i]['fps']:.3f} s",
                 fill=color,
                 font=font,
             )
-            if i == center:
-                draw.rectangle((x, y, x + 299, y + 359), outline=color, width=3)
-                draw.text((x + 210, y + 7), "event", fill=color, font=font)
+            if i == center and ("baseline", "candidate")[side] in observed:
+                draw.rectangle((x, y, x + 299, y + 335), outline=color, width=3)
+                draw.text((x + 243, y + 7), "event", fill=color, font=font)
     sheet.save(path)
 
 
-def compare(folder: Path, directories, hashes, tracks):
+def compare(folder: Path, directories, hashes, tracks, required=()):
     match = synchronized(tracks)
     rows = tracks[1] or tracks[0]
-    events = sorted(
-        {
-            (i, e)
-            for track in tracks
-            if track
-            for i, r in enumerate(track)
-            for e in r["metrics"]["events"]
-        }
-    )
+    events = {}
+    for label, track in zip(("baseline", "candidate"), tracks, strict=True):
+        seen = set()
+        for i, row in enumerate(track or []):
+            for kind in row["metrics"]["events"]:
+                events.setdefault((i, kind), []).append(label)
+                seen.add(kind)
+        missing = set(required) - seen
+        if missing:
+            raise ValueError(f"Missing transitions on {label}: {sorted(missing)}")
     shot = rows[0]["shot"]
     for d in directories:
         if {
@@ -214,9 +226,9 @@ def compare(folder: Path, directories, hashes, tracks):
         } != {r["image"] for r in rows}:
             raise ValueError(f"Incomplete or extra frames in {d}")
     results = []
-    for center, kind in events:
-        start = max(0, center - 9)
-        stop = min(len(rows), center + 10)
+    for (center, kind), observed in sorted(events.items()):
+        start = max(0, center - 36)
+        stop = min(len(rows), center + 37)
         name = f"{rows[center]['frame']:04}-{kind}"
         frames = [
             paired(
@@ -224,23 +236,43 @@ def compare(folder: Path, directories, hashes, tracks):
                 hashes,
                 rows[i],
                 kind if i == center else "",
+                observed,
             )
             for i in range(start, stop)
         ]
-        indices = window(center, len(rows))
-        strip(
-            folder / f"{name}.png",
-            [frames[i - start] for i in indices],
-            indices,
-            center,
-            rows,
-            hashes,
-        )
-        for label, scale in [("1x", 1), ("quarter", 0.25)]:
-            encode(folder / f"{name}-{label}.mp4", frames, rows[center]["fps"] * scale)
+        # The same 0.4 s playback interval samples every twelfth source
+        # frame at 1x and every third at 0.25x. Also retain adjacent frames.
+        for label, stride, fps in [
+            ("1x", 12, rows[center]["fps"]),
+            ("quarter", 3, rows[center]["fps"] / 4),
+            ("step", 1, 1),
+        ]:
+            indices = [
+                center + j * stride
+                for j in range(-3, 4)
+                if start <= center + j * stride < stop
+            ]
+            samples = [frames[i - start] for i in indices]
+            suffix = "" if label == "step" else "-" + label
+            strip(
+                folder / f"{name}{suffix}.png",
+                directories,
+                indices,
+                center,
+                tracks,
+                hashes,
+                observed,
+            )
+            encode(
+                folder / f"{name}-{label}.mp4",
+                samples if label == "step" else frames,
+                fps,
+            )
         results.append(
             {
                 "name": name,
+                "observed": observed,
+                "seconds": center / rows[center]["fps"],
                 "start": rows[start]["frame"],
                 "end": rows[stop - 1]["frame"],
             }
@@ -250,8 +282,7 @@ def compare(folder: Path, directories, hashes, tracks):
 
 def index(folder, manifest):
     """The review stays usable from file:// with no local web server."""
-    page = [
-        """<!doctype html><html lang="en"><meta charset="utf-8">
+    page = ["""<!doctype html><html lang="en"><meta charset="utf-8">
 <title>First Contact · Build comparison</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -261,20 +292,30 @@ span{margin-right:1em}span:first-child{color:#ffbf69}span:nth-child(2){color:#68
 p{color:#b4c6d6}img,video{width:100%;display:block}details{margin:8px 0}
 a,summary{color:#8acbff;cursor:pointer;margin-right:1em}section{margin:44px 0}
 h2{border-top:1px solid #394858;padding-top:1em}h3{margin:28px 0 8px}summary{padding:5px 0}
-</style><h1>First Contact / Build comparison</h1><header>"""
-    ]
+</style><h1>First Contact / Build comparison</h1><header>"""]
     for side, build in manifest["builds"].items():
         page.append(f"<span>{side.title()} · {build['sha'][:10]}</span>")
     page.append('<a href="manifest.json">Capture details</a></header>')
+    page.append(
+        "<p>Baseline on the left in films and on top in sheets. Times are seconds into the take.</p>"
+    )
+    for reason in manifest.get("unavailable", []):
+        page.append(f"<p>Unavailable · {reason}</p>")
     for case, info in manifest.items():
         if not isinstance(info, dict) or "events" not in info:
             continue
-        page.append(f"<section><h2>{case.title()}</h2><p>{info['sync']}</p>")
+        count = info.get("matched_frames", 0)
+        proof = f"{count} matched frames · " if count else ""
+        page.append(f"<section><h2>{case.title()}</h2><p>{proof}{info['sync']}</p>")
         for event in info["events"]:
             name = event["name"]
             frame, kind = name.split("-")
             base = f"{case}/{name}"
-            page.append(f"<h3>{kind.title()} · #{int(frame)}</h3>")
+            title = "Aim raise" if kind == "raise" else kind.title()
+            origin = " + ".join(event["observed"])
+            page.append(
+                f"<h3>{title} · {event['seconds']:.3f} s · #{int(frame)} · {origin}</h3>"
+            )
             for label, recorded in zip(
                 ("baseline", "candidate"), info["traced"], strict=True
             ):
@@ -283,11 +324,21 @@ h2{border-top:1px solid #394858;padding-top:1em}h3{margin:28px 0 8px}summary{pad
                         f'<a href="{case}/{label}/index.html#frame={int(frame)}">Inspect {label} at #{int(frame)}</a>'
                     )
             page.append(
-                f'<a href="{base}.png"><img src="{base}.png" alt="{name} · consecutive frames"></a>'
+                f'<a href="{base}.png"><img loading="lazy" src="{base}.png" alt="{name} · consecutive frames"></a>'
             )
-            for speed, title in [("1x", "Real time"), ("quarter", "Quarter speed")]:
+            for speed, title in [
+                ("1x", "Real time"),
+                ("quarter", "Quarter speed"),
+                ("step", "Consecutive frames · 1 fps"),
+            ]:
+                if speed == "step":
+                    span = "adjacent frames"
+                    sheet = ""
+                else:
+                    span = f"frames {event['start']}–{event['end']}"
+                    sheet = f'<a href="{base}-{speed}.png"><img loading="lazy" src="{base}-{speed}.png" alt="{title} samples"></a>'
                 page.append(
-                    f"<details><summary>{title} · frames {event['start']}–{event['end']}</summary>"
+                    f"<details><summary>{title} · {span}</summary>{sheet}"
                     f'<video muted controls loop preload="none" src="{base}-{speed}.mp4"></video></details>'
                 )
         page.append("</section>")
