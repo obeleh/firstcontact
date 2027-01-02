@@ -1455,7 +1455,7 @@ fn launch(
                 kit::shadow_casters,
                 (
                     kit::remotes,
-                    binoculars::in_hand,
+                    (binoculars::in_hand, frag::remote_items),
                     (binoculars::view, rocket_launcher::show),
                     rifle_models::attach,
                     flashlight::attach,

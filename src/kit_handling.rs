@@ -1,7 +1,11 @@
 //! Draw-time weapon changes. Keep the action on its authored path even
 //! when the next snapshot has already cleared the simulation timer.
 use super::{AimSpring, ArmJoint, Figure, actions, binoculars, bolt_hand};
-use crate::{injury, net::Pose, sim, skeleton};
+use crate::{
+    injury,
+    net::{HandAction, Pose},
+    sim, skeleton,
+};
 use bevy::prelude::*;
 use fc_sim::character_profile::Gait;
 
@@ -46,13 +50,17 @@ impl Pitch {
 
 impl Handling {
     pub fn new(p: &Pose) -> Self {
+        // An observer can first see a player in the middle of an action.
+        let request = Request::remote(p);
         Self {
-            item: if p.glasses {
-                Item::Glasses
-            } else {
-                Item::Rifle
+            item: request.item,
+            draw: f32::from(request.item != Item::Rifle),
+            charge: request.charge,
+            through: match p.action {
+                HandAction::Throw(t) => t,
+                _ => 0.,
             },
-            draw: f32::from(p.glasses),
+            bolt: request.bolt,
             lift: f32::from(p.glasses && p.aiming),
             reload: if p.rifle_reload() > 0. {
                 injury::reload_progress(p.reload)
@@ -292,6 +300,36 @@ pub(super) struct Request {
     pub bolt: f32,
     pub charge: f32,
     pub released: bool,
+}
+
+impl Request {
+    pub fn remote(p: &Pose) -> Self {
+        let mut r = Self {
+            item: if p.glasses {
+                Item::Glasses
+            } else {
+                Item::Rifle
+            },
+            aim: f32::from(p.aiming),
+            reload: p.rifle_reload(),
+            ..default()
+        };
+        match p.action {
+            HandAction::Bolt(t) => r.bolt = t,
+            HandAction::Frag(t) | HandAction::Smoke(t) => {
+                r.item = Item::Grenade;
+                r.charge = t;
+            }
+            HandAction::Throw(_) => {
+                // Both quick throws and the last grenade can have the rifle
+                // selected at release. Let the same arm path follow through.
+                r.item = Item::Grenade;
+                r.released = true;
+            }
+            HandAction::None => {}
+        }
+        r
+    }
 }
 
 fn seconds(a: &Figure, b: &Figure) -> f32 {
@@ -582,6 +620,36 @@ mod tests {
                 println!("{height} m, {hz} Hz, peak {} mm", peak * 1000.);
                 assert!(peak <= 0.90 * dt);
             }
+        }
+    }
+
+    #[test]
+    fn remote_actions_start_mid_stroke_and_recover_after_a_quick_throw() {
+        let mut p = Pose::of(1, &sim::Player::default());
+        p.action = HandAction::Bolt(0.35);
+        assert_eq!(Handling::new(&p).bolt, 0.35);
+        p.action = HandAction::Smoke(0.65);
+        let smoke = Handling::new(&p);
+        assert_eq!(smoke.item, Item::Grenade);
+        assert_eq!((smoke.draw, smoke.charge), (1., 0.65));
+        p.action = HandAction::Throw(0.3);
+        assert_eq!(Handling::new(&p).through, 0.3);
+        for fps in [30, 60, 120] {
+            let mut h = Handling::default();
+            let dt = 1. / fps as f32;
+            let mut through = 0f32;
+            for i in 0..5 * fps {
+                p.action = if i < fps {
+                    HandAction::Throw(i as f32 * dt)
+                } else {
+                    HandAction::None
+                };
+                h.advance(Request::remote(&p), dt, pose);
+                through = through.max(h.through);
+                h.finish();
+            }
+            assert!(through > 0.9, "{fps} fps stopped at {through}");
+            assert!(h.at_rifle());
         }
     }
 

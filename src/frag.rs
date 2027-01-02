@@ -306,6 +306,66 @@ impl Body {
     }
 }
 
+/// Only allocate a held model while needed. It has no projectile Body,
+/// so a flying grenade never follows its thrower's hand.
+#[derive(Component)]
+pub(super) struct RemoteGrip {
+    id: u64,
+    held: Option<(bool, Entity)>,
+}
+
+impl RemoteGrip {
+    pub(super) fn new(id: u64) -> Self {
+        Self { id, held: None }
+    }
+}
+
+fn model(parent: &mut ChildSpawnerCommands, looks: &Looks, smoke: bool) {
+    let parts = if smoke {
+        &looks.smoke_model
+    } else {
+        &looks.frag_model
+    };
+    for (mesh, pose, material) in parts {
+        parent.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            *pose,
+        ));
+    }
+}
+
+pub(super) fn remote_items(
+    mut commands: Commands,
+    looks: Res<Looks>,
+    actors: Query<&super::kit::Remote>,
+    mut grips: Query<(Entity, &mut RemoteGrip)>,
+) {
+    for (entity, mut grip) in &mut grips {
+        let kind = actors
+            .iter()
+            .find(|a| a.id() == grip.id && a.alive())
+            .and_then(|a| a.grenade_smoke);
+        if grip.held.map(|(smoke, _)| smoke) == kind {
+            continue;
+        }
+        if let Some((_, old)) = grip.held.take() {
+            commands.entity(old).despawn();
+        }
+        if let Some(smoke) = kind {
+            let item = commands
+                .spawn((
+                    ChildOf(entity),
+                    Transform::from_xyz(-0.02, 0.045, -0.035),
+                    Visibility::Inherited,
+                ))
+                .with_children(|g| model(g, &looks, smoke))
+                .id();
+            grip.held = Some((smoke, item));
+        }
+    }
+}
+
 /// Held items are children of the shadow hand, separate from the live
 /// projectiles and placed sensors managed by `update` and `sensors`.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -1433,11 +1493,6 @@ pub fn update(
         }
     }
     for (&(pos, smoke), _) in wanted.iter().zip(&drawn).filter(|(_, drawn)| !**drawn) {
-        let model = if smoke {
-            &looks.smoke_model
-        } else {
-            &looks.frag_model
-        };
         commands
             .spawn((
                 Body {
@@ -1449,15 +1504,7 @@ pub fn update(
                 body_pose(pos, smoke, 0., 0.),
                 Visibility::default(),
             ))
-            .with_children(|grenade| {
-                for (mesh, pose, material) in model {
-                    grenade.spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        *pose,
-                    ));
-                }
-            });
+            .with_children(|g| model(g, &looks, smoke));
     }
     for launch in std::mem::take(&mut grenades.launches) {
         launch_blast(&mut commands, &mut materials, &looks, &map, *detail, launch);

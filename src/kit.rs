@@ -626,6 +626,8 @@ pub struct Remote {
     /// The change of pace the drawn upper body leans into.
     surge: injury::Surge,
     handling: Handling,
+    /// Kind retained through a cancelled draw, cleared at release.
+    pub(super) grenade_smoke: Option<bool>,
     magazine: handling::Magazine,
     lag: AimSpring,
     carry: Carry,
@@ -636,6 +638,15 @@ impl Remote {
     pub fn id(&self) -> u64 {
         self.id
     }
+    pub(super) fn bolt(&self) -> f32 {
+        self.handling.bolt
+    }
+
+    pub(super) fn action_phases(&self) -> [f32; 4] {
+        let h = self.handling;
+        [h.reload, h.bolt, h.charge, h.through]
+    }
+
     pub fn height(&self) -> f32 {
         self.height
     }
@@ -870,6 +881,8 @@ pub fn soldier(
                 grip.insert(ArmJoint::GripHand);
                 if owner == Owner::Local {
                     grip.insert(LocalGrip);
+                } else if let Owner::Remote(id) = owner {
+                    grip.insert(frag::RemoteGrip::new(id));
                 }
             }
             let mut arm = upper.spawn((
@@ -998,6 +1011,7 @@ pub fn remotes(
                 actor.ads = 0.;
                 actor.breath = Breath::new(phase);
                 actor.handling = Handling::new(pose);
+                actor.grenade_smoke = None;
                 actor.magazine = default();
                 actor.carry = default();
                 actor.lag = AimSpring {
@@ -1029,19 +1043,15 @@ pub fn remotes(
             let profile = &profiles.all[actor.profile];
             let idle = injury::IdleProfile::draw(phase, profile.idle);
             let held_turn = actor.footing.turning();
-            let action =
-                !pose.rocket && (!actor.handling.at_rifle() || pose.glasses || actor.reload > 0.);
             let request = Request {
                 pitch: Pitch::new(pose.pitch, actor.lag.rate.y),
-                item: if pose.glasses {
-                    Item::Glasses
-                } else {
-                    Item::Rifle
-                },
-                aim: f32::from(pose.aiming),
-                reload: actor.reload,
-                ..default()
+                ..Request::remote(pose)
             };
+            let action = !pose.rocket
+                && (!actor.handling.at_rifle()
+                    || request.item != Item::Rifle
+                    || request.bolt > 0.
+                    || request.reload > 0.);
             // During a sweep sample the same contact solve as a weapon
             // change. Preserve the normal gait and planted turn order
             // for the final rifle pose. Steady carries need no previews.
@@ -1082,6 +1092,17 @@ pub fn remotes(
                 }
             };
             actor.handling.finish();
+            // The same carrier threshold as the local shadow. Putting a
+            // grenade away keeps it in the glove. Release removes it now.
+            if actor.handling.item != Item::Grenade
+                || actor.handling.draw < 0.6
+                || request.released
+                || actor.handling.through > 0.
+            {
+                actor.grenade_smoke = None;
+            } else if request.item == Item::Grenade {
+                actor.grenade_smoke = Some(matches!(pose.action, net::HandAction::Smoke(_)));
+            }
             actor.ads = if actor.handling.draw > 0. {
                 actor.handling.lift
             } else {
@@ -1243,6 +1264,7 @@ pub fn remotes(
                     reload: 0.,
                     surge: default(),
                     handling: Handling::new(pose),
+                    grenade_smoke: None,
                     magazine: default(),
                     carry: default(),
                     lag: AimSpring {

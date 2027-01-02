@@ -443,20 +443,23 @@ pub struct BoltHandle {
     pub owner: Owner,
 }
 
-/// Works the bolt of the local soldier's rifle, in first person and on its
-/// shadow, through the cycle after each M24 shot (#539).
+/// Remote handles follow the same rate-limited stroke as their glove.
 pub fn work_bolts(
     p: Res<Player>,
     fixed: Res<Time<Fixed>>,
+    remotes: Query<&kit::Remote>,
     mut bolts: Query<(&BoltHandle, &mut Transform)>,
 ) {
     let t = cycle(&p, fixed.overstep_fraction()).unwrap_or(1.);
     let (lift, slide) = bolt_stroke(t);
     for (bolt, mut pose) in &mut bolts {
-        let (lift, slide) = if bolt.owner == Owner::Local {
-            (lift, slide)
-        } else {
-            (0., 0.)
+        let (lift, slide) = match bolt.owner {
+            Owner::Local => (lift, slide),
+            Owner::Remote(id) => remotes
+                .iter()
+                .find(|r| r.id() == id)
+                .map_or((0., 0.), |r| bolt_stroke(r.bolt())),
+            Owner::Fixed => (0., 0.),
         };
         pose.translation = BOLT_PIVOT + Vec3::Z * slide;
         pose.rotation = Quat::from_rotation_z(lift);
