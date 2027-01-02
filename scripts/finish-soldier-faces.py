@@ -47,13 +47,55 @@ def inner_cheek(glb, bag):
     bag["attributes"]["COLOR_0"] = glb.append(colors.astype(np.float32), 34962, "VEC3")
 
 
+def lower_incisors(glb, enamel):
+    # Move whole teeth. The lateral incisors are just inside the canines
+    # already recessed by shape-teeth. Sink their edges into the lower lip.
+    pos = glb.view(enamel["attributes"]["POSITION"])
+    tris = glb.view(enamel["indices"]).reshape(-1, 3)
+    jaw = teeth.sparse(glb, enamel["targets"][0]["POSITION"])
+    edges = np.concatenate([tris[:, :2], tris[:, 1:]])
+    graph = teeth.coo_matrix((np.ones(len(edges)), edges.T), shape=(len(pos), len(pos)))
+    count, labels = teeth.connected_components(graph, directed=False)
+    for i in range(count):
+        tooth = labels == i
+        x = abs(pos[tooth, 0].mean())
+        if 0.006 < x < 0.010 and jaw[tooth, 1].mean() < -0.010:
+            pos[tooth] += [0, -0.002, 0.003]
+
+
+def smile(glb, head):
+    # Both sides of the contact line must rise together. Round the centre
+    # over ~18 mm, carrying the painted moustache up with the upper lip.
+    part, = head["primitives"]
+    pos = glb.view(part["attributes"]["POSITION"]).astype(float)
+    x, y, z = pos.T
+    lip = smooth((y - 0.578) / 0.012) * smooth((0.613 - y) / 0.012)
+    lift = 0.0015 * lip * smooth((-z - 0.119) / 0.014) * np.exp(-(x / 0.010) ** 2)
+    for side in ("Left", "Right"):
+        index = head["extras"]["targetNames"].index("mouthSmile" + side)
+        target = part["targets"][index]
+        delta = teeth.sparse(glb, target["POSITION"])
+        delta[:, 1] += lift
+        target["POSITION"] = arkit.append_sparse(glb, delta)
+
+
 def main():
     glb = arkit.cars.Glb(MODEL)
     meshes = {n["name"]: glb.doc["meshes"][n["mesh"]] for n in glb.doc["nodes"] if "mesh" in n}
-    veteran = meshes["Veteran head mouth"]
-    if not veteran["extras"].get("innerCheek"):
-        inner_cheek(glb, veteran["primitives"][0])
-        veteran["extras"]["innerCheek"] = True
+    for name in teeth.MOUTHS:
+        mouth = meshes[name]
+        if not mouth["extras"].get("innerCheek"):
+            inner_cheek(glb, mouth["primitives"][0])
+            mouth["extras"]["innerCheek"] = True
+    rifleman = meshes["face1 mouth"]
+    if not rifleman["extras"].get("lowerIncisors"):
+        lower_incisors(glb, rifleman["primitives"][2])
+        rifleman["extras"]["lowerIncisors"] = True
+    head = meshes["Veteran head"]
+    if not head["extras"].get("roundedSmile"):
+        smile(glb, head)
+        head["extras"]["roundedSmile"] = True
+    arkit.compact(glb)
     glb.save(MODEL)
 
 
