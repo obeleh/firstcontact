@@ -515,8 +515,15 @@ pub(super) fn step(
             }
             mass.m[j][j] += H * (damping + H * k);
             momentum[j] += H * k * (l.target[a] - l.q[a]);
-            let speed = if project { 72. } else { limits::RATE }
-                * if l.joint.hinge() { 0.98 } else { 0.56 };
+            // The hand brake can transfer rotation to the elbow. Leave
+            // room for the 18 mm sleeve point, which amplifies the
+            // visible bend rate by up to a fifth as the arm straightens.
+            let fraction = match l.joint {
+                Joint::Elbow(_) if matches!(step, Step::LooseHands(_)) => 0.82,
+                j if j.hinge() => 0.98,
+                _ => 0.56,
+            };
+            let speed = if project { 72. } else { limits::RATE } * fraction;
             stops.push(Stop {
                 axis: j,
                 min: ((lo[a] - l.q[a]) / H).max(-speed),
