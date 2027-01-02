@@ -585,13 +585,16 @@ pub(super) fn pose(
         let Some(mut d) = drivers(soldier, &joints, &arm_joints, &glasses) else {
             continue;
         };
-        if let Ok((remote, shadow, dummy)) = falls.get(parent.parent())
-            && let Some(fall) = remote
+        if let Ok((remote, shadow, dummy)) = falls.get(parent.parent()) {
+            if let Some(fall) = remote
                 .and_then(|r| r.collapse.as_ref())
                 .or_else(|| shadow.and_then(|s| s.collapse.as_ref()))
                 .or_else(|| dummy.and_then(|d| d.collapse.as_ref()))
-        {
-            fall.release_hands(&mut d);
+            {
+                fall.release_hands(&mut d);
+            } else {
+                kit::throw_fingers(remote, shadow, &mut d);
+            }
         }
         let mut solved = kit::contact::solve_grip(&d);
         shape_sleeves(&mut solved);
