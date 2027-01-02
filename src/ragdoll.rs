@@ -61,6 +61,29 @@ pub(in crate::client::kit) struct History {
     previous: Option<(Figure, f32, f32)>,
 }
 impl History {
+    // At a remote fatal cut, the new snapshot may already have advanced
+    // the root since the last live sample. The island integrates that
+    // same velocity on its first tick. Remove only the shared travel,
+    // keeping a stationary replay or a corrected snapshot in place.
+    pub(in crate::client::kit) fn interruption_origin(
+        &self,
+        last: Vec3,
+        feet: Vec3,
+        speed: Vec3,
+        dt: f32,
+    ) -> Vec3 {
+        if self.last.is_none() || self.reaction.is_none() || !(0. ..=0.15).contains(&dt) {
+            return feet;
+        }
+        let travel = speed.with_y(0.) * dt;
+        let delta = feet - last;
+        if delta.length() > travel.length() + 0.05 {
+            return feet;
+        }
+        let axis = travel.normalize_or_zero();
+        feet - axis * delta.dot(axis).clamp(0., travel.length())
+    }
+
     pub(in crate::client::kit) fn sample(&mut self, f: &Figure, yaw: f32, dt: f32) {
         self.previous = self
             .last

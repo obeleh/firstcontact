@@ -1259,7 +1259,10 @@ pub fn remotes(
         } else {
             if actor.alive || actor.collapse.is_none() {
                 // Fresh death: snapshot last live pose and seed directional collapse (#133).
-                actor.rest_feet = pose.feet;
+                actor.rest_feet =
+                    actor
+                        .motion
+                        .interruption_origin(actor.rest_feet, pose.feet, actor.speed, dt);
                 actor.rest_yaw = pose.yaw;
                 // A killcam can show our own death as a remote after the
                 // live wound queue has drained. Never consume a live hit

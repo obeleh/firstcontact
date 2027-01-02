@@ -2453,6 +2453,12 @@ fn repeated_strikes_follow_the_action_through_recovery_and_fatal_cuts() {
                         if frame != end || end == 80 {
                             continue;
                         }
+                        let next = p.feet + velocity * dt;
+                        let origin = |feet| history.interruption_origin(p.feet, feet, velocity, dt);
+                        assert!(origin(next).distance(p.feet) < 1e-5);
+                        assert_eq!(origin(p.feet), p.feet);
+                        let correction = next + Vec3::X * 2.;
+                        assert_eq!(origin(correction), correction);
                         let before = spawn(&history.previous.unwrap().0);
                         let mut c = Collapse::with_impact(
                             Some(Region::Chest),
