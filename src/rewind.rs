@@ -17,6 +17,9 @@ use crate::sim::{Player, Range, Shot};
 use bevy::prelude::*;
 use std::collections::{HashMap, VecDeque};
 
+#[path = "ragdoll_prone.rs"]
+mod prone;
+
 /// The furthest back a shot can rewind by default, 16 ticks or 250 ms at 64 Hz.
 pub const MAX_TICKS: u64 = 16;
 /// The largest rewind `FC_MAX_REWIND_MS` may ask for, one second.
@@ -238,7 +241,7 @@ impl History {
         let bodies = others.filter(|(_, p)| p.health.hp > 0).map(|(id, p)| {
             self.sample(id, tick, clock)
                 .as_ref()
-                .map_or_else(|| Body::player(p), body)
+                .map_or_else(|| live_body(p), body)
         });
         injury::launch(map, shot, bodies)
     }
@@ -276,7 +279,7 @@ impl History {
             });
             Some((
                 id,
-                start.as_ref().map_or_else(|| Body::player(p), body),
+                start.as_ref().map_or_else(|| live_body(p), body),
                 end,
                 &mut p.health,
             ))
@@ -339,6 +342,16 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
     }
 }
 
+// Even without a buffered tick, use the same crawl as a displayed
+// snapshot. Keep the continuous local sight and reload values.
+fn live_body(p: &Player) -> Body {
+    let mut body = Body::player(p);
+    if body.figure.prone > 0. {
+        prone::legs(&mut body.figure, &Pose::of(0, p));
+    }
+    body
+}
+
 pub fn body(p: &Pose) -> Body {
     body_with_aim(p, f32::from(p.aiming))
 }
@@ -351,7 +364,7 @@ pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
 
 /// A rendered profile uses the same pose reconstruction as server rewind.
 pub fn body_with_gait(p: &Pose, rifle_aim: f32, gait: fc_sim::character_profile::Gait) -> Body {
-    Body::from_pose_limping(
+    let mut body = Body::from_pose_limping(
         p.feet,
         p.yaw,
         p.height,
@@ -368,7 +381,9 @@ pub fn body_with_gait(p: &Pose, rifle_aim: f32, gait: fc_sim::character_profile:
         p.glasses,
         p.limp,
         gait,
-    )
+    );
+    prone::legs(&mut body.figure, p);
+    body
 }
 
 fn find(poses: &[Pose], id: u64) -> Option<&Pose> {
