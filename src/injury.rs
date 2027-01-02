@@ -1571,9 +1571,10 @@ pub struct FootLock {
     down: [[bool; 2]; 2],
     /// Where the soldier's feet were last frame, and their yaw.
     last: Option<(Vec3, f32)>,
-    /// Where each gait's ankle was in the world last frame, and how fast
-    /// it moved, unknown the frame after a jump.
-    gait_was: [Option<(Vec3, Option<Vec3>)>; 2],
+    /// Where each gait's ankle was in the world last frame, how fast it
+    /// moved before, unknown after a second jump in a row, and whether it
+    /// jumped last frame.
+    gait_was: [Option<(Vec3, Option<Vec3>, bool)>; 2],
     /// How far each drawn boot's toes pointed down last frame.
     pitch_was: [f32; 2],
     /// The soldier's smoothed speed over the ground, m/s, and turn rate.
@@ -1788,12 +1789,22 @@ impl FootLock {
         for i in 0..2 {
             let at = root.transform_point(gait[i]);
             let was = self.gait_was[i].filter(|_| dt > 0.);
-            self.gait_was[i] = Some((at, was.map(|(was, _)| (at - was) / dt.max(1e-6))));
-            if let Some((was, Some(v))) = was {
+            self.gait_was[i] = Some((at, was.map(|(was, ..)| (at - was) / dt.max(1e-6)), false));
+            if let Some((was, Some(v), jumped)) = was {
                 let off = at - (was + v * dt);
-                if off.length() > GAIT_JUMP.max(v.length() * dt) {
-                    jump[i] = Some((off, (v.y < 0. || pace < 0.2).then_some(v * dt)));
-                    self.gait_was[i] = Some((at, None));
+                // The frame after a jump, a gait that holds still has not
+                // jumped again, but one that goes on moving off it has.
+                if off.length() > GAIT_JUMP.max(v.length() * dt)
+                    && (!jumped || (at - was).length() > GAIT_JUMP)
+                {
+                    self.gait_was[i] = Some((at, (!jumped).then_some(v), !jumped));
+                    // Then all of its move is more of the jump, and the
+                    // boot steps onto it from where it is.
+                    jump[i] = Some(if jumped {
+                        (at - was, None)
+                    } else {
+                        (off, (v.y < 0. || pace < 0.2).then_some(v * dt))
+                    });
                 }
             }
         }
