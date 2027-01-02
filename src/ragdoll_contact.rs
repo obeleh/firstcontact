@@ -593,6 +593,8 @@ pub(super) struct Plants([Option<Anchor>; COUNT]);
 struct Anchor {
     origin: Vec3,
     local: Vec3,
+    // A rolling pad keeps its footprint while the shin rotates.
+    pad: Option<Vec3>,
     normal: Vec3,
 }
 
@@ -619,15 +621,26 @@ impl Plants {
                     continue;
                 };
                 let link = b[i].at;
+                // The pad carries the bent knee. When the boot is free,
+                // the shin can turn inside it. Applying all the shear at
+                // the outer shell would brake the hinge even at zero
+                // normal load. Keep the point of normal contact intact.
+                // Keep the full tread lever during the initial skid.
+                let rolling = i == j + 1
+                    && b[i].body.linear_velocity.length() < 1.5
+                    && free_shin(b, contacts, i);
+                let at = if rolling { link.translation } else { c.point };
                 let plane = c.point - c.normal * (c.gap + SKIN);
                 if let Some(anchor) = &self.0[i] {
                     let p = link.transform_point(anchor.local);
                     let drift = anchor.origin - p;
+                    let surface = p + anchor.pad.unwrap_or_default();
                     // Do not pull back to a tread left on another face
                     // or turn a large positional error into a launch.
-                    if anchor.normal.dot(c.normal) > 0.995
+                    if anchor.pad.is_some() == rolling
+                        && anchor.normal.dot(c.normal) > 0.995
                         && drift.length_squared() < 0.015 * 0.015
-                        && (p - plane).dot(c.normal).abs() < 0.006
+                        && (surface - plane).dot(c.normal).abs() < 0.006
                         && c.gap < 0.0031
                         // A new tread can be coplanar but too far
                         // away to support the original material point.
@@ -635,7 +648,7 @@ impl Plants {
                             support(q)
                                 && q.gap < 0.0031
                                 && q.normal.dot(anchor.normal) > 0.995
-                                && p.distance_squared(q.point) < 0.03 * 0.03
+                                && surface.distance_squared(q.point) < 0.03 * 0.03
                         })
                     {
                         contacts[index].plant = Some((p, drift * (0.4 / H)));
@@ -645,11 +658,12 @@ impl Plants {
                 }
                 if c.gap < 0.001 {
                     self.0[i] = Some(Anchor {
-                        origin: c.point,
-                        local: link.rotation.inverse() * (c.point - link.translation),
+                        origin: at,
+                        pad: rolling.then_some(c.point - at),
+                        local: link.rotation.inverse() * (at - link.translation),
                         normal: c.normal,
                     });
-                    contacts[index].plant = Some((c.point, Vec3::ZERO));
+                    contacts[index].plant = Some((at, Vec3::ZERO));
                 }
             }
         }

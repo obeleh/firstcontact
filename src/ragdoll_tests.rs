@@ -2164,6 +2164,58 @@ fn powered_hits_keep_the_current_action_and_hand_off_recovery_velocity() {
 }
 
 #[test]
+fn a_free_shin_neither_drives_itself_nor_locks_on_the_pad() {
+    let f = Figure::new(&Rig::new(1.25, 0., 0.), 0., Vec3::ZERO, 0.);
+    let mut b = spawn(&f);
+    let shin = THIGH[1] + 1;
+    b[SKULL].q = Vec3::ZERO;
+    b[CHEST].at.rotation =
+        Quat::from_rotation_arc(b[shin].at.rotation * Vec3::NEG_Y, vec3(0., 0.6, 0.8))
+            * b[CHEST].at.rotation;
+    for i in 1..GUN {
+        let parent = b[b[i].parent].at;
+        b[i].place(parent);
+    }
+    assert!(free_shin(&b, &[], shin));
+    // With no external support, gravity accelerates the entire chain
+    // equally. A spring would open the knee even in free fall.
+    let bend = b[shin].q.x;
+    solver::step(
+        &mut b,
+        &[],
+        solver::Step::Tick(0.),
+        &mut solver::Cache::default(),
+    );
+    assert!((b[shin].q.x - bend).abs() < 1e-5);
+
+    // The pad has a normal lever, but no shear lever about the hinge.
+    let mut pad = Contact {
+        a: shin,
+        b: COUNT,
+        point: b[shin].at.translation - Vec3::Y * 0.078,
+        normal: Vec3::Y,
+        gap: 0.0005,
+        friction: 1.15,
+        plant: None,
+    };
+    let mut plants = collision::Plants::default();
+    plants.update(std::slice::from_mut(&mut pad), &b);
+    assert_eq!(pad.plant, Some((b[shin].at.translation, Vec3::ZERO)));
+    // A boot landing on the next step restores the full plant.
+    let mut supported = [
+        Contact {
+            a: shin + 1,
+            point: b[shin + 1].at.translation,
+            plant: None,
+            ..pad
+        },
+        pad,
+    ];
+    plants.update(&mut supported, &b);
+    assert_eq!(supported[1].plant, Some((supported[1].point, Vec3::ZERO)));
+}
+
+#[test]
 fn the_unloaded_shin_falls_after_the_knee_catches_on_a_step() {
     let mut m = floor();
     let yaw = 90f32.to_radians();
@@ -2206,6 +2258,7 @@ fn the_unloaded_shin_falls_after_the_knee_catches_on_a_step() {
             let cs = contacts(b, &island.shapes, &m, base, island.released, H);
             audit.sample(island, &cs, tick);
             if island.sleep.is_some() {
+                println!("stair seed {seed} slept after {:.3} s", tick as f32 * H);
                 // Both feet can land at different levels. A raised boot
                 // must have its own contact beyond the grounded knee.
                 for j in THIGH {
