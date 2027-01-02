@@ -359,6 +359,87 @@ pub(super) fn flex_boots(mut joints: Boots) {
     }
 }
 
+/// The two materials share a ring in the wrist plane. Fill the narrow
+/// spots on both copies of the seam, tapering into the glove and sleeve.
+/// Use bind space so flexion and twist keep the two edges together.
+fn cuff_point(p: Vec3) -> Option<(Vec3, Vec3, f32)> {
+    use skeleton::*;
+    let (elbow, wrist) = if p.x < 0. {
+        (LOWERARM01_L, WRIST_L)
+    } else {
+        (LOWERARM01_R, WRIST_R)
+    };
+    let offset = p - BONES[wrist].head;
+    if offset.length_squared() > 0.05_f32.powi(2) {
+        return None;
+    }
+    let axis = (BONES[wrist].head - BONES[elbow].head).normalize();
+    let depth = axis.dot(offset);
+    let radial = offset - axis * depth;
+    let width = radial.length();
+    if width < 0.012 || depth.abs() >= 0.023 {
+        return None;
+    }
+    let normal = radial / width;
+    let radius = 0.032 - 0.30 * depth.abs();
+    let blend = (1. - depth.abs() / 0.016).clamp(0., 1.);
+    Some((p + normal * (radius - width).max(0.), normal, blend))
+}
+
+fn bind_cuffs(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    parts: Query<&Mesh3d>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    use bevy::mesh::VertexAttributeValues::Float32x3;
+    for node in children.iter_descendants(ready.entity) {
+        let Ok(name) = names.get(node) else { continue };
+        if !matches!(name.as_str(), "glove" | "jacket") {
+            continue;
+        }
+        for entity in children.iter_descendants(node) {
+            let Ok(part) = parts.get(entity) else {
+                continue;
+            };
+            let Some(mesh) = meshes.get(part.id()) else {
+                continue;
+            };
+            let Some(Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                continue;
+            };
+            // Shared by all soldiers. Avoid re-uploading a fitted mesh.
+            if !points.iter().any(|&v| {
+                let p = Vec3::from(v);
+                cuff_point(p).is_some_and(|(q, _, _)| p.distance_squared(q) > 1e-12)
+            }) {
+                continue;
+            }
+            let Some(mut mesh) = meshes.get_mut(part.id()) else {
+                continue;
+            };
+            let Some(Float32x3(points)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else {
+                continue;
+            };
+            let mut seam = Vec::new();
+            for (i, p) in points.iter_mut().enumerate() {
+                if let Some((fitted, normal, blend)) = cuff_point((*p).into()) {
+                    *p = fitted.into();
+                    seam.push((i, normal, blend));
+                }
+            }
+            // The split edge otherwise shades like a row of sharp folds.
+            if let Some(Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) {
+                for (i, normal, blend) in seam {
+                    let old = Vec3::from(normals[i]);
+                    normals[i] = old.lerp(normal, blend).normalize_or(normal).into();
+                }
+            }
+        }
+    }
+}
+
 /// Adds the skinned body to a soldier spawned by `kit::soldier`.
 pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, profile: usize) {
     body.spawn((
@@ -370,7 +451,8 @@ pub(super) fn spawn(body: &mut ChildSpawnerCommands, assets: &AssetServer, profi
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL))),
         Transform::default(),
         Visibility::default(),
-    ));
+    ))
+    .observe(bind_cuffs);
 }
 
 /// Where a `kit::segment` starts and ends.
