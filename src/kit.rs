@@ -1888,7 +1888,7 @@ fn settle_neck(f: &mut Figure) {
     }
 }
 
-/// Keep 78–98 mm of eye relief. The sight raise already fades to
+/// Keep 78–130 mm of eye relief. The sight raise already fades to
 /// zero at full prone, where the head rests against the stock.
 fn seat_stock(f: &mut Figure) {
     let weld = (f.raise.y / injury::AIM_RAISE.y + f.prone).clamp(0., 1.)
@@ -1901,7 +1901,13 @@ fn seat_stock(f: &mut Figure) {
         .arms
         .transform_point(injury::RIFLE + f.raise + vec3(0., 0.01, -0.274));
     let gap = f.arms.rotation.inverse() * (eye - aperture);
-    let offset = gap - Vec3::Z * 0.078.lerp(0.098, f.prone);
+    // Give the cheek more comb behind the receiver when level.
+    // Tuck the butt back in as the stock tilts into the shoulder.
+    let slope = (f.arms.rotation * Vec3::NEG_Z).y;
+    let planted = ((f.prone - 0.6) / 0.4).max(0.).powi(2);
+    let level = 1. - (slope * 2.).clamp(-1., 1.).powi(2);
+    let relief = 0.098 + 0.032 * planted * level;
+    let offset = gap - Vec3::Z * 0.078.lerp(relief, f.prone);
     // Keep the planted elbows. For a steep shot bring the aperture
     // the remaining way to the eye without displacing the whole
     // shoulder girdle with it.
@@ -3019,6 +3025,42 @@ mod tests {
         }
         println!("Peak shrug {travel:.5} m, firing elbow {bend:.3} degrees");
         assert!(travel <= 0.02401 && bend <= 145.);
+    }
+
+    #[test]
+    fn rifle_cheek_stays_behind_the_aperture_prone_and_through_a_settled_scan() {
+        for height in [0.5, 1.75] {
+            for rate in [-40_f32, 0., 40.] {
+                let mut lag = AimSpring::default();
+                let dt = 1. / 30.;
+                for frame in 0..60 {
+                    lag.advance(rate.to_radians() * dt, 0., dt);
+                    let mut f = Figure::with_aim(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, 0., 1.);
+                    lag.pose(&mut f, frame as f32 * dt);
+                    if frame < 40 {
+                        continue;
+                    }
+                    let eye = f.head().transform_point(vec3(0.032, 0.65, -0.125));
+                    let receiver = f.arms * ArmJoint::Rifle.pose(&f);
+                    let gap = receiver.rotation.inverse() * (eye - receiver.translation)
+                        - injury::RIFLE
+                        - vec3(0., 0.01, -0.274);
+                    if height == 0.5 && rate == 0. {
+                        assert!(
+                            gap.xy().length() < 0.003 && (0.127..0.14).contains(&gap.z),
+                            "{gap:?}"
+                        );
+                    }
+                    if height > 1. {
+                        let head = receiver.rotation.inverse() * f.head().rotation * Vec3::NEG_Z;
+                        assert!(
+                            head.x.asin().abs().to_degrees() < 5. && gap.xy().length() < 0.02,
+                            "{rate} {head:?} {gap:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
