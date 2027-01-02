@@ -624,6 +624,7 @@ pub struct Remote {
     handling: Handling,
     magazine: handling::Magazine,
     lag: AimSpring,
+    carry: Carry,
     /// The feet through turns on the spot.
     footing: injury::Footing,
 }
@@ -994,6 +995,7 @@ pub fn remotes(
                 actor.breath = Breath::new(phase);
                 actor.handling = Handling::new(pose);
                 actor.magazine = default();
+                actor.carry = default();
                 actor.lag = AimSpring {
                     pitch: pose.pitch,
                     ..default()
@@ -1058,7 +1060,13 @@ pub fn remotes(
                     if actor.handling.sights != request.aim
                         || actor.handling.pitch != Some(request.pitch)
                     {
-                        actor.handling.advance(request, dt, sample);
+                        // Share the lift with the transfer of weight
+                        // until both boots are back under the torso.
+                        let mut goal = request;
+                        if actor.footing.stepping().is_some() {
+                            goal.aim = goal.aim.min(actor.handling.sights + 1.5 * dt);
+                        }
+                        actor.handling.advance(goal, dt, sample);
                     }
                     let mut drawn = *pose;
                     if let Some(pitch) = actor.handling.pitch {
@@ -1116,6 +1124,14 @@ pub fn remotes(
                     actor.footing.turning(),
                     Some((phase, actor.speed.length())),
                 );
+            }
+            if !action && !pose.rocket {
+                let ads = actor.ads;
+                actor
+                    .carry
+                    .follow(&mut figure, root.rotation, pose.speed.length(), ads, dt);
+            } else {
+                actor.carry = default();
             }
             actor
                 .breath
@@ -1222,6 +1238,7 @@ pub fn remotes(
                     surge: default(),
                     handling: Handling::new(pose),
                     magazine: default(),
+                    carry: default(),
                     lag: AimSpring {
                         pitch: pose.pitch,
                         ..default()
@@ -1516,6 +1533,49 @@ fn seat_stock(f: &mut Figure) {
             f.shoulders[i] += follow - slide;
             f.elbows[i] += follow - slide;
         }
+    }
+}
+
+/// During a planted turn the trunk shifts over the other foot. Let
+/// the loaded shoulder girdle give slightly, carrying the rifle and
+/// both grips together. Take out the slack before the cheek weld.
+#[derive(Default)]
+struct Carry {
+    previous: Option<[Vec3; 6]>,
+}
+
+impl Carry {
+    fn follow(&mut self, f: &mut Figure, yaw: Quat, speed: f32, ads: f32, dt: f32) {
+        let travel = (0.024 * (1. - speed / 0.5).clamp(0., 1.)).min(0.10 * (1. - ads));
+        if travel <= 0. || f.prone > 0. || f.climbing {
+            self.previous = None;
+            return;
+        }
+        let d = f.drivers();
+        let mut points = [
+            d.held[0],
+            d.held[1],
+            crate::skeleton::wrist(-1., d.held[0], d.hands[0]),
+            crate::skeleton::wrist(1., d.held[1], d.hands[1]),
+            d.elbows[0],
+            d.elbows[1],
+        ]
+        .map(|p| yaw * p);
+        if let Some(previous) = self.previous {
+            // Project a single translation into the reach of all six
+            // points. Exclude root travel and never drag a planted foot.
+            let mut shift = Vec3::ZERO;
+            for _ in 0..2 {
+                for (p, last) in points.into_iter().zip(previous) {
+                    let step = p - last;
+                    shift = (step + shift).clamp_length_max(0.85 * dt) - step;
+                }
+            }
+            shift = shift.clamp_length_max(travel);
+            f.arms.translation += yaw.inverse() * shift;
+            points = points.map(|p| p + shift);
+        }
+        self.previous = Some(points);
     }
 }
 
@@ -2142,6 +2202,26 @@ mod tests {
             );
             assert!(span(&wrist) <= 0.12);
         }
+    }
+
+    #[test]
+    fn planted_turn_carries_both_grips_together_and_settles() {
+        let f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let rest = f.drivers().held;
+        let mut carry = Carry::default();
+        let mut last = rest;
+        for angle in [0., 0.075, 0.075, 0.075] {
+            let yaw = Quat::from_rotation_y(angle);
+            let mut pose = f.clone();
+            carry.follow(&mut pose, yaw, 0., 0., 1. / 30.);
+            let hands = pose.drivers().held.map(|p| yaw * p);
+            for (p, previous) in hands.into_iter().zip(last) {
+                assert!(p.distance(previous) <= 0.030);
+            }
+            assert!((hands[1] - hands[0]).distance(yaw * (rest[1] - rest[0])) < 1e-6);
+            last = hands;
+        }
+        assert!(last[0].distance(Quat::from_rotation_y(0.075) * rest[0]) < 1e-6);
     }
 
     #[test]
