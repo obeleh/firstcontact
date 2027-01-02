@@ -555,7 +555,8 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
     .with_rotation(rot);
     f.raise = Vec3::ZERO;
     f.reload = 1.;
-    let local = |v: Vec3| rot.inverse() * (v - f.arms.translation);
+    let origin = f.arms.translation;
+    let local = |v: Vec3| rot.inverse() * (v - origin);
     f.chest.translation = a.chest.translation.lerp(b.chest.translation, t);
     f.chest.rotation = a.chest.rotation.slerp(b.chest.rotation, t);
     let turns = f.hand_rotations();
@@ -575,21 +576,33 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
             wrist,
             local(start.elbows[i].lerp(end.elbows[i], t)),
         );
-        // During an interrupted reload the support hand travels from
-        // the pouch to rest. Roll the free palm about the wrist instead
-        // of forcing the entire elbow around a nearly straight arm.
-        if i == 0 && b.hold.is_some() && t < 1. {
-            let fore = (wrist - f.elbows[i]).normalize_or_zero();
-            let thumb = turn * super::wrist_thumb(i);
-            let deviation = fore.dot(thumb).clamp(-1., 1.).asin();
-            let limit = 24_f32.to_radians();
-            if deviation.abs() > limit {
-                let axis = fore.cross(thumb).normalize_or(Vec3::X);
-                let free = Quat::from_axis_angle(axis, deviation - deviation.clamp(-limit, limit));
-                f.rolls[i] = free * f.rolls[i];
-                f.hands[i] = wrist + free * (f.hands[i] - wrist);
-            }
+        if b.hold.is_none() || t >= 1. {
+            continue;
         }
+        if i == 1 {
+            // The outside arc moves the palm towards the thumb. Keep
+            // the barrel fixed and give at the carrying elbow instead.
+            super::align_wrist(&mut f, i);
+            continue;
+        }
+        // During an interrupted reload the free palm travels from
+        // the pouch to rest. Turn it about the wrist rather than moving
+        // a nearly straight elbow. In prone also ease out of flexion.
+        let fore = (wrist - f.elbows[i]).normalize_or_zero();
+        let thumb = turn * super::wrist_thumb(i);
+        let deviation = fore.dot(thumb).clamp(-1., 1.).asin();
+        let limit = 24_f32.to_radians();
+        let axis = fore.cross(thumb).normalize_or(Vec3::X);
+        let mut free = Quat::from_axis_angle(axis, deviation - deviation.clamp(-limit, limit));
+        let hand = free * turn * skeleton::forearm(side);
+        let bend = hand.angle_between(fore);
+        let flex = 69_f32.to_radians();
+        if bend > flex {
+            free =
+                Quat::from_axis_angle(hand.cross(fore).normalize_or(Vec3::X), bend - flex) * free;
+        }
+        f.rolls[i] = free * f.rolls[i];
+        f.hands[i] = wrist + free * (f.hands[i] - wrist);
     }
     if let Some(h) = &mut f.hold {
         // Lock the barrel in the turning palm, not the sling frame.
@@ -771,7 +784,17 @@ mod tests {
     };
 
     fn pose(stage: Handling) -> Figure {
-        let p = Pose::of(1, &sim::Player::default());
+        pose_at_height(stage, sim::Player::default().height)
+    }
+
+    fn pose_at_height(stage: Handling, height: f32) -> Figure {
+        let p = Pose::of(
+            1,
+            &sim::Player {
+                height,
+                ..default()
+            },
+        );
         let seed = 1.854;
         stage.pose(
             &p,
@@ -1262,6 +1285,45 @@ mod tests {
         }
         println!("Interrupted reload landing, world wrist {peak:.2} deg/s");
         assert!(peak <= 400.);
+    }
+
+    #[test]
+    fn wrists_stay_in_range_as_the_optics_pass_the_rifle() {
+        for height in [1.75, 1.25, 0.5] {
+            for reload in [0., actions::TAKE] {
+                for step in 1..=100 {
+                    let f = pose_at_height(
+                        Handling {
+                            item: Item::Glasses,
+                            draw: step as f32 / 100.,
+                            reload,
+                            ..default()
+                        },
+                        height,
+                    );
+                    let b = super::super::contact::solve_grip(&f.drivers());
+                    for (i, (elbow, wrist)) in [(LOWERARM01_L, WRIST_L), (LOWERARM01_R, WRIST_R)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let fore = (b[wrist].translation - b[elbow].translation).normalize();
+                        let rotation = b[wrist].rotation;
+                        let dev = fore
+                            .dot(rotation * super::super::wrist_thumb(i))
+                            .asin()
+                            .abs()
+                            .to_degrees();
+                        let bend = fore
+                            .angle_between(rotation * skeleton::forearm([-1., 1.][i]))
+                            .to_degrees();
+                        assert!(
+                            dev <= 25. && bend <= 70.,
+                            "{height} m reload {reload} draw {step}% hand {i}: {dev}°, {bend}°"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
