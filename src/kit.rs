@@ -15,6 +15,8 @@ use respiration::Breath;
 pub(super) mod collapse;
 #[path = "kit_contact.rs"]
 pub(super) mod contact;
+#[path = "kit_sling.rs"]
+mod sling;
 use collapse::Collapse;
 use std::f32::consts::{PI, TAU};
 
@@ -376,6 +378,10 @@ impl Material for ShadowOnly {
 pub struct ShadowOnlyMaterial(Handle<ShadowOnly>);
 
 pub fn shadow_only_plugin(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        sling::draw.before(bevy::transform::TransformSystems::Propagate),
+    );
     app.add_plugins(MaterialPlugin::<ShadowOnly>::default());
     app.world_mut()
         .resource_mut::<Assets<Shader>>()
@@ -723,6 +729,7 @@ pub fn soldier(
     profile: usize,
 ) {
     let look = &profiles.all[profile];
+    body.spawn(sling::Sling::new(owner));
     // The skinned body draws the legs and arms, posed from the joints below.
     // The pockets, straps and knee protectors ride on the leg joints, and the
     // boot soles flex at the ball as the heel lifts.

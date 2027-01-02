@@ -44,7 +44,7 @@ impl History {
 
 // The sling runs from the carrier to the receiver. Its endpoints are
 // approximated by the mass centres. It can pull, never push.
-const SLING: f32 = 0.67;
+pub(in crate::client::kit) const SLING: f32 = 0.67;
 
 struct Grip {
     socket: Vec3,
@@ -136,6 +136,7 @@ pub fn collapsed_rig(_: Health, c: &Collapse) -> Rig {
 }
 
 impl Collapse {
+    #[cfg(test)]
     pub fn new(region: Option<Region>, speed: Vec3, yaw: f32) -> Self {
         Self::with_impact(region, None, speed, yaw, 0)
     }
