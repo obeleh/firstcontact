@@ -691,6 +691,7 @@ pub struct Remote {
     /// The change of pace the drawn upper body leans into.
     surge: injury::Surge,
     handling: Handling,
+    attention: HeadFollow,
     /// Kind retained through a cancelled draw, cleared at release.
     pub(super) grenade_smoke: Option<bool>,
     magazine: handling::Magazine,
@@ -699,7 +700,57 @@ pub struct Remote {
     /// The feet through turns on the spot.
     footing: injury::Footing,
 }
+/// The eyes choose a world point after the body has been posed. Keep
+/// their lead on a switch, then share the look with the neck. Measure
+/// from the unmodified head each time so a held gaze cannot accumulate.
+#[derive(Default)]
+struct HeadFollow {
+    target: Option<Vec3>,
+    wait: f32,
+    turn: Vec2,
+}
+
+impl HeadFollow {
+    fn fixate(&mut self, point: Vec3, switched: bool) {
+        if switched {
+            self.wait = 0.13;
+        }
+        self.target = Some(point);
+    }
+
+    fn pose(&mut self, f: &mut Figure, root: &Transform, dt: f32, free: bool) {
+        // Only consume a fixation updated by the eyes on the previous frame.
+        let Some(point) = self.target.take().filter(|_| free) else {
+            *self = default();
+            return;
+        };
+        self.wait = (self.wait - dt).max(0.);
+        if self.wait == 0. {
+            let head = *root * f.head();
+            let origin = head.transform_point(vec3(0., 0.65, -0.125));
+            let to = head.rotation.inverse() * (point - origin).normalize_or_zero();
+            let goal = if to.z < -0.5 {
+                let yaw = (-to.x).atan2(-to.z);
+                let pitch = to.y.clamp(-1., 1.).asin();
+                vec2(
+                    (yaw * 0.5).clamp(-0.19, 0.19),
+                    (pitch * 0.4).clamp(-0.07, 0.07),
+                )
+            } else {
+                Vec2::ZERO
+            };
+            self.turn = self.turn.lerp(goal, 1. - (-12. * dt).exp());
+        }
+        f.glance = (f.glance + self.turn.x).clamp(-1.2, 1.2);
+        f.look += self.turn.y / 0.9;
+    }
+}
+
 impl Remote {
+    pub(super) fn fixate(&mut self, point: Vec3, switched: bool) {
+        self.attention.fixate(point, switched);
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -1079,6 +1130,7 @@ pub fn remotes(
                 actor.breath = Breath::new(phase);
                 actor.surge = default();
                 actor.handling = Handling::new(pose);
+                actor.attention = default();
                 actor.grenade_smoke = None;
                 actor.magazine = default();
                 actor.carry = default();
@@ -1242,6 +1294,8 @@ pub fn remotes(
             actor
                 .breath()
                 .carry(&mut figure, time.elapsed_secs(), phase, pose, neutral);
+            let free = !pose.aiming && actor.ads == 0. && !pose.glasses && figure.hold.is_none();
+            actor.attention.pose(&mut figure, &root, dt, free);
             trace::sequence::action(actor.id, &mut figure, &mut flashes);
             let hit = wound_queue.flinches.get(&actor.id);
             actor.motion.arm_support(&mut figure, pose, hit, None, dt);
@@ -1371,6 +1425,7 @@ pub fn remotes(
                     reload: 0.,
                     surge: default(),
                     handling: Handling::new(pose),
+                    attention: default(),
                     grenade_smoke: None,
                     magazine: default(),
                     carry: default(),
@@ -2294,6 +2349,49 @@ pub fn react(
 mod tests {
     use super::*;
     use crate::injury::{Health, Region, reload_pose, reload_progress};
+
+    #[test]
+    fn head_follows_a_world_fixation_after_the_eyes_and_yields_to_sights() {
+        let neutral = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        let root = Transform::from_xyz(8., 1., -3.).with_rotation(Quat::from_rotation_y(1.1));
+        let head = root * neutral.head();
+        let eyes = head.transform_point(vec3(0., 0.65, -0.125));
+        let target = |yaw, depth| {
+            eyes + head.rotation
+                * Quat::from_rotation_y(yaw)
+                * Quat::from_rotation_x(0.1)
+                * Vec3::NEG_Z
+                * depth
+        };
+        for hz in [30, 60, 120] {
+            let mut follow = HeadFollow::default();
+            let dt = 1. / hz as f32;
+            for (yaw, distance) in [(0.32, 1.1), (-0.28, 15.)] {
+                let before = follow.turn;
+                for i in 0..hz {
+                    let mut f = neutral;
+                    follow.fixate(target(yaw, distance), i == 0);
+                    follow.pose(&mut f, &root, dt, true);
+                    settle_neck(&mut f);
+                    let t = (i + 1) as f32 * dt;
+                    if t < 0.12 {
+                        assert_eq!(follow.turn, before);
+                    }
+                    if t >= 0.2 {
+                        assert!((f.glance - yaw * 0.5).abs() < (before.x - yaw * 0.5).abs());
+                    }
+                    if t >= 0.8 {
+                        assert!((f.glance - yaw * 0.5).abs() < 0.001);
+                        assert!((f.head_pitch() - neutral.head_pitch() - 0.04).abs() < 0.001);
+                    }
+                }
+            }
+            let mut aimed = neutral;
+            follow.fixate(target(0.3, 5.), false);
+            follow.pose(&mut aimed, &root, dt, false);
+            assert_eq!(aimed.head(), neutral.head());
+        }
+    }
 
     #[test]
     fn the_belt_rolls_with_the_seat_not_the_rib_cage_while_walking() {

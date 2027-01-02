@@ -1494,7 +1494,7 @@ pub(super) fn eyes(
     time: Res<Time>,
     new: Query<(Entity, &Name), NewEye>,
     parents: Query<&ChildOf>,
-    remotes: Query<&kit::Remote>,
+    mut remotes: Query<&mut kit::Remote>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     globals: Query<&GlobalTransform>,
     mut balls: Query<(&mut Eye, &mut Transform, &ChildOf)>,
@@ -1522,9 +1522,9 @@ pub(super) fn eyes(
     // Forget the soldiers gone or no longer drawn.
     attention.retain(|_, (stamp, _, _)| now - *stamp < 5.);
     for (mut eye, mut transform, parent) in &mut balls {
-        let Some((soldier, remote)) = eye
+        let Some((soldier, mut remote)) = eye
             .soldier
-            .and_then(|e| remotes.get(e).ok().map(|r| (e, r)))
+            .and_then(|e| remotes.get_mut(e).ok().map(|r| (e, r)))
         else {
             continue;
         };
@@ -1559,6 +1559,9 @@ pub(super) fn eyes(
                         Some(last) if glances(&last, &next, mid, remote.id()) => Some(now),
                         _ => glanced,
                     };
+                    let switched =
+                        last.is_none_or(|a| a.target != next.target && !(a.viewer && next.viewer));
+                    remote.fixate(next.target, switched);
                     attention.insert(soldier, (now, next, glanced));
                     next
                 }
