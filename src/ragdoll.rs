@@ -826,6 +826,9 @@ pub(in crate::client::kit) fn dressed(
     move |joint| match *joint {
         kit::Joint::Head => d.head,
         kit::Joint::Chest => d.chest,
+        // The ragdoll's chest already carries the jacket's counter-turn, so
+        // its pelvis is the seat as it stands.
+        kit::Joint::Pelvis => Transform::from_rotation(d.pelvis),
         kit::Joint::Boot(s) => {
             let i = usize::from(s > 0.);
             Transform::from_translation(d.ankles[i])
