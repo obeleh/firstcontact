@@ -642,9 +642,14 @@ impl Plants {
                 // the shin can turn inside it. Applying all the shear at
                 // the outer shell would brake the hinge even at zero
                 // normal load. Keep the point of normal contact intact.
-                // Keep the full tread lever during the initial skid.
+                // Keep the full tread lever through the initial skid
+                // and rebound. Start rolling only when normal travel
+                // fits within the 2 mm between planting and lift-off.
+                let v = b[i].body.linear_velocity;
                 let rolling = i == j + 1
-                    && b[i].body.linear_velocity.length() < 1.5
+                    && v.length() < 1.5
+                    && (v.dot(c.normal).abs() * H < 0.002
+                        || self.0[i].as_ref().is_some_and(|a| a.pad.is_some()))
                     && free_shin(b, contacts, i);
                 let at = if rolling { link.translation } else { c.point };
                 let plane = c.point - c.normal * (c.gap + SKIN);

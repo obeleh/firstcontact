@@ -2199,6 +2199,10 @@ fn a_free_shin_neither_drives_itself_nor_locks_on_the_pad() {
         plant: None,
     };
     let mut plants = collision::Plants::default();
+    b[shin].body.linear_velocity = Vec3::Y * 0.3;
+    plants.update(std::slice::from_mut(&mut pad), &b);
+    assert_eq!(pad.plant, Some((pad.point, Vec3::ZERO)));
+    b[shin].body.linear_velocity = Vec3::ZERO;
     plants.update(std::slice::from_mut(&mut pad), &b);
     assert_eq!(pad.plant, Some((b[shin].at.translation, Vec3::ZERO)));
     // A boot landing on the next step restores the full plant.
