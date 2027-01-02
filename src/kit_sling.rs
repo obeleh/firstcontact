@@ -85,12 +85,16 @@ fn resample(path: &mut [Vec3; STEPS + 1]) {
 // lead the strap over its feed lips instead of projecting onto whichever
 // side is nearest this frame. The shell ends 27 mm above the mount and
 // spans 54 x 89 mm. Allow the half-width and room to round the bend.
-fn over_magazine(p: Vec3, magazine: Transform) -> Vec3 {
+fn over_magazine(p: Vec3, magazine: Transform, prone: f32, margin: f32) -> Vec3 {
     let v = magazine.rotation.inverse() * (p - magazine.translation);
     let distance = v.xz().distance(vec2(0., -0.011));
     let lip = 0.066 - (distance - 0.068).max(0.) * 1.25;
     if v.y >= -0.18 && v.y < lip {
-        p + magazine.rotation * Vec3::Y * (lip - v.y)
+        // The empty drops below an already clear run in prone. Stop
+        // lifting it over the lip once the entire ribbon is clear.
+        let gap = ((v + vec3(0., 0.075, 0.011)).abs() - vec3(0.027, 0.102, 0.045)).max_element();
+        let clear = ((gap - margin) / 0.03).clamp(0., 1.);
+        p + magazine.rotation * Vec3::Y * ((lip - v.y) * (1. - clear * prone))
     } else {
         p
     }
@@ -104,20 +108,25 @@ fn drape(
     floor: f32,
     capsules: &[Capsule],
     magazines: &Magazines,
-    seated: Option<Transform>,
+    guided: Option<Transform>,
 ) -> [Vec3; STEPS + 1] {
     // When loaded, keep both runs close to the carrier. With the gun
     // forward let the long run hang outside the support elbow.
     let carry = ((-end.z - 0.31) / 0.28).clamp(0., 1.);
+    // Seed the long run beyond the sleeve even as the chest rolls.
+    // Starting inside it can switch sides during a flinch.
+    let sag = if front {
+        down * 0.24 + vec3(-0.32, 0., -0.08) * carry
+    } else {
+        down * 0.06 + Vec3::NEG_Z * 0.045
+    };
+    // In prone the forearm reaches across the shoulder buckle.
+    // Leave the webbing on the shoulder side of that sweep.
+    let prone = ((-down.z - 0.6) / 0.25).clamp(0., 1.);
+    let laid = vec3(-0.25, 0.10, -0.05) * if front { 1. } else { 0.25 };
+    let sag = sag.lerp(laid, prone);
     let mut path = std::array::from_fn(|i| {
         let t = i as f32 / STEPS as f32;
-        // Seed the long run beyond the sleeve even as the chest rolls.
-        // Starting inside it can switch sides during a flinch.
-        let sag = if front {
-            down * 0.24 + vec3(-0.32, 0., -0.08) * carry
-        } else {
-            down * 0.06 + Vec3::NEG_Z * 0.045
-        };
         let mut p = LOOP.lerp(end, t) + sag * (slack * 4. * t * (1. - t));
         // Seed the route around the outside of the plate when the
         // released receiver passes behind the shoulder.
@@ -144,11 +153,11 @@ fn drape(
                 p = capsule.outside(p, margin);
             }
             for magazine in magazines.iter().flatten() {
-                p = over_magazine(p, *magazine);
+                p = over_magazine(p, *magazine, prone, margin);
             }
-            if let Some(mag) = seated {
+            if let Some(mag) = guided {
                 // Both swivels sit on the left. Round that face of the
-                // seated shell rather than climbing up into the receiver.
+                // shell to avoid climbing up into the receiver.
                 let v = mag.rotation.inverse() * (p - mag.translation);
                 let edge = (v.yz() + vec2(0.075, 0.011)).abs() - vec2(0.102, 0.045);
                 let left = -0.027 - margin - 0.006 + edge.max(Vec2::ZERO).length();
@@ -211,7 +220,10 @@ fn webbing(
                 .with_rotation(chest.rotation.inverse() * m.rotation)
         })
     });
-    let seated = if mags[0].is_some_and(|m| m.translation.distance(well) <= 0.05) {
+    // In prone the glove brings the magazine up inside the webbing.
+    // Keep that route from pickup to seating so it never switches sides.
+    let guided = if down.z < -0.85 || mags[0].is_some_and(|m| m.translation.distance(well) <= 0.05)
+    {
         magazines[0].take()
     } else {
         None
@@ -232,7 +244,7 @@ fn webbing(
             floor,
             &capsules,
             &magazines,
-            seated,
+            guided,
         )
         .map(|p| chest.transform_point(p));
         // Lay both tails flat when they are pulled across the plate.
@@ -640,7 +652,7 @@ fn the_loose_magazine_clears_the_webbing_between_draws() {
 }
 
 #[test]
-fn prone_sling_clears_the_seated_magazine() {
+fn prone_sling_clears_both_magazines_through_the_reload() {
     use super::{AimSpring, Handling, actions};
     use crate::{net::Pose, sim, skeleton};
     let p = Pose::of(
@@ -651,11 +663,13 @@ fn prone_sling_clears_the_seated_magazine() {
         },
     );
     let mut clearance = f32::INFINITY;
-    for k in 0..=45 {
-        let reload = k as f32 / 45.;
-        if (actions::DROP..actions::SEAT).contains(&reload) {
-            continue;
-        }
+    let mut magazine = super::handling::Magazine::default();
+    let map = sim::Range::default();
+    let mut last: Vec<Vec3> = vec![];
+    let mut peak = 0f32;
+    let steps = (sim::RELOAD_SECONDS * 30.).round() as usize;
+    for k in 0..=steps {
+        let reload = k as f32 / steps as f32;
         let f = Handling {
             reload,
             ..default()
@@ -669,6 +683,9 @@ fn prone_sling_clears_the_seated_magazine() {
         );
         let gun = f.arms * ArmJoint::Rifle.pose(&f) * Transform::from_translation(RIFLE);
         let mag = f.arms * actions::magazine(&f);
+        let empty = magazine
+            .update(Transform::IDENTITY, &f, reload, 1. / 30., &map)
+            .map(|p| f.arms * p);
         let d = f.drivers();
         let sleeves = std::array::from_fn(|i| {
             [
@@ -682,27 +699,44 @@ fn prone_sling_clears_the_seated_magazine() {
             f.head(),
             gun,
             sleeves,
-            [Some(mag), None],
+            [Some(mag), empty],
         );
         let vertices = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()
             .as_float3()
             .unwrap();
+        let now = vertices
+            .iter()
+            .take(24 * (STEPS + 1))
+            .step_by(12)
+            .map(|v| Vec3::from_array(*v))
+            .collect::<Vec<_>>();
+        let jump = now
+            .iter()
+            .zip(&last)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0f32, f32::max);
+        peak = peak.max(jump);
+        last = now;
         for run in vertices.chunks_exact(12 * (STEPS + 1)) {
             for pair in run.windows(24).step_by(12) {
                 for edge in [0, 5, 6, 11] {
                     for sample in 0..=4 {
                         let p = Vec3::from_array(pair[edge])
                             .lerp(Vec3::from_array(pair[edge + 12]), sample as f32 / 4.);
-                        let v = mag.rotation.inverse() * (p - mag.translation);
-                        let gap = (v - vec3(0., -0.075, -0.011)).abs() - vec3(0.027, 0.102, 0.045);
-                        clearance = clearance.min(gap.max_element());
+                        for case in [Some(mag), empty].into_iter().flatten() {
+                            let q = case.rotation.inverse() * (p - case.translation);
+                            let delta =
+                                (q + vec3(0., 0.075, 0.011)).abs() - vec3(0.027, 0.102, 0.045);
+                            clearance = clearance.min(delta.max_element());
+                        }
                     }
                 }
             }
         }
     }
     println!("Prone webbing clearance {:.2} mm", clearance * 1000.);
-    assert!(clearance > 0.);
+    println!("Peak sling travel: {:.2} mm", 1000. * peak);
+    assert!(clearance > 0. && peak < 0.04);
 }

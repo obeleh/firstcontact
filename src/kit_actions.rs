@@ -21,8 +21,8 @@ pub(super) fn pouch(f: &Figure) -> Transform {
     let chest = Transform::from_translation(relative * (f.chest.translation - f.arms.translation))
         .with_rotation(relative * f.chest.rotation);
     if f.prone > 0.5 {
-        // The upper lip of the left pocket faces the shoulder.
-        return chest * Transform::from_xyz(-0.105, 0.39, -0.20);
+        // Draw from inside the shoulder buckle, clear of the webbing.
+        return chest * Transform::from_xyz(-0.045, 0.39, -0.20);
     }
     // Keep the new magazine behind the canvas until the hand has
     // reached the left pouch. Lift the base over the lip before turning.
