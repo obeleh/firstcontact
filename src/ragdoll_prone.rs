@@ -75,10 +75,14 @@ impl Leg {
             -0.97 + 1.20 * t + mid * (0.86 - 0.51 * (2. * t - 1.) - 0.58 * (1. - ease(t / 0.44)))
         } else {
             -0.04 - 0.16 * t
-                + mid * (0.22 + 0.52 * (2. * t - 1.) - 0.14 * moving)
+                + mid * (0.50 + 0.52 * (2. * t - 1.) - 0.14 * moving)
                 + 0.56 * ease((t - 0.56) / 0.44) * moving
         };
         let u = t + t * (1. - t) * bias;
+        // Hold the thigh back once the knee is down. Sweeping it at
+        // full speed while the hips settle closes the knee too fast.
+        let late = (std::f32::consts::PI * ((t - 0.49) / 0.32).clamp(0., 1.)).sin();
+        let u = u - [0.02, 0.05][i] * late * late;
         let theta = angle(b - a).lerp(angle(thigh), u);
         let x = (b.x - a.x).lerp(thigh.x, weight)
             + side
@@ -96,8 +100,8 @@ impl Leg {
 
         // The shin follows the opening knee. A trailing boot has to
         // clear the other boot before it can lie flat behind the hip.
-        self.height = c.y.lerp(self.height, weight);
-        self.line = (c - b).lerp(self.line, weight);
+        self.height = c.y.lerp(self.height, t);
+        self.line = (c - b).lerp(self.line, t);
         self.line.x += side * 0.018 * ease(t / 0.24) * (1. - ease((t - 0.20) / 0.24));
         if free {
             let trail = 0.839 + 0.033 * moving;
@@ -273,7 +277,7 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         // the hips settle. Avoid dragging the upper body after the knee.
         let press = ease((t - 0.56) / 0.22) * (1. - ease((t - 0.78) / 0.22));
         let brace = Vec3::Z * (0.055 * press);
-        translation += (shift.clamp_length_max(0.035) * load + brace) * (1. - moving);
+        translation += (shift.clamp_length_max(0.042) * load + brace) * (1. - moving);
 
         // Fold at the hip as the knee takes the load. Keep the pelvis
         // over the pad and carry the shoulder sockets down with the ribs.
