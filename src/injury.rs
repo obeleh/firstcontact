@@ -376,6 +376,13 @@ fn foot_roll(pitch: f32) -> (f32, f32) {
 /// does at heel-off in terminal stance (Perry 1992: 10 deg walking).
 const STANCE_DORSI: f32 = 0.332;
 
+/// How far a shin leans over a boot in a full crouch, radians: 40 deg,
+/// inside the 35-45 deg a loaded ankle bends in a squat or lunge. Moving
+/// crouched, the trailing heel rises past it as the knee drops, and the
+/// boot stays rolled on its ball as it leaves the ground under a shin near
+/// level, rather than swinging flat with the toes folded up at the knee.
+const CROUCH_DORSI: f32 = 0.70;
+
 /// How far a boot off the ground points its toes down past square to the
 /// shin, and up towards it, radians: 30 and 20 deg. People push off a
 /// walk with the ankle 15-20 deg extended and a jog 20-30 deg, and bring
@@ -385,12 +392,11 @@ const SWING_PLANTAR: f32 = 0.52;
 const SWING_DORSI: f32 = 0.35;
 
 /// The boot's `pitch` turned about the ankle into the human range of the
-/// shin from `knee` to `ankle` while it is off the ground, no further than
+/// shin from `knee` to `ankle`, `dorsi` at most towards it, while it is
+/// off the ground, no further than
 /// keeps its heel and ball off it. A boot on the ground keeps its pitch,
 /// and one leaving it turns in over its first centimetre of clearance.
-/// Only an `upright` gait: a crouched one swings its boots flat under
-/// near-level shins and needs its own steps.
-fn swinging_ankle(pitch: f32, knee: Vec3, ankle: Vec3, upright: f32) -> f32 {
+fn swinging_ankle(pitch: f32, knee: Vec3, ankle: Vec3, dorsi: f32) -> f32 {
     let shin = ankle - knee;
     let lean = shin.z.atan2(-shin.y);
     let low = |p: f32| {
@@ -399,8 +405,8 @@ fn swinging_ankle(pitch: f32, knee: Vec3, ankle: Vec3, upright: f32) -> f32 {
             .fold(f32::MAX, f32::min)
     };
     let floor = low(pitch).min(0.);
-    let off = smoothstep((low(pitch) - 0.001) / 0.01) * upright;
-    let target = pitch.lerp(pitch.clamp(lean - SWING_DORSI, lean + SWING_PLANTAR), off);
+    let off = smoothstep((low(pitch) - 0.001) / 0.01);
+    let target = pitch.lerp(pitch.clamp(lean - dorsi, lean + SWING_PLANTAR), off);
     if low(target) >= floor {
         return target;
     }
@@ -868,7 +874,7 @@ impl Rig {
             // A boot on the ground lets its shin lean no further over it
             // than the ankle bends; past that the heel rises and the boot
             // rolls onto its ball, which stays where it stood.
-            let upright = 1. - self.crouch;
+            let dorsi = STANCE_DORSI.lerp(CROUCH_DORSI, self.crouch);
             for _ in 0..3 {
                 let shin = foot_stand - knee_stand;
                 let lean = shin.z.atan2(-shin.y);
@@ -877,7 +883,7 @@ impl Rig {
                     .into_iter()
                     .fold(f32::MAX, f32::min);
                 let grounded = 1. - smoothstep((low - 0.001) / 0.01);
-                let rolled = pitch.lerp((lean - STANCE_DORSI).max(pitch), grounded * upright);
+                let rolled = pitch.lerp((lean - dorsi).max(pitch), grounded.max(self.crouch));
                 if rolled <= pitch + 1e-5 {
                     break;
                 }
@@ -886,7 +892,8 @@ impl Rig {
                 pitch = rolled;
                 knee_stand = knee_over(foot_stand);
             }
-            let pitch = swinging_ankle(pitch, knee_stand, foot_stand, 1. - self.crouch);
+            let swing = SWING_DORSI.lerp(CROUCH_DORSI, self.crouch);
+            let pitch = swinging_ankle(pitch, knee_stand, foot_stand, swing);
             return ([start, knee_stand, foot_stand], pitch);
         }
         let blend = crawl_blend(self.prone, movement);
@@ -2198,8 +2205,9 @@ impl FootLock {
         }
         // A boot moved off the gait's and swinging clear of the ground
         // bends at the ankle no further up the shin than a swinging ankle
-        // does (Perry 1992: 20 deg): the shin it is drawn on leans
-        // otherwise than the gait's.
+        // does (Perry 1992: 20 deg), or a crouched one 40: the shin it is
+        // drawn on leans otherwise than the gait's.
+        let most = SWING_DORSI.lerp(CROUCH_DORSI, figure.crouch);
         for i in (0..2).filter(|&i| moved[i] && self.pins[i].is_none()) {
             let side = [-1., 1.][i];
             let ankle = figure.shins[i].end();
@@ -2212,14 +2220,14 @@ impl FootLock {
                     .into_iter()
                     .fold(f32::MAX, f32::min)
             };
-            if bent(figure) <= SWING_DORSI || clear(figure) < TOE_CLEAR {
+            if bent(figure) <= most || clear(figure) < TOE_CLEAR {
                 continue;
             }
             let pitch = figure.boots[i];
             let (mut low, mut high) = (pitch, pitch + 1.2);
             for _ in 0..12 {
                 figure.boots[i] = 0.5 * (low + high);
-                if bent(figure) > SWING_DORSI && clear(figure) >= TOE_CLEAR {
+                if bent(figure) > most && clear(figure) >= TOE_CLEAR {
                     low = figure.boots[i];
                 } else {
                     high = figure.boots[i];
