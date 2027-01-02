@@ -2088,17 +2088,35 @@ impl FootLock {
                     // the next frame instead of dragging it.
                     let stood = gait[i] + ball(figure, i);
                     let ground = stood.y.min((gait[i] + back(figure, i)).y);
-                    // A stepping boot's heel and ball stay out of the ground
-                    // under them.
+                    // A free boot's heel and ball stay out of the ground
+                    // under them: the gait's pitches its heel up over
+                    // level ground, into a bank rising ahead of it. Turning
+                    // on the spot it lifts its heel less first, then the
+                    // boot.
                     let clear = |f: &Figure, ankle: Vec3| {
                         let low = [ball(f, i), back(f, i)]
                             .map(|sole| ankle + sole)
                             .map(|at| at.y - floor(at));
                         ankle + Vec3::Y * (-low[0].min(low[1])).max(0.)
                     };
-                    if step > 0. {
-                        ankles[i] = clear(figure, ankles[i]);
+                    let sunk = |f: &Figure| {
+                        let at = ankles[i] + ball(f, i);
+                        at.y < floor(at)
+                    };
+                    let pitch = figure.boots[i];
+                    if pitch > 0. && pace < 0.2 && step == 0. && anchor.is_none() && sunk(figure) {
+                        let (mut low, mut high) = (0f32, pitch);
+                        for _ in 0..12 {
+                            figure.boots[i] = 0.5 * (low + high);
+                            if sunk(figure) {
+                                high = figure.boots[i];
+                            } else {
+                                low = figure.boots[i];
+                            }
+                        }
+                        figure.boots[i] = low;
                     }
+                    ankles[i] = clear(figure, ankles[i]);
                     let drawn = ankles[i] + ball(figure, i);
                     if twist.abs() <= PIN_TWIST
                         && (drawn.y - stood.y).abs() < TIP_CATCH[0]
