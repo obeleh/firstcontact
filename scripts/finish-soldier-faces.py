@@ -205,6 +205,30 @@ def cable(glb, hardware):
     update_bounds(glb, hardware)
 
 
+def high_load(glb, pack):
+    # The rifleman and veteran share the same position and normal buffers.
+    # Give only the veteran a higher, tapered load. The bottom straps stay
+    # planted on the carrier and the handle and radio socket stay fixed.
+    attrs = pack["attributes"]
+    pos = glb.view(attrs["POSITION"]).astype(float)
+    _, y, z = pos.T
+    rear = smooth((z - 0.099) / 0.076)
+    # A shallow taper puts the broadest part at the shoulder blades.
+    # Keep the rear panel and MOLLE rows on the same sloping plane.
+    below = np.clip((0.407 - y) / 0.215, 0, 1)
+    new = pos.copy()
+    taper = smooth((z - 0.130) / 0.064) * smooth((0.414 - y) / 0.058)
+    new[:, 0] *= 1 + (0.32 - 0.56 * below) * taper
+    new[:, 1] += 0.041 * below * rear
+    new[:, 2] -= 0.036 * below * rear
+    tris = glb.view(pack["indices"]).reshape(-1, 3).copy()
+    normals = glb.view(attrs["NORMAL"]).astype(float)
+    normals += arkit.vertex_normals(new, tris) - arkit.vertex_normals(pos, tris)
+    normals /= np.maximum(1e-8, np.linalg.norm(normals, axis=1, keepdims=True))
+    attrs["POSITION"] = glb.append(new.astype(np.float32), 34962, "VEC3")
+    attrs["NORMAL"] = glb.append(normals.astype(np.float32), 34962, "VEC3")
+
+
 def main():
     glb = arkit.cars.Glb(MODEL)
     meshes = {n["name"]: glb.doc["meshes"][n["mesh"]] for n in glb.doc["nodes"] if "mesh" in n}
@@ -232,6 +256,10 @@ def main():
         hairline(glb, head["primitives"][0])
         cable(glb, hardware)
         groom["extras"]["templeWisps"] = True
+    pack = meshes["Veteran 18"]
+    if not pack.setdefault("extras", {}).get("highLoad"):
+        high_load(glb, pack["primitives"][0])
+        pack["extras"]["highLoad"] = True
     arkit.compact(glb)
     glb.save(MODEL)
 
