@@ -245,6 +245,23 @@ pub(super) fn collide(a: usize, z: usize, b: &RigBodies) -> bool {
 pub(super) const SKIN: f32 = 0.003;
 const PREDICT: f32 = 0.065;
 
+// Pulling the pin nests the hooked index in the other glove and the
+// sleeves against the carrier. The slack-hand capsules are wider than
+// that fitted grip. Resolve at most a skin depth per pass until the
+// hands separate. Keep all world and prop contacts at their full depth.
+pub(super) fn unhook(contacts: &mut [Contact]) -> bool {
+    let gloves = |p: &Contact| p.a == ARM[1] + 2 && p.b == ARM[0] + 2;
+    if !contacts.iter().any(|p| gloves(p) && p.gap < 0.) {
+        return false;
+    }
+    for p in contacts {
+        if gloves(p) || (p.b == CHEST && (ARM[0]..GUN).contains(&p.a)) {
+            p.gap = p.gap.max(-SKIN);
+        }
+    }
+    true
+}
+
 pub(super) fn sling(out: &mut Vec<Contact>, b: &RigBodies) {
     let point = b[GUN].centre();
     let delta = b[CHEST].centre() - point;

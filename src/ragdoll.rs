@@ -180,6 +180,7 @@ struct Island {
     fingers: Option<Vec<fingers::Finger>>,
     optics: bool,
     reloading: bool,
+    unhooking_gloves: bool,
     grips: [Grip; 2],
     links: RigBodies,
     shapes: Vec<Shape>,
@@ -309,6 +310,7 @@ impl Collapse {
                     elbows: Some([0, 1].map(|i| limits::elbow_of(&d, i).0)),
                 });
             }
+            island.unhooking_gloves = action.item == kit::Item::Grenade && action.draw > 0.;
             if let Some(tube) = history.launcher.take() {
                 island.props = tube.release(island, c.speed, previous);
             } else {
@@ -525,6 +527,7 @@ impl Collapse {
             props: default(),
             fingers: None,
             optics,
+            unhooking_gloves: false,
             reloading: injury::reload_phases(f.reload).0 > 0.,
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes,
@@ -566,7 +569,10 @@ impl Collapse {
                 (solver::Step::Spawn, H)
             };
             for pass in 0..6 {
-                let c = contacts(b, &island.shapes, map, base, 0, horizon);
+                let mut c = contacts(b, &island.shapes, map, base, 0, horizon);
+                if island.unhooking_gloves {
+                    island.unhooking_gloves = collision::unhook(&mut c);
+                }
                 if (pass >= 3 || recovery.is_none()) && !c.iter().any(|c| c.gap < -0.003) {
                     break;
                 }
@@ -601,6 +607,9 @@ impl Collapse {
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
             let mut c = contacts(b, &island.shapes, map, base, island.released, H);
+            if island.unhooking_gloves {
+                island.unhooking_gloves = collision::unhook(&mut c);
+            }
             for (i, grip) in island.grips.iter_mut().enumerate() {
                 grip.pull(b, i, &c, self.elapsed);
             }

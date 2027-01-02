@@ -2867,6 +2867,9 @@ fn every_interrupted_grip_unloads_from_all_thirty_fitted_bones() {
                     .unwrap();
                 let island = c.island.as_ref().unwrap();
                 assert_eq!(island.fingers.as_ref().unwrap().len(), 30);
+                if step == 72 {
+                    assert!(!island.unhooking_gloves, "{action} {progress}");
+                }
                 for &(i, id) in &digits {
                     let at = *app.world().get::<Transform>(id).unwrap();
                     if step == 0 {
