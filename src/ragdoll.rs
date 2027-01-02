@@ -112,22 +112,10 @@ impl Grip {
         let gun = b[GUN].at;
         let hand = b[ARM[i] + 2].centre();
         let phase = (((seed % 101) * 37 + i as u64 * 29) % 101) as f32 / 100.;
-        // Open only the hand that already left the guard. On an
-        // ordinary rifle fall the grip releases against the ground
-        // and needs the curled padding represented by the hand shape.
-        let empty = i == 0 && injury::reload_phases(f.reload).0 > 0.;
         Self {
             socket: gun.rotation.inverse() * (hand - gun.translation),
-            fingers: if empty {
-                injury::glasses_fingers(false)[0]
-            } else {
-                f.drivers().fingers[i]
-            },
-            rest: if empty {
-                [0.20, 0.055, 0.08, 0.105, 0.135]
-            } else {
-                SLACK
-            },
+            fingers: f.drivers().fingers[i],
+            rest: SLACK,
             duration: 0.37 + 0.19 * phase,
             barrel: f.hold.is_some(),
             // The carrying hand stays on the right barrel throughout
@@ -204,6 +192,16 @@ struct Island {
     cache: solver::Cache,
     initialized: bool,
     released: u32,
+}
+
+impl Island {
+    // The support hand has left the guard. Brake the loose wrist and
+    // let the glove open, preserving the padding on ordinary rifle falls.
+    fn release_support(&mut self) {
+        self.reloading = true;
+        self.grips[0].fingers = injury::glasses_fingers(false)[0];
+        self.grips[0].rest = [0.20, 0.055, 0.08, 0.105, 0.135];
+    }
 }
 
 enum Impact {
@@ -323,6 +321,11 @@ impl Collapse {
                     palms: d.held,
                     elbows: Some([0, 1].map(|i| limits::elbow_of(&d, i).0)),
                 });
+            }
+            // During an exchange the rifle pose is stowed (reload = 1),
+            // but Handling still owns the paused magazine stroke.
+            if action.draw > 0. && action.reload > 0. {
+                island.release_support();
             }
             island.unhooking_gloves = action.item == kit::Item::Grenade && action.draw > 0.;
             if let Some(tube) = history.launcher.take() {
@@ -536,13 +539,13 @@ impl Collapse {
                 link.target = link.target.lerp(link.q, f.prone);
             }
         }
-        self.island = Some(Box::new(Island {
+        let mut island = Box::new(Island {
             recovery: None,
             props: default(),
             fingers: None,
             optics,
             unhooking_gloves: false,
-            reloading: injury::reload_phases(f.reload).0 > 0.,
+            reloading: false,
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes,
             links: b,
@@ -552,7 +555,11 @@ impl Collapse {
             cache: Default::default(),
             initialized: false,
             released: 0,
-        }));
+        });
+        if injury::reload_phases(f.reload).0 > 0. {
+            island.release_support();
+        }
+        self.island = Some(island);
     }
 
     pub(crate) fn advance(&mut self, map: &Range, base: Transform, dt: f32) -> Transform {
@@ -582,10 +589,21 @@ impl Collapse {
             } else {
                 (solver::Step::Spawn, H)
             };
-            for pass in 0..6 {
+            const PASSES: usize = 6;
+            for pass in 0..PASSES {
                 let mut c = contacts(b, &island.shapes, map, base, 0, horizon);
+                island.unhooking_gloves = island.unhooking_gloves && collision::unhook(&mut c);
+                // All fit passes share one skin depth. Keep the hooked
+                // palms and sleeves in contact, then ease them apart at
+                // full rate on the timed steps.
                 if island.unhooking_gloves {
-                    island.unhooking_gloves = collision::unhook(&mut c);
+                    for p in &mut c {
+                        if (p.a == ARM[1] + 2 && p.b == ARM[0] + 2)
+                            || (p.b == CHEST && (ARM[0]..GUN).contains(&p.a))
+                        {
+                            p.gap = p.gap.max(-collision::SKIN / PASSES as f32);
+                        }
+                    }
                 }
                 if (pass >= 3 || recovery.is_none()) && !c.iter().any(|c| c.gap < -0.003) {
                     break;

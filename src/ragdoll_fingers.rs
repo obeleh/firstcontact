@@ -34,7 +34,7 @@ pub(in crate::client::kit) fn sample(
             continue;
         }
         let mut relaxed = skeleton::rest_drivers();
-        relaxed.fingers = [SLACK; 2];
+        relaxed.fingers = island.grips.each_ref().map(|grip| grip.rest);
         let to = skeleton::local(&skeleton::solve(&relaxed));
         let mut fingers = Vec::with_capacity(30);
         for entity in children.iter_descendants(body) {

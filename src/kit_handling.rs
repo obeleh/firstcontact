@@ -1269,7 +1269,7 @@ mod tests {
             0.,
             3,
         )
-        .from_live(&mut history);
+        .interrupt(&mut history, h, None);
         let mut d = pose(h).drivers();
         let mut peak = 0_f32;
         for frame in 0..90 {

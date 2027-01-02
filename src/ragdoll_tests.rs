@@ -1894,6 +1894,16 @@ fn interrupted_action(action: &str, t: f32) -> kit::Handling {
     }
 }
 
+// Only the hand already off the guard for the magazine settles open.
+fn released_grip(action: &str) -> [[f32; 5]; 2] {
+    let support = if action == "reload" {
+        [0.20, 0.055, 0.08, 0.105, 0.135]
+    } else {
+        SLACK
+    };
+    [support, SLACK]
+}
+
 #[test]
 fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
     use crate::client::{
@@ -2002,7 +2012,7 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
             for _ in 0..5 {
                 c.advance(&map, Transform::IDENTITY, 0.22);
             }
-            assert_eq!(c.pose().fingers, [SLACK; 2]);
+            assert_eq!(c.pose().fingers, released_grip(name), "{name} {t}");
             if loose || name == "wind" {
                 let landed = position(&c).unwrap();
                 assert!(
@@ -2938,7 +2948,7 @@ fn every_interrupted_grip_unloads_from_all_thirty_fitted_bones() {
                 app.update();
             }
             let mut relaxed = skeleton::rest_drivers();
-            relaxed.fingers = [SLACK; 2];
+            relaxed.fingers = released_grip(action);
             let slack = skeleton::local(&skeleton::solve(&relaxed));
             for &(i, id) in &digits {
                 same(*app.world().get::<Transform>(id).unwrap(), slack[i]);
