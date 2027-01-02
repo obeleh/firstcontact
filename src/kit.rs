@@ -1526,6 +1526,9 @@ impl AimSpring {
             relax_support(f, phase, pace);
         }
         contact::carry(f);
+        if f.hold.is_none() && !f.climbing {
+            align_firing_wrist(f);
+        }
         // Keep the planted support elbow's bend plane. At steep angles
         // the glove must roll around the handguard to avoid overtwist.
         if f.prone > 0. && f.hold.is_none() && !f.climbing && f.reload >= 1. {
@@ -1622,6 +1625,38 @@ impl AimSpring {
         let planted = shoulder + Quat::from_axis_angle(axis, 0.12 * grip) * (prop - shoulder);
         f.elbows[0] = crate::skeleton::elbow(shoulder, wrist, braced.lerp(planted, f.prone));
     }
+}
+
+fn firing_thumb() -> Vec3 {
+    use crate::skeleton::{BONES, FINGER1_1_R, FINGER5_1_R, forearm};
+    (BONES[FINGER1_1_R].head - BONES[FINGER5_1_R].head)
+        .reject_from_normalized(forearm(1.))
+        .normalize()
+}
+
+/// Turn the firing elbow on its reach circle, leaving both the grip
+/// and shoulder fixed. Deviation is the forearm's component toward
+/// the thumb. On that circle it is c + a cos(t) + b sin(t).
+fn align_firing_wrist(f: &mut Figure) {
+    use crate::skeleton::{elbow, wrist};
+    let hand = f.hand_rotations()[1];
+    let thumb = hand * firing_thumb();
+    let end = wrist(1., f.hands[1], hand);
+    let start = f.shoulders[1];
+    let joint = elbow(start, end, f.elbows[1]);
+    let fore = (end - joint).normalize_or_zero();
+    let limit = 24.5_f32.to_radians().sin();
+    let deviation = fore.dot(thumb);
+    if deviation.abs() <= limit {
+        return;
+    }
+    let axis = (end - start).normalize_or(Vec3::NEG_Z);
+    let c = axis.dot(fore) * axis.dot(thumb);
+    let a = deviation - c;
+    let b = axis.cross(fore).dot(thumb);
+    let target = (limit.copysign(deviation) - c) / a.hypot(b).max(1e-5);
+    let turn = b.atan2(a) - target.clamp(-1., 1.).acos().copysign(b);
+    f.elbows[1] = start + Quat::from_axis_angle(axis, turn) * (joint - start);
 }
 
 fn support_elbow(shoulder: Vec3, wrist: Vec3, elbow: Vec3, down: Vec3) -> Vec3 {
@@ -2075,6 +2110,39 @@ mod tests {
             );
             assert!(span(&wrist) <= 0.12);
         }
+    }
+
+    #[test]
+    fn firing_wrist_tracks_the_grip_through_carry_and_aim() {
+        use crate::skeleton::{LOWERARM01_R, WRIST_R, solve};
+        let thumb = firing_thumb();
+        let mut worst = 0f32;
+        for speed in [0., 0.25, 0.75, 1.4, 3.23] {
+            for step in 0..32 {
+                for aim in [0., 0.25, 0.5, 0.75, 1.] {
+                    let mut f = Figure::with_aim(
+                        &Rig::new(1.75, 0., 0.),
+                        TAU * step as f32 / 32.,
+                        Vec3::NEG_Z * speed,
+                        0.,
+                        aim,
+                    );
+                    f.habit(1.854, (1. - aim) * (1. - speed / 2.));
+                    AimSpring::default().pose(&mut f, 0.);
+                    let b = solve(&f.drivers());
+                    let w = b[WRIST_R];
+                    let fore = (w.translation - b[LOWERARM01_R].translation).normalize();
+                    let deviation = fore.dot(w.rotation * thumb).asin().abs();
+                    worst = worst.max(deviation);
+                    check_rifle_contacts(&f, false);
+                }
+            }
+        }
+        assert!(
+            worst.to_degrees() <= 25.01,
+            "{} degrees",
+            worst.to_degrees()
+        );
     }
 
     #[test]
