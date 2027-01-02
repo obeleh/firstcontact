@@ -61,6 +61,11 @@
 //! first recorded frame instead: legs of `seconds:pace:spin`, as in
 //! `0.5:0:0;0.9:0:100;1.6:1.4:0;1.5:0:0` (stand, turn left 90 degrees on the
 //! spot, walk off at 1.4 m/s, stop), spin in degrees a second.
+//! `FC_PARADE_STANCE` changes their stance from the first recorded frame
+//! at the game's own speed: legs of `seconds:stance`, as in
+//! `0.2:stand;2.15:prone;2:stand` (stand, drop prone, stand up again), with
+//! `stand`, `kneel` or `prone`, holding the last. It sets the starting
+//! height in place of `FC_SHOT_GAIT`'s and works with or without a plan.
 //! `FC_PARADE_GROUND=1` stands them on the ground under each, as the game
 //! rests a player on a slope or stair, instead of level with the camera.
 //! `FC_SHOT_FIRE`, as in `0.6,1.35,-35;1.4,1.35,-35`, fires one round from
@@ -105,6 +110,66 @@ pub fn parse(spec: &str) -> Option<Vec<Pose>> {
         })
         .collect::<Option<Vec<_>>>()
         .filter(|poses| !poses.is_empty())
+}
+
+/// A stance for `FC_PARADE_STANCE`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stance {
+    Stand,
+    Kneel,
+    Prone,
+}
+
+impl Stance {
+    fn height(self) -> f32 {
+        match self {
+            Stance::Stand => crate::sim::STAND_HEIGHT,
+            Stance::Kneel => crate::sim::KNEEL_HEIGHT,
+            Stance::Prone => crate::sim::PRONE_HEIGHT,
+        }
+    }
+}
+
+/// Reads `seconds:stance;...`, as in `0.2:stand;2.15:prone;2:stand`, with
+/// `stand`, `kneel` or `prone`; `None` when a leg is malformed.
+fn parse_stances(spec: &str) -> Option<Vec<(f32, Stance)>> {
+    spec.split(';')
+        .filter(|s| !s.trim().is_empty())
+        .map(|leg| {
+            let (seconds, stance) = leg.split_once(':')?;
+            let seconds: f32 = seconds.trim().parse().ok().filter(|s: &f32| *s >= 0.)?;
+            let stance = match stance.trim() {
+                "stand" => Stance::Stand,
+                "kneel" => Stance::Kneel,
+                "prone" => Stance::Prone,
+                _ => return None,
+            };
+            Some((seconds, stance))
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|legs| !legs.is_empty())
+}
+
+/// `FC_PARADE_STANCE`; panics on a malformed value so a capture cannot
+/// silently record the wrong stance.
+fn stances() -> Option<Vec<(f32, Stance)>> {
+    let spec = std::env::var("FC_PARADE_STANCE").ok()?;
+    Some(parse_stances(&spec).unwrap_or_else(|| {
+        panic!("FC_PARADE_STANCE: expected seconds:stand|kneel|prone;..., got {spec:?}")
+    }))
+}
+
+/// The stance in force `seconds` after the first recorded frame: each leg
+/// lasts its seconds and the last one holds.
+fn stance_at(legs: &[(f32, Stance)], seconds: f32) -> Stance {
+    let mut end = 0.;
+    for &(span, stance) in legs {
+        end += span;
+        if seconds < end {
+            return stance;
+        }
+    }
+    legs.last().map_or(Stance::Stand, |&(_, s)| s)
 }
 
 #[derive(Resource)]
@@ -385,33 +450,72 @@ impl Shots {
                 (v.len() == 3).then(|| [v[0], v[1], v[2]])
             })
             .collect();
+        Some(self.rehearse(yaw, height, &plan, stances().as_deref()))
+    }
+
+    /// The soldier's height by this frame under `FC_PARADE_STANCE` alone,
+    /// standing in place. `None` without it.
+    fn stood(&self, height: f32) -> Option<f32> {
+        let legs = stances()?;
+        Some(self.rehearse(0., height, &[], Some(&legs)).height)
+    }
+
+    /// Runs the game's own movement from the first recorded frame up to this
+    /// one: `plan` legs of `seconds:pace:spin`, then rest. With `legs` the
+    /// soldier also changes stance when each leg says, at the game's speed,
+    /// and holds the last stance.
+    fn rehearse(
+        &self,
+        yaw: f32,
+        height: f32,
+        plan: &[[f32; 3]],
+        legs: Option<&[(f32, Stance)]>,
+    ) -> Player {
         let seconds = self.recorded_frame().unwrap_or(0) as f32 / RECORDING_RATE;
         let mut map = crate::sim::Range::default();
         map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
-        let duck = height < crate::sim::STAND_HEIGHT - 0.1;
+        let dt = crate::net::DT;
         let mut p = Player {
             yaw,
-            height,
+            height: legs.map_or(height, |l| stance_at(l, 0.).height()),
             ..default()
         };
-        let dt = crate::net::DT;
+        // Kneel or lie down as the stance in force at tick `t` says.
+        let duck = |p: &mut Player, t: u32| match legs {
+            Some(l) => {
+                let stance = stance_at(l, t as f32 * dt);
+                p.set_prone(stance == Stance::Prone);
+                stance == Stance::Kneel
+            }
+            None => height < crate::sim::STAND_HEIGHT - 0.1,
+        };
         for _ in 0..8 {
-            p.walk(&map, Vec2::ZERO, duck, dt);
+            let kneel = duck(&mut p, 0);
+            p.walk(&map, Vec2::ZERO, kneel, dt);
         }
-        let mut ticks = (seconds / dt).round() as u32;
-        for [span, pace, spin] in plan {
-            for _ in 0..((span / dt).round() as u32).min(ticks) {
+        let total = (seconds / dt).round() as u32;
+        let mut tick = 0;
+        for &[span, pace, spin] in plan {
+            for _ in 0..((span / dt).round() as u32).min(total - tick) {
                 p.yaw += spin.to_radians() * dt;
+                let kneel = duck(&mut p, tick);
                 p.walk(
                     &map,
                     vec2(0., -(pace / crate::sim::WALK_PACE).min(1.)),
-                    duck,
+                    kneel,
                     dt,
                 );
+                tick += 1;
             }
-            ticks = ticks.saturating_sub((span / dt).round() as u32);
         }
-        Some(p)
+        // Without a stance input a finished plan holds its last pose.
+        if legs.is_some() {
+            for t in tick..total {
+                let kneel = duck(&mut p, t);
+                p.walk(&map, Vec2::ZERO, kneel, dt);
+            }
+        }
+        p
     }
 
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
@@ -441,6 +545,7 @@ impl Shots {
         let middle = (count as f32 - 1.) / 2.;
         let walked = self.walked();
         let planned = self.planned(view.yaw + turn.to_radians(), height);
+        let stood = planned.is_none().then(|| self.stood(height)).flatten();
         let step = walked
             * crate::injury::gait_rate(
                 Quat::from_rotation_y(heading.to_radians()) * Vec3::NEG_Z * speed,
@@ -465,6 +570,9 @@ impl Shots {
                         soldier.speed = p.speed;
                         soldier.stride = p.stride;
                         soldier.height = p.height;
+                    }
+                    if let Some(h) = stood {
+                        soldier.height = h;
                     }
                     // Fall dead this many frames before the capture.
                     let dies = env("FC_PARADE_DEATH").and_then(|v| v.parse::<u32>().ok());
@@ -1080,6 +1188,57 @@ mod tests {
         world.resource_mut::<Shots>().shot = 1;
         world.run_system_once(fixed_view).unwrap();
         assert_eq!(world.get::<Transform>(camera).unwrap().translation.x, 4.);
+    }
+
+    #[test]
+    fn stances_change_at_the_game_speed_and_hold_the_last_leg() {
+        let legs = parse_stances("0.2:stand; 2.15:prone;2:stand").unwrap();
+        assert_eq!(stance_at(&legs, 0.), Stance::Stand);
+        assert_eq!(stance_at(&legs, 0.25), Stance::Prone);
+        assert_eq!(stance_at(&legs, 2.4), Stance::Stand);
+        assert_eq!(stance_at(&legs, 60.), Stance::Stand, "the last leg holds");
+        assert_eq!(parse_stances("1:crouch"), None);
+        assert_eq!(parse_stances("-1:prone"), None);
+        assert_eq!(parse_stances("prone"), None);
+        assert_eq!(parse_stances(" ; "), None);
+
+        let mut shots = Shots {
+            poses: parse("0,0,0,0,0").unwrap(),
+            rifles: vec![],
+            cycle: vec![],
+            goggles: vec![],
+            lights: vec![],
+            ads: false,
+            binoculars: false,
+            dir: PathBuf::new(),
+            shot: 0,
+            frame: 0,
+            settle: 200,
+            f5: None,
+            signed_in: false,
+            rustle: None,
+            gait: None,
+            smoke: None,
+            rocket: vec![],
+            launch: None,
+            frames: 130,
+            turning: None,
+        };
+        let mut height = |recorded: u32| {
+            shots.frame = recorded + shots.settle + 1 - shots.frames;
+            assert_eq!(shots.recorded_frame(), Some(recorded));
+            shots
+                .rehearse(0., crate::sim::STAND_HEIGHT, &[], Some(&legs))
+                .height
+        };
+        let standing = height(0);
+        assert!((standing - crate::sim::STAND_HEIGHT).abs() < 0.01);
+        // Lying down takes the game's own time: partway after one tick,
+        // down well before the stand-up leg, up again once it has run.
+        let early = height(8);
+        assert!(early < standing && early > crate::sim::PRONE_HEIGHT + 0.05);
+        assert!((height(45) - crate::sim::PRONE_HEIGHT).abs() < 0.01);
+        assert!((height(129) - crate::sim::STAND_HEIGHT).abs() < 0.01);
     }
 
     #[test]

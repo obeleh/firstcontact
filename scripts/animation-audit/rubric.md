@@ -32,3 +32,39 @@ Screen estimates need perspective and timing caveats. Check knee flexion
 ±45° and joint speeds around or below 400°/s outside impact. At a 1.3–1.5 m/s
 walk check pelvic roll around ±3–4°, lateral travel ±2–2.5 cm and vertical
 bob 4–5 cm peak to peak. Do not prescribe these walk values for a run or fall.
+
+<!-- The blind pass stops here. The categories below are for the named pass. -->
+## Categories
+
+Score each category from 0 to 10 on the same standard. The target for each
+is at least 8.5. Give a one-line gap for every category below 8.5. The
+lowest visible view controls each category.
+
+- continuity — one continuous skinned body: clean shoulder, elbow, knee, hip
+  and seat deformation with volume preserved.
+- face — credible proportions, eyes and lids, tracking, speech and response
+  to firing, pain and effort.
+- locomotion — weighty starts, braking and pivots, planted feet on grades and
+  stairs, stepping turns without sliding.
+- aim — pitch and yaw spread over spine, neck and head, clavicles following,
+  cheek weld, support hand contact and recoil.
+- actions — weapon-specific reload, bolt, throw, glassing and mount,
+  including fingers and magazine contact.
+- reactions — directional hits and continuity into plausible physics-driven
+  deaths.
+- secondary — pouches, antenna, hood, smock, sling and individual ghillie
+  strips responding to motion and wind.
+- fairness — visible agreement with the server's hit volumes, the 16-soldier
+  budget and bone detail at distance. Fixed-clock footage cannot establish a
+  frame-time budget or live replication.
+- military_posture — robust, strong, purposeful, sometimes fierce: an upright
+  open chest with the head over the shoulders, deliberate footfalls, a
+  tactical walk at low ready with soft knees and a lower centre of mass, and
+  decisive turns and braking. Score it separately from movement quality.
+  Style never overrides plausibility.
+- sequence — the unbroken action as its own item: the lowest overall
+  sequence score over the nine takes.
+
+overall is one judgment over the eight categories from continuity to
+fairness, kept comparable between rounds. military_posture and sequence are
+separate rows and do not enter overall.

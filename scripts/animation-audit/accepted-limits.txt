@@ -1,0 +1,17 @@
+# Accepted limits for the named judge pass, one per line: #<issue> <what is accepted>.
+# The judge scores a limit only when the candidate makes it visibly worse.
+# Check each with `gh issue view <n>` before a round. Remove a line when its
+# issue closes or the owner withdraws the acceptance.
+#1109 Prone drop and stand-up are faster than a human can move (stance height changes at 3 m/s)
+#1110 Stairs: the root snaps a full tread in one frame
+#1111 Stairs and uneven ground: no step per tread, no predicted landing footprint, prone body not fitted to the terrain
+#1112 The drawn pose and the server's hit volumes disagree during dynamic motion
+#1113 Procedural locomotion short of the UE5 motion-matching standard in weight shifts, starts, stops, pivots and curved runs
+#1114 The wounded crawl and prone transitions do not unload the injured limb
+#1116 Face polish: ragged eyelid margins, narrow eye openings at rest, gaze and expression coordination
+#1119 Starts and stops: no quick first step, no stop dip and settle
+#1120 Launcher: the optic sits off the eye line, and on reload the fresh case appears in the palm
+#1121 Close-up: glove cuff gap in a high aim, grenade lever not held after the pin pull, grenade vanishes on a death during the pin pull
+#1122 Aim: the clavicle does not follow the arm's elevation
+#1123 One chest-hit fall from the upright ready stance settles half propped
+#1124 Garment and ghillie fit: throat and jaw clearance, rear and seat seams, rear pads, cape venting and pack fringe

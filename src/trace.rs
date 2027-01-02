@@ -147,6 +147,7 @@ pub(super) fn install(app: &mut App) {
             "FC_SHOT_GAIT",
             "FC_TRACE_AGREEMENT",
             "FC_PARADE_PLAN",
+            "FC_PARADE_STANCE",
             "FC_PARADE_SEQUENCE",
             "FC_PARADE_LIMP",
             "FC_PARADE_FLINCH",

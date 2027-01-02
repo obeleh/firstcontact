@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+ROOT = Path(__file__).resolve().parents[2]
 # Take, offset, reference offset, duration in tenths of a second. Avoid cuts
 # between characters. Shared phases only: the range has no box-vault input.
 MOVES = {
@@ -124,6 +125,12 @@ def clip(source, start, duration, dest, reference):
     page.save(dest.with_suffix(".jpg"), quality=93)
 
 
+def blind_rubric():
+    """The shared axes and gate. The named categories follow a marker."""
+    text = Path(__file__).with_name("rubric.md").read_text()
+    return text.split("<!-- The blind pass stops here.")[0].rstrip() + "\n"
+
+
 def check_local(dest):
     """Refuse to put reference cuts into a trackable Git directory."""
     dest = dest.resolve()
@@ -141,9 +148,27 @@ def check_local(dest):
         raise ValueError(f"Local reference cuts require ignored output under {dest}")
 
 
+def key_file(root, name="blind"):
+    """The key lives beside the set, never inside it: the named judge reads
+    everything under the set's root."""
+    return root.parent / f"{root.name}-{name}-key.json"
+
+
+def check_sealed(root):
+    """Fail when a blind key or anything else that unblinds is under root."""
+    leaks = sorted(
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*")
+        if p.name.endswith("key.json") or p.name.startswith("blind-out")
+    )
+    if leaks:
+        raise ValueError(f"Move these out of the named packet {root}: {leaks}")
+
+
 def packet(root, refs, name, rng):
+    root = root.resolve()
     folder = root / name
-    key_path = root / f"{name}-key.json"
+    key_path = key_file(root, name)
     if key_path.exists():
         raise FileExistsError(key_path)
     check_local(folder)
@@ -181,7 +206,7 @@ def packet(root, refs, name, rng):
     (folder / "scores.json").write_text(
         json.dumps({"pairs": scores, "lowest": {}}, indent=2)
     )
-    rubric = Path(__file__).with_name("rubric.md").read_text()
+    rubric = blind_rubric()
     prompt = (
         """Review only the files in this folder, read-only. Work from scores.json.
 Each pair has sides A and B. Open both matching .jpg sheets and .mp4 files.
@@ -216,9 +241,7 @@ where a phase is missing. Do not revise these results after seeing named footage
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument(
-        "--refs", type=Path, default=Path.home() / "sjuul/fc-characters/tmp/gasp-ref"
-    )
+    parser.add_argument("--refs", type=Path, default=ROOT / "tmp/gasp-ref")
     parser.add_argument(
         "--name", default="blind", help="Fresh packet name within the set"
     )
