@@ -666,19 +666,28 @@ pub(super) fn step(
         }
         offset
     };
-    let body = separate(false, Vec3::ZERO);
-    let mut gun = Vec3::ZERO;
+    let mut body = separate(false, Vec3::ZERO);
+    let mut gun = separate(true, Vec3::ZERO);
     const PUSH: f32 = 0.0005;
-    if grounded_after_wake && body.xz().length_squared() > PUSH * PUSH {
-        // A lateral push unloads old plants. Project only the additional
-        // stock overlap or sling tension caused by this displacement.
-        slipped = u32::MAX;
-        for c in contacts.iter().filter(|c| c.a == GUN && c.b != COUNT) {
-            let gap = c.gap.max(0.) + c.normal.dot(gun - body);
-            gun -= c.normal * gap.min(0.);
+    if grounded_after_wake
+        && body.xz().length_squared().max(gun.xz().length_squared()) > PUSH * PUSH
+    {
+        // A door can wedge a grounded rifle under the carrier. Solving
+        // the two displacements independently would drive the stock into
+        // the arm, then lift the trunk when the solver corrects the
+        // overlap on the next tick. Share the horizontal correction
+        // only when it would load the stock or tighten the sling.
+        if contacts
+            .iter()
+            .any(|c| c.a == GUN && c.b != COUNT && c.gap.max(0.) + c.normal.dot(gun - body) < 0.)
+        {
+            gun = separate(true, body.with_y(gun.y));
+            body = separate(false, gun.with_y(body.y));
+        }
+        if body.xz().length_squared() > PUSH * PUSH {
+            slipped = u32::MAX;
         }
     }
-    gun = separate(true, gun);
     for l in &mut b[..GUN] {
         l.at.translation += body;
     }

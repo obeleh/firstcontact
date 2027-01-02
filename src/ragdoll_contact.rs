@@ -466,9 +466,34 @@ pub(super) struct Sleep {
     centre: Vec3,
     half: Vec3,
     nearby: Vec<u32>,
-    solids: Vec<(u32, Transform, Vec3)>,
+    solids: Vec<Obstacle>,
     terrain: Vec<(Vec2, Option<(f32, Vec3)>)>,
     mesh: Option<avian3d::parry::shape::SharedShape>,
+}
+
+// Position and bounds alone miss a replaced collider (for example
+// a solid panel replaced by its frame). Rebuilt identical boxes are
+// common in replays, and do not count as a change of support.
+#[derive(Clone)]
+struct Obstacle {
+    index: u32,
+    pose: Transform,
+    size: Vec3,
+    shape: avian3d::parry::shape::SharedShape,
+}
+
+impl PartialEq for Obstacle {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.pose == other.pose
+            && self.size == other.size
+            && (std::sync::Arc::ptr_eq(&self.shape.0, &other.shape.0)
+                || self
+                    .shape
+                    .as_cuboid()
+                    .zip(other.shape.as_cuboid())
+                    .is_some_and(|(a, b)| a.half_extents == b.half_extents))
+    }
 }
 
 impl Sleep {
@@ -512,7 +537,7 @@ impl Sleep {
         centre: Vec3,
         half: Vec3,
         nearby: &'a mut Vec<u32>,
-    ) -> impl Iterator<Item = (u32, Transform, Vec3)> + 'a {
+    ) -> impl Iterator<Item = Obstacle> + 'a {
         map.6
             .grid(&map.0)
             .near((centre - half).xz(), (centre + half).xz(), nearby);
@@ -527,7 +552,12 @@ impl Sleep {
                 .abs()
                 .cmple(half + extent)
                 .all()
-                .then_some((i, s.pose, s.size))
+                .then(|| Obstacle {
+                    index: i,
+                    pose: s.pose,
+                    size: s.size,
+                    shape: s.collider.shape_scaled().clone(),
+                })
         })
     }
 
@@ -550,7 +580,7 @@ impl Sleep {
                 None => self.terrain.is_empty(),
             }
             && Self::obstacles(map, self.centre, self.half, &mut self.nearby)
-                .eq(self.solids.iter().copied())
+                .eq(self.solids.iter().cloned())
     }
 }
 
@@ -578,10 +608,12 @@ impl Plants {
     pub fn update(&mut self, contacts: &mut [Contact], b: &RigBodies) {
         for j in THIGH {
             for i in [j + 1, j + 2] {
-                let Some(c) = contacts
-                    .iter_mut()
-                    .filter(|c| c.a == i && c.b == COUNT && c.normal.y > 0.5)
-                    .min_by(|x, y| x.gap.total_cmp(&y.gap))
+                let support = |c: &Contact| c.a == i && c.b == COUNT && c.normal.y > 0.5;
+                let Some((index, c)) = contacts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| support(c))
+                    .min_by(|(_, x), (_, y)| x.gap.total_cmp(&y.gap))
                 else {
                     self.0[i] = None;
                     continue;
@@ -597,8 +629,16 @@ impl Plants {
                         && drift.length_squared() < 0.015 * 0.015
                         && (p - plane).dot(c.normal).abs() < 0.006
                         && c.gap < 0.0031
+                        // A new tread can be coplanar but too far
+                        // away to support the original material point.
+                        && contacts.iter().any(|q| {
+                            support(q)
+                                && q.gap < 0.0031
+                                && q.normal.dot(anchor.normal) > 0.995
+                                && p.distance_squared(q.point) < 0.03 * 0.03
+                        })
                     {
-                        c.plant = Some((p, drift * (0.4 / H)));
+                        contacts[index].plant = Some((p, drift * (0.4 / H)));
                         continue;
                     }
                     self.0[i] = None;
@@ -609,7 +649,7 @@ impl Plants {
                         local: link.rotation.inverse() * (c.point - link.translation),
                         normal: c.normal,
                     });
-                    c.plant = Some((c.point, Vec3::ZERO));
+                    contacts[index].plant = Some((c.point, Vec3::ZERO));
                 }
             }
         }

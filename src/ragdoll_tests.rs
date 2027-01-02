@@ -1318,7 +1318,9 @@ impl ContactAudit {
             );
         }
         for p in cs {
-            if p.b == COUNT || p.a != GUN {
+            // The live stock can start inside the shoulder. After the
+            // sleep/wake boundary audit weapon/body contacts as well.
+            if p.b == COUNT || p.a != GUN || tick > 360 {
                 self.depth
                     .record(-p.gap, || format!("tick {tick} {} vs {}", p.a, p.b));
             }
@@ -1356,7 +1358,14 @@ impl ContactAudit {
 
 #[test]
 fn the_crate_edge_and_a_slow_door_wake_the_whole_body_and_settle_again() {
-    for (case, interval) in [("crate", 1), ("door", 1), ("crate", 4), ("door", 4)] {
+    for (case, interval) in [
+        ("crate", 1),
+        ("door", 1),
+        ("crate", 4),
+        ("door", 4),
+        ("hinge", 1),
+        ("hinge", 4),
+    ] {
         let crate_edge = case == "crate";
         let mut m = floor();
         let base = Transform::from_xyz(0., if crate_edge { 0.4 } else { 0. }, 0.);
@@ -1386,11 +1395,16 @@ fn the_crate_edge_and_a_slow_door_wake_the_whole_body_and_settle_again() {
             // frequency or jump 17 mm between 30 Hz world updates.
             if tick > 360 && tick <= 540 {
                 let d = ((tick - 360).div_ceil(interval) * interval) as f32 * H;
-                let p = &mut m.solids_mut()[1].pose.translation;
-                if crate_edge {
-                    p.y = 0.2 - (d * 1.5).min(0.45);
+                let p = &mut m.solids_mut()[1].pose;
+                if case == "hinge" {
+                    // Hinge at the near jamb. The far edge sweeps through
+                    // the arm and carrier, changing the contact normal.
+                    p.rotation = Quat::from_rotation_y(-0.49 * d);
+                    p.translation = vec3(0.82, 0.45, -0.075) + p.rotation * Vec3::Z * 0.875;
+                } else if crate_edge {
+                    p.translation.y = 0.2 - (d * 1.5).min(0.45);
                 } else {
-                    p.x = 0.82 - d * 0.52;
+                    p.translation.x = 0.82 - d * 0.52;
                 }
             }
             c.advance(&m, base, if tick == 0 { 0. } else { H });
@@ -1405,7 +1419,7 @@ fn the_crate_edge_and_a_slow_door_wake_the_whole_body_and_settle_again() {
                     if crate_edge {
                         tick == 360 && p.normal.y > 0.8 && p.point.y > -0.01
                     } else {
-                        tick > 360 && p.normal.x < -0.8
+                        tick > 360 && p.normal.x < if case == "hinge" { -0.7 } else { -0.8 }
                     }
                 });
             woke |= tick > 360 && island.sleep.is_none();
@@ -1428,6 +1442,8 @@ fn the_crate_edge_and_a_slow_door_wake_the_whole_body_and_settle_again() {
         assert!(woke && touched);
         assert!(if crate_edge {
             (0.39..0.41).contains(&shift.y)
+        } else if case == "hinge" {
+            (0.05..0.8).contains(&shift.x)
         } else {
             (0.2..0.8).contains(&shift.x)
         });
@@ -1567,6 +1583,12 @@ fn an_overloaded_pad_loses_its_anchor_instead_of_snapping_back() {
     plants.update(std::slice::from_mut(&mut pad), &b);
     assert_eq!(pad.plant, Some((pad.point, Vec3::ZERO)));
 
+    // With no change in link pose, the supporting tread can change
+    // under the sole. A remote patch must not retain the old lever.
+    pad.point.z += 0.12;
+    pad.plant = None;
+    plants.update(std::slice::from_mut(&mut pad), &b);
+    assert_eq!(pad.plant, Some((pad.point, Vec3::ZERO)));
     // A shifted support can leave the old point near the new plane
     // but far from the load, or the boot can roll onto the next face.
     for (travel, normal) in [(0.025, Vec3::Y), (0.003, vec3(0., 0.8, 0.6))] {
@@ -1650,8 +1672,12 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
         let island = c.island.as_ref().unwrap();
         assert!(island.sleep.is_some());
         let pose = island.links.each_ref().map(|l| l.at);
-        c.advance(&m, base, 0.2);
-        assert_eq!(pose, c.island.unwrap().links.map(|l| l.at));
+        for _ in 0..120 {
+            c.advance(&m, base, H);
+            let island = c.island.as_ref().unwrap();
+            assert!(island.sleep.is_some());
+            assert_eq!(pose, island.links.each_ref().map(|l| l.at));
+        }
     }
 }
 
@@ -2855,4 +2881,52 @@ fn every_interrupted_grip_unloads_from_all_thirty_fitted_bones() {
         digits.len(),
         peak * 1000.
     );
+}
+
+#[test]
+fn replacing_a_sleeping_support_inside_unchanged_bounds_wakes_before_the_next_tick() {
+    use avian3d::prelude::Collider;
+    let mut m = floor();
+    m.block("deck", vec3(0., 0.6, 0.), vec3(9., 0.2, 9.), 0);
+    let base = Transform::from_xyz(0., 0.70, 0.);
+    let mut c = Collapse::new(None, Vec3::ZERO, 0.);
+    settle(&mut c, &m, base);
+    let pose = |c: &Collapse| c.island.as_ref().unwrap().links.each_ref().map(|l| l.at);
+    let initial = pose(&c);
+    // Rebuilding an identical box must leave the entire island quiet.
+    m.solids_mut()[1].collider = Collider::cuboid(9., 0.2, 9.);
+    c.advance(&m, base, H);
+    let island = c.island.as_ref().unwrap();
+    assert!(island.sleep.is_some());
+    let mut audit = ContactAudit::default();
+    let cs = contacts(&island.links, &island.shapes, &m, base, island.released, 0.);
+    audit.sample(island, &cs, 0);
+    // Keep the outside edges but remove the deck from between them.
+    let rail = Collider::cuboid(0.1, 0.2, 9.);
+    m.solids_mut()[1].collider = Collider::compound(vec![
+        (Vec3::X * 4.45, Quat::IDENTITY, rail.clone()),
+        (Vec3::NEG_X * 4.45, Quat::IDENTITY, rail),
+    ]);
+    c.advance(&m, base, H * 0.5);
+    assert!(c.island.as_ref().unwrap().sleep.is_none());
+    assert_eq!(pose(&c), initial);
+    c.advance(&m, base, H * 0.5);
+    assert!(pose(&c)[CHEST].translation.y < initial[CHEST].translation.y);
+    for tick in 361..=720 {
+        let island = c.island.as_ref().unwrap();
+        let cs = contacts(&island.links, &island.shapes, &m, base, island.released, 0.);
+        audit.sample(island, &cs, tick);
+        if island.sleep.is_some() {
+            break;
+        }
+        c.advance(&m, base, H);
+    }
+    audit.verify("deck");
+    let end = pose(&c);
+    assert!(initial[CHEST].translation.y - end[CHEST].translation.y > 0.55);
+    for _ in 0..120 {
+        c.advance(&m, base, H);
+        assert!(c.island.as_ref().unwrap().sleep.is_some());
+        assert_eq!(pose(&c), end);
+    }
 }

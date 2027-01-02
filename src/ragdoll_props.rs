@@ -64,9 +64,25 @@ impl Drop {
         }
     }
 
+    fn depth(&self) -> f32 {
+        match self.shape {
+            LooseShape::Handheld(half) => 0.045 + half * (self.at.rotation * Vec3::Y).y.max(0.),
+            LooseShape::Case => 0.073 + 0.292 * (self.at.rotation * Vec3::Z).y.abs(),
+        }
+    }
+
     fn step(&mut self, map: &Range, base: Transform, dt: f32) {
+        // Loose items can land outside the sleeping rig's envelope.
+        // Check their support independently, at the same landing point.
         if self.resting {
-            return;
+            let from = base.transform_point(self.at.translation);
+            let depth = self.depth();
+            if let Some(hit) = map.ray(from, Vec3::NEG_Y, depth + 0.0001)
+                && (hit.point.y + depth - from.y).abs() < 0.0001
+            {
+                return;
+            }
+            self.resting = false;
         }
         let old = self.at.translation;
         self.at.translation += (self.velocity - Vec3::Y * (4.905 * dt)) * dt;
@@ -74,14 +90,13 @@ impl Drop {
         self.at.rotation = (Quat::from_scaled_axis(self.spin * dt) * self.at.rotation).normalize();
         // Sweep to the lower end of the magazine or grenade. A released
         // prop can finish falling after the body comes to rest.
-        let depth = match self.shape {
-            LooseShape::Handheld(half) => 0.045 + half * (self.at.rotation * Vec3::Y).y.max(0.),
-            LooseShape::Case => 0.073 + 0.292 * (self.at.rotation * Vec3::Z).y.abs(),
-        };
+        let depth = self.depth();
         let from = self.at.translation.with_y(old.y.max(self.at.translation.y));
         let reach = from.y - self.at.translation.y + depth;
         if let Some(hit) = map.ray(base.transform_point(from), Vec3::NEG_Y, reach) {
             self.at.translation.y = hit.point.y - base.translation.y + depth;
+            self.velocity = Vec3::ZERO;
+            self.spin = Vec3::ZERO;
             self.resting = true;
         }
     }
@@ -356,6 +371,36 @@ pub(in crate::client::kit) fn launchers(
                 };
                 history.launcher = Some(LauncherHistory { last, previous });
             }
+        }
+    }
+}
+
+#[test]
+fn released_props_follow_a_removed_support_without_replaying_their_launch() {
+    let mut m = Range::default();
+    m.block("floor", vec3(0., -0.1, 0.), vec3(8., 0.2, 8.), 0);
+    m.block("deck", vec3(0., 0.5, 0.), vec3(4., 0.2, 4.), 0);
+    for shape in [
+        LooseShape::Case,
+        LooseShape::Handheld(0.),
+        LooseShape::Handheld(0.135),
+    ] {
+        let mut item = Drop::new(Transform::from_xyz(0., 1., 0.), Vec3::X, None, shape);
+        for removed in [false, true] {
+            m.solids_mut()[1].disabled = removed;
+            let x = item.at.translation.x;
+            for _ in 0..60 {
+                item.step(&m, Transform::IDENTITY, H);
+            }
+            assert!(item.resting);
+            let y = if removed { 0. } else { 0.6 };
+            assert!((item.at.translation.y - item.depth() - y).abs() < 0.0001);
+            if removed {
+                assert_eq!(item.at.translation.x, x);
+            }
+            let pose = item.at;
+            item.step(&m, Transform::IDENTITY, H);
+            assert_eq!(item.at, pose);
         }
     }
 }

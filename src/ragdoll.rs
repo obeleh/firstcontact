@@ -580,18 +580,24 @@ impl Collapse {
         island.props.step(map, base, dt);
         self.view_time += dt;
         self.remainder += dt;
+        // A support can disappear between two fixed ticks. Wake
+        // immediately, but do not integrate a partial physics step.
+        if island
+            .sleep
+            .as_mut()
+            .is_some_and(|s| !s.unchanged(map, base))
+        {
+            island.sleep = None;
+            island.quiet = 0.;
+            island.plants = Default::default();
+            island.cache = solver::Cache::after_wake();
+        }
         while self.remainder >= H - 1e-7 {
-            self.remainder -= H;
-            if let Some(sleep) = &mut island.sleep {
-                if sleep.unchanged(map, base) {
-                    self.remainder = 0.;
-                    break;
-                }
-                island.sleep = None;
-                island.quiet = 0.;
-                island.plants = Default::default();
-                island.cache = solver::Cache::after_wake();
+            if island.sleep.is_some() {
+                self.remainder = 0.;
+                break;
             }
+            self.remainder -= H;
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
             let mut c = contacts(b, &island.shapes, map, base, island.released, H);
