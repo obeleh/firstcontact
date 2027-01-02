@@ -276,6 +276,11 @@ def main():
     round_cuffs(cloth, W, tri_v[tri_arm], rest)
     fregion = classify(cloth[tri_v].mean(1), tri_arm, None, rest)
     cloth = snap_seams(cloth, tri_v, fregion, tri_arm)
+    # A neck triangle with all three corners on the jacket cuts a
+    # pointed tab into the camouflage. Continue the shirt across those
+    # tabs after fitting the seam, keeping the shared positions intact.
+    on_jacket = np.isin(tri_v, tri_v[fregion == "jacket"])
+    fregion[(fregion == "neck") & on_jacket.all(axis=1)] = "jacket"
 
     W = seat_band(W, fitted, vregion)
     shape_sleeves(W, cloth, vregion, rest)

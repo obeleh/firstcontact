@@ -95,7 +95,7 @@ impl FromWorld for Wardrobe {
         let knit = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
-                base_color: Color::srgb(0.5, 0.47, 0.35),
+                base_color: Color::srgb(0.59, 0.57, 0.42),
                 cull_mode: None,
                 double_sided: true,
                 perceptual_roughness: 0.97,
@@ -1075,13 +1075,19 @@ fn collar_from(neck: &Mesh) -> Option<Mesh> {
         } else {
             COLLAR_LOFT * (0.15 + 0.85 * tuck)
         };
-        let outer = p + n * loft;
+        // The jacket seam zigzags out onto the shoulders in single
+        // triangles. Turn the knit down into the shirt over the last
+        // 15 mm instead of carrying the edge out to those points.
+        let shoulder = (p.xz() - Vec2::new(0., -0.040)).length();
+        let inset = ((shoulder - 0.070) / 0.015).clamp(0., 1.);
+        let under = inset * (1. - tuck);
+        let outer = p + n * loft - Vec3::Y * (0.008 * under);
         let height = collar_top(outer.z);
         let top = if rim(i) { height } else { outer.y.min(height) };
         lifted.push(outer.with_y(top).to_array());
         let inner = p - n * 0.001;
         lining.push(inner.with_y(collar_top(inner.z) - 0.004).to_array());
-        let shade = if rim(i) { 1.18 } else { 0.5 + 0.26 * tuck };
+        let shade = if rim(i) { 1.18 } else { 0.78 + 0.2 * tuck };
         colors.push([shade, shade, shade, 1.]);
     }
     let count = positions.len() as u32;
@@ -1149,7 +1155,7 @@ fn collar_roll_from(neck: &Mesh) -> Option<Mesh> {
         rings[i + count] = (top + across * ROLL_OUT - Vec3::Y * 0.4 * ROLL_DOWN).to_array();
         rings[i + 2 * count] = (top + across * 0.2 * ROLL_OUT - Vec3::Y * ROLL_DOWN).to_array();
         colors[i] = [1.18, 1.18, 1.18, 1.];
-        colors[i + 2 * count] = [0.5, 0.5, 0.5, 1.];
+        colors[i + 2 * count] = [0.75, 0.75, 0.75, 1.];
     }
     let mut kept: Vec<u32> = Vec::new();
     let all: Vec<_> = indices.iter().collect();
