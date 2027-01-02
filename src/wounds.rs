@@ -1,4 +1,4 @@
-//! Confirmed opponent wound marks and directional, non-stacking hit flinches (Issue #52).
+//! Confirmed opponent wound marks and directional hit flinches (Issue #52).
 //!
 //! Each confirmed bullet strike (`shot.strike.is_some()`) attaches a small dark
 //! crimson mark as a child of the hit `kit::Joint` in joint-local coordinates so
@@ -160,6 +160,10 @@ fn buckle(figure: &mut crate::injury::Figure, struck_x: f32, e: f32) {
 pub struct WoundQueue {
     pub pending: Vec<PendingWound>,
     pub flinches: HashMap<u64, FlinchState>,
+    // More rounds can arrive before the next presentation, including
+    // several in one snapshot. They add impulse without restarting the
+    // face cue or the weight transfer. Drained after remotes pose.
+    followups: HashMap<u64, Vec<FlinchState>>,
     /// Retain the confirmed point until the rendered actor goes down,
     /// independently of when the decal queue drains.
     fatal_impacts: HashMap<u64, PendingWound>,
@@ -196,17 +200,17 @@ impl WoundQueue {
                     .flinches
                     .get(&id)
                     .is_none_or(|f| now - f.last_trigger >= FLINCH_COOLDOWN);
+                let hit = FlinchState {
+                    region: strike.region,
+                    elapsed: 0.,
+                    last_trigger: now,
+                    point: shot.end,
+                    dir: shot_dir,
+                };
                 if can_flinch {
-                    self.flinches.insert(
-                        id,
-                        FlinchState {
-                            region: strike.region,
-                            elapsed: 0.,
-                            last_trigger: now,
-                            point: shot.end,
-                            dir: shot_dir,
-                        },
-                    );
+                    self.flinches.insert(id, hit);
+                } else {
+                    self.followups.entry(id).or_default().push(hit);
                 }
             }
         }
@@ -221,7 +225,12 @@ impl WoundQueue {
         }
     }
 
+    pub(super) fn followups(&self, id: u64) -> &[FlinchState] {
+        self.followups.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn step_flinches(&mut self, dt: f32) {
+        self.followups.clear();
         for f in self.flinches.values_mut() {
             f.elapsed = (f.elapsed + dt.max(0.)).min(FLINCH_DURATION);
         }
@@ -248,6 +257,7 @@ impl WoundQueue {
 
     pub fn clear_remote(&mut self, id: u64) {
         self.flinches.remove(&id);
+        self.followups.remove(&id);
         self.fatal_impacts.remove(&id);
     }
 }
@@ -630,7 +640,7 @@ mod tests {
     use crate::injury::Strike;
 
     #[test]
-    fn misses_and_cover_hits_leave_no_wound_marks_and_bursts_do_not_stack_flinch_or_audio() {
+    fn misses_and_cover_hits_leave_no_wound_marks_and_bursts_do_not_restart_the_brace_or_audio() {
         let mut queue = WoundQueue::default();
         let miss = Shot {
             tracer: false,
@@ -666,11 +676,19 @@ mod tests {
         assert_eq!(queue.pending.len(), 1);
         assert!(queue.allow_body_audio(1.0));
 
-        // Second round 0.05s later (inside cooldown) adds mark but does NOT re-trigger
-        // twitchy flinch or stack audio.
+        // Inside cooldown every round still contributes its own impulse,
+        // even when two arrive in one snapshot. Keep one brace and sound.
         queue.step_flinches(0.05);
         queue.record_confirmed_strike(Some(2), &hit, 1.05);
-        assert_eq!(queue.pending.len(), 2);
+        let next = Shot {
+            end: hit.end + Vec3::X * 0.08,
+            ..hit
+        };
+        queue.record_confirmed_strike(Some(2), &next, 1.05);
+        assert_eq!(queue.pending.len(), 3);
+        assert_eq!(queue.followups(2).len(), 2);
+        assert_eq!(queue.followups(2)[0].point, hit.end);
+        assert_eq!(queue.followups(2)[1].point, next.end);
         assert!(!queue.allow_body_audio(1.05));
         assert!((queue.flinches[&2].last_trigger - 1.0).abs() < 1e-5);
         assert!(queue.flinches[&2].angle() <= 1.);

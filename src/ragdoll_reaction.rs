@@ -32,6 +32,7 @@ pub(super) struct Reaction {
     neck: Motor,
     elbows: Motor,
     buckle: Motor,
+    legs: Motor,
     trigger: Option<f32>,
     lever: Vec3,
     side: usize,
@@ -41,6 +42,7 @@ impl History {
     pub(in crate::client::kit) fn react(
         &mut self,
         hit: &FlinchState,
+        followups: &[FlinchState],
         root: &Transform,
         f: &mut Figure,
         speed: f32,
@@ -52,6 +54,21 @@ impl History {
             return;
         }
         let state = self.reaction.get_or_insert_with(Default::default);
+        if state.trigger != Some(hit.last_trigger) {
+            state.trigger = Some(hit.last_trigger);
+            state.side = state.strike(hit, root, f);
+            let at = root.rotation.inverse() * (hit.point - root.translation);
+            state.lever = (at - f.chest.translation).clamp_length_max(0.65);
+            if matches!(
+                hit.region,
+                Region::UpperArm | Region::Forearm | Region::Thigh | Region::Shin
+            ) {
+                state.lever.x = SIDES[state.side] * state.lever.x.abs().max(0.001);
+            }
+        }
+        for round in followups {
+            state.strike(round, root, f);
+        }
         state.drive(hit, root, f, speed, dt.clamp(0., 0.1));
         if hit.elapsed >= FLINCH_DURATION && state.settled() {
             self.reaction = None;
@@ -68,6 +85,7 @@ impl Reaction {
             &self.neck,
             &self.elbows,
             &self.buckle,
+            &self.legs,
             &self.hips[0],
             &self.hips[1],
             &self.feet[0],
@@ -77,28 +95,60 @@ impl Reaction {
         .all(|m| m.offset.length_squared() < 1e-10 && m.velocity.length_squared() < 1e-7)
     }
 
-    fn drive(&mut self, hit: &FlinchState, root: &Transform, f: &mut Figure, speed: f32, dt: f32) {
-        let inverse = root.rotation.inverse();
-        let local = inverse * (hit.point - root.translation);
-        let push = inverse * hit.dir.normalize_or_zero();
-        let lever = (local - f.chest.translation).clamp_length_max(0.65);
-        if self.trigger != Some(hit.last_trigger) {
-            self.trigger = Some(hit.last_trigger);
-            // The strike belongs to this pose. Using the world point on
-            // subsequent frames would switch sides as the victim moves.
-            self.lever = lever;
-            if matches!(
-                hit.region,
-                Region::UpperArm | Region::Forearm | Region::Thigh | Region::Shin
-            ) {
-                self.side = super::arm::struck_side(f, hit.region, local);
-                self.lever.x = SIDES[self.side] * lever.x.abs().max(0.001);
+    // Use the fatal contact query once per round, including boot and
+    // glove shapes. Project its momentum onto the freedoms left by
+    // the planted boot and two-handed grip. Never reset a motor offset.
+    fn strike(&mut self, hit: &FlinchState, root: &Transform, f: &Figure) -> usize {
+        let inv = root.rotation.inverse();
+        let at = inv * (hit.point - root.translation);
+        let dir = inv * hit.dir.normalize_or_zero();
+        let b = spawn(f);
+        let shapes = collision::shapes(&b, f.hold.is_some());
+        let c = Collapse::with_impact(Some(hit.region), Some(dir), Vec3::ZERO, 0., 0).at_point(
+            at,
+            Vec3::ZERO,
+            0.,
+        );
+        let (j, _, _) = c.strike(&b, &shapes);
+        let impulse = b[j].impact_impulse(dir, at);
+        // Share the load through the vest. The hips resist translation
+        // and the trunk turns about the belt, not the bullet entry point.
+        let belt = f.chest.translation;
+        self.shift.velocity = (self.shift.velocity + impulse / b[CHEST].mass).clamp_length_max(0.8);
+        let inertia = b[CHEST].mass * b[CHEST].com.length_squared();
+        self.trunk.velocity =
+            (self.trunk.velocity + (at - belt).cross(impulse) / inertia).clamp_length_max(3.);
+        // Effective moment of inertia of the two links around their
+        // constrained axis, including the offset of each mass centre.
+        let kick = |start: usize, pivot: Vec3, axis: Vec3| {
+            let mut inertia = 0.;
+            for link in &b[start..start + 2] {
+                let local = link.at.rotation.inverse() * axis;
+                inertia += local.dot(link.inertia * local)
+                    + link.mass * axis.cross(link.centre() - pivot).length_squared();
             }
-            // Bound angular momentum on repeated fire, preserving the
-            // previous displacement and direction of recovery.
-            let impulse = lever.cross(push) * 2.4;
-            self.trunk.velocity = (self.trunk.velocity + impulse).clamp_length_max(4.);
+            axis.dot((at - pivot).cross(impulse)) / inertia.max(0.01)
+        };
+        for i in 0..2 {
+            if (ARM[i]..ARM[i] + 3).contains(&j) {
+                let shoulder = b[ARM[i]].at.translation;
+                let axis = (b[ARM[i] + 2].at.translation - shoulder).normalize_or_zero();
+                self.elbows.velocity[i] =
+                    (self.elbows.velocity[i] + kick(ARM[i], shoulder, axis)).clamp(-3., 3.);
+                return i;
+            }
+            if (THIGH[i]..THIGH[i] + 3).contains(&j) {
+                let ankle = b[THIGH[i] + 2].at.translation;
+                let axis = f.boot(SIDES[i]) * Quat::from_rotation_y(SIDES[i] * 0.08) * Vec3::X;
+                self.legs.velocity[i] =
+                    (self.legs.velocity[i] + kick(THIGH[i], ankle, axis)).clamp(-1.5, 1.5);
+                return i;
+            }
         }
+        usize::from(at.x >= belt.x)
+    }
+
+    fn drive(&mut self, hit: &FlinchState, root: &Transform, f: &mut Figure, speed: f32, dt: f32) {
         let hit = &FlinchState {
             point: root.transform_point(f.chest.translation + self.lever),
             ..*hit
@@ -136,21 +186,29 @@ impl Reaction {
             goal.chest.translation = f.chest.translation + shift;
         }
 
+        // A powered soldier resists the full stagger. Keep the
+        // horizontal catch and weight transfer in proportion.
+        let give = 0.5;
         // Cap the extra turn when the actor already leans over a held
         // prop. A catch step must not unwind the entire action in one hit.
         let turn = self.trunk.track(
             (goal.chest.rotation * f.chest.rotation.inverse())
                 .to_scaled_axis()
-                .clamp_length_max(0.30),
+                .clamp_length_max(0.30)
+                * (0.55 + 0.45 * f.prone),
             34.,
             dt,
         );
-        let shift = self
-            .shift
-            .track(goal.chest.translation - f.chest.translation, 30., dt);
-        let roll = self
-            .pelvis
-            .track((goal.pelvis * f.pelvis.inverse()).to_scaled_axis(), 30., dt);
+        let shift = self.shift.track(
+            (goal.chest.translation - f.chest.translation) * give,
+            30.,
+            dt,
+        );
+        let roll = self.pelvis.track(
+            (goal.pelvis * f.pelvis.inverse()).to_scaled_axis() * give,
+            30.,
+            dt,
+        );
         // The elbow pads and hips take the load in prone. Let the
         // shoulders recoil more across the ground than into it. Apply
         // the restraint to the motor output, including any momentum
@@ -185,8 +243,11 @@ impl Reaction {
         if matches!(hit.region, Region::UpperArm | Region::Forearm) {
             twist[self.side] = -SIDES[self.side] * 0.12 * hit.angle();
         }
-        let swivel = self.elbows.track(twist, 38., dt) * (1. - 0.65 * brace);
-        let buckle = self.buckle.track(yield_angles, 30., dt) * free;
+        // The support glove is already near full pronation on the
+        // sprint carry. Resist the extra swivel as the pace increases.
+        let sprint = super::super::ease((speed - 1.4) / 1.8);
+        let swivel = self.elbows.track(twist, 38., dt) * (1. - 0.65 * brace) * (1. - 0.45 * sprint);
+        let buckle = self.buckle.track(yield_angles * give, 30., dt) * free;
         for (i, side) in SIDES.into_iter().enumerate() {
             let shoulder = f.shoulders[i];
             let wrist = skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
@@ -196,8 +257,13 @@ impl Reaction {
 
             let start = f.thighs[i].at.translation;
             let foot = f.shins[i].end();
-            let travel = self.hips[i].track(goal.thighs[i].at.translation - start, 30., dt) * free;
-            let mut step = self.feet[i].track(goal.shins[i].end() - foot, 30., dt);
+            let travel =
+                self.hips[i].track((goal.thighs[i].at.translation - start) * give, 30., dt) * free;
+            let mut step = self.feet[i].track(
+                (goal.shins[i].end() - foot) * vec3(give, 0.75, give),
+                30.,
+                dt,
+            );
             // A second impact can reverse a loaded step before the
             // authored return arc. Unweight the boot as it travels.
             let sweep = self.feet[i].velocity.xz().length();
@@ -237,6 +303,42 @@ impl Reaction {
             let knee = ankle + (toe * x + axis * (1. - x * x).max(0.).sqrt()) * f.shins[i].length;
             let hip = knee + (hip - knee).normalize_or(Vec3::Y) * reach;
             f.thighs[i] = Limb::between(hip, knee);
+            f.shins[i] = Limb::between(knee, ankle);
+        }
+        // Rotate both segments together about the loaded boot. A
+        // running knee already uses its full hinge speed at toe-off.
+        let recoil = self.legs.track(Vec3::ZERO, 30., dt) * free;
+        for (i, side) in SIDES.into_iter().enumerate() {
+            if recoil[i].abs() < 1e-6 {
+                continue;
+            }
+            let hip = f.thighs[i].at.translation;
+            let knee = f.shins[i].at.translation;
+            let ankle = f.shins[i].end();
+            let toe = f.boot(side) * Quat::from_rotation_y(side * 0.08) * Vec3::NEG_Z;
+            let up = (knee - ankle).normalize_or(Vec3::Y);
+            let pitch = toe.dot(up).clamp(-1., 1.).asin();
+            let axis = toe.cross(up).normalize_or(Vec3::X);
+            let bend = recoil[i].clamp(
+                (pitch - limits::ANKLE_PITCH.1).min(0.),
+                (pitch - limits::ANKLE_PITCH.0).max(0.),
+            );
+            // The rear leg may already be at full extension. Fade out
+            // over the last few degrees rather than drive it past the stop.
+            let thigh = (f.pelvis * f.chest.rotation).inverse() * (knee - hip);
+            let flex = (-thigh.z).atan2(-thigh.y);
+            let room = if bend < 0. {
+                flex - limits::HIP_FLEX.0
+            } else {
+                limits::HIP_FLEX.1 - flex
+            };
+            // The stance foot can transmit the impulse. As it lifts
+            // into a fast swing, leave the angular budget to the stride.
+            let swing = ((ankle.z - 0.02) / 0.14).max((ankle.y - 0.29) / 0.08);
+            let load = 1. - sprint * super::super::ease(swing);
+            let q = Quat::from_axis_angle(axis, bend * load * super::super::ease(room / 0.10));
+            let knee = ankle + q * (knee - ankle);
+            f.thighs[i] = Limb::between(ankle + q * (hip - ankle), knee);
             f.shins[i] = Limb::between(knee, ankle);
         }
     }

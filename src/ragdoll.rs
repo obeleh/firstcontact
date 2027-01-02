@@ -456,14 +456,8 @@ impl Collapse {
         let push = (dir + Vec3::X * brace * (0.075 + 0.145 * forward)).normalize_or(dir)
             * (1. - 0.8 * f.prone);
         if let Some(p) = point {
-            // A delayed snapshot may place the wound beyond a short
-            // forearm. Bound the kick by reducing the impulse, preserving
-            // its direction and its true lever about the mass centre.
             let l = &mut b[struck];
-            let torque = (p - l.centre()).cross(dir);
-            let spin = (l.inertia.inverse() * (l.at.rotation.inverse() * torque)).length();
-            let impulse = (l.mass * 3.).min(12.).min(12. / spin.max(1e-6));
-            l.apply_linear_impulse_at_point(dir * impulse, p);
+            l.apply_linear_impulse_at_point(l.impact_impulse(dir, p), p);
         } else {
             b[struck].body.linear_velocity += dir * (12. / b[struck].mass).min(3.);
         }

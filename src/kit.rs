@@ -1322,9 +1322,15 @@ pub fn remotes(
             let hit = wound_queue.flinches.get(&actor.id);
             actor.motion.arm_support(&mut figure, pose, hit, None, dt);
             if let Some(flinch) = hit {
-                actor
-                    .motion
-                    .react(flinch, &root, &mut figure, pose.speed.length(), dt);
+                let followups = wound_queue.followups(actor.id);
+                actor.motion.react(
+                    flinch,
+                    followups,
+                    &root,
+                    &mut figure,
+                    pose.speed.length(),
+                    dt,
+                );
             }
             contact::plant_elbows(&mut figure, &root, &map);
             settle_neck(&mut figure);

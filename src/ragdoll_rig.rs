@@ -158,6 +158,15 @@ impl Link {
         self.at.transform_point(self.com)
     }
 
+    // A delayed snapshot may place the wound beyond a short forearm.
+    // Bound the kick by reducing the impulse, preserving both direction
+    // and the true lever about the mass centre, alive or falling.
+    pub fn impact_impulse(&self, dir: Vec3, point: Vec3) -> Vec3 {
+        let torque = (point - self.centre()).cross(dir);
+        let spin = (self.inertia.inverse() * (self.at.rotation.inverse() * torque)).length();
+        dir * (self.mass * 3.).min(12.).min(12. / spin.max(1e-6))
+    }
+
     // Avian's Forces::apply_linear_impulse_at_point for a standalone
     // SolverBody. Inertia here is in the link frame.
     pub fn apply_linear_impulse_at_point(&mut self, impulse: Vec3, point: Vec3) {

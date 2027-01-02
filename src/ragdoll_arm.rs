@@ -14,14 +14,12 @@ pub(super) struct Support {
 
 // A forearm can cross the centreline. Resolve the side from the
 // segment at impact, before the next gait or weapon sample.
-pub(super) fn struck_side(f: &Figure, region: Region, at: Vec3) -> usize {
+fn struck_side(f: &Figure, region: Region, at: Vec3) -> usize {
     let distance = |i: usize| {
         let arm = |v| f.arms.transform_point(v);
         let (a, b) = match region {
             Region::UpperArm => (arm(f.shoulders[i]), arm(f.elbows[i])),
             Region::Forearm => (arm(f.elbows[i]), arm(f.hands[i])),
-            Region::Thigh => (f.thighs[i].at.translation, f.shins[i].at.translation),
-            Region::Shin => (f.shins[i].at.translation, f.shins[i].end()),
             _ => unreachable!(),
         };
         let d = b - a;
@@ -315,7 +313,7 @@ mod tests {
                 last_trigger: i as f32 * 0.2,
             };
             history.arm_support(&mut f, &p, Some(&hit), None, 1. / 60.);
-            history.react(&hit, &Transform::IDENTITY, &mut f, 0., 1. / 60.);
+            history.react(&hit, &[], &Transform::IDENTITY, &mut f, 0., 1. / 60.);
             assert!(f.arms.translation.distance(planted.arms.translation) < 1e-5);
             assert!(f.arms.rotation.angle_between(planted.arms.rotation) < 0.002);
             assert_eq!(f.hands, planted.hands);

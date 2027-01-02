@@ -2084,7 +2084,7 @@ fn powered_hits_keep_the_current_action_and_hand_off_recovery_velocity() {
                     elapsed: (if second { t - 0.2 } else { t }).min(FLINCH_DURATION),
                     last_trigger: if second { 0.2 } else { 0. },
                 };
-                history.react(&hit, &root, &mut f, speed, dt);
+                history.react(&hit, &[], &root, &mut f, speed, dt);
                 // Compare against the same gait and action. The live
                 // sprint ankle and moving reload can already exceed
                 // the death rate cap, so flag any added excursion.
@@ -2134,7 +2134,7 @@ fn powered_hits_keep_the_current_action_and_hand_off_recovery_velocity() {
                 last = Some((hand, angle));
                 if frame <= 25 {
                     let mut pose = live;
-                    interrupted.react(&hit, &root, &mut pose, speed, dt);
+                    interrupted.react(&hit, &[], &root, &mut pose, speed, dt);
                     interrupted.sample(&pose, 0., dt);
                 }
                 if frame == 25 {
@@ -2331,7 +2331,7 @@ fn prone_flinches_yield_without_lifting_the_base_or_losing_the_rifle() {
                         elapsed: (if second { t - 0.2 } else { t }).min(FLINCH_DURATION),
                         last_trigger: if second { 0.2 } else { 0. },
                     };
-                    history.react(&hit, &root, &mut f, speed, dt);
+                    history.react(&hit, &[], &root, &mut f, speed, dt);
                     let q = f.chest.rotation * live.chest.rotation.inverse();
                     assert!((q * last.inverse()).to_scaled_axis().length() < limits::RATE * dt);
                     last = q;
@@ -2527,7 +2527,7 @@ fn repeated_strikes_follow_the_action_through_recovery_and_fatal_cuts() {
                         }
                         let hit = incident.as_mut().unwrap();
                         hit.elapsed = t - hit.last_trigger;
-                        history.react(hit, &root, &mut f, speed, dt);
+                        history.react(hit, &[], &root, &mut f, speed, dt);
                         history.sample(&f, 0., dt);
                         assert_eq!(f.hands, live.hands);
                         assert_eq!(f.reload, live.reload);
@@ -2632,7 +2632,7 @@ fn the_victim_can_move_past_the_hit_without_switching_sides() {
             let [a, b] = [0, 1].map(|i| {
                 let mut pose = f;
                 let root = Transform::from_translation(v * t * i as f32);
-                history[i].react(&hit, &root, &mut pose, v.length(), dt);
+                history[i].react(&hit, &[], &root, &mut pose, v.length(), dt);
                 pose.drivers()
             });
             assert!(a.chest.rotation.angle_between(b.chest.rotation) < 0.002);
@@ -3019,5 +3019,126 @@ fn replacing_a_sleeping_support_inside_unchanged_bounds_wakes_before_the_next_ti
         c.advance(&m, base, H);
         assert!(c.island.as_ref().unwrap().sleep.is_some());
         assert_eq!(pose(&c), end);
+    }
+}
+
+#[test]
+fn powered_burst_stacks_inside_the_brace_and_passes_momentum_to_the_fatal_link() {
+    use crate::{client::wounds::WoundQueue, injury::Strike, sim::Shot};
+    let dt = 1. / 60.;
+    let root = Transform::from_xyz(3., 0., -5.).with_rotation(Quat::from_rotation_y(0.7));
+    let rig = Rig::new(STAND_HEIGHT, 0., 0.);
+    let speed = Vec3::NEG_Z * 3.5;
+    for (region, link) in [
+        (Region::Chest, CHEST),
+        (Region::UpperArm, ARM[0]),
+        (Region::Thigh, THIGH[0]),
+    ] {
+        let mut history = [History::default(), History::default()];
+        let mut queue = WoundQueue::default();
+        for frame in 0..=7 {
+            let time = frame as f32 * dt;
+            let live = Figure::new(
+                &rig,
+                4.68 + time * injury::gait_rate(speed, STAND_HEIGHT) * speed.length(),
+                speed,
+                0.,
+            );
+            let b = spawn(&live);
+            let dir = if region == Region::UpperArm {
+                let grip = b[link + 2].at.translation - b[link].at.translation;
+                grip.cross(b[link].centre() - b[link].at.translation)
+                    .normalize()
+            } else {
+                Vec3::Z
+            };
+            let end = root.transform_point(b[link].centre() - dir * 0.06);
+            let shot = Shot {
+                tracer: false,
+                hit: None,
+                entry: None,
+                aim: end,
+                eye: root.translation,
+                muzzle: end - root.rotation * dir,
+                end,
+                strike: Some(Strike {
+                    region,
+                    damage: 10,
+                    remaining: if frame == 7 { 0 } else { 80 },
+                    count: 1,
+                }),
+            };
+            if matches!(frame, 0 | 5 | 7) {
+                queue.record_confirmed_strike(Some(9), &shot, time);
+            }
+            if frame == 7 {
+                let motion = &mut history[1];
+                let prior = spawn(&motion.previous.unwrap().0);
+                let current = motion.last.unwrap().0;
+                let posed = spawn(&current);
+                let mut fatal = Collapse::from_hit(
+                    Some(queue.take_fatal_impact(9).unwrap()),
+                    None,
+                    root.translation,
+                    root.rotation * speed,
+                    0.7,
+                    9,
+                );
+                fatal.start(&current, None);
+                let kick = fatal.island.take().unwrap();
+                let cut = fatal.from_live(motion);
+                for (j, l) in cut.island.unwrap().links.iter().enumerate() {
+                    assert_eq!(l.at, posed[j].at);
+                    let linear = (posed[j].centre() - prior[j].centre()) / dt;
+                    let angular = (posed[j].at.rotation * prior[j].at.rotation.inverse())
+                        .to_scaled_axis()
+                        / dt;
+                    let impulse = &kick.links[j].body;
+                    assert!(
+                        l.body
+                            .linear_velocity
+                            .distance(impulse.linear_velocity + linear.clamp_length_max(8.))
+                            < 1e-4
+                    );
+                    assert!(
+                        l.body
+                            .angular_velocity
+                            .distance(impulse.angular_velocity + angular.clamp_length_max(12.))
+                            < 1e-4
+                    );
+                }
+                break;
+            }
+            let [single, burst] = [0, 1].map(|i| {
+                let mut f = live;
+                let extra = if i == 0 { &[][..] } else { queue.followups(9) };
+                history[i].react(
+                    &queue.flinches[&9],
+                    extra,
+                    &root,
+                    &mut f,
+                    speed.length(),
+                    dt,
+                );
+                history[i].sample(&f, 0.7, dt);
+                f
+            });
+            if frame == 5 {
+                // In the local arm frame a trunk twist alone cannot pass.
+                let at = |f: &Figure| match region {
+                    Region::UpperArm => live.arms.rotation * f.elbows[0],
+                    Region::Thigh => f.thighs[0].at.translation,
+                    _ => f.chest.translation,
+                };
+                let delta = at(&burst) - at(&single);
+                println!("{region:?} second impulse {delta:?}");
+                assert!(delta.dot(dir) > 0.0005 && delta.length() < 0.02);
+                assert_eq!(burst.elbows[1], single.elbows[1]);
+                assert_eq!(burst.hands, single.hands);
+                assert!(burst.shins[0].end().distance(live.shins[0].end()) < 1e-6);
+            }
+            queue.step_flinches(dt);
+            assert!(queue.followups(9).is_empty());
+        }
     }
 }
