@@ -150,6 +150,9 @@ pub(in crate::client) fn action(id: u64, figure: &mut Figure, flashes: &mut Muzz
             }
         });
     }
+    sample(|s| {
+        s.before_hit.insert(id, *figure);
+    });
 }
 
 #[inline]

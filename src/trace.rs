@@ -15,6 +15,8 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+#[path = "trace_agreement.rs"]
+mod agreement;
 #[path = "trace_sequence.rs"]
 pub(super) mod sequence;
 
@@ -34,6 +36,7 @@ struct Frame {
     parade: Vec<net::Pose>,
     clock: u32,
     cue: sequence::Cue,
+    before_hit: HashMap<u64, injury::Figure>,
     solved: HashMap<Entity, Skin>,
     eyes: HashMap<u64, [Value; 2]>,
     eye_children: Vec<(u64, Entity, Quat)>,
@@ -142,6 +145,7 @@ pub(super) fn install(app: &mut App) {
         frames,
         intent: [
             "FC_SHOT_GAIT",
+            "FC_TRACE_AGREEMENT",
             "FC_PARADE_PLAN",
             "FC_PARADE_SEQUENCE",
             "FC_PARADE_LIMP",
@@ -175,7 +179,8 @@ fn drivers(root: Transform, d: &sk::Drivers) -> Pose {
         (
             "neck",
             point(
-                root * d.head
+                // NECK01 starts on the chest. Only its direction follows the head.
+                root * d.chest
                     * Transform::from_translation(sk::BONES[sk::NECK01].head - sk::PELVIS),
             ),
         ),
@@ -250,6 +255,7 @@ fn contacts(
     map: Option<&crate::sim::Range>,
 ) -> Value {
     let mut feet = [None; 2];
+    let mut boot = [None, None];
     let mut prop = None;
     for child in children.iter() {
         let Ok((joint, t, sub, weights)) = parts.get(child) else {
@@ -261,6 +267,8 @@ fn contacts(
                     .and_then(|m| m.weights().first())
                     .copied()
                     .unwrap_or(0.);
+                boot[usize::from(side > 0.)] =
+                    Some((point(*t), weights.map(|m| m.weights().to_vec())));
                 feet[usize::from(side > 0.)] = Some(sole(root * *t, flex));
             }
             kit::Joint::Arms => {
@@ -313,7 +321,7 @@ fn contacts(
             })
         })
     });
-    json!({"feet":feet,"ground":ground,"prop":prop.map(|t| point(root*t)), "residuals":residuals})
+    json!({"feet":feet,"boot":boot,"ground":ground,"prop":prop.map(|t| point(root*t)), "residuals":residuals})
 }
 
 fn image(shot: usize, frame: u32, settle: u32, frames: u32) -> Option<String> {
@@ -374,14 +382,22 @@ fn write_frame(
         let physics = actor.collapse.as_ref().and_then(|c| c.trace_pose(*root)).map(|(key,t,pose)| {
             json!({"elapsed":t, "pose":pose, "handoff":s.projection.remove(&key)})
         });
-        let rewind = p.alive().then(|| {
-            let f = fc_server::rewind::body(p).figure;
+        let target = p.alive().then(|| agreement::target(p, &map));
+        let rewind = target.map(|body| {
             let base =
                 Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw));
-            let mut d = f.drivers();
-            d.feet = [-1., 1.].map(|s| f.boot(s) * Quat::from_rotation_y(s * 0.08));
-            drivers(base, &d)
+            agreement::anchors(base, &body.figure)
         });
+        let detail = out
+            .intent
+            .get("FC_TRACE_AGREEMENT")
+            .is_some_and(|v| v == "1")
+            .then(|| {
+                target.zip(skin).map(|(body, skin)| {
+                    agreement::detail(p, actor, *root, &map, body, s.before_hit.get(&id), skin)
+                })
+            })
+            .flatten();
         let ground = out.intent.get("FC_PARADE_GROUND").is_some_and(|v| v == "1");
         let row = json!({
             "version":1,"actor":id,"shot":shot,"frame":frame,"image":path,"fps":RECORDING_RATE,
@@ -394,7 +410,7 @@ fn write_frame(
                      "height":p.height,"aim":p.aiming,"glasses":p.glasses,"reload":p.reload},
             "solved":updated,"veteran":skin.map(|v| v.veteran),
             "pre":skin.map(|v|drivers(*root,&v.drivers)), "post":skin.map(|v|solved(*root,&v.bones)),
-            "rewind":rewind,"physics":physics,"contacts":contacts(*root,children,&parts,&arms,p,skin,ground.then_some(&map)),
+            "rewind":rewind,"agreement":detail,"physics":physics,"contacts":contacts(*root,children,&parts,&arms,p,skin,ground.then_some(&map)),
             "eyes":s.eyes.get(&id),"weights":s.weights.get(&id)
         });
         writeln!(out.file, "{row}").expect("write animation trace");

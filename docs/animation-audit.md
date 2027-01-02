@@ -39,11 +39,12 @@ The game writes `FC_SHOT_DIR/trace.jsonl`, one object per paraded remote and cap
 | root, camera | Drawn root and camera pose, perspective field of view in radians |
 | pre, post, solved | Inputs to the final skin solve after kit posing, resulting joint transforms and whether the skin updated this frame. A skipped LOD solve carries the last local pose with the current root |
 | rewind | Live pose reconstructed using the server rewind figure, before cosmetic adjustments. No network history or capsule intersection is sampled |
+| agreement | With `FC_TRACE_AGREEMENT=1`, live world capsules as [region, right, start, end, radius], three staged poses, respiratory wave and effort, and local final bones, head and root scale |
 | physics | Null while alive. Otherwise solver elapsed seconds and world pose including the free rifle. On takeover, handoff holds two more poses in order, just after joint fitting and after overlap projection, before timed physics |
-| contacts | Feet ordered left, right, each heel, ball, flexed toe in world space. Prop transform and hand centres in prop space, grip or barrel distances and stock and cheek aim residuals |
+| contacts | Feet ordered left, right, each heel, ball, flexed toe in world space. Boot transforms in actor space with morph weights. Prop transform and hand centres in prop space, grip or barrel distances and stock and cheek aim residuals |
 | eyes, weights, veteran | Per-eye origin, target and actual unit directions in head space, applied face morph vector and mesh selector. Missing observations are null |
 
-Transforms use `[position, rotation]` with XYZ metres, Y up, and XYZW quaternions. Pre-solve position targets have null rotation. Joint centres are in world space. Rigid links and skin bones have different rest axes. Compare positions across layers and angular changes within a layer. L/R follows the driver convention (negative / positive local X). The neck is the skull link pivot. Simulation origin motion is already applied.
+Transforms use `[position, rotation]` with XYZ metres, Y up, and XYZW quaternions. Pre-solve position targets have null rotation. Joint centres are in world space. Rigid links and skin bones have different rest axes. Compare positions across layers and angular changes within a layer. L/R follows the driver convention (negative / positive local X). The drawn and rewind neck positions use the chest-side NECK01 origin. Older traces used the head frame for the driver and rewind neck positions. Simulation origin motion is already applied.
 
 ## Interpreting a spike
 
@@ -180,6 +181,63 @@ The prone gait does not use the standing limp offsets. The timed leg hit
 makes the reaction observable independently of the limp flag. The cases
 exercise the rendered response to scripted inputs. They do not model an
 opponent, test bullet damage or certify prop collisions.
+
+## Drawn pose and rewind (2.12)
+
+Use a fresh destination in the muted checkout. The first command includes
+all 27 adversarial takes. The second runs diagonal traversals of the range
+bank and the Waldau stone stairs, then brakes and pivots. The third includes
+the held rest, single shot and fatal interruption. Use the same GLBs for the
+offline pass, or give it the capture build's `--kit PATH/TO/assets/kit`.
+
+```bash
+scripts/animation-audit/sequence.sh tmp/adv --agreement --adversarial
+scripts/animation-audit/sequence.sh tmp/grade --agreement --terrain --actor rifleman
+scripts/animation-audit/sequence.sh tmp/rest --agreement --actor rifleman
+for set in tmp/adv tmp/grade tmp/rest; do
+  uv run -q tools/animation-audit/agreement.py "$set"
+done
+uv run -q --no-project --with numpy --with opencv-python-headless --with pillow python -B tools/animation-audit/test_agreement.py
+```
+
+Open `<window>-agreement.jpg` for the worst leg, arm and two silhouette
+frames. The outlined picture shows the measured sample. Dots use the
+recorded perspective camera. Orange is rewind, turquoise is drawn. The
+right panel uses the same camera axes with orthographic projection and
+marks shared area in grey. `agreement.json` counts passes over live samples
+including repeat views. Each take's `agreement.jsonl` follows the complete
+video clock. A dead actor has a null residual because server rewind excludes
+the dead. Use the handoff measurements for the first dead frame.
+
+- **Joints.** World distance in mm from the damage figure to the final bone
+  after grip IK and sleeve shaping. The 3.4 test
+  `the_skinned_skeleton_matches_the_damage_volumes_in_every_stance` requires
+  both hips, knees, ankles, shoulders, elbows and wrists strictly under 10 mm.
+  Use the wrist pivot derived from hand position and rotation. Anatomical
+  anchors differ from intentionally fitted capsule tips. The extra chest,
+  pelvis and neck measurements are diagnostic. The static test uses
+  `skeleton::solve` before the client's sleeve correction.
+- **Stages.** `aim` compares the server aim flag to an otherwise equivalent
+  eased-sights reconstruction. `presentation` measures from there to the actual
+  pre-wound figure, including action blends, planted feet, idle and respiration.
+  `kit` includes wound response and driver fitting. `solve` measures the
+  final grip solve and `sleeve` the last change to the skin. These are
+  unsigned distances. Inspect the vectors before assigning a cause.
+  A held skin sample may also include motion since the last update.
+- **Silhouette.** On a 2 mm grid compare the union of 18 projected damage
+  capsules with the projected body. `outside` is the maximum distance from a
+  body pixel to the nearest hit pixel. `excess` is the reverse, including
+  gaps between limbs. `iou` is intersection over union. The part names label
+  a surface covering each peak. Raster rounding can move boundaries by a few
+  mm. The static test defines no silhouette tolerance.
+- **Scope.** The offline reconstruction skins the jacket, trousers, gloves and
+  neck from `soldier.glb`, including fold and shoulder corrections. It adds
+  the two flexed boot shells and the rigid head scan's convex outline. It
+  excludes expression, weapons, gear, hair, foliage, ground occlusion and
+  shadows. The fixed-clock parade samples terrain under an open-ground walk
+  path. It does not test stair collision, network timing or bullet flight.
+  The comparison calls the server pose constructor on the shown input and
+  uses the terrain-aware `Body::on` on builds that apply it to shots.
 
 ## Judge set and blind review (0.6, 0.7, 0.9 and 8.14)
 

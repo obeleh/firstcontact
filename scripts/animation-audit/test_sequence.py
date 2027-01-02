@@ -16,6 +16,9 @@ from sequence import (
     encode,
     inputs,
     summarize,
+    peaks,
+    terrain_case,
+    verify,
 )
 
 
@@ -96,6 +99,50 @@ class Sequence(unittest.TestCase):
             self.assertEqual(
                 worst["turn"]["slip"], {"value": 18, "frame": 169, "take": "veteran"}
             )
+
+    def test_terrain_needs_diagonal_travel_and_real_risers_without_action_plan(self):
+        case = terrain_case("stairs")
+        controls = inputs(case, "rifleman", "side")
+        self.assertNotIn("FC_PARADE_SEQUENCE", controls)
+        self.assertEqual(controls["FC_PARADE_GROUND"], "1")
+        rows = [
+            dict(
+                post=True,
+                frame=i + 151,
+                pose_frame=i + 151,
+                tick=2 * i,
+                fps=30,
+                input={"feet": [i / 50, i / 100, i / 60]},
+            )
+            for i in range(case["frames"])
+        ]
+        with self.assertRaisesRegex(ValueError, "riser"):
+            verify(rows, case)
+        for i, row in enumerate(rows):
+            row["input"]["feet"][1] = (i // 12) * 0.3
+        verify(rows, case)
+        for row in rows:
+            row["input"]["feet"][2] = 0
+        with self.assertRaisesRegex(ValueError, "diagonal"):
+            verify(rows, case)
+
+    def test_skate_survives_take_and_window_aggregation(self):
+        metrics = dict.fromkeys(
+            ("step", "spike", "bend_rate", "bend", "stages", "slip", "contacts"), {}
+        )
+        metrics.update(skate={"R": 34.67}, gaze=[None, None])
+        row = dict(
+            frame=188,
+            index=37,
+            metrics=metrics,
+            input={"recoil": 0},
+            contacts={"residuals": None},
+        )
+        result = peaks([row])
+        self.assertNotIn("slip", result)
+        self.assertEqual(
+            result["skate"], dict(value=34.67, joint="R", frame=188, index=37)
+        )
 
     def test_death_on_recorded_index_across_cameras(self):
         for case in (JUDGE, ADVERSARIAL["weapon"]):

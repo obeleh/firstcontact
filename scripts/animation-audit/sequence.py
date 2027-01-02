@@ -116,7 +116,53 @@ ADVERSARIAL = {
 }
 
 
+# Row 2.12. Face across the grade, walk through several changes of
+# support, stop and pivot. No sequence track, so this also exercises
+# FC_PARADE_GROUND without the optional action plan.
+TERRAIN = {
+    "stairs": ("waldau", -38.95, 56.9, 60, 154, 3.25, -25),
+    "bank": ("range", 8.3, -25.3, 300, 180, 0.6, -8),
+}
+
+
+def terrain_case(name):
+    return {
+        "terrain": name,
+        "frames": 124,
+        "plan": "0.375:0:0;2.5:1.4:0;0.3125:0:0;0.625:0:96;0.5:0:0",
+        "track": {},
+        "steps": {
+            name + "-" + k: i
+            for k, i in (("rest", 0), ("walk", 12), ("stop", 87), ("turn", 96))
+        },
+    }
+
+
 def inputs(case, actor, view):
+    if "terrain" in case:
+        _, x, z, heading, yaw, height, pitch = TERRAIN[case["terrain"]]
+        a = math.radians(yaw)
+        d = 5.4 if case["terrain"] == "stairs" else 4.5
+        shift = -1.2
+        x -= shift * math.cos(a)
+        z += shift * math.sin(a)
+        env = controls(
+            str(heading - yaw),
+            d,
+            pitch,
+            case["frames"],
+            ACTORS[actor],
+            FC_PARADE_GROUND="1",
+            FC_PARADE_TRACK="1",
+            FC_PARADE_X=str(shift),
+            FC_PARADE_PLAN=case["plan"],
+            FC_SHOT_WEATHER="day,clear,sun50",
+        )
+        env["FC_SHOT"] = (
+            f"{x + d * math.sin(a)},{height},{z + d * math.cos(a)},{yaw},{pitch}"
+        )
+        return env
+
     # Hold the subject's world path constant when changing the camera.
     if case is JUDGE:
         yaw, distance, height, pitch = VIEWS[view]
@@ -282,6 +328,15 @@ def verify(rows, case):
         raise ValueError("Missing or mistimed skeletal sample")
     if any(b["tick"] - a["tick"] not in (2, 3) for a, b in itertools.pairwise(rows)):
         raise ValueError("Discontinuous fixed clock")
+    if "terrain" in case:
+        x, y, z = zip(*(r["input"]["feet"] for r in rows), strict=True)
+        if min(max(x) - min(x), max(z) - min(z)) < 1 or max(y) - min(y) < 0.25:
+            raise ValueError("Missing diagonal traverse or ground height change")
+        if (
+            case["terrain"] == "stairs"
+            and max(b - a for a, b in itertools.pairwise(y)) < 0.1
+        ):
+            raise ValueError("No stair riser crossed")
     if "death" in case:
         i = case["death"]
         if not (
@@ -378,7 +433,7 @@ def export(raw, case, actor, folder):
             key=lambda r: r["metrics"]["spike"].get("chest", 0),
         )["index"]
     marks = dict(sorted(marks.items(), key=lambda m: m[1]))
-    report = {"events": marks, "worst": peaks(rows), "steps": {}}
+    report = {"events": marks, "windows": steps, "worst": peaks(rows), "steps": {}}
     for (name, start), end in zip(
         steps.items(), [*list(steps.values())[1:], len(rows)], strict=True
     ):
@@ -500,10 +555,23 @@ def main():
     )
     parser.add_argument("--group", choices=ADVERSARIAL, action="append")
     parser.add_argument("--view", choices=[*VIEWS, "difficult"], action="append")
+    parser.add_argument(
+        "--agreement",
+        action="store_true",
+        help="Include skin, capsules and solve stages",
+    )
+    parser.add_argument(
+        "--terrain", action="store_true", help="Diagonal bank and stair reviews"
+    )
     args = parser.parse_args()
     groups = {"": JUDGE}
     views = list(VIEWS)
-    if args.adversarial:
+    if args.terrain:
+        if args.adversarial or args.group:
+            parser.error("Choose terrain or adversarial")
+        groups = {name: terrain_case(name) for name in TERRAIN}
+        views = ["side"]
+    elif args.adversarial:
         groups = {k: ADVERSARIAL[k] for k in args.group or ADVERSARIAL}
         views = ["gameplay", "close", "difficult"]
     elif args.group:
@@ -513,10 +581,12 @@ def main():
     settings()
     binary = ROOT / "target/release/first-contact"
     game = sp.check_output(["scripts/background-app.sh", binary], text=True).strip()
-    record(args.out, game, groups, args.actor or ACTORS, args.view or views)
+    record(
+        args.out, game, groups, args.actor or ACTORS, args.view or views, args.agreement
+    )
 
 
-def record(out, game, groups, actors, views):
+def record(out, game, groups, actors, views, agreement=False):
     """Reuse the same app bundle for every take in a judge set."""
     cfg = settings()
     with Path(game).open("rb") as f:
@@ -534,13 +604,17 @@ def record(out, game, groups, actors, views):
             folder = out / name
             folder.mkdir()
             env = inputs(case, actor, view)
+            if agreement:
+                env["FC_TRACE_AGREEMENT"] = "1"
+            map_slug = TERRAIN[prefix][0] if "terrain" in case else "range"
+            manifest.setdefault("maps", {})[name] = map_slug
             manifest["inputs"][name] = env
             (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
             print(f"Recording {name}", flush=True)
             scratch = tempfile.TemporaryDirectory(dir=ROOT / "tmp")
             raw = Path(scratch.name) / name
             try:
-                capture(raw, ROOT, game, cfg, env)
+                capture(raw, ROOT, game, cfg, env, map_slug)
                 (raw / "game.log").replace(folder / "game.log")
                 if pending:
                     pending.result()

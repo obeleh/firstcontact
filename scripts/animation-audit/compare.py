@@ -57,7 +57,7 @@ def settings():
     return text
 
 
-def capture(directory, tree, binary, cfg, inputs):
+def capture(directory, tree, binary, cfg, inputs, map_slug="range"):
     directory.mkdir()
     if tree != ROOT:
         (tree / "settings.cfg").write_text(cfg)
@@ -75,7 +75,7 @@ def capture(directory, tree, binary, cfg, inputs):
                 ROOT / "scripts/animation-audit/watch_capture.py",
                 binary,
                 "--map",
-                "range",
+                map_slug,
             ],
             cwd=tree,
             env=env,
