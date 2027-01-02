@@ -115,6 +115,16 @@ pub(super) struct Capsule {
 }
 
 impl Capsule {
+    fn sleeve(pose: &GlobalTransform) -> Self {
+        // kit::segment places its origin 53% of the way down
+        // a 34 cm sleeve, scaled to the posed arm.
+        Self {
+            a: pose.transform_point(Vec3::NEG_Y * (0.53 * 0.34)),
+            b: pose.transform_point(Vec3::Y * (0.47 * 0.34)),
+            radius: 0.068,
+        }
+    }
+
     pub(super) fn normal(self, at: Vec3) -> Vec3 {
         let axis = self.b - self.a;
         let delta = at - self.a;
@@ -362,8 +372,8 @@ pub(super) fn simulate(
         } else {
             &wardrobe.hood_guides
         };
-        let mut obstacles = Vec::with_capacity(6);
-        let mut guards = Vec::with_capacity(4);
+        let mut obstacles = Vec::with_capacity(7);
+        let mut guards = Vec::with_capacity(6);
         let mut shins = 0u32;
         let mut receiver_right = Vec3::ZERO;
         if legs {
@@ -402,24 +412,37 @@ pub(super) fn simulate(
                         radius: if thigh { 0.075 } else { 0.060 },
                     });
                 }
-                kit::Joint::Arms if skin.is_none() || legs => {
+                kit::Joint::Arms => {
                     let Ok(parts) = children.get(part) else {
                         continue;
                     };
                     for mount in parts.iter() {
-                        if let Ok(kit::ArmJoint::Rifle) = arms.get(mount)
-                            && let Ok(gun) = poses.get(mount)
-                        {
-                            let at =
-                                |z| gun.transform_point(crate::injury::RIFLE + vec3(0., -0.058, z));
-                            if skin.is_none() {
-                                receiver_right = gun.right().as_vec3();
+                        let (Ok(joint), Ok(pose)) = (arms.get(mount), poses.get(mount)) else {
+                            continue;
+                        };
+                        match joint {
+                            kit::ArmJoint::Upper(_) if !legs => {
+                                guards.push(Capsule::sleeve(pose));
                             }
-                            guards.push(Capsule {
-                                a: at(-0.02),
-                                b: at(-0.54),
-                                radius: 0.052,
-                            });
+                            kit::ArmJoint::Rifle if skin.is_none() || legs => {
+                                let at = |z| {
+                                    pose.transform_point(crate::injury::RIFLE + vec3(0., -0.058, z))
+                                };
+                                if skin.is_none() {
+                                    receiver_right = pose.right().as_vec3();
+                                }
+                                // The shader reads the hood's tangent plane
+                                // from the first guard, before both sleeves.
+                                guards.insert(
+                                    0,
+                                    Capsule {
+                                        a: at(-0.02),
+                                        b: at(-0.54),
+                                        radius: 0.052,
+                                    },
+                                );
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -429,9 +452,8 @@ pub(super) fn simulate(
         // The hood clears the receiver on a single tangent plane per
         // strip in the vertex pass. Radially pushing its two spans here
         // can flip a pleat across the bore as the sight sways past it.
-        if receiver_right == Vec3::ZERO {
-            obstacles.extend_from_slice(&guards);
-        }
+        let first = usize::from(receiver_right != Vec3::ZERO);
+        obstacles.extend_from_slice(&guards[first..]);
         let (centre, pitch) = if legs {
             (
                 bones
@@ -500,6 +522,14 @@ pub(super) fn simulate(
             // leave loose islands of jute on the tread above its knots.
             let squeeze = if legs {
                 ((ground.height(root) - root.y) / 0.055).clamp(0., 1.)
+            } else if receiver_right != Vec3::ZERO && guide.root.point.x > 0. {
+                // A long cheek tie compressed by the stock folds back
+                // towards its seam. Sliding the entire length along the
+                // tangent plane makes it stick out in front of the face.
+                let gun = guards[0];
+                let nearest = guide.spans.map(|s| gun.normal(s.posed(&bones)).length());
+                let gap = nearest[0].min(nearest[1]) - gun.radius;
+                ((0.082 - gap) / 0.1).clamp(0., 0.78)
             } else {
                 0.
             };
@@ -530,6 +560,26 @@ mod ghillie_motion {
             dt,
             ticks: clock.ticks(dt),
         }
+    }
+
+    #[test]
+    fn both_sleeves_fit_beside_the_leg_guards_and_receiver() {
+        let shoulder = vec3(-0.2, 1.46, 0.01);
+        let elbow = vec3(-0.28, 1.25, -0.21);
+        let arm = Capsule::sleeve(&GlobalTransform::from(kit::segment(shoulder, elbow)));
+        assert!(arm.a.distance(shoulder) < 1e-5 && arm.b.distance(elbow) < 1e-5);
+
+        // These offsets are shared with the colour and depth shaders.
+        let mut data = [Vec4::ZERO; CONTROLS];
+        FREE.write(&mut data, &[arm; 6], 0b1010, Vec3::ZERO);
+        assert_eq!(data[1010].w, 6.);
+        assert!(data[1018].w < 0.);
+        assert!(data[1021].truncate().distance(shoulder) < 1e-5);
+        assert!(data[1022].w > 0.);
+        assert_eq!(data[1023], Vec4::ZERO);
+        FREE.write(&mut data, &[arm; 3], 0, Vec3::X);
+        assert_eq!(data[1010].w, 3.);
+        assert_eq!(data[1023], Vec3::X.extend(1.));
     }
 
     #[test]

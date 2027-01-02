@@ -5,7 +5,8 @@ use super::{CONTROLS, Capsule};
 use bevy::prelude::*;
 
 const SIDE: usize = 20;
-pub(super) const FIELD: usize = 912;
+// Header, six capsules (both legs plus sleeves) and receiver direction.
+pub(super) const FIELD: usize = CONTROLS - 14 - SIDE * SIDE / 4;
 const HEADER: usize = FIELD + SIDE * SIDE / 4;
 
 pub(super) struct Ground {
@@ -75,7 +76,7 @@ impl Ground {
         row(i).lerp(row(i + SIDE), uv.y)
     }
 
-    // Last 112 vec4s of each 16 KiB binding. See ghillie.wesl.
+    // Last 114 vec4s of each 16 KiB binding. See ghillie.wesl.
     pub(super) fn write(
         &self,
         controls: &mut [Vec4; CONTROLS],
@@ -89,16 +90,9 @@ impl Ground {
         {
             *slot = Vec4::from_slice(ys);
         }
-        // The hood uses one receiver plane instead of radial guards.
-        // Leave the final slot for the rifle's right direction.
-        debug_assert!(guards.len() <= 5);
-        let radial = if receiver_right == Vec3::ZERO {
-            guards.len()
-        } else {
-            0
-        };
-        controls[HEADER] = self.origin.extend(self.scale).extend(radial as f32);
-        controls[CONTROLS - 1] = receiver_right.extend(if radial < guards.len() { 1. } else { 0. });
+        debug_assert!(guards.len() <= 6);
+        controls[HEADER] = self.origin.extend(self.scale).extend(guards.len() as f32);
+        controls[CONTROLS - 1] = receiver_right.extend(f32::from(receiver_right != Vec3::ZERO));
         for (i, (slot, c)) in controls[HEADER + 1..]
             .chunks_exact_mut(2)
             .zip(guards)

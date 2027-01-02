@@ -28,7 +28,7 @@ fn control(index: u32, before: bool) -> vec4<f32> {
 }
 
 fn height(i: u32, before: bool) -> f32 {
-    return control(912u + i / 4u, before)[i % 4u];
+    return control(910u + i / 4u, before)[i % 4u];
 }
 
 // A point on the rifle axis has no unique radial normal. Use the
@@ -37,8 +37,8 @@ fn height(i: u32, before: bool) -> f32 {
 fn receiver(knot: vec3<f32>, side: f32, before: bool) -> vec4<f32> {
     let right = control(1023u, before);
     if right.w == 0.0 { return vec4(0.0); }
-    let start = control(1013u, before);
-    let axis = control(1014u, before);
+    let start = control(1011u, before);
+    let axis = control(1012u, before);
     let along = clamp(dot(knot - start.xyz, axis.xyz) * axis.w, 0.0, 1.0);
     let centre = start.xyz + along * axis.xyz;
     let d = knot - centre + right.xyz * (side * 0.032);
@@ -54,9 +54,11 @@ fn above(at: vec3<f32>, plane: vec4<f32>) -> vec3<f32> {
 fn contact(at: vec3<f32>, field: vec4<f32>, before: bool) -> vec3<f32> {
     if field.z == 0.0 { return at; }
     var p = at;
-    for (var k = 0u; k < u32(field.w); k++) {
-        let start = control(1013u + 2u * k, before);
-        let axis = control(1014u + 2u * k, before);
+    // Only the hood consumes its first guard as a tangent plane.
+    let first = u32(control(1023u, before).w);
+    for (var k = first; k < u32(field.w); k++) {
+        let start = control(1011u + 2u * k, before);
+        let axis = control(1012u + 2u * k, before);
         // A bent knee can sweep the whole calf under the cape. Bring
         // both edges over it before radial separation, or opposite edges
         // can choose opposite sides of the same leg.
@@ -102,7 +104,7 @@ fn draped(at: vec3<f32>, pin: vec3<f32>, reach: f32, field: vec4<f32>, before: b
 }
 
 fn sway(world: vec4<f32>, strip: vec2<f32>, seam_x: f32, time: f32, before: bool) -> vec4<f32> {
-    let field = control(1012u, before);
+    let field = control(1010u, before);
 
     // Only the two woven backings have tangent frames and tiled UVs.
     @if(VERTEX_TANGENTS) {
@@ -159,6 +161,9 @@ fn vertex(input: Vertex) -> VertexOutput {
     @if(VERTEX_UVS_A) {
         strip = v.uv;
         out.uv = v.uv;
+    }
+    @if(VERTEX_UVS_B) {
+        out.uv_b = v.uv_b;
     }
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
         var previous = mesh_functions::get_previous_world_from_local(v.instance_index);

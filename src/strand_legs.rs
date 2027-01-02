@@ -34,7 +34,9 @@ pub(super) fn burlap() -> Image {
                 let y = v + rng.range(-0.035, 0.035);
                 let straw = (i % 2 == 0) ^ (side < 0.) ^ (v < 3.6);
                 let dye = if straw { 7 } else { 1 };
-                let colour = JUTE[dye].map(|c| 265. * c.powf(1. / 2.2));
+                // Leave the darker layer visible between bleached tufts.
+                let value = if straw { 290. } else { 216. };
+                let colour = JUTE[dye].map(|c| value * c.powf(1. / 2.2));
                 let width = rng.range(57., 94.) as u32;
                 let length = (height as f32 * rng.range(0.85, 1.12)) as u32;
                 let slant = rng.range(-0.32, 0.32) + side * 0.15;
@@ -108,7 +110,7 @@ pub(super) fn strips() -> Vec<Strip> {
                 (0.14, 0.682, -0.117, -1.14, 3),
                 (0.16, 0.653, -0.108, -0.95, 2),
                 (0.18, 0.655, -0.091, -0.70, 3),
-                (0.159, 0.617, -0.115, -1.02, 2),
+                (0.116, 0.616, -0.123, -1.48, 2),
                 (0.194, 0.681, -0.046, -0.1, 3),
                 (0.179, 0.617, 0.017, 0.64, 3),
             ]
@@ -134,25 +136,25 @@ pub(super) fn strips() -> Vec<Strip> {
                         + vec3(s, 0., -side * c) * spread * 0.009
                         + Vec3::Y * rng.range(-0.012, 0.009),
                     out,
-                    reach: rng.range(0.031, 0.044),
+                    reach: rng.range(0.024, 0.038),
                     lift: 0.,
                     fall: if thigh {
-                        rng.range(0.057, 0.092)
+                        rng.range(0.065, 0.098)
                     } else {
                         rng.range(0.044, 0.072)
                     },
                     drift: spread * 0.020 + rng.range(-0.022, 0.022),
                     bend: rng.range(0.002, 0.007),
-                    width: rng.range(0.008, 0.016),
+                    width: rng.range(0.009, 0.017),
                     twist: rng.range(-0.43, 0.43),
                     flat: false,
                     lie: Lie::Leg(bone),
-                    // Include dry straw in every forward-facing shin
-                    // bundle so neither leg loses its fringe in shadow.
+                    // Pick out a pale edge on forward-facing knots so
+                    // both thigh and shin ties read in shadow at 5 m.
                     jute: {
                         let dye = rng.weighted(&[1., 3., 1., 1., 1., 1., 2., 4.]);
-                        if !thigh && angle < -0.4 && k == 0 {
-                            7
+                        if angle < -0.4 && k == 0 {
+                            if thigh && angle > -1. { 6 } else { 7 }
                         } else {
                             dye
                         }
