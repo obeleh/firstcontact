@@ -9,10 +9,10 @@ We grade soldiers from recorded gameplay footage only. A grade is a claim about 
 
 Each round has five steps:
 
-1. capture a judge set from one clean commit;
-2. run a blind pass;
-3. run a named pass;
-4. reconcile the findings with the previous round;
+1. capture the judge set from one clean commit with one command;
+2. run the blind and named passes with one command;
+3. check the top findings by eye and reconcile them with the previous round;
+4. add the round to the score table;
 5. turn the result into work.
 
 Every change also gets a plausibility review before it merges.
@@ -60,54 +60,83 @@ A pose change that the joint-limit tests reject does not merge, whatever it does
 
 ## Capture a judge set
 
-- Use a clean checkout of the candidate commit in a muted worktree: `volume = 0` in that worktree's `settings.cfg`.
-- Write every output to a new folder under ignored `tmp/`. Record the commit. The judge confirms it against `manifest.json`.
+- Use a clean checkout of the candidate commit in a muted worktree: `volume = 0` in that worktree's `settings.cfg`. The command refuses uncommitted changes to tracked files.
+- Keep the GASP footage in `tmp/gasp-ref/` (gasp.mp4, pivot.png, coat.png, traverse.png) or pass `--refs`. Never commit it.
+- Each game process runs under the shared GPU slot helper: `FC_GPU_SLOT`, or `tmp/scripts/gpu-slot.sh` in the checkout. GPU captures can run in parallel. A global lock is only necessary for performance timing, and a character round has no performance timing.
+
+One command captures the whole set:
 
 ```bash
-bash scripts/animation-audit/judge-set.sh tmp/judgeNN
+bash scripts/animation-audit/judge-set.sh tmp/judgeNN \
+  --baseline <previous round's commit> \
+  --previous tmp/judgeMM/out.json \
+  --changes tmp/judgeNN-changes.md
 ```
 
-`judge-set.sh` builds the checkout once with `FC_ANIMATION_TRACE=1`, then records these items:
+- `--baseline` adds an A/B against that commit in `ab/`: the start-turn-stop, the three deaths, the aim raise and the faces, at the same inputs and cameras. If the maps differ, the baseline renders on the candidate's map data and the manifest records it.
+- `--previous` copies the previous answer to `previous-out.json` and lists its defects for reconciliation.
+- `--changes` is a Markdown list of the changes since the previous round, as things to verify.
+- The accepted limits come from [accepted-limits.txt](../../../scripts/animation-audit/accepted-limits.txt), one `#<issue> <text>` per line. Use `--limits FILE` or `--limit '#N text'` to change them. Before a round, check that each issue is still open (`gh issue view N`) and remove the closed ones.
+- `--new-evidence GROUP` (for example `supplement`) asks the judge to score that group as separate rows. See the score table below.
+- `--prompt-only` rewrites `prompt.md` of a finished set with new prompt inputs, without a new capture.
+
+The command builds the checkout once with `FC_ANIMATION_TRACE=1` and records:
 
 - the still sheets and the motion sheets, each with a full-rate movie in `motion/`;
-- the nine unbroken takes in `sequence/`. They are rifleman, veteran and ghillie, each seen from three cameras: a fixed gameplay observer, and side and close cameras that follow the soldier. Each take has `take.mp4`, `events.jpg`, `measurements.json` and `trace.jsonl`;
+- the nine unbroken takes in `sequence/`: rifleman, veteran and ghillie, each from a fixed gameplay observer and from side and close cameras that follow the soldier. Each take has `take.mp4`, `events.jpg`, `measurements.json` and `trace.jsonl`;
 - the twelve remote weapon action takes in `actions/`;
-- the GASP side-by-sides;
-- the label-blind packet in `blind/`;
-- `prompt.md`, which is `judge.md` with the rubric and the paths filled in.
+- the supplementary takes in `supplement/`: the stairs, crouched, prone, reload and running deaths; the prone return, pivot and stress takes; the ghillie crawl, walk and run; the launcher, M18, SOPMOD and prone reloads; speech at 1 m and 5 m, a mixed line and the binocular cycle;
+- the GASP side-by-sides (`gasp-walk`, `gasp-start`, `gasp-stop`, `gasp-turn`, `gasp-pivot`);
+- the label-blind packet in `blind/`, with its key beside the set in `tmp/judgeNN-blind-key.json`, never inside it;
+- `prompt.md`, the named prompt. It is [judge.md](../../../scripts/animation-audit/judge.md) filled with the commit, the previous score and defects, the changes, the accepted limits, the rubric and an inventory of every image in the set.
 
-Use `--actions-only` for just the action takes. To compare with an older build at the same inputs and cameras, use `scripts/animation-audit/compare.py BASELINE CANDIDATE OUT`; it builds both commits through `build.sh`. To record single takes, use `scripts/animation-audit/sequence.sh OUT --actor … --view …`.
-
-GPU captures can run in parallel. A global lock is only necessary for performance timing, and a character round has no performance timing.
+The command fails if any image is missing, blank or not in the inventory. Use `--only GROUP` to capture part of the set for a check; a partial set cannot be judged. Use `--actions-only` for just the action takes. To record single takes, use `scripts/animation-audit/sequence.sh OUT --actor … --view …`.
 
 ## Run the judge
 
 The judge is an independent model session. It works read-only and offline, with no web search. It never edits files.
 
-1. **Blind pass first.** Run `blind/prompt.md` in its own session and save the response sealed. The named pass must not see the blind key, and the blind scores are never revised.
-2. **Named pass.** Before the run, add these items to `prompt.md`:
-   - the commit;
-   - the previous overall score;
-   - a short list of the changes since the last round, as things to verify;
-   - the path to the previous round's `out.json`.
+```bash
+uv run -q scripts/animation-audit/judge.py tmp/judgeNN [--model <judge model>]
+```
 
-   Then run it:
+- The runner starts the blind pass (working directory `blind/`, prompt `blind/prompt.md`) and the named pass (working directory the set, prompt `prompt.md`) at the same time. The named pass cannot see the blind key or the blind answer: they are beside the set.
+- It always passes `-c model_reasoning_effort=high`, so rounds stay comparable. It records the model, the effort, the commit and the prompt digest in `judge.json`, and fails if the judge ran at another effort.
+- It then runs `scripts/animation-audit/results.py tmp/judgeNN`. That script takes the last JSON object from each answer, writes `out.json` and `tmp/judgeNN-blind.json` (the blind pass mapped back to FC and GASP with the key), and prints the score table row and the mean and minimum for each blind dimension. You can run it again by itself.
+- The blind scores are never revised.
 
-   ```bash
-   codex exec -s read-only -m <judge model> "$(cat tmp/judgeNN/prompt.md)" < /dev/null > tmp/judgeNN/out.txt 2>&1
-   ```
+The named answer is JSON only:
 
-3. **Required response.** The judge returns JSON only:
-   - all category scores, with `overall` separate and `gaps` keyed by category;
-   - per-take sequence scores and the lowest visible result;
-   - the plausibility gate;
-   - the fixed old defects by ID;
-   - numbered defects, worst first, in the format `#N | file and tile or seconds | part, anatomical side, view | fault with estimated size, angle or timing → plausible correction range | prior ID or new`;
-   - exactly three improvements chosen for impact per effort, each with a numeric direction and the check the next capture must show;
-   - five ordered next priorities.
-4. **Reconcile.** Check each defect from the previous round against comparable visible evidence. An old defect is fixed only when the footage shows it.
+- all category scores, with `overall` separate and `gaps` keyed by category;
+- per-take sequence scores and the lowest visible result;
+- the plausibility gate;
+- the fixed old defects by ID;
+- numbered defects, worst first, in the format `#N | file and tile or seconds | part, anatomical side, view | fault with estimated size, angle or timing → plausible correction range | prior ID or new`;
+- no accepted limits, unless the build makes one visibly worse than in the previous round. Then it is a defect with the issue number;
+- exactly three improvements chosen for impact per effort, each with a numeric direction and the check the next capture must show;
+- five ordered next priorities.
 
-Keep the score table across rounds. A round counts only when its scores are in. Do not start the next round's work as though the round had succeeded.
+## Check by eye before you accept a round
+
+The judge's numbers are a claim, not a result. Before a round counts:
+
+1. Open the sheets behind the three worst defects and behind every category that moved more than one point from the previous round.
+2. Confirm by eye that the frames show what the judge says. Check plausibility first (the gate above), then the number.
+3. Reconcile each defect from the previous round against comparable visible evidence. An old defect is fixed only when the footage shows it.
+4. If the sheets do not support a claim, record that in the plan and do not count the score.
+
+A round counts only when its scores are in and checked. Do not start the next round's work as though the round had succeeded.
+
+## Score table
+
+Keep one table across rounds, with one row per round. `results.py` prints the row:
+
+| Round | Commit | Model | Effort | Evidence | Overall | Continuity | Face | Locomotion | Aim | Actions | Reactions | Secondary | Fairness | Military posture | Sequence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+
+- Evidence lists the groups in the set (for example `sheets, sequence, actions, supplement, gasp, ab, blind`). Compare overall scores only between rows with the same model, effort and evidence.
+- A new evidence type gets its own rows for one round (`--new-evidence`), beside the normal row. It counts in the overall from the next round on.
+- Keep the blind FC and GASP means and minimums beside the table.
 
 ## Plausibility review before a merge
 
@@ -131,7 +160,7 @@ Use `fix-first` only for a blocker. Record minors in the plan. If the reviewer f
 - Pick the lowest category first. The weakest visible view controls the round.
 - Judge visible quality from captures. Do not write unit tests that only assert a visible state, such as a one-handed binocular carry. Tests guard contracts, joint limits and hit volumes.
 - Quality comes before performance. Run benchmarks after the character work, not between rounds.
-- When work is deferred, open a GitHub issue for it and give it to reviewers as an accepted limit.
+- When work is deferred, open a GitHub issue for it and add it to `scripts/animation-audit/accepted-limits.txt`, so the judge and reviewers see it as an accepted limit.
 
 ## Clean up
 
