@@ -77,8 +77,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 
     let cavity = fold * map.a;
     let micro = (grain.b - 0.58) * detail;
-    p.material.perceptual_roughness += 0.045 * skin - 0.172 * oil - 0.21 * micro + 0.04 * cavity;
-    p.material.reflectance += vec3(0.023 * skin + 0.066 * oil);
+    p.material.perceptual_roughness += 0.032 * skin - 0.066 * oil - 0.21 * micro + 0.04 * cavity;
+    p.material.reflectance -= vec3(0.018 * skin);
     p.material.base_color *= vec4(vec3(1.0 - 0.27 * cavity + 0.17 * micro), 1.0);
 
     // Keep broad sky fill separate from the sharp sun reflection. Reduce
@@ -87,7 +87,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // The brow and cheek planes see more sky than the underside of
     // the nose. Keep this fill proportional to local indirect light.
     let sky = smoothstep(-0.4, 0.65, p.N.y);
-    p.diffuse_occlusion *= 1.0 + (vec3(0.21, 0.57, 0.79) + sky * vec3(0.48, 0.56, 0.52)) * skin;
+    // Preserve the scan hue in shade. The ambient light already carries
+    // the sky colour, especially where the oily regions reflect it.
+    p.diffuse_occlusion *= 1.0 + (0.18 + sky * 0.42) * skin;
     let color = apply_pbr_lighting(p) + vec4(scatter(p, skin), 0.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(p, color);
