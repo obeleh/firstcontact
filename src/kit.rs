@@ -400,6 +400,7 @@ pub fn shadow_only_plugin(app: &mut App) {
             .chain()
             .before(bevy::transform::TransformSystems::Propagate),
     );
+    app.add_observer(bind_nape);
     app.add_plugins(MaterialPlugin::<ShadowOnly>::default());
     app.world_mut()
         .resource_mut::<Assets<Shader>>()
@@ -922,8 +923,7 @@ pub fn soldier(
         garment::Outfit(profile),
         part(look.head.scene),
         Transform::from_xyz(0., 0.855, 0.),
-    ))
-    .observe(bind_nape);
+    ));
     body.spawn((Joint::Pelvis, Transform::default()));
     let mut vest = body.spawn((
         Joint::Chest,
@@ -1525,9 +1525,16 @@ fn collar_weight(p: Vec3) -> f32 {
     ease((0.635 - p.y) / 0.095) * ease((p.z + 0.085) / 0.065)
 }
 
+#[derive(Default)]
+struct NapeSkins {
+    meshes: std::collections::HashMap<AssetId<Mesh>, Handle<Mesh>>,
+    bind: Option<Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+}
+
 fn bind_nape(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
     heads: Query<(&ChildOf, &garment::Outfit)>,
+    mut skins: Local<NapeSkins>,
     profiles: Res<Profiles>,
     children: Query<&Children>,
     joints: Query<&Joint>,
@@ -1542,6 +1549,9 @@ fn bind_nape(
         skinning::SkinnedMesh,
     };
     let head = ready.entity;
+    if !matches!(joints.get(head), Ok(Joint::Head)) {
+        return;
+    }
     let Ok((parent, outfit)) = heads.get(head) else {
         return;
     };
@@ -1563,10 +1573,14 @@ fn bind_nape(
             let Ok(handle) = parts.get(part) else {
                 continue;
             };
-            let Some(mesh) = meshes.get(handle.id()) else {
-                continue;
-            };
-            if !mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) {
+            // The original mesh may already be on the GPU. Publish a
+            // separate layout together with its joints in the same frame.
+            let mesh = if let Some(done) = skins.meshes.get(&handle.id()) {
+                done.clone()
+            } else {
+                let Some(mut mesh) = meshes.get(handle.id()).cloned() else {
+                    continue;
+                };
                 let Some(Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
                     continue;
                 };
@@ -1578,20 +1592,25 @@ fn bind_nape(
                     })
                     .collect();
                 let indices = Uint16x4(vec![[0, 1, 0, 0]; weights.len()]);
-                let mut mesh = meshes.get_mut(handle.id()).unwrap();
                 mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, indices);
                 mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
-            }
+                let done = meshes.add(mesh);
+                skins.meshes.insert(handle.id(), done.clone());
+                done
+            };
             // Both scenes use the same pelvis-relative bind coordinates.
-            commands.entity(part).insert(SkinnedMesh {
-                inverse_bindposes: binds.add(
-                    bevy::mesh::skinning::SkinnedMeshInverseBindposes::from(vec![
-                        Mat4::IDENTITY;
-                        2
-                    ]),
-                ),
-                joints: vec![head, chest],
+            let bind = skins.bind.get_or_insert_with(|| {
+                binds.add(bevy::mesh::skinning::SkinnedMeshInverseBindposes::from(
+                    vec![Mat4::IDENTITY; 2],
+                ))
             });
+            commands.entity(part).insert((
+                Mesh3d(mesh),
+                SkinnedMesh {
+                    inverse_bindposes: bind.clone(),
+                    joints: vec![head, chest],
+                },
+            ));
         }
     }
 }
