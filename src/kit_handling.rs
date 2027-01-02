@@ -1372,7 +1372,9 @@ mod tests {
                         reload: (sim::RELOAD_SECONDS - t).max(0.),
                         ..default()
                     };
-                    let f = h.advance(request, dt, |stage| stage.pose(&p, gait, &lag, 0., None));
+                    let f = h.advance_at(request, i as f64 * (dt / sim::DT) as f64, dt, |stage| {
+                        stage.pose(&p, gait, &lag, 0., None)
+                    });
                     h.finish();
                     let props = mag.props(root, &f, h, dt, &map);
                     let Some(spent) = props.spent else { continue };
