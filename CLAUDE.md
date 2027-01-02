@@ -40,6 +40,17 @@ The game ships for Windows, macOS and Linux. Every path in code, scripts, tests,
 - Keep file names portable: no `< > : " | ? *` or `\`, no trailing dot or space, and no reserved Windows names such as `CON`, `NUL` or `COM1`.
 - Give a command for each platform in documentation, or use one that runs on all three, such as a Python script.
 
+## Copies of the macOS launcher
+
+On macOS, `firstcontact://` join links open a copy of `First Contact.app` that Launch Services chooses. Every copy has the same bundle version, so any registered copy can take the links and start an old build: an update backup, a release staging folder, a CI temp folder, or a test install.
+
+- Never leave a copy of `First Contact.app` registered outside the install you want to play. Remove it, or unregister it with `lsregister -u <app>` and rename it to `First Contact.app.disabled`. `lsregister` is at `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister`.
+- After you install or update a Mac client, make sure that links open the installed copy:
+
+  ```sh
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("firstcontact://x")).path.js'
+  ```
+
 ## Required commit workflow
 
 Use Conventional Commits. Install once per clone and repeat after hook changes with `python3 scripts/fc_version.py install` (Python 3.9+). Stage your changes and use `git fc-commit "fix(net): preserve queued movement"`. Never skip the hooks.

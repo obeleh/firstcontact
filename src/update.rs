@@ -167,6 +167,29 @@ fn install(root: &Path, stage: &Path, backup: &Path, files: &[&str]) -> io::Resu
     Ok(())
 }
 
+/// Launch Services sends `firstcontact://` links to any registered copy of the
+/// launcher, and all copies have the same bundle version. A backup copy can take
+/// the links and start the old game, so backups stop being apps.
+#[cfg(target_os = "macos")]
+fn retire_old_launchers(root: &Path) -> io::Result<()> {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    for entry in fs::read_dir(root)? {
+        let dir = entry?.path();
+        let app = dir.join("First Contact.app");
+        let backup = dir
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("backup-"));
+        if backup && app.is_dir() {
+            let _ = Command::new(LSREGISTER).arg("-u").arg(&app).output();
+            fs::rename(&app, dir.join("First Contact.app.disabled"))?;
+        }
+    }
+    run(Command::new(LSREGISTER)
+        .arg("-f")
+        .arg(root.join("First Contact.app")))?;
+    Ok(())
+}
+
 pub fn update(only_assets: bool) -> io::Result<()> {
     let exe = env::current_exe()?;
     let root = exe.parent().unwrap();
@@ -204,6 +227,12 @@ pub fn update(only_assets: bool) -> io::Result<()> {
             });
         }
         install(root, &stage, &backup, &files)?;
+        #[cfg(target_os = "macos")]
+        if root.join("First Contact.app").exists()
+            && let Err(error) = retire_old_launchers(root)
+        {
+            eprintln!("warning: join links may open an old build: {error}");
+        }
         println!(
             "Installed preview {sha}. Previous files in {}",
             backup.display()
