@@ -161,7 +161,7 @@ impl Reaction {
             (turn * vec3(0.06, 0.10, 0.12)).clamp_length_max(0.022),
             brace,
         );
-        // Keep the loaded stock fixed while transferring weight from
+        // Steady the two-handed carry while transferring weight from
         // the knee to the elbows. Restore the prone recoil on landing.
         let support = super::super::ease((f.prone - 0.25) / 0.28)
             * (1. - super::super::ease((f.prone - 0.70) / 0.30));

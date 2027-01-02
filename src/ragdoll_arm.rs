@@ -58,7 +58,7 @@ impl Support {
         }
         let good = usize::from(self.load < 0.);
         let ease = super::super::ease;
-        // Let the butt clear the ground before shifting onto the sound elbow.
+        // Let the knee take the load before shifting onto the sound elbow.
         let support = ease(self.load.abs())
             * ease((f.prone - 0.70) / 0.30)
             * ease((f.reload - 0.9) / 0.1)
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_arm_hit_cannot_pull_the_stock_off_its_plant() {
+    fn a_second_arm_hit_cannot_break_the_supported_rifle_carry() {
         let gait = fc_sim::character_profile::standard().gait;
         let mut history = History::default();
         for k in 0..=24 {

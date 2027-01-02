@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 const LEG: f32 = 0.4;
 const PAD: f32 = 0.088;
+#[cfg(test)]
 // Lowest corner of the four modular stocks with the muzzle up.
 const BUTT: Vec3 = vec3(0., -0.13024, -0.0668);
 
@@ -65,31 +66,26 @@ impl Leg {
         // Rotate the thigh over the pad, then unfold the lower leg.
         // Reversing the same arc brings the boots back under the pack.
         let angle = |v: Vec3| v.z.atan2(-v.y);
-        let u = t + if side < 0. {
-            0.60
-        } else if !free {
-            -0.21
+        // The forward foot has a longer sweep. Start and end it
+        // gently. The rear thigh opens later, after its toe has rolled.
+        // Ease the trailing thigh into a moving crawl earlier, so the
+        // final toe sweep and the first pull do not add on the same tick.
+        let moving = injury::crawl_blend(1., velocity / 3.);
+        let bias = if i == 0 {
+            -0.07 - 0.70 * (2. * t - 1.).powi(2)
         } else {
-            -0.08
-        } * t
-            * (1. - t);
-        let u = u.lerp(
-            weight,
-            if side < 0. {
-                0.88 - 0.58 * ease((t - 0.12) / 0.68)
-            } else {
-                0.33
-            },
-        );
+            0.02 - t + 0.56 * ease((t - 0.56) / 0.44) * moving
+        };
+        let u = t + t * (1. - t) * bias;
         let theta = angle(b - a).lerp(angle(thigh), u);
         let x = (b.x - a.x).lerp(thigh.x, weight)
             + side
                 * (if lead {
-                    -0.016
+                    -0.05
                 } else if free {
-                    0.115
+                    0.126 - 0.011 * moving
                 } else {
-                    0.06
+                    0.084
                 })
                 * (4. * t * (1. - t)).powi(2);
         let radius = (LEG * LEG - x * x).max(0.).sqrt();
@@ -101,19 +97,19 @@ impl Leg {
         self.line = (c - b).lerp(self.line, weight);
         self.line.x += side * 0.018 * ease(t / 0.24) * (1. - ease((t - 0.20) / 0.24));
         if free {
-            self.line.x += side
-                * (if side > 0. { 0.124 } else { 0.088 })
-                * ease((t - 0.42) / 0.38)
-                * (1. - ease((t - 0.83) / 0.17));
+            let trail = 0.839 + 0.033 * moving;
+            self.line.x +=
+                side * (if side > 0. {
+                    0.124
+                } else {
+                    0.092 + 0.018 * moving
+                }) * ease((t - 0.42) / 0.38)
+                    * (1. - ease((t - trail) / (1. - trail)));
         }
-        pitch.lerp(
-            1.65,
-            if side < 0. {
-                ease(t / 0.38).lerp((t / 0.24).min(1.), 0.50)
-            } else {
-                (t / 0.26).min(1.)
-            },
-        )
+        // The forward ankle starts almost directly below the knee.
+        // Rolling it up early forces the shin through a large turn.
+        let roll = if i == 0 { 0.77 } else { 0.57 };
+        pitch.lerp(1.65, (t / roll).min(1.))
     }
 
     fn rest(&mut self, side: f32, floor: f32) {
@@ -241,9 +237,13 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         for (i, leg) in legs.iter_mut().enumerate() {
             f.boots[i] = leg.fold(p, velocity, i, i == lead, hurt == Some(i), t);
         }
-        // Keep the pack above the support leg without a second rise.
+        // Keep the belt over the toes until the knee takes the load.
+        // The rest of the descent opens the knee towards prone.
+        let hip = f.chest.translation.y;
+        let over_toes = (0.525 - 0.12 * t - hip) * (1. - ease((t - 0.4) / 0.42));
         translation.y = (PAD - legs[lead].knee.y)
-            .min(0.44 - f.chest.translation.y)
+            .min(0.46 - hip)
+            .max(over_toes)
             .max(0.);
         for (i, leg) in legs.iter_mut().enumerate() {
             let pad = if hurt == Some(i) { 0.112 } else { PAD };
@@ -251,27 +251,20 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         }
         // After the toe roll the sound knee takes the weight. Let the
         // body pass over the fixed pad before the leg slides out behind.
-        let load = ease((t - 0.12) / 0.18) * (1. - ease((t - 0.62) / 0.34));
-        let plant = vec3(side * 0.28, 0., 0.025);
-        translation += (plant - legs[lead].knee).with_y(0.) * load * (1. - moving);
+        let load = ease(t / 0.50) * (1. - ease((t - 0.56) / 0.26));
+        let plant = vec3(side * 0.23, 0., if lead == 0 { 0.015 } else { 0.035 });
+        let shift = (plant - legs[lead].knee).with_y(0.);
+        translation += shift.clamp_length_max(0.065) * load * (1. - moving);
 
         // Fold at the hip as the knee takes the load. Keep the pelvis
         // over the pad and carry the shoulder sockets down with the ribs.
-        let reach = ease((t - 0.01) / 0.36) * (1. - ease((t - 0.38) / 0.62));
-        let bend = Quat::from_rotation_x(-0.65 * reach);
+        let reach = ease(t / 0.55) * (1. - ease((t - 0.50) / 0.50));
+        let bend = Quat::from_rotation_x(-0.38 * reach);
         let pivot = f.chest.translation;
         f.chest.rotation = bend * f.chest.rotation;
         f.pelvis *= bend.inverse();
         let shoulder = f.arms.transform_point(vec3(0., 0.446, -0.015));
-        // The low-ready rifle follows the shoulder down until the hands
-        // take over to pitch the butt forward. Preserve the sight line
-        // when aiming, and leave the other held actions to their solvers.
-        let ready = 1. - (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.);
-        let weight = ready * (1. - ease((t - 0.16) / 0.26)) * rifle_support(f, p);
-        let follow = Quat::from_rotation_x(-0.29 * reach * weight);
-        f.arms.translation =
-            pivot + bend * (shoulder - pivot) + follow * (f.arms.translation - shoulder);
-        f.arms.rotation = follow * f.arms.rotation;
+        f.arms.translation += bend * (shoulder - pivot) - (shoulder - pivot);
     }
     f.chest.translation += translation;
     f.arms.translation += translation;
@@ -293,64 +286,37 @@ fn rifle_support(f: &Figure, p: &Pose) -> f32 {
     ease((f.reload - 0.90) / 0.10) * (1. - ease((rifle_pitch(f, p).abs() - 0.04) / 0.22))
 }
 
-/// Plant the butt beside the firing shoulder on the way down and
-/// push off the same point on the way up. Run after the final grip solve
-/// so the stock, receiver and both gloves move as a single piece.
+/// Carry the rifle through the drop. The short transition has no time
+/// to plant the butt, reverse direction and lift it to the cheek again.
+/// Guide the elbows towards their prone bend plane before contact. This
+/// keeps the pole from flipping when the floor first meets the IK circle.
 pub fn brace_rifle(f: &mut Figure, p: &Pose) {
     if f.prone == 0. || f.prone == 1. {
         return;
     }
     let t = (1.25 - p.height) / 0.57;
-    // A drawn grenade shares the rifle parent but leaves the stock
-    // slung. Fade the brace as the firing hand leaves the pistol grip.
+    // Leave the grenade hand free even when the rifle is slung.
     let gap = f.hands[1].distance(injury::RIFLE + f.raise + injury::PALM);
-    let load = ease((t - 0.17) / 0.39)
-        * (1. - ease((t - 0.62) / 0.38))
+    let load = ease((t - 0.20) / 0.51)
+        * (1. - ease((t - 0.84) / 0.16))
         * rifle_support(f, p)
         * (1. - ease((gap - 0.02) / 0.05));
     if load <= 0. {
         return;
     }
-    let old = f.arms;
-    let butt = injury::RIFLE + f.raise + BUTT;
-    let plant = vec3(0.12, 0., -0.45);
-    let tilt = Quat::from_rotation_y(0.48) * Quat::from_rotation_x(0.55);
-    let q = old.rotation.slerp(tilt, load);
-    f.arms.rotation = q;
-    f.arms.translation = old.transform_point(butt).lerp(plant, load) - q * butt;
+    let up = f.arms.rotation.inverse() * Vec3::Y;
+    let floor = 0.075 - f.arms.translation.y;
     for (i, side) in SIDES.into_iter().enumerate() {
-        let local = |v| q.inverse() * (v - f.arms.translation);
-        let start = old.transform_point(f.shoulders[i]);
-        let hint = old.transform_point(f.elbows[i]);
-        // Lead with the support elbow. Keeping its pole forward avoids
-        // changing sides of the elbow circle as the wrist passes the ribs.
-        let pole = start
+        let wrist = fc_sim::skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
+        let pole = f.shoulders[i]
             + if i == 0 {
-                vec3(-0.38, -0.23, -0.16)
+                vec3(0.06, -0.26, -0.28)
             } else {
-                vec3(0.35, -0.29, -0.07)
+                vec3(0.15, -0.26, -0.15)
             };
-        f.shoulders[i] = local(start);
-        let up = q.inverse() * Vec3::Y;
-        let floor = 0.075 + 0.009 * load - f.arms.translation.y;
-        let pole = local(hint.lerp(pole, load));
-        // The palm stays on the grip. Allow it to turn there as the
-        // forearm swings past, then solve again about the shifted wrist.
-        for pass in 0..3 {
-            let hand = f.hand_rotations()[i];
-            let wrist = fc_sim::skeleton::wrist(side, f.hands[i], hand);
-            let e = fc_sim::skeleton::elbow(f.shoulders[i], wrist, pole);
-            f.elbows[i] = injury::prop_elbow(f.shoulders[i], wrist, e, up, e.dot(up).max(floor));
-            let axis = hand * fc_sim::skeleton::forearm(side);
-            let forearm = wrist - f.elbows[i];
-            let excess = axis.angle_between(forearm) - 1.13;
-            if pass == 2 || excess <= 0. {
-                break;
-            }
-            f.rolls[i] =
-                Quat::from_scaled_axis(axis.cross(forearm).normalize_or_zero() * (excess * load))
-                    * f.rolls[i];
-        }
+        let hint = f.elbows[i].lerp(pole, load);
+        let e = fc_sim::skeleton::elbow(f.shoulders[i], wrist, hint);
+        f.elbows[i] = injury::prop_elbow(f.shoulders[i], wrist, e, up, e.dot(up).max(floor));
     }
 }
 
@@ -410,11 +376,11 @@ mod tests {
     }
 
     #[test]
-    fn both_grips_follow_the_planted_stock_as_the_knee_unloads() {
+    fn both_grips_carry_the_rifle_without_the_stock_hitting_the_floor() {
         use fc_sim::skeleton;
         for limp in [Limp::None, Limp::Left, Limp::Right] {
             let mut last: Option<Figure> = None;
-            let mut contacts = 0;
+
             for k in (0..=120).chain((0..120).rev()) {
                 let t = k as f32 / 120.;
                 let mut player = Player {
@@ -428,16 +394,17 @@ mod tests {
                 let stock = |f: &Figure| f.arms.transform_point(injury::RIFLE + f.raise + BUTT);
                 let pad = stock(&f);
                 assert!(pad.distance(stock(&live)) < 1e-4);
-                assert!(pad.y >= -1e-4);
-                if (0.56..=0.62).contains(&t) {
-                    let lead = usize::from(limp != Limp::Right);
-                    assert!(pad.distance(vec3(0.12, 0., -0.45)) < 1e-4);
-                    assert!((f.shins[lead].at.translation.y - PAD).abs() < 0.001);
-                    assert!(f.chest.translation.y > 0.30);
-                    let head = f.head().transform_point(vec3(0., 0.60, -0.035));
-                    let bore = f.arms.rotation.inverse() * (head - pad);
-                    assert!(bore.xy().distance(vec2(0., 0.051)) > 0.16);
-                    contacts += 1;
+
+                // The butt stays up throughout. Both grips keep the
+                // same distance to the receiver as on the live rig.
+                assert!(pad.y > 0.29);
+                for i in [0, 1] {
+                    assert!(
+                        f.arms
+                            .transform_point(f.hands[i])
+                            .distance(live.arms.transform_point(live.hands[i]))
+                            < 1e-4
+                    );
                 }
                 for (i, side) in SIDES.into_iter().enumerate() {
                     let elbow = |f: &Figure| f.arms.transform_point(f.elbows[i]);
@@ -447,8 +414,7 @@ mod tests {
                     assert!((arm.length() - skeleton::UPPER_ARM).abs() < 1e-4);
                     assert!((fore.length() - skeleton::FOREARM).abs() < 1e-4);
                     assert!(arm.angle_between(fore).to_degrees() <= 145.);
-                    // Leave room to bend on the return, even with
-                    // the stance knee on the support side.
+                    // Keep both arms short of lockout.
                     assert!(wrist.distance(f.shoulders[i]) < 0.55);
                     if let Some(old) = last {
                         assert!(elbow(&old).distance(elbow(&f)) < 0.035);
@@ -456,7 +422,6 @@ mod tests {
                 }
                 last = Some(f);
             }
-            assert!(contacts >= 12);
         }
     }
 
@@ -475,7 +440,7 @@ mod tests {
                 player.health.limp = limp;
                 let p = Pose::of(1, &player);
                 let f = super::super::body(&p).figure;
-                if (0.39..0.62).contains(&t) {
+                if (0.50..=0.56).contains(&t) {
                     let pad = f.shins[lead].at.translation;
                     let planted = *contact.get_or_insert(pad);
                     assert!(
@@ -502,5 +467,75 @@ mod tests {
                 last = Some(f);
             }
         }
+    }
+
+    #[test]
+    fn dropping_and_rising_use_the_same_supported_stances() {
+        use crate::sim::{KNEEL_HEIGHT, STAND_HEIGHT};
+        let dt = crate::net::DT;
+        let mut map = crate::sim::Range::default();
+        map.block("floor", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        let mut peak = [0f32; 2];
+        for limp in [Limp::None, Limp::Left, Limp::Right] {
+            for height in [STAND_HEIGHT, KNEEL_HEIGHT] {
+                let mut player = Player {
+                    height,
+                    ..default()
+                };
+                player.health.limp = limp;
+                let mut last = super::super::body(&Pose::of(1, &player)).figure;
+                for down in [true, false] {
+                    player.set_prone(down);
+                    for _ in 0..150 {
+                        player.walk(&map, Vec2::ZERO, !down, dt);
+                        let pose = Pose::of(1, &player);
+                        let f = super::super::body(&pose).figure;
+                        let live = super::super::live_body(&player).figure;
+                        let stock =
+                            |f: &Figure| f.arms.transform_point(injury::RIFLE + f.raise + BUTT);
+                        let butt = stock(&f);
+                        assert!(butt.distance(stock(&live)) < 1e-4);
+                        assert!(butt.y > 0.29);
+                        for (i, s) in SIDES.into_iter().enumerate() {
+                            let angles = |f: &Figure| {
+                                let k = f.shins[i].at.translation;
+                                let e = f.elbows[i];
+                                let w =
+                                    fc_sim::skeleton::wrist(s, f.hands[i], f.hand_rotations()[i]);
+                                assert!((w.distance(e) - fc_sim::skeleton::FOREARM).abs() < 0.0002);
+                                [
+                                    (k - f.thighs[i].at.translation)
+                                        .angle_between(f.shins[i].end() - k),
+                                    (e - f.shoulders[i]).angle_between(w - e),
+                                ]
+                            };
+                            let old = angles(&last);
+                            let current = angles(&f);
+                            for j in 0..2 {
+                                let rate = (old[j] - current[j]).abs().to_degrees() / dt;
+                                peak[j] = peak[j].max(rate);
+                                // A 107 degree change in 190 ms cannot fit the
+                                // 400 deg/s target. Guard against the former
+                                // 1522/2099 deg/s snap on the current clock.
+                                assert!(
+                                    rate < [1120., 400.][j],
+                                    "{limp:?} {height} {down} {} joint {j} rate {rate}",
+                                    pose.height
+                                );
+                            }
+                        }
+                        last = f;
+                        if player.height == if down { PRONE_HEIGHT } else { KNEEL_HEIGHT } {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        player.height,
+                        if down { PRONE_HEIGHT } else { KNEEL_HEIGHT }
+                    );
+                }
+            }
+        }
+        println!("64 Hz peak knee/elbow {peak:?}");
     }
 }
