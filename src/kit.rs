@@ -1546,7 +1546,7 @@ struct Carry {
 
 impl Carry {
     fn follow(&mut self, f: &mut Figure, yaw: Quat, speed: f32, ads: f32, dt: f32) {
-        let travel = (0.024 * (1. - speed / 0.5).clamp(0., 1.)).min(0.10 * (1. - ads));
+        let travel = (0.065 * (1. - speed / 0.5).clamp(0., 1.)).min(0.10 * (1. - ads));
         if travel <= 0. || f.prone > 0. || f.climbing {
             self.previous = None;
             return;
@@ -1574,6 +1574,22 @@ impl Carry {
             shift = shift.clamp_length_max(travel);
             f.arms.translation += yaw.inverse() * shift;
             points = points.map(|p| p + shift);
+            // A lateral weight transfer can start before yaw stops.
+            // Keep the clavicles on the jacket and let the arms reach
+            // through the excess travel, keeping the rifle rigid.
+            let extra = shift - shift.clamp_length_max(0.024);
+            if extra.length_squared() > 1e-12 {
+                let give = f.arms.rotation.inverse() * (yaw.inverse() * extra);
+                for (i, side) in [-1., 1.].into_iter().enumerate() {
+                    f.shoulders[i] -= give;
+                    let wrist = crate::skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
+                    f.elbows[i] = crate::skeleton::elbow(f.shoulders[i], wrist, f.elbows[i]);
+                }
+                align_firing_wrist(f);
+                let solved = f.drivers();
+                points[4] = yaw * solved.elbows[0];
+                points[5] = yaw * solved.elbows[1];
+            }
         }
         self.previous = Some(points);
     }
@@ -2202,6 +2218,29 @@ mod tests {
             );
             assert!(span(&wrist) <= 0.12);
         }
+    }
+
+    #[test]
+    fn loaded_arms_can_reach_across_a_weight_transfer() {
+        let mut f = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
+        AimSpring::default().pose(&mut f, 0.);
+        let rest = f.drivers();
+        let mut last = rest.held;
+        let mut carry = Carry::default();
+        for mm in [0., 41., 81., 119., 119., 119.] {
+            let mut pose = f;
+            let load = Vec3::X * (mm / 1000.);
+            pose.arms.translation += load;
+            carry.follow(&mut pose, Quat::IDENTITY, 0., 0., 1. / 30.);
+            let d = pose.drivers();
+            for i in 0..2 {
+                assert!(d.held[i].distance(last[i]) < 0.030);
+                assert!(d.shoulders[i].distance(rest.shoulders[i] + load) < 0.0241);
+            }
+            assert!((d.held[1] - d.held[0]).distance(rest.held[1] - rest.held[0]) < 1e-6);
+            last = d.held;
+        }
+        assert!(last[1].distance(rest.held[1] + Vec3::X * 0.119) < 1e-6);
     }
 
     #[test]
