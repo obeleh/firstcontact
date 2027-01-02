@@ -221,6 +221,13 @@ pub(in crate::client) fn fit(
     }
 }
 
+// The magazine crosses the receiver and later frees itself from the
+// hand. Follow the palm's excursion, not the disappearing prop.
+fn guard_distance(d: &Drivers, rifle: Quat) -> f32 {
+    let palm = injury::PALM - Vec3::Z * 0.008 + rifle.inverse() * (d.held[0] - d.held[1]);
+    Capsule(injury::CARRY_SUPPORT, injury::PRONE_SUPPORT, 0.).gap(palm)
+}
+
 fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
     let b = solve(d);
     let inverse = prop.rotation.inverse();
@@ -242,8 +249,12 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
             if grasp == 0. {
                 continue;
             }
-        } else if i == 0 && held.distance(injury::CARRY_SUPPORT) > 0.026 {
-            // Free hand or in transit to the magazine.
+        } else if i == 0 {
+            let distance = guard_distance(d, prop.rotation);
+            let cup = ((0.36 - distance) / 0.22).clamp(0., 1.);
+            let relaxed = injury::glasses_fingers(false)[0];
+            let grasp = [0.46, 0.37, 0.44, 0.47, 0.51];
+            d.fingers[0] = std::array::from_fn(|j| relaxed[j].lerp(grasp[j], cup));
             continue;
         }
         let turn = inverse * d.hands[i];
@@ -255,8 +266,7 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
                     let ridge = [-0.002, -0.0005, 0.0013, 0.0028, 0.0028][finger];
                     Capsule(pair.0, pair.1, pair.2 + ridge)
                 }
-                (_, 0, 0) | (_, 1, 1) => continue,
-                (_, 0, _) => GUARD,
+                (_, 1, 1) => continue,
                 (_, 1, 0) => THROAT,
                 _ => GRIP,
             };
@@ -270,12 +280,12 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
 // Wrap each phalanx around the ribbed guard, preserving its bind length.
 // The thumb opposes the other digits and runs forward along the near side.
 pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
-    let mut b = solve(d);
+    let mut b = solve(&Drivers { rifle: None, ..*d });
     let Some(rifle) = d.rifle else { return b };
     // Keep the index outside the trigger guard. Share the curve
     // between both hinges instead of lifting a straight finger at the base.
     let index = FIRST[1][1];
-    let mut at = b[index].translation;
+    let mut at = b[index].translation + rifle * vec3(0.008, 0.009, -0.002);
     for (j, slope) in [vec2(0.17, 0.31), vec2(0.045, 0.13), vec2(-0.05, -0.05)]
         .into_iter()
         .enumerate()
@@ -287,10 +297,8 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
         b[bone] = Transform::from_translation(at).with_rotation(rotation);
         at += rotation * rest;
     }
-    let axis = rifle.inverse() * (d.held[1] - d.held[0]);
-    // A hand in transit to the magazine must be free to turn.
-    let reach = ((axis.z - 0.145) / 0.022).clamp(0., 1.);
-    let grip = reach * reach * (3. - 2. * reach);
+    // Relax each phalanx from the wrapped pose over the whole reach.
+    let grip = (1. - guard_distance(d, rifle) / 0.12).clamp(0., 1.);
     if grip > 0. {
         let origin = d.held[1] - rifle * (injury::PALM - Vec3::Z * 0.008);
         let tilt = (GUARD.1 - GUARD.0).normalize();
@@ -334,10 +342,92 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
     b
 }
 
+// A small change of palm position can uncurl an entire finger. Budget
+// the solved phalanges, both relative to their parent and in the body.
+pub(super) fn finger_seconds(a: &injury::Figure, b: &injury::Figure) -> f32 {
+    let a = action_grip(a);
+    let b = action_grip(b);
+    let mut angle = 0f32;
+    for (hand, bases) in [WRIST_L, WRIST_R].into_iter().zip(FIRST) {
+        for base in bases {
+            let mut parent = hand;
+            for j in base..base + 3 {
+                let relative =
+                    |bones: &[Transform]| bones[parent].rotation.inverse() * bones[j].rotation;
+                angle = angle
+                    .max(a[j].rotation.angle_between(b[j].rotation))
+                    .max(relative(&a).angle_between(relative(&b)));
+                parent = j;
+            }
+        }
+    }
+    angle / 6.4
+}
+
+fn action_grip(f: &injury::Figure) -> [Transform; BONES.len()] {
+    let mut d = f.drivers();
+    if let Some(h) = f.hold {
+        d.fingers = injury::glasses_fingers(f.hands[0].y > 0.);
+        close(&mut d, f.arms * h.pair, true);
+    } else {
+        close(
+            &mut d,
+            f.arms * ArmJoint::Rifle.pose(f) * Transform::from_translation(injury::RIFLE),
+            false,
+        );
+    }
+    solve_grip(&d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::injury::{Figure, Rig};
+
+    #[test]
+    fn fingers_follow_the_magazine_without_a_release_snap() {
+        use super::super::{AimSpring, Handling, Request};
+        use crate::{net::Pose, sim::Player};
+        let dt = 1. / 30.;
+        let mut stage = Handling::default();
+        let p = Pose::of(1, &Player::default());
+        let mut prev = None;
+        let mut worst = 0f32;
+        let mut reached = 0f32;
+        for i in 0..90 {
+            let request = Request {
+                reload: (crate::sim::RELOAD_SECONDS - i as f32 * dt).max(0.),
+                ..default()
+            };
+            let f = stage.advance(request, dt, |stage| {
+                stage.pose(
+                    &p,
+                    fc_sim::character_profile::standard().gait,
+                    &AimSpring::default(),
+                    0.,
+                    None,
+                )
+            });
+            reached = reached.max(stage.reload);
+            stage.finish();
+            let b = action_grip(&f);
+            let current = [b, crate::skeleton::local(&b)];
+            if let Some(old) = prev.replace(current) {
+                for (a, b) in old.iter().zip(&current) {
+                    for first in FIRST.into_iter().flatten() {
+                        for k in first..first + 3 {
+                            let speed =
+                                a[k].rotation.angle_between(b[k].rotation).to_degrees() / dt;
+                            worst = worst.max(speed);
+                        }
+                    }
+                }
+            }
+        }
+        println!("peak digit speed {worst:.1} deg/s");
+        assert!(reached > 0.95 && stage.at_rifle(), "{stage:?}");
+        assert!(worst < 400., "{worst}");
+    }
 
     #[test]
     fn loaded_shoulder_does_not_whip_the_forearm_on_restart() {

@@ -104,7 +104,10 @@ impl Handling {
         for iteration in 0..16 {
             let at = start.between(goal, t);
             let f = sample(at);
-            let cost = seconds(&from, &f);
+            let mut cost = seconds(&from, &f);
+            if start.reload != at.reload {
+                cost = cost.max(super::contact::finger_seconds(&from, &f));
+            }
             if cost <= dt + 1e-5 {
                 *self = at;
                 return f;
