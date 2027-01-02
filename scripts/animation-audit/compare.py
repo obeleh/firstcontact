@@ -11,6 +11,7 @@ import json
 import os
 import re
 import runpy
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -24,7 +25,9 @@ sys.dont_write_bytecode = True
 from audit import pack
 from review import compare, index, synchronized
 
-SLOT = Path.home() / "sjuul/fc-characters/tmp/scripts/gpu-slot.sh"
+# Each game process runs under a shared GPU slot helper: FC_GPU_SLOT, or
+# tmp/scripts/gpu-slot.sh in this checkout. It takes the command to run.
+SLOT = Path(os.environ.get("FC_GPU_SLOT") or ROOT / "tmp/scripts/gpu-slot.sh")
 LABELS = ("baseline", "candidate")
 
 
@@ -222,7 +225,10 @@ REQUIRED = {
     "crawl": {"hit"},
     "throw": {"throw"},
 }
-ROUND23 = ("start-turn-stop", "death-front", "death-back", "death-side")
+# Judge-set motion sheets. Scripted controls alone drive them, so they also
+# compare a baseline that predates traces. The judge set's A/B adds these.
+SHEETS = ("start-turn-stop", "death-front", "death-back", "death-side")
+JUDGE_AB = (*SHEETS, "raise", "faces")
 
 
 def scenarios(trees, names, actor, view, manifest):
@@ -263,12 +269,15 @@ def scenarios(trees, names, actor, view, manifest):
             if name == "throw":
                 case = {**case, "track": {"grenade": case["track"]["grenade"]}}
             yield name, env, slug, (seq["verify"], case)
-        elif name in ("round23", "turn"):
+        elif name in SHEETS or name == "turn":
             from judge_set import MOTION
 
-            for take in ROUND23 if name == "round23" else ["start-turn-stop"]:
-                label = take if name == "round23" else name
-                yield label, MOTION[take][0], "range", None
+            yield (
+                name,
+                MOTION["start-turn-stop" if name == "turn" else name][0],
+                "range",
+                None,
+            )
         else:
             yield name, CASES.get(name), "range", None
 
@@ -307,15 +316,24 @@ def verify_take(rows, env, check):
                 raise ValueError(f"Unexpected {key} at #{r['frame']}")
 
 
-def motion(spec, trees, binaries, hashes, cfg, scratch, out, manifest):
+def motion(
+    spec, trees, binaries, hashes, cfg, scratch, out, manifest, candidate_maps=False
+):
     name, inputs, slug, check = spec
     inputs = {"FC_SHOT_WEATHER": "day,clear,sun50", **inputs}
     folder = out / name
     folder.mkdir()
     manifest["inputs"][name] = inputs
-    maps = [fingerprint(tree / f"assets/maps/{slug}.map.json") for tree in trees]
+    files = [tree / f"assets/maps/{slug}.map.json" for tree in trees]
+    maps = [fingerprint(f) for f in files]
     if maps[0] != maps[1]:
-        raise ValueError(f"Different {slug} map data")
+        if not candidate_maps:
+            raise ValueError(f"Different {slug} map data")
+        # Only the archived baseline tree changes. Record what it shipped.
+        if trees[0] == ROOT:
+            raise ValueError("The baseline must be an archived tree")
+        shutil.copyfile(files[1], files[0])
+        manifest.setdefault("baseline_maps", {})[slug] = maps[0]
     directories = []
     tracks = []
     actor = 1 + int(inputs["FC_PARADE_FIRST"])
@@ -346,6 +364,32 @@ def motion(spec, trees, binaries, hashes, cfg, scratch, out, manifest):
     manifest[name] = info
 
 
+def run(trees, binaries, hashes, cfg, out, manifest, names, actor, view, **options):
+    """Record each case on both builds into out, updating the index as it goes."""
+    scratch = trees[0].parent
+    if not (trees[0] / "src/trace.rs").exists():
+        note = "The baseline predates traces. Event times come from the candidate."
+        manifest["unavailable"] = [*manifest.get("unavailable", []), note]
+    for spec in scenarios(trees, names, actor, view, manifest):
+        with tempfile.TemporaryDirectory(dir=scratch) as raw:
+            if spec[0] == "faces":
+                faces(trees, binaries, hashes, cfg, Path(raw), out, manifest)
+            else:
+                motion(
+                    spec,
+                    trees,
+                    binaries,
+                    hashes,
+                    cfg,
+                    Path(raw),
+                    out,
+                    manifest,
+                    **options,
+                )
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        index(out, manifest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline")
@@ -353,15 +397,27 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument(
         "--case",
-        choices=[*REQUIRED, "round23", "turn", *CASES, "faces"],
+        choices=[*REQUIRED, *SHEETS, "turn", *CASES, "faces"],
         action="append",
         help="Repeat to select takes. Default: all event sequences.",
+    )
+    parser.add_argument(
+        "--judge-set",
+        action="store_true",
+        help="The judge set's A/B: its motion sheets, the raise and the faces",
+    )
+    parser.add_argument(
+        "--candidate-maps",
+        action="store_true",
+        help="Render the baseline on the candidate's map data when they differ",
     )
     parser.add_argument(
         "--actor", choices=["rifleman", "veteran", "ghillie"], default="rifleman"
     )
     parser.add_argument("--view", choices=["gameplay", "side", "close"], default="side")
     args = parser.parse_args()
+    if args.judge_set and args.case:
+        parser.error("Choose --judge-set or --case")
     hashes = [revision(args.baseline), revision(args.candidate)]
     cfg = settings()
     out = args.out.resolve()
@@ -382,20 +438,24 @@ def main():
                 for label, sha, tree in zip(LABELS, hashes, trees)
             },
         }
-        names = args.case
-        if args.case is None and not (trees[0] / "src/trace.rs").exists():
-            names = ["round23"]
-            manifest["unavailable"] = [
-                "Baseline predates traces. Round 23 scripts and frame names only."
-            ]
-        for spec in scenarios(trees, names, args.actor, args.view, manifest):
-            with tempfile.TemporaryDirectory(dir=scratch) as raw:
-                if spec[0] == "faces":
-                    faces(trees, binaries, hashes, cfg, Path(raw), out, manifest)
-                else:
-                    motion(spec, trees, binaries, hashes, cfg, Path(raw), out, manifest)
-            (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-            index(out, manifest)
+        names = list(JUDGE_AB) if args.judge_set else args.case
+        if names is None and not (trees[0] / "src/trace.rs").exists():
+            parser.error(
+                "The baseline predates traces. Use --judge-set or choose --case "
+                "from the sheets, raise or faces, which need no trace."
+            )
+        run(
+            trees,
+            binaries,
+            hashes,
+            cfg,
+            out,
+            manifest,
+            names,
+            args.actor,
+            args.view,
+            candidate_maps=args.candidate_maps,
+        )
     print(out / "index.html")
 
 

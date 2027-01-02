@@ -106,11 +106,16 @@ adversarial takes. Stairs always uses the Waldau side camera.
 | stairs | Each upward step of at least 0.1 m under the actor |
 | crawl | First observed flinch on the wounded crawl |
 | throw | Charged throw, centred on the transition from holding the grenade to releasing it |
-| round23 | Judge set's start-turn-stop and front, back and side deaths, original rifleman views |
+| start-turn-stop, death-front, death-back, death-side | The judge set's motion sheets, in their original rifleman views |
+
+`--judge-set` selects the judge set's A/B: those four sheets, the aim raise
+and the faces. `--candidate-maps` renders the baseline on the candidate's map
+data when the two differ, and records the baseline's map digest.
 
 A throw requires row 4.4 on both builds. A default run lists an unsupported
 throw as unavailable. An explicit `--case throw` requires it. A baseline
-predating traces defaults to `round23`. With only one trace the tool can
+predating traces needs `--judge-set` or explicit sheet cases, because scripted
+controls alone drive those takes. With only one trace the tool can
 check the scripted requests and image counters, and uses the traced side's
 events. The manifest reports **zero runtime-matched frames** in this case.
 The historical poses and actual camera cannot be verified from that trace.
@@ -316,43 +321,63 @@ the dead. Use the handoff measurements for the first dead frame.
 
 ## Judge set and blind review (0.6, 0.7, 0.9 and 8.14)
 
-Run in the checkout to review on the capture Mac. Keep `volume = 0` in
-settings.cfg. Supply a fresh local folder under ignored scratch. The shared
-slot helper and local-only GASP inputs live under `~/sjuul/fc-characters/tmp`.
-The reference directory must contain gasp.mp4 and pivot.png, coat.png and
-traverse.png. Keep all reference media and derived packets out of Git and
-releases. The scripts never launch a judge.
+Run in a clean checkout of the commit to review, on the capture Mac. Keep
+`volume = 0` in settings.cfg. Supply a fresh local folder under ignored
+scratch. Each game runs under the GPU slot helper in `FC_GPU_SLOT`, or
+`tmp/scripts/gpu-slot.sh` in the checkout. The reference directory,
+`tmp/gasp-ref/` unless `--refs` says otherwise, must contain gasp.mp4 and
+pivot.png, coat.png and traverse.png. Keep all reference media and derived
+packets out of Git and releases. The capture never launches a judge.
 
 ```bash
-scripts/animation-audit/judge-set.sh ~/sjuul/fc-characters/tmp/judge24
+scripts/animation-audit/judge-set.sh tmp/judgeNN --baseline BASE_SHA \
+  --previous tmp/judgeMM/out.json --changes tmp/judgeNN-changes.md
+uv run -q scripts/animation-audit/judge.py tmp/judgeNN
 uv run -q --no-project --with pillow python -B -m unittest discover -s scripts/animation-audit -p 'test_*.py'
 ```
 
-The command builds the current checkout once with trace support and runs
-the normal background client on the offline range. Each game acquires one
-of four shared slots. The 30 Hz manual clock applies even to stills. The
-root manifest records the commit, executable digest, timings including
-slot waits, crops, sampling strides and inputs. Sequence and sheet times
-overlap. Treat a set as incomplete until the command succeeds and writes
-prompt.md. It rejects existing destinations and cleans temporary frames.
+The capture builds the current checkout once with trace support and runs
+the normal background client on the offline range. The A/B, sequence,
+action, sheet and supplementary groups run at the same time, each game in
+one of the shared slots. The 30 Hz manual clock applies even to stills. The
+root manifest records the commit, executable digest, evidence groups,
+timings including slot waits, crops, sampling strides and inputs. Treat a
+set as incomplete until the command succeeds and writes prompt.md. It
+rejects existing destinations and uncommitted changes, checks that every
+image is present, non-blank and in the prompt's inventory, and cleans
+temporary frames. `--only GROUP` captures part of a set for a check; a
+partial set is marked so and the runner refuses it.
 
-1. For the blind pass, give an independent read-only reviewer **only** the
-   blind/ directory as their working directory and blind/prompt.md as the
-   request. Keep the response outside that directory. The reviewer returns
-   the filled scores.json structure in their reply. Keep the key, named
-   prompts, prior results and named media hidden until the response is final.
-2. The PM uses blind-key.json outside the packet to map sides and add the
-   source start time to each local timestamp. Retain the lowest visible score
-   for each source and dimension across views, all violations and separate
-   unseen items. A failed gate takes precedence over scores. Missing evidence
-   stays unresolved. The packet hides labels, audio, metadata and source
-   captions. Characters, props, debug trails and scenery can remain recognizable.
-3. For the named pass, give the reviewer the root prompt.md. The 30 legacy
-   sheets keep the round 23 names. The 16 motion/ movies include the terminal
-   still and allow adjacent-frame checks. sequence/index.html links all nine
-   uncut takes, event sheets and traces. actions/index.html links the twelve
-   remote weapon takes. Score the continuous action and
-   military posture independently. The PM retains the frame and test gates.
+The supplementary takes in supplement/ use the normal parade inputs. The
+prone return uses `FC_PARADE_STANCE`, a `seconds:stance` list
+(`stand`, `kneel` or `prone`) run at game speed, with the last stance held.
+The GASP side-by-sides pair these takes with the reference footage.
+
+The named prompt is judge.md filled in by the tool: the commit, the previous
+overall score and defects (`--previous`, copied to previous-out.json), the
+changes to verify (`--changes`), the accepted limits
+(scripts/animation-audit/accepted-limits.txt, or `--limits` and `--limit`),
+groups to score as separate rows (`--new-evidence`), the A/B against
+`--baseline`, the rubric and the image inventory. `--prompt-only` rewrites
+the prompt of a finished set.
+
+1. The blind packet is blind/ with blind/prompt.md. Its key is beside the
+   set, in `tmp/judgeNN-blind-key.json`, never inside it. The named packet
+   check fails if a key or a blind answer is inside the set. The packet
+   hides labels, audio, metadata and source captions. Characters, props,
+   debug trails and scenery can remain recognizable.
+2. judge.py runs the blind pass in blind/ and the named pass in the set at
+   the same time, read-only and without web search, always with
+   `-c model_reasoning_effort=high`. It writes the logs and last messages
+   beside the set for the blind pass and inside it for the named pass, and
+   records the model, effort, commit and prompt digest in judge.json.
+3. results.py (run by judge.py, or alone) takes the last JSON object of
+   each answer. It writes out.json and `tmp/judgeNN-blind.json`, which maps
+   the blind pairs to FC and GASP with the key. It prints the score table
+   row and the mean and minimum for each blind dimension. To place a blind
+   violation in its source, add the key's start time to the local
+   timestamp. A failed gate takes precedence over scores. Missing evidence
+   stays unresolved. The blind scores are never revised.
 
 The pivot and start/stop pairs use portions of the same running reversal.
 A braking plant and reacceleration can be compared even where a complete
@@ -364,14 +389,9 @@ camera and action. For synchronized build comparisons use the existing
 two-revision workflow instead.
 
 To randomize another packet without recapturing, use a fresh name. The
-matching key is written alongside the new folder.
+matching key is written beside the set, as `tmp/judgeNN-second-key.json`.
 
 ```bash
-uv run -q scripts/animation-audit/blind.py ~/sjuul/fc-characters/tmp/judge24 --name second
+uv run -q scripts/animation-audit/blind.py tmp/judgeNN --name second
 ```
 
-On macOS a closed window can leave the background client waiting in render
-teardown. The capture watchdog only accepts that stall after ten quiet seconds,
-the window destruction message, all expected saves and all final stills.
-It logs the intervention in game.log before the normal evidence checks run.
-Other nonzero exits and the ten-minute capture deadline fail the command.
