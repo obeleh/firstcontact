@@ -106,6 +106,8 @@ mod impact_prediction;
 mod killcam;
 #[path = "kit.rs"]
 mod kit;
+#[path = "kit_morphs.rs"]
+mod kit_morphs;
 #[path = "kit_menu.rs"]
 mod kit_menu;
 #[path = "rifle_models.rs"]
@@ -1217,6 +1219,7 @@ fn launch(
     app.init_resource::<auto_lod::LodCache>()
         .init_resource::<escape_menu::EscapeMenu>()
         .init_resource::<skin::Speech>()
+        .add_observer(kit_morphs::preserve)
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
         .add_systems(First, level_editor::design::release_capture)
