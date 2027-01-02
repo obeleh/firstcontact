@@ -805,9 +805,10 @@ fn cape_shell() -> Mesh {
                 .zip(JUTE[4])
                 .map(|(a, b)| a + (b - a) * patch)
                 .collect::<Vec<_>>();
-            // The exposed lower folds fade to a lighter olive. Retain
-            // the deep dye inside the gathers under the pack.
-            let value = 0.68 + 0.26 * grain + hang * (0.25 + 0.32 * grain);
+            // Abrasion at the bottom of the pack picks out the high
+            // threads even in shade. Keep the recesses dark.
+            let rub = under * (0.16 + 0.56 * slub + 35. * fold.max(0.));
+            let value = 0.68 + 0.26 * grain + hang * (0.25 + 0.32 * grain) + rub;
             colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
         }
     }
@@ -919,8 +920,15 @@ fn hood_shell() -> Mesh {
     let mut colors = vec![];
     let mut uv = vec![];
     let mut indices = vec![];
-    for row in 0..=ROWS {
-        for col in 0..=AROUND {
+    // Sew a separate panel across the top. Wrapping six repeats of
+    // the side cloth into a single point pinched the weave into spokes.
+    const CROWN: usize = ROWS - 4;
+    let sides = (0..=CROWN).map(|row| (row, false));
+    let top = (CROWN..=ROWS).map(|row| (row, true));
+    for (row, cap) in sides.chain(top) {
+        let start = positions.len() as u32;
+        let pole = row == ROWS;
+        for col in 0..=if pole { 0 } else { AROUND } {
             let u = col as f32 / AROUND as f32;
             let nominal = (2. * u - 1.) * std::f32::consts::PI;
             let y = if row < SKIRT_ROWS {
@@ -933,7 +941,12 @@ fn hood_shell() -> Mesh {
                 NECK + (HOOD_TOP - NECK) * v
             };
             let notch = if u > 0.5 { stock_opening(y) } else { 0. };
-            let around = (2. * u - 1.) * (std::f32::consts::PI - face_opening(y).max(notch));
+            // Ease the cut into its rim. Spreading the brow opening over
+            // the entire row pulled a hard horizontal crease above the ear.
+            let opening = face_opening(y).max(notch);
+            let from_front = std::f32::consts::PI - nominal.abs();
+            let ease = (1. - from_front / (opening + 0.65)).max(0.);
+            let around = nominal - opening.copysign(nominal) * ease;
             // Bias-cut fabric gathers obliquely at the temple. Fade
             // out at the pole so the crown stays closed.
             let bias = around * 11. + 53. * y + 1.7 * (around * 4. - y * 24.).sin();
@@ -951,7 +964,12 @@ fn hood_shell() -> Mesh {
                 + crease;
             let p = hood_at(y, around) + vec3(around.sin(), 0., around.cos()) * fold;
             positions.push(p.to_array());
-            uv.push([u * 6. + 1.8 * fold, (y - NECK) * 6. + 0.025 * bias.sin()]);
+            uv.push(if cap {
+                [p.x * 7., p.z * 7.]
+            } else {
+                let warp = around * (3. / std::f32::consts::PI);
+                [warp + 1.8 * fold, (y - NECK) * 6. + 0.025 * bias.sin()]
+            });
             // Broad dyed patches over a dark weave.
             let patch = (p.x * 31.).sin() * (p.y * 23. + p.z * 17.).cos() * 0.5 + 0.5;
             // The weave's grain, and darker in the folds' hollows.
@@ -964,13 +982,17 @@ fn hood_shell() -> Mesh {
             let value = 0.78 + 0.26 * grain + chest * (grain - 0.5) * 0.16 + crease * 14.;
             colors.push([dye[0] * value, dye[1] * value, dye[2] * value, 1.]);
         }
-    }
-    let width = AROUND as u32 + 1;
-    for row in 0..ROWS as u32 {
+        if row == 0 || (cap && row == CROWN) {
+            continue;
+        }
         for col in 0..AROUND as u32 {
-            let a = row * width + col;
-            let b = a + width;
-            indices.extend([a, a + 1, b, b, a + 1, b + 1]);
+            let a = start - (AROUND as u32 + 1) + col;
+            if pole {
+                indices.extend([a, a + 1, start]);
+            } else {
+                let b = start + col;
+                indices.extend([a, a + 1, b, b, a + 1, b + 1]);
+            }
         }
     }
     let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
@@ -1473,7 +1495,7 @@ fn hood_strips() -> Vec<Strip> {
             // glasses on the front of the hood.
             let standing = upright && j % 2 == 1;
             let stop = 0.60 + 0.11 * ((-c - 0.34) / 0.25).clamp(0., 1.);
-            strips.push(Strip {
+            let mut strip = Strip {
                 root: hood_at(y, angle) - out * 0.004,
                 out,
                 reach: rng.range(0.018, if standing { 0.043 } else { 0.030 }) * tuft.length.sqrt(),
@@ -1496,7 +1518,20 @@ fn hood_strips() -> Vec<Strip> {
                 lie: if standing { Lie::Free } else { Lie::Hood },
                 jute: tuft.jute(&mut rng),
                 value: rng.range(0.8, 1.25),
-            });
+            };
+            // Carry one tie in each tuft across the crown from the
+            // opposite panel. An arc over the seam breaks the radial
+            // parting without pulling the high knots into a topknot.
+            if j == 0 {
+                let bias = strip.twist * 1.65;
+                let start = 0.818 + 0.004 * (angle * 5.).sin();
+                strip.root = hood_at(start, angle + PI + bias);
+                strip.lie = Lie::Free;
+                strip.lift = 0.032 + 0.004 * bias;
+                strip.reach = 0.14 + 0.017 * (-c).max(0.);
+                strip.fall = (strip.fall * 0.78).min(start - stop);
+            }
+            strips.push(strip);
         }
     }
     // Above the firing hand, keep long hanging ends off the receiver.
@@ -1862,7 +1897,14 @@ fn strip_mesh(strips: &[Strip]) -> Mesh {
             let base = positions.len() as u32;
             let mut add = |v: Vec3, shade: f32, tilt: f32| {
                 roll.push(curl * tilt);
-                let value = value * shade;
+                // The raised plies take the same wear as the backing
+                // where they turn in under the lower edge of the pack.
+                let rub = if rear {
+                    (1. - ((v.y - 0.13) / 0.09).abs()).max(0.) * (0.16 + 0.85 * phase)
+                } else {
+                    0.
+                };
+                let value = value * shade * (1. + rub * shade);
                 positions.push(v.to_array());
                 colors.push([r * value, g * value, b * value, 1.]);
                 // Leave a quarter unit clear at either end so compressed UVs
@@ -2476,6 +2518,76 @@ mod ghillie_tests {
                     .distance(strip.at(i as f32 / 12.))
             })
             .sum()
+    }
+
+    #[test]
+    fn the_brow_cut_does_not_drag_the_weave_across_the_temple() {
+        let mesh = hood_shell();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!()
+        };
+        // The 7 mm rows used to slide sideways by several centimetres
+        // above the ear where the face opening closes.
+        let mut longest = 0_f32;
+        let faces: Vec<_> = mesh.indices().unwrap().iter().collect();
+        for tri in faces.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(p[tri[i]]));
+            let centre = (a + b + c) / 3.;
+            if (0.69..0.74).contains(&centre.y) && (centre.z - HOOD_AXIS_Z).abs() < 0.045 {
+                longest = longest
+                    .max(a.distance(b))
+                    .max(b.distance(c))
+                    .max(c.distance(a));
+            }
+        }
+        assert!((0.007..0.018).contains(&longest), "temple edge {longest} m");
+    }
+
+    #[test]
+    fn the_highest_ties_cross_the_crown_instead_of_radiating_from_it() {
+        let across = hood_strips()
+            .into_iter()
+            .filter(|s| {
+                let root = s.at(0.);
+                let tip = s.at(0.68);
+                let centre = Vec3::Z * HOOD_AXIS_Z;
+                root.y > 0.81
+                    && (root - centre).xz().dot((tip - centre).xz()) < 0.
+                    && s.at(0.25).y > HOOD_TOP
+            })
+            .count();
+        assert!(across >= 8, "{across} ties crossing over the top seam");
+    }
+
+    #[test]
+    fn the_crown_keeps_the_scale_of_the_weave_over_the_top() {
+        use bevy::mesh::VertexAttributeValues;
+        let shell = hood_shell();
+        let Some(VertexAttributeValues::Float32x3(p)) = shell.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!()
+        };
+        let Some(VertexAttributeValues::Float32x2(uv)) = shell.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!()
+        };
+        // One repeat per 14-17 cm, allowing for the slope of the cloth.
+        let mut edges = 0;
+        let faces: Vec<_> = shell.indices().unwrap().iter().collect();
+        for tri in faces.chunks_exact(3) {
+            if tri.iter().any(|&i| p[i][1] > HOOD_TOP - 0.001) {
+                for k in 0..3 {
+                    let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                    let span = Vec3::from(p[a]).distance(Vec3::from(p[b]));
+                    let repeats = Vec2::from(uv[a]).distance(Vec2::from(uv[b]));
+                    assert!((5.5..7.5).contains(&(repeats / span)));
+                    edges += 1;
+                }
+            }
+        }
+        assert!(edges > 0);
     }
 
     #[test]
