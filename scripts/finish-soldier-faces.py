@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Finish the scanned heads after the mouth, jaw and eyelid passes.
+"""Finish the scanned heads and field kit after the mouth, jaw and eyelid passes.
 
-    uv run -q --no-project --with numpy --with scipy python scripts/finish-soldier-faces.py
+    uv run -q --no-project --with numpy --with scipy --with pillow python scripts/finish-soldier-faces.py
 
 Run on assets/kit/torso.glb. Head coordinates below are local metres,
 forward along -Z. Reuse the fitted ICT geometry and the scan's own shapes.
@@ -134,6 +134,77 @@ def profile(glb, head):
     update_bounds(glb, part)
 
 
+def hairline(glb, head):
+    """Bake the fine roots into the scan so subpixel hairs filter in motion."""
+    import io
+
+    from PIL import Image
+    from scipy.interpolate import LinearNDInterpolator
+    from scipy.ndimage import gaussian_filter
+
+    doc = glb.doc
+    attrs = head["attributes"]
+    base = doc["materials"][head["material"]]["pbrMetallicRoughness"]["baseColorTexture"]
+    image = doc["images"][doc["textures"][base["index"]]["source"]]
+    view = doc["bufferViews"][image["bufferView"]]
+    start = view["byteOffset"]
+    rgb = np.array(Image.open(io.BytesIO(glb.bin[start:start + view["byteLength"]])))
+    h, w, _ = rgb.shape
+
+    # Height at the edge of the existing crop, left temple to right.
+    x, y, z = glb.view(attrs["POSITION"]).astype(float).T
+    angle = np.degrees(np.arctan2(x, -z - 0.029))
+    front = (y > 0.660) & (y < 0.750) & (np.abs(angle) < 70)
+    tex = doc["accessors"][attrs["TEXCOORD_0"]]
+    view = doc["bufferViews"][tex["bufferView"]]
+    offset = view.get("byteOffset", 0) + tex.get("byteOffset", 0)
+    uv = np.frombuffer(glb.bin, np.float32, 2 * len(x), offset).reshape(-1, 2).copy()
+    to_head = LinearNDInterpolator(uv[front], np.c_[angle, y * 1000][front], fill_value=0)
+    rows, cols = np.mgrid[:h // 4, :w]
+    az, height = to_head((cols + 0.5) / w, (rows + 0.5) / h).transpose(2, 0, 1)
+    edge = np.interp(az,
+                     [-50, -44, -36, -25, -8, 0, 10, 26, 36, 44, 50],
+                     [678, 702, 713, 716, 711, 713, 714, 722, 717, 703, 679])
+    # Stagger the root heights by clump, then vary individual fibres in
+    # the direction of growth. Keep the detail of the underlying forehead.
+    rng = np.random.default_rng(515)
+
+    def noise(scale):
+        field = gaussian_filter(rng.normal(size=az.shape), scale)
+        return field / field.std()
+
+    offset = height - edge + 1.8 * noise((9, 5))
+    fibres = noise((4, 0.65))
+    coverage = smooth((offset + 10 + 2.2 * fibres) / 8)
+    mask = smooth((50 - np.abs(az)) / 9) * smooth((height - 680) / 12)
+    mask *= smooth((height - edge + 19) / 7) * smooth((edge + 6 - height) / 5)
+    patch = rgb[:h // 4]
+    skin = patch * [1.09, 0.99, 0.93]
+    hair = (1 + 0.13 * noise((4, 0.55)))[..., None] * [65, 63, 61]
+    color = skin + coverage[..., None] * (hair - skin)
+    patch[:] = np.clip(np.rint(patch + mask[..., None] * (color - patch)), 0, 255)
+    # Lossless to leave every texel outside the hairline unchanged.
+    out = io.BytesIO()
+    Image.fromarray(rgb).save(out, "PNG")
+    blob = out.getvalue()
+    image.update(mimeType="image/png", bufferView=len(doc["bufferViews"]))
+    doc["bufferViews"].append({"buffer": 0, "byteOffset": len(glb.bin), "byteLength": len(blob)})
+    glb.bin.extend(blob)
+
+
+def cable(glb, hardware):
+    # The scan flares out beneath the ear. Sweep the lead over the flare
+    # before turning it down inside the knit instead of entering the neck.
+    pos = glb.view(hardware["attributes"]["POSITION"])
+    x, y, z = pos.T
+    arc = smooth((0.594 - y) / 0.034)
+    tuck = smooth((0.498 - y) / 0.019)
+    x += np.sign(x) * (0.018 * arc - 0.024 * tuck)
+    z -= 0.012 * arc
+    y -= 0.014 * tuck
+    update_bounds(glb, hardware)
+
+
 def main():
     glb = arkit.cars.Glb(MODEL)
     meshes = {n["name"]: glb.doc["meshes"][n["mesh"]] for n in glb.doc["nodes"] if "mesh" in n}
@@ -155,6 +226,12 @@ def main():
     if not head["extras"].get("profileTip"):
         profile(glb, head)
         head["extras"]["profileTip"] = True
+    groom = meshes["Veteran crop and field receiver"]
+    if not groom["extras"].get("templeWisps"):
+        _, hardware = groom["primitives"]
+        hairline(glb, head["primitives"][0])
+        cable(glb, hardware)
+        groom["extras"]["templeWisps"] = True
     arkit.compact(glb)
     glb.save(MODEL)
 
