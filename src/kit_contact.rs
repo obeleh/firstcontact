@@ -44,6 +44,52 @@ fn outside_elbow(shoulder: Vec3, wrist: Vec3, hint: Vec3, x: f32, weight: f32) -
     elbow(shoulder, wrist, hint.lerp(lower, weight))
 }
 
+/// Route the lifting elbow around the front pouches, then tuck it as
+/// the eyecups arrive. The 28 mm bow keeps the arm off the plate even
+/// when the wrist and the shoulder are both inboard of its edge.
+pub(in crate::client) fn glassing(f: &mut injury::Figure, t: f32) {
+    let chest = super::Joint::Chest.pose(f);
+    let local = |v| chest.rotation.inverse() * (f.arms.transform_point(v) - chest.translation);
+    let shoulder = local(f.shoulders[1]);
+    let pitch = (chest.rotation.inverse() * f.arms.rotation * Vec3::NEG_Z).y;
+    let mut x = 0.279_f32.lerp(0.233, t) + 0.112 * t * (1. - t) + 0.06 * (pitch - 0.35).max(0.) * t;
+    let pair = f.hold.unwrap().pair;
+    let pivot = pair.transform_point(vec3(0.034, 0., 0.));
+    let thumb = super::wrist_thumb(1);
+    let mut roll = 0_f32;
+    // As the actor looks up, roll the grasp around the barrel instead
+    // of bending the wrist sideways. Refit the hinge after each roll:
+    // moving the glove also moves the wrist behind it.
+    for pass in 0..7 {
+        let turn = f.hand_rotations()[1];
+        let goal = local(wrist(1., f.hands[1], turn));
+        let joint = elbow(shoulder, goal, local(f.elbows[1]));
+        let pole = outside_elbow(shoulder, goal, joint, x, 1.);
+        f.elbows[1] =
+            f.arms.rotation.inverse() * (chest.transform_point(pole) - f.arms.translation);
+        if pass == 6 {
+            break;
+        }
+        let gap = carrier_gap(sleeve_start(shoulder, pole), pole, 0.072)
+            .min(carrier_gap(pole, goal, 0.058));
+        let fore = (goal - pole).normalize();
+        let dev = fore
+            .dot(chest.rotation.inverse() * f.arms.rotation * turn * thumb)
+            .clamp(-1., 1.)
+            .asin();
+        let out = ((0.005 - gap) * 1.6).max(0.);
+        let adjust = ((-dev - 23_f32.to_radians()) * 2.25).clamp(0., (1.25 - roll).max(0.));
+        if out + adjust < 0.0001 {
+            break;
+        }
+        x = (x + out).min(0.39);
+        roll += adjust;
+        let spin = pair.rotation * Quat::from_rotation_z(adjust) * pair.rotation.inverse();
+        f.hands[1] = pivot + spin * (f.hands[1] - pivot);
+        f.rolls[1] = spin * f.rolls[1];
+    }
+}
+
 pub(super) fn stock(f: &injury::Figure) -> Vec3 {
     injury::RIFLE + f.raise + vec3(0., -0.079, -0.045)
 }
@@ -584,6 +630,55 @@ mod tests {
             worst = worst.max(rest.angle_between(start).to_degrees() * 30.);
         }
         assert!(worst <= 400., "{worst} deg/s");
+    }
+
+    #[test]
+    fn binocular_lift_clears_the_carrier_before_handoff() {
+        use super::super::{Breath, Joint, collapse};
+        use crate::injury::Region;
+        let mut map = crate::sim::Range::default();
+        map.block("floor", vec3(0., -0.1, 0.), vec3(40., 0.2, 40.), 0);
+        let mut worst = 0f32;
+        let mut gap = f32::INFINITY;
+        for frame in 0..=64 {
+            let t = frame as f32 / 64.;
+            let mut f = crate::client::binoculars::local(&default(), t);
+            let seed = 0.618;
+            let mut breath = Breath::new(seed);
+            breath.advance(5. + t, injury::IdleProfile::of(seed).breath_hz, 0.);
+            breath.apply(&mut f, 5. + t, seed);
+            let d = f.drivers();
+            let b = solve_grip(&d);
+            let chest = Joint::Chest.pose(&f);
+            let local =
+                |i: usize| chest.rotation.inverse() * (b[i].translation - chest.translation);
+            let [s, e, w] = [UPPERARM01_R, LOWERARM01_R, WRIST_R].map(local);
+            // Include the solver's three millimetres of contact skin.
+            let sleeve = carrier_gap(sleeve_start(s, e), e, 0.072) - 0.003;
+            let forearm = carrier_gap(e, w, 0.058) - 0.003;
+            gap = gap.min(sleeve).min(forearm);
+            let mut motion = collapse::History::default();
+            motion.sample(&f, 0., 1. / 60.);
+            let mut fall =
+                collapse::Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).from_live(&mut motion);
+            let root = fall.advance(&map, Transform::IDENTITY, 0.);
+            let mut after = d;
+            fall.release_hands(&mut after);
+            let fitted = solve(&after);
+            let shift = |i: usize| {
+                b[i].translation
+                    .distance(root.transform_point(fitted[i].translation))
+            };
+            let correction = shift(LOWERARM01_R);
+            let thumb =
+                chest.rotation.inverse() * b[WRIST_R].rotation * super::super::wrist_thumb(1);
+            let deviation = (w - e).normalize().dot(thumb).asin().to_degrees();
+            assert!(deviation.abs() <= 25., "lift {t}: {deviation} degrees");
+            assert!(shift(WRIST_R) <= 0.010, "lift {t}: wrist moved at handoff");
+            worst = worst.max(correction);
+        }
+        println!("Binocular lift minimum gap {gap:.6} m, peak right elbow correction {worst:.6} m");
+        assert!(gap >= 0. && worst <= 0.010);
     }
 
     #[test]

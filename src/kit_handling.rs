@@ -137,6 +137,7 @@ impl Handling {
             let f = sample(at);
             let mut cost = seconds(&from, &f, start.through, at.through);
             if start.reload != at.reload
+                || start.lift != at.lift
                 || (start.draw != at.draw && (from.hold.is_some() || f.hold.is_some()))
             {
                 cost = cost.max(super::contact::finger_seconds(&from, &f));

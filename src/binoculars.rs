@@ -333,6 +333,10 @@ fn pose(
 fn grip(f: &mut crate::injury::Figure, raised: bool) {
     use crate::skeleton;
     crate::injury::hold_glasses(f, raised);
+    if !raised {
+        // Hang the pair beside the pouch, not across the buckle.
+        f.hold.as_mut().unwrap().pair.translation.x += 0.06;
+    }
     let pair = f.hold.unwrap().pair;
     let turns = f.hand_rotations();
     for (i, side) in [-1., 1.].into_iter().enumerate() {
@@ -348,10 +352,10 @@ fn grip(f: &mut crate::injury::Figure, raised: bool) {
             continue;
         }
         let roll = Quat::from_rotation_z(if !raised {
-            0.30
+            0.43
         } else if side > 0. {
             // Let the carrying wrist roll with an upward look.
-            -0.15 + 0.10 * f.look.max(0.)
+            0.20 + 0.10 * f.look.max(0.)
         } else {
             -0.15
         });
@@ -375,6 +379,7 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     use crate::skeleton;
     if ads <= 0. || ads >= 1. {
         grip(f, ads >= 1.);
+        kit::contact::glassing(f, ads.clamp(0., 1.));
         return;
     }
     let (mut low, mut high) = (*f, *f);
@@ -385,8 +390,11 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     let b = high.hold.unwrap().pair;
     let u = (ads / sim::SCOPE_ADS).min(1.);
     let t = u * u * (3. - 2. * u);
+    // A downward look brings the objectives over the top of the
+    // carrier. Bring them up beside it before turning in to the eyes.
+    let bow = vec3(0.14 * (-f.look - 0.25).max(0.), 0., -0.055);
     let pair = Transform::from_translation(
-        a.translation.lerp(b.translation, t) + Vec3::NEG_Z * (0.055 * 4. * t * (1. - t)),
+        a.translation.lerp(b.translation, t) + bow * (4. * t * (1. - t)),
     )
     .with_rotation(a.rotation.slerp(b.rotation, t));
     f.hold.as_mut().unwrap().pair = pair;
@@ -405,9 +413,8 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
     f.shoulders[1] = low.shoulders[1].lerp(high.shoulders[1], t);
     let turn =
         pair.rotation * (a.rotation.inverse() * start[1]).slerp(b.rotation.inverse() * end[1], t);
-    let wrist = skeleton::wrist(1., f.hands[1], turn);
-    f.elbows[1] = skeleton::elbow(f.shoulders[1], wrist, low.elbows[1].lerp(high.elbows[1], t));
     f.rolls[1] = turn * turns[1].inverse();
+    kit::contact::glassing(f, t);
 
     // Carry the elbow's hinge around with the upper arm, then open
     // or close the elbow in that plane. Interpolating the two grasps
