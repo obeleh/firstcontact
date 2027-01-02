@@ -1497,3 +1497,35 @@ fn the_free_prop_starts_on_the_live_binoculars_without_a_rifle_impulse() {
         );
     }
 }
+
+#[test]
+fn the_glasses_descend_with_the_loaded_gloves_before_release() {
+    let map = floor();
+    for lift in [0., 1.] {
+        let f = crate::client::binoculars::local(&crate::sim::Player::default(), lift);
+        let mut history = History::default();
+        history.sample(&f, 0., H);
+        let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., 1)
+            .from_live(&mut history);
+        let start = c.island.as_ref().unwrap();
+        assert_eq!(start.grips[0].broken, lift == 0.);
+        assert!(!start.grips[1].broken);
+        let y = start.links[GUN].centre().y;
+        // Three recorded frames after impact the downward motion must
+        // travel with the hand, well beyond a gravity-only drop of 49 mm.
+        for _ in 0..3 {
+            c.advance(&map, Transform::IDENTITY, 1. / 30.);
+            let island = c.island.as_ref().unwrap();
+            let b = &island.links;
+            let grip = &island.grips[1];
+            let gap = b[GUN]
+                .at
+                .transform_point(grip.socket)
+                .distance(b[ARM[1] + 2].centre());
+            assert!(!grip.broken && gap < 0.05, "lift {lift}, slip {gap}");
+            assert!(b[GUN].body.angular_velocity.length() < 13.);
+        }
+        let drop = y - c.island.as_ref().unwrap().links[GUN].centre().y;
+        assert!(drop > 0.12, "lift {lift}, drop {drop}");
+    }
+}

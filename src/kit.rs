@@ -1929,7 +1929,12 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
                         Visibility::Hidden
                     });
                 }
-                *transform = part.pose(figure);
+                *transform = if let Some(c) = fall.filter(|c| c.has_optics()) {
+                    Transform::from_translation(injury::RIFLE + figure.raise)
+                        .with_rotation(c.weapon_rotation(figure))
+                } else {
+                    part.pose(figure)
+                };
                 continue;
             }
             if matches!(part, ArmJoint::SpentMagazine)
@@ -1944,14 +1949,6 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
                 if !show {
                     continue;
                 }
-            }
-            if let Some(fall) = fall
-                && fall.has_optics()
-                && matches!(part, ArmJoint::Binoculars)
-            {
-                *transform = Transform::from_translation(injury::RIFLE + figure.raise)
-                    .with_rotation(fall.weapon_rotation(figure));
-                continue;
             }
             *transform = match *part {
                 ArmJoint::SpentMagazine => props.spent.unwrap_or_default(),

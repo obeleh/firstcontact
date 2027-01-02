@@ -51,6 +51,7 @@ struct Grip {
     fingers: [f32; 5],
     duration: f32,
     broken: bool,
+    barrel: bool,
 }
 
 impl Grip {
@@ -62,7 +63,15 @@ impl Grip {
             socket: gun.rotation.inverse() * (hand - gun.translation),
             fingers: f.drivers().fingers[i],
             duration: 0.37 + 0.19 * phase,
-            broken: f.hold.is_some() || f.climbing,
+            barrel: f.hold.is_some(),
+            // The carrying hand stays on the right barrel throughout
+            // the lift. The other glove only joins it near the eyes.
+            broken: f.climbing
+                || f.hold.is_some_and(|h| {
+                    let palm = h.pair.rotation.inverse() * (f.hands[i] - h.pair.translation);
+                    let barrel = vec3(SIDES[i] * 0.034, 0., palm.z.clamp(-0.125, -0.025));
+                    palm.distance(barrel) > 0.072
+                }),
         }
     }
 
@@ -84,7 +93,7 @@ impl Grip {
         if contacts
             .iter()
             .any(|c| c.a == j && c.b == COUNT && c.gap <= 0.001)
-            || error.length() > 0.18
+            || error.length() > if self.barrel { 0.080 } else { 0.18 }
             || load.length() > 330.
         {
             self.broken = true;
@@ -95,7 +104,21 @@ impl Grip {
         let limit = if i == 0 { 90. } else { 120. };
         let impulse = load.clamp_length_max(limit) * (H * (1. - super::ease(t / self.duration)));
         b[j].body.linear_velocity -= impulse / b[j].mass;
-        b[GUN].apply_linear_impulse_at_point(impulse, socket);
+        if self.barrel {
+            // The glove wraps both sides of the short barrel. Transfer
+            // translation through the centre and roll with the wrist.
+            // A point pull at the back of the hand would spin the light
+            // pair about its narrow axis as soon as the elbows part.
+            let turn = b[j].body.angular_velocity;
+            let pair = &mut b[GUN];
+            pair.body.linear_velocity += impulse / pair.mass;
+            pair.body.angular_velocity = pair
+                .body
+                .angular_velocity
+                .lerp(turn, 0.22 * (1. - super::ease(t / self.duration)));
+        } else {
+            b[GUN].apply_linear_impulse_at_point(impulse, socket);
+        }
     }
 }
 
