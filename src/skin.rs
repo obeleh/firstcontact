@@ -990,7 +990,6 @@ fn mix_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
     brows_follow(&mut rig, cue.gaze, driver);
     pain(&mut rig, cue.flinch.max(0.4 * cue.shot));
     aim(&mut rig, cue.ads);
-    breathe(&mut rig, cue, driver);
     if let Some((t, line)) = cue.speech {
         for (viseme, w) in face_speech::weights(line, t) {
             for &(name, mix) in viseme.mix() {
@@ -998,6 +997,7 @@ fn mix_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
             }
         }
     }
+    breathe(&mut rig, cue, driver);
     for w in &mut rig.0 {
         *w = w.clamp(0., 1.);
     }
@@ -1049,15 +1049,45 @@ fn breathe(rig: &mut FaceRig, cue: &Cue<'_>, driver: &FaceDriver) {
             effort,
         )
     });
+    let inhale = 0.5 + 0.5 * breath;
+    // At sprint pace (4.5 m/s) leave the jaw slightly parted even on
+    // exhale. Follow the whole recovery tail, below the running threshold.
+    let load = (effort / 0.75).min(1.);
+    let open = driver.jaw_open * inhale + load * (0.035 + 0.055 * inhale);
+    rig.0[JAW_OPEN] = rig.0[JAW_OPEN].max(open);
+    rig.both(LOWER_DOWN, 0.13 * load * inhale);
+    rig.both(SNEER, (0.025 + 0.17 * load) * inhale);
     let run = ((effort * 6. - 2.) / 1.5).clamp(0., 1.);
-    rig.add(
-        JAW_OPEN,
-        (driver.jaw_open + 0.065 * run) * (0.5 + 0.5 * breath),
-    );
     rig.both(STRETCH, 0.35 * run);
     rig.both(BROW_DOWN, 0.3 * run);
-    rig.both(SNEER, 0.15 * run);
     rig.both(SQUINT, 0.2 * run);
+
+    // PP (p/b/m) holds contact for the whole consonant, including
+    // overlaps with adjacent vowels. Ease over the half-unit shoulders
+    // of the speech envelope. The nose and chest keep their own phase.
+    let Some((t, line)) = cue.speech else { return };
+    let x = line
+        .iter()
+        .filter(|v| v.0 == face_speech::Viseme::PP)
+        .map(|&(_, start, duration)| 1. + 2. * (t - start).min(start + duration - t))
+        .fold(0., f32::max)
+        .min(1.);
+    if x > 0. {
+        let seal = x * x * (3. - 2. * x);
+        for k in [JAW_OPEN, arkit("mouthFunnel"), arkit("mouthShrugUpper")]
+            .into_iter()
+            .chain(STRETCH)
+            .chain(LOWER_DOWN)
+            .chain(UPPER_UP)
+        {
+            rig.0[k] *= 1. - seal;
+        }
+        // Rolling the lips fully in pulls the corners apart on both scans.
+        for k in [arkit("mouthRollLower"), arkit("mouthRollUpper")] {
+            rig.0[k] *= 1. - 0.65 * seal;
+        }
+        rig.add(arkit("mouthClose"), 0.02 * seal);
+    }
 }
 
 /// Small, slow, lopsided changes round the eyes, brows and mouth, each
@@ -2516,6 +2546,65 @@ mod rig_tests {
             ..cue(1.)
         });
         assert!(run.get("mouthStretchLeft") > 0.3 && run.get("browDownRight") > 0.3);
+    }
+
+    #[test]
+    fn recovery_follows_the_chest_after_the_feet_stop() {
+        let sample = |wave, effort| {
+            drive(&Cue {
+                respiration: Some((wave, effort)),
+                ..cue(1.)
+            })
+        };
+        let peak = sample(1., 0.75);
+        let out = sample(-1., 0.75);
+        let rest = sample(1., 0.);
+        // At zero ground speed a recovering soldier still draws a breath.
+        assert!((0.08..0.13).contains(&peak.0[JAW_OPEN]));
+        assert!(out.0[JAW_OPEN] > rest.0[JAW_OPEN]);
+        for k in [JAW_OPEN, LOWER_DOWN[0], LOWER_DOWN[1], SNEER[0], SNEER[1]] {
+            let half = sample(1., 0.375).0[k];
+            assert!(peak.0[k] > half && half > rest.0[k], "{}", ARKIT[k]);
+            assert!(peak.0[k] > out.0[k], "{}", ARKIT[k]);
+        }
+        assert_eq!(sample(-1., 0.).0[JAW_OPEN], 0.);
+    }
+
+    #[test]
+    fn bilabials_hold_through_inhalation_and_overlapping_vowels() {
+        use face_speech::Viseme::PP;
+        let line = face_speech::visemes("Move back, push");
+        let at = |t| {
+            drive(&Cue {
+                respiration: Some((1., 0.75)),
+                speech: Some((t, &line)),
+                ..cue(1.)
+            })
+        };
+        let mut closures = 0;
+        for &(v, start, duration) in &line {
+            if v != PP {
+                continue;
+            }
+            closures += 1;
+            for step in 0..=10 {
+                let t = start + duration * (step as f32 / 10.);
+                let rig = at(t);
+                for k in [
+                    JAW_OPEN,
+                    arkit("mouthFunnel"),
+                    STRETCH[0],
+                    LOWER_DOWN[0],
+                    UPPER_UP[0],
+                ] {
+                    assert_eq!(rig.0[k], 0., "{} at {t}", ARKIT[k]);
+                }
+                assert!(rig.get("noseSneerLeft") > 0.1);
+                assert!(rig.get("mouthRollUpper") > 0.);
+            }
+            assert!(at(start + duration + 0.5).0[JAW_OPEN] > 0.08);
+        }
+        assert_eq!(closures, 3);
     }
 
     #[test]
