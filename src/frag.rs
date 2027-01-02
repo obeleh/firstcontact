@@ -20,12 +20,26 @@ pub struct Grenades {
     pub trail: Vec<Vec3>,
     /// Rocket warheads going off: more fire on top of a blast.
     pub warheads: Vec<Vec3>,
+    /// Rounds that struck soil or gravel since the last frame.
+    pub kicks: Vec<Kick>,
     pub smokes: Vec<Smoke>,
     /// Centres of the motion sensors set down nearby (#209).
     pub sensors: Vec<Vec3>,
     /// The simulation clock, which times the sensors' blink.
     pub clock: f32,
 }
+
+/// The dust a round throws up where it strikes soil or gravel: a small
+/// cloud that shows, through a scope, where the shot landed.
+#[derive(Clone, Copy, Debug)]
+pub struct Kick {
+    pub at: Vec3,
+    pub normal: Vec3,
+    pub color: Color,
+}
+
+/// How long a round's dust hangs before it settles.
+const KICK_LIFE: f32 = 1.8;
 
 /// A motion sensor's LED flashes once in this many seconds. It makes no
 /// sound, so only sight gives it away (#359).
@@ -474,6 +488,13 @@ enum Motion {
         burn: f32,
         width: f32,
     },
+    /// A round's dust, thrown off the ground and spreading to `size`
+    /// metres across.
+    Kick {
+        velocity: Vec3,
+        size: f32,
+        angle: f32,
+    },
     Spark(Vec3),
     Fragment(Vec3),
 }
@@ -553,6 +574,7 @@ pub fn forget(world: &mut World) {
     grenades.launches.clear();
     grenades.trail.clear();
     grenades.warheads.clear();
+    grenades.kicks.clear();
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -613,6 +635,40 @@ fn puff(
         cull_mode: None,
         ..default()
     })
+}
+
+/// A few cards of dust off the struck face: one dense puff at the hole
+/// and lighter ones thrown up and out along the face's normal.
+fn kick_dust(
+    commands: &mut Commands,
+    materials: &mut Assets<StandardMaterial>,
+    looks: &Looks,
+    kick: Kick,
+) {
+    let normal = kick.normal.normalize_or(Vec3::Y);
+    let side = normal.any_orthonormal_vector();
+    let seed = kick.at.dot(vec3(73., 53., 97.));
+    for i in 0..4 {
+        let k = i as f32 / 3.;
+        let (sin, cos) = (seed + i as f32 * 2.399_963_1).sin_cos();
+        let spread = Quat::from_axis_angle(normal, cos * 3.) * side * (0.15 + 0.35 * k);
+        let motion = Motion::Kick {
+            velocity: (normal * (1.6 + 1.4 * k) + spread * 1.2) * (0.9 + 0.2 * sin),
+            size: 0.28 + 0.14 * (1. - k),
+            angle: seed + sin * 3.,
+        };
+        commands.spawn((
+            Burst {
+                age: 0.,
+                life: KICK_LIFE * (0.75 + 0.25 * (1. - k)),
+                motion,
+            },
+            Mesh3d(looks.smoke_card.clone()),
+            MeshMaterial3d(puff(materials, looks, kick.color.with_alpha(0.))),
+            Transform::from_translation(kick.at + normal * 0.04).with_scale(Vec3::splat(0.05)),
+            bevy::light::NotShadowCaster,
+        ));
+    }
 }
 
 /// The flash and gas of a rocket launch: a long cone of fire and smoke
@@ -1774,6 +1830,9 @@ pub fn update(
             bevy::light::NotShadowCaster,
         ));
     }
+    for kick in std::mem::take(&mut grenades.kicks) {
+        kick_dust(&mut commands, &mut materials, &looks, kick);
+    }
     for pos in grenades.blasts.drain(..) {
         detonate(
             &mut commands,
@@ -1853,6 +1912,23 @@ pub fn update(
                 }
                 *velocity *= (-5. * dt).exp();
                 (*velocity + *drift * expansion + vec3(0.35 * t, 0.64, -0.12 * t)) * dt
+            }
+            Motion::Kick {
+                velocity,
+                size,
+                angle,
+            } => {
+                let radius = *size * (0.2 + 0.8 * (1. - (-age * 7.).exp()) + 0.3 * t);
+                pose.scale = vec3(radius, radius * 0.85, 1.);
+                pose.rotation = camera.rotation() * Quat::from_rotation_z(*angle);
+                if let Some(mut material) = materials.get_mut(&material.0) {
+                    material
+                        .base_color
+                        .set_alpha(0.6 * (age / 0.03).min(1.) * fade);
+                }
+                *velocity *= (-6. * dt).exp();
+                velocity.y -= 0.8 * dt;
+                *velocity * dt
             }
             Motion::Spark(velocity) => {
                 pose.scale.z *= (-10. * dt).exp();

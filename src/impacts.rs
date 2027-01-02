@@ -48,6 +48,15 @@ impl Surface {
         }
     }
 
+    /// The dust a strike throws up, on faces loose enough to give it.
+    fn dust(self) -> Option<Color> {
+        match self {
+            Self::Earth => Some(scene::color(0x7d6852)),
+            Self::Gravel => Some(scene::color(0x8c806e)),
+            _ => None,
+        }
+    }
+
     // One jagged, shaded crater per material and look. Only the transform
     // varies per hit.
     fn scar(self, look: Look) -> Mesh {
@@ -130,6 +139,9 @@ pub(super) struct Look {
     pub exit: bool,
 }
 
+/// A mark this many seconds old is too late to throw up dust.
+const KICK_WINDOW: f32 = 0.25;
+
 /// The diagnostic mark, wide enough to find across a room.
 const RED: Color = Color::srgb(1., 0.05, 0.03);
 const RED_RADIUS: f32 = 0.03;
@@ -163,6 +175,15 @@ pub(super) fn prewarm(
     ));
 }
 
+/// What a fresh strike throws off: debris lines, and dust handed to the
+/// grenades' effects once per mark.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Effects<'w, 's> {
+    gizmos: Gizmos<'w, 's>,
+    grenades: ResMut<'w, super::frag::Grenades>,
+    kicked: Local<'s, Vec<(f32, Vec3)>>,
+}
+
 pub(super) fn draw(
     mut commands: Commands,
     c: Res<Controls>,
@@ -174,8 +195,15 @@ pub(super) fn draw(
         &mut MeshMaterial3d<StandardMaterial>,
         &mut Transform,
     )>,
-    mut gizmos: Gizmos,
+    mut effects: Effects,
 ) {
+    let Effects {
+        gizmos,
+        grenades,
+        kicked,
+    } = &mut effects;
+    // Each fresh mark throws up its dust once.
+    kicked.retain(|&(at, _)| (0.0..KICK_WINDOW * 2.).contains(&(c.elapsed - at)));
     let mut used = 0;
     for mark in &c.marks {
         let Some(normal) = mark.hit.normal.try_normalize() else {
@@ -200,9 +228,21 @@ pub(super) fn draw(
             }
             _ => (face * Quat::from_rotation_z(seed), 1.),
         };
+        let key = (mark.confirmed, mark.hit.point);
+        if (0.0..KICK_WINDOW).contains(&(c.elapsed - mark.confirmed))
+            && !kicked.contains(&key)
+            && let Some(color) = kind.dust()
+        {
+            kicked.push(key);
+            grenades.kicks.push(super::frag::Kick {
+                at: pos,
+                normal,
+                color,
+            });
+        }
         let age = c.elapsed - mark.confirmed;
         if (0.0..0.18).contains(&age) {
-            debris(&mut gizmos, kind, pos, rotation, age);
+            debris(gizmos, kind, pos, rotation, age);
         }
         if kind == Surface::Water {
             continue;
