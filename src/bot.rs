@@ -81,6 +81,8 @@ const CROSSFIRE_MAX: f32 = 1.92;
 /// threat narrows below this, in radians.
 const CROSSFIRE_KEEP: f32 = 0.44;
 /// The nearest and furthest from the threat a post is taken, in metres.
+/// A bot that comes nearer than `CROSSFIRE_NEAR` to an enemy it has seen
+/// stands off to a post at least that far away.
 const CROSSFIRE_NEAR: f32 = 8.;
 const CROSSFIRE_FAR: f32 = 30.;
 /// How far a post keeps out of the human's line to the threat, and the
@@ -148,6 +150,11 @@ fn door_post(map: &Range, human: Mate) -> Option<DoorPost> {
     .then_some(DoorPost { at, watch })
 }
 
+/// Backing off to a stand-off post, each metre a post falls short of the
+/// weapon's preferred range costs this many metres of walk: in the open a
+/// bot walks back to that range, and nearer only where the far posts are
+/// out of sight or reach, or the nearer one has cover.
+const STAND_OFF_SHORT: f32 = 1.25;
 /// With no second angle, how far behind the human an escort waits, in
 /// metres, rather than stacking in the same doorway.
 const CROSSFIRE_BEHIND: f32 = 4.;
@@ -225,7 +232,8 @@ struct Flank {
 }
 
 /// Where an escort covers `threat` from a second angle beside its human
-/// (#696), picked while the threat was last known at `threat_at`.
+/// (#696), or a bot stands off from it, picked while the threat was last
+/// known at `threat_at`.
 #[derive(Clone, Copy, Debug)]
 struct Post {
     threat: u64,
@@ -337,7 +345,8 @@ pub struct Bot {
     scout_slot: Option<usize>,
     attack: Option<Attack>,
     squad: Squad,
-    /// The crossfire post held while escorting a human.
+    /// The crossfire post held while escorting a human, or the stand-off
+    /// post held after coming too close to an enemy.
     post: Option<Post>,
     /// No crossfire post is looked for before this tick.
     next_post: u32,
@@ -1314,6 +1323,111 @@ impl Bot {
         Some(at)
     }
 
+    /// Whether this bot keeps its distance from `threat`: an enemy it has
+    /// seen, while it is neither escorting, under orders nor flanking.
+    fn may_stand_off(&self, threat: &Memory) -> bool {
+        !self.escorting
+            && self.attack.is_none()
+            && threat.last_visual.is_some()
+            && self.flanking().is_none()
+    }
+
+    /// Where a bot that has come within [`CROSSFIRE_NEAR`] of an enemy it
+    /// has seen fights them from instead: a post at least that far off,
+    /// towards the weapon's `desired_distance`, in sight of the enemy's
+    /// last known position and preferably behind low cover. With a teammate
+    /// already fighting or working round the enemy, the post makes a
+    /// crossfire with them as an escort's does ([`crossfire_post`]); alone,
+    /// it swings up to [`CROSSFIRE_MAX`] either way from the bot's own line.
+    /// The post is held until
+    /// the enemy moves on or comes close to it. None for escorts, bots
+    /// under orders or flanking, and with no post to be had, as in a small
+    /// room.
+    fn stand_off(
+        &mut self,
+        map: &Range,
+        nav: &mut Nav,
+        me: &Player,
+        threat: &Memory,
+        params: &Params,
+    ) -> Option<Vec3> {
+        if !self.may_stand_off(threat) {
+            return None;
+        }
+        let covering: Vec<Vec3> = self
+            .mates
+            .iter()
+            .filter(|m| m.engaging == Some(threat.id) || m.flanking == Some(threat.id))
+            .map(|m| m.feet)
+            .collect();
+        if let Some(post) = self.post
+            && post.threat == threat.id
+            && post.threat_at.distance(threat.feet) <= REPLAN
+            && (post.at - threat.feet).xz().length() >= CROSSFIRE_NEAR - 2.
+            && covering
+                .iter()
+                .all(|&m| post_clear(m, threat.feet, post.at))
+        {
+            // Twice a second, check the post is still a straight walk: a
+            // dash to cover can leave the bot somewhere it is not.
+            if self.tick < self.next_post || (post.at - me.feet).xz().length() < POST_REACHED {
+                return Some(post.at);
+            }
+            if nav.clear(map, me.feet, post.at) {
+                self.next_post = self.tick + 32;
+                return Some(post.at);
+            }
+        }
+        self.post = None;
+        if (threat.feet - me.feet).xz().length() >= CROSSFIRE_NEAR || self.tick < self.next_post {
+            return None;
+        }
+        self.next_post = self.tick + 32;
+        let far = params.desired_distance.clamp(CROSSFIRE_NEAR, CROSSFIRE_FAR);
+        let rings = [CROSSFIRE_NEAR, (CROSSFIRE_NEAR + far) / 2., far];
+        // Backing off, not walking past the enemy to the far side.
+        let pass_off = (threat.feet - me.feet).xz().length() - 0.5;
+        let mate = covering.iter().copied().min_by(|a, b| {
+            a.distance_squared(me.feet)
+                .total_cmp(&b.distance_squared(me.feet))
+        });
+        let fan = match mate {
+            Some(mate) => Fan {
+                from: mate,
+                swing: (CROSSFIRE_MIN, CROSSFIRE_MAX),
+                aim: Some(CROSSFIRE_ANGLE),
+                rings,
+                short: STAND_OFF_SHORT,
+                walk_from: None,
+                pass_off,
+            },
+            None => Fan {
+                from: me.feet,
+                swing: (0., CROSSFIRE_MAX),
+                aim: None,
+                rings,
+                short: STAND_OFF_SHORT,
+                walk_from: None,
+                pass_off,
+            },
+        };
+        let at = fan_post(
+            map,
+            nav,
+            me.feet,
+            threat.feet,
+            threat.height,
+            &fan,
+            &covering,
+        )?;
+        self.post = Some(Post {
+            threat: threat.id,
+            threat_at: threat.feet,
+            at,
+        });
+        Some(at)
+    }
+
     /// Whether a teammate stands within [`FRIENDLY_CLEARANCE`] of the line
     /// of fire from `eye` along `dir`, out to `range`.
     fn mate_in_line(&self, eye: Vec3, dir: Vec3, range: f32) -> bool {
@@ -2087,9 +2201,10 @@ impl Bot {
         let target =
             target.filter(|m| m.visible || (self.attack.is_none() && !self.returning_to_team));
         let door = self.doorway.filter(|_| !target.is_some_and(|m| m.visible));
-        let post = target
-            .filter(|_| door.is_none())
-            .and_then(|mem| self.crossfire(map, nav, me, mem));
+        let post = target.filter(|_| door.is_none()).and_then(|mem| {
+            self.crossfire(map, nav, me, mem)
+                .or_else(|| self.stand_off(map, nav, me, mem, params))
+        });
         if target.is_none() {
             self.post = None;
         }
@@ -2148,7 +2263,8 @@ impl Bot {
                 rally
             }
             // An escort covers a known threat from a second angle beside its
-            // human, and holds the post while the human moves (#696).
+            // human, and holds the post while the human moves (#696). A bot
+            // too close to an enemy holds its stand-off post the same way.
             Some(_) if let Some(at) = post => {
                 if (at - me.feet).with_y(0.).length() < POST_REACHED {
                     self.trip = None;
@@ -2164,6 +2280,17 @@ impl Bot {
                     return (Vec2::ZERO, false);
                 };
                 Some(at)
+            }
+            // Close to an enemy it has seen but lost, with no post to stand
+            // off to, a bot waits for them to show rather than walk in on
+            // them.
+            Some(mem)
+                if self.may_stand_off(mem)
+                    && (mem.feet - me.feet).xz().length() < CROSSFIRE_NEAR =>
+            {
+                self.trip = None;
+                self.last_feet = me.feet;
+                return (Vec2::ZERO, false);
             }
             Some(mem) => self.flank_point(map, me, mem).or_else(|| {
                 let at = self.search_point(map, mem);
@@ -2377,6 +2504,19 @@ impl Bot {
                         self.last_feet = me.feet;
                         return (Vec2::ZERO, false);
                     }
+                }
+                // Too close, with no post to fall back to: fight, backing
+                // straight off where the ground allows, rather than circle.
+                if lane.is_none() && dist < CROSSFIRE_NEAR {
+                    let back = Vec3::new(-forward.x, 0., -forward.y);
+                    let step = self.avoid_obstacles(map, me, back);
+                    let step = if step.dot(back) > 0.85 {
+                        step
+                    } else {
+                        Vec3::ZERO
+                    };
+                    self.last_feet = me.feet;
+                    return ((Quat::from_rotation_y(me.yaw).inverse() * step).xz(), false);
                 }
                 let v = forward * advance + right * lane.unwrap_or(self.strafe_sign) * 0.8;
                 Vec3::new(v.x, 0.0, v.y)
@@ -3016,6 +3156,9 @@ fn find_cover(
     reach: f32,
 ) -> Option<CoverSite> {
     let mut best: Option<(f32, CoverSite)> = None;
+    // Cover never takes a bot within stand-off range of the threat, or
+    // nearer it than the bot already is, on the way or once there.
+    let keep = (start - threat).xz().length().min(CROSSFIRE_NEAR) - 0.5;
     let rings = (reach / COVER_SPACING) as usize;
     for ring in 1..=rings {
         let radius = ring as f32 * COVER_SPACING;
@@ -3034,7 +3177,10 @@ fn find_cover(
                 continue;
             };
             let feet = at.with_y(floor.point.y);
-            if !hidden(map, threat, feet, KNEEL_HEIGHT) {
+            if (feet - threat).xz().length() < keep
+                || off_line(threat, start, feet) < keep
+                || !hidden(map, threat, feet, KNEEL_HEIGHT)
+            {
                 continue;
             }
             let low = !hidden(map, threat, feet, STAND_HEIGHT);
@@ -3121,21 +3267,73 @@ fn crossfire_post(
     threat: Vec3,
     height: f32,
 ) -> Option<Vec3> {
+    let range = (human - threat)
+        .xz()
+        .length()
+        .clamp(CROSSFIRE_NEAR, CROSSFIRE_FAR);
+    let fan = Fan {
+        from: human,
+        swing: (CROSSFIRE_MIN, CROSSFIRE_MAX),
+        aim: Some(CROSSFIRE_ANGLE),
+        rings: [0.8, 1., 1.2].map(|scale| range * scale),
+        short: 0.,
+        walk_from: Some(human),
+        pass_off: 0.,
+    };
+    fan_post(map, nav, start, threat, height, &fan, &[human])
+}
+
+/// The posts [`fan_post`] tries round a threat.
+struct Fan {
+    /// The fan swings out from the line between this point and the threat.
+    from: Vec3,
+    /// The narrowest and widest swing from that line, either way, in radians.
+    swing: (f32, f32),
+    /// The swing a post is scored towards, if any.
+    aim: Option<f32>,
+    /// The distances from the threat tried, in metres, furthest last.
+    rings: [f32; 3],
+    /// What each metre a post falls short of the furthest ring costs, in
+    /// metres of walking.
+    short: f32,
+    /// A post may also be a straight walk from here rather than the bot.
+    walk_from: Option<Vec3>,
+    /// The walk from the bot to a post keeps at least this far from the
+    /// threat, in metres.
+    pass_off: f32,
+}
+
+/// The best post on `fan` for a bot at `start` to fight a threat last known
+/// at `threat` (feet) and `height` tall. A post must be standable, keep out
+/// of the way of each teammate in `mates` ([`post_clear`]), see the threat
+/// standing, and be a straight walk from the bot, keeping the fan's
+/// `pass_off` from the threat, or from the fan's `walk_from`. A post
+/// is scored on its swing, then the walk there and how far short of the
+/// furthest ring it falls; low cover, which hides the bot kneeling, counts
+/// for a few metres more.
+fn fan_post(
+    map: &Range,
+    nav: &mut Nav,
+    start: Vec3,
+    threat: Vec3,
+    height: f32,
+    fan: &Fan,
+    mates: &[Vec3],
+) -> Option<Vec3> {
     let eye = threat + Vec3::Y * (height - 0.12);
-    let from = (human - threat).with_y(0.);
-    let dir = from.normalize_or_zero();
+    let dir = (fan.from - threat).with_y(0.).normalize_or_zero();
     if dir == Vec3::ZERO {
         return None;
     }
-    let range = from.length().clamp(CROSSFIRE_NEAR, CROSSFIRE_FAR);
-    let top = human.y.max(threat.y) + 3.;
+    let top = fan.from.y.max(threat.y) + 3.;
+    let far = fan.rings[2];
     let mut best: Option<(f32, Vec3)> = None;
     const STEPS: usize = 10;
     for side in [1., -1.] {
         for k in 0..=STEPS {
-            let angle = CROSSFIRE_MIN + (CROSSFIRE_MAX - CROSSFIRE_MIN) * k as f32 / STEPS as f32;
-            for scale in [0.8, 1., 1.2] {
-                let at = threat + Quat::from_rotation_y(side * angle) * dir * range * scale;
+            let angle = fan.swing.0 + (fan.swing.1 - fan.swing.0) * k as f32 / STEPS as f32;
+            for ring in fan.rings {
+                let at = threat + Quat::from_rotation_y(side * angle) * dir * ring;
                 let Some(floor) = map
                     .ray(at.with_y(top), Vec3::NEG_Y, 8.)
                     .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
@@ -3144,10 +3342,12 @@ fn crossfire_post(
                 };
                 let post = at.with_y(floor.point.y);
                 let low = hidden(map, eye, post, KNEEL_HEIGHT);
-                let score = (angle - CROSSFIRE_ANGLE).abs() * 10. + post.distance(start) / 5.
+                let score = fan.aim.map_or(0., |aim| (angle - aim).abs() * 10.)
+                    + (post.distance(start) + (far - ring) * fan.short) / 5.
                     - if low { 2. } else { 0. };
                 if best.is_some_and(|(b, _)| b <= score)
-                    || !post_clear(human, threat, post)
+                    || off_line(threat, start, post) < fan.pass_off
+                    || !mates.iter().all(|&m| post_clear(m, threat, post))
                     || !map.fits(post + Vec3::Y * 0.02, STAND_HEIGHT)
                 {
                     continue;
@@ -3155,7 +3355,8 @@ fn crossfire_post(
                 let sight = post + Vec3::Y * (STAND_HEIGHT - 0.1);
                 let d = eye - sight;
                 if map.ray(sight, d.normalize(), d.length()).is_some()
-                    || !(nav.clear(map, start, post) || nav.clear(map, human, post))
+                    || !(nav.clear(map, start, post)
+                        || fan.walk_from.is_some_and(|from| nav.clear(map, from, post)))
                 {
                     continue;
                 }
@@ -6457,6 +6658,164 @@ mod tests {
                 },
             );
             assert!(!bot.scouting());
+        }
+    }
+
+    /// Ticks a bot that starts `start`, facing a still enemy at `enemy`
+    /// who keeps firing, spends within 5 m of them over `secs`, and of
+    /// those the ticks it was moving.
+    fn close_ticks(
+        map: &Range,
+        nav: &mut Nav,
+        start: Vec3,
+        enemy: Vec3,
+        seed: u64,
+        secs: f32,
+    ) -> (usize, usize) {
+        let mut them = Player {
+            feet: enemy,
+            ..default()
+        };
+        them.walk(map, Vec2::ZERO, false, DT);
+        let d = enemy - start;
+        let mut me = Player {
+            feet: start,
+            yaw: (-d.x).atan2(-d.z),
+            ..default()
+        };
+        me.walk(map, Vec2::ZERO, false, DT);
+        let mut bot = Bot::new(1 + (seed % 5) as u8, seed);
+        let mut close = (0, 0);
+        for tick in 0..(secs / DT) as usize {
+            let before = me.feet;
+            if tick % 64 == 0 {
+                bot.hear(map, &me, 7, them.eye());
+            }
+            nav.begin_tick();
+            bot.think(map, nav, &me, &[(7, &them)]).apply(&mut me, map);
+            me.ammo = me.ammo.max(1);
+            if (me.feet - them.feet).xz().length() < 5. {
+                close.0 += 1;
+                if (me.feet - before).xz().length() > 0.01 {
+                    close.1 += 1;
+                }
+            }
+        }
+        close
+    }
+
+    /// Bot starts 3 to 4.5 m from each of `enemies`, in sight of them.
+    fn close_contacts(map: &Range, enemies: &[Vec3]) -> Vec<(Vec3, Vec3)> {
+        let mut pairs = vec![];
+        for &e in enemies {
+            let Some(y) = landing(map, e + Vec3::Y * 2.) else {
+                continue;
+            };
+            let e = e.with_y(y);
+            for k in 0..6 {
+                let a = k as f32 * std::f32::consts::TAU / 6.;
+                let r = 3. + (k % 2) as f32 * 1.5;
+                let s = e + vec3(a.cos(), 0., a.sin()) * r;
+                let Some(y) = landing(map, s + Vec3::Y * 1.) else {
+                    continue;
+                };
+                let s = s.with_y(y);
+                if (y - e.y).abs() > 0.5 || !map.fits(s + Vec3::Y * 0.02, STAND_HEIGHT) {
+                    continue;
+                }
+                let (from, to) = (s + Vec3::Y * 1.5, e + Vec3::Y * 1.5);
+                if map
+                    .ray(from, (to - from).normalize(), from.distance(to))
+                    .is_some()
+                {
+                    continue;
+                }
+                pairs.push((s, e));
+            }
+        }
+        pairs
+    }
+
+    #[test]
+    fn a_bot_too_close_stands_off_and_a_second_one_makes_a_crossfire() {
+        // Open ground inside the Range's bounds, which end at z = 12.
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, -45.), vec3(80., 1., 80.), 0);
+        let enemy = Player {
+            feet: vec3(0., 0., -45.),
+            ..default()
+        };
+        // A teammate already fights the enemy from 20 m to the south.
+        let lead = Mate {
+            engaging: Some(9),
+            ..human_at(vec3(0., 0., -25.))
+        };
+        for mates in [vec![], vec![lead]] {
+            let mut bot = Bot::new(3, 31);
+            let mut me = Player {
+                feet: vec3(-2., 0., -42.),
+                // Facing the enemy.
+                yaw: (-2_f32).atan2(3.),
+                ..default()
+            };
+            let mut nav = Nav::default();
+            let mut last = me.feet;
+            let mut still = 0;
+            for _ in 0..64 * 16 {
+                nav.begin_tick();
+                bot.see_team(&mates, &[]);
+                let before = me.feet;
+                bot.think(&map, &mut nav, &me, &[(9, &enemy)])
+                    .apply(&mut me, &map);
+                still = if me.feet.distance(before) < 0.005 {
+                    still + 1
+                } else {
+                    0
+                };
+                last = me.feet;
+            }
+            let range = (last - enemy.feet).xz().length();
+            assert!(
+                range >= CROSSFIRE_NEAR - 1.,
+                "{} mates: {range} m off",
+                mates.len()
+            );
+            assert!(still >= 64, "{} mates: still moving at {last}", mates.len());
+            // Alone in the open, it backs off to its rifle's range.
+            let preferred = kit::params_with(3, me.arm()).desired_distance;
+            if mates.is_empty() {
+                assert!(range > preferred - 4., "{range} m off, not {preferred}");
+            }
+            if let Some(lead) = mates.first() {
+                let angle = angle_at(enemy.feet, lead.feet, last);
+                assert!(
+                    (CROSSFIRE_MIN - 0.1..=CROSSFIRE_MAX + 0.1).contains(&angle),
+                    "{angle} rad from the teammate's line at {last}"
+                );
+                assert!(
+                    post_clear(lead.feet, enemy.feet, last),
+                    "{last} is in the way"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bots_that_meet_an_enemy_indoors_do_not_circle_them() {
+        // Rooms and the terrace on Embassy where bots used to hover and
+        // circle within 5 m of a still enemy.
+        let map = crate::sim::Level::Embassy.build();
+        let mut nav = Nav::with_budget(400);
+        let rooms = [vec3(7., 0., -29.), vec3(7., 0., -44.), vec3(-28., 0., -37.)];
+        let runs = close_contacts(&map, &rooms);
+        assert!(runs.len() >= 6, "{} contacts", runs.len());
+        for (i, &(start, enemy)) in runs.iter().enumerate() {
+            let (close, moving) = close_ticks(&map, &mut nav, start, enemy, i as u64 + 1, 12.);
+            let (close, moving) = (close as f32 * DT, moving as f32 * DT);
+            assert!(
+                moving < 3.,
+                "from {start}: moved {moving} s of {close} s within 5 m of {enemy}"
+            );
         }
     }
 }
