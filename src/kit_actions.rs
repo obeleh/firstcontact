@@ -8,8 +8,10 @@ fn ease(t: f32) -> f32 {
     v * v * (3. - 2. * v)
 }
 
-/// The well is clear when the old magazine leaves the support hand.
-pub(super) const DROP: f32 = 0.34;
+/// The empty has travelled 95 mm down the well at this point. It is
+/// already free while the opening glove follows through underneath it.
+pub(super) const DROP: f32 = 0.32;
+const FOLLOW_THROUGH: f32 = 0.34;
 pub(super) const TAKE: f32 = 0.45;
 pub(super) const CLEAR: f32 = 0.565;
 const SEAT: f32 = 0.77;
@@ -65,7 +67,7 @@ pub(super) fn reload(f: &mut Figure, support: Quat, pad: Vec3) {
     if (DROP..SEAT).contains(&f.reload) && f.prone <= 0.5 {
         let fresh = pouch(f);
         let held = fresh.transform_point(Vec3::NEG_Y * 0.055);
-        let meet = ease((f.reload - DROP) / (TAKE - DROP));
+        let meet = ease((f.reload - FOLLOW_THROUGH) / (TAKE - FOLLOW_THROUGH));
         let out = ease((f.reload - TAKE) / (CLEAR - TAKE));
         let join = ease((f.reload - CLEAR) / (SEAT - CLEAR));
         let lip = fresh.transform_point(vec3(-0.006, 0.013, -0.09));

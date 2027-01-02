@@ -463,24 +463,28 @@ impl Magazine {
                 .map_or(root.translation.y, |hit| hit.point.y);
             let height = (origin.translation.y - floor - 0.045).max(0.);
             let landing = (velocity.y + (velocity.y * velocity.y + 19.62 * height).sqrt()) / 9.81;
+            // The threshold usually falls between two drawn poses. Start
+            // gravity there, without pausing the empty for a whole frame.
+            let elapsed = dt * (phase - actions::DROP) / (phase - self.previous);
             self.released = Some(Drop {
                 origin,
                 velocity,
-                elapsed: 0.,
+                elapsed: elapsed.min(landing),
                 landing,
             });
+        } else if let Some(drop) = &mut self.released {
+            drop.elapsed = (drop.elapsed + dt).min(drop.landing);
         }
         self.previous = phase;
         let drop = self.released.as_mut()?;
         // Keep the most recent empty on the ground until the next ejection.
         let t = drop.elapsed;
-        drop.elapsed = (t + dt).min(drop.landing);
         let point = drop.origin.translation + drop.velocity * t - Vec3::Y * (4.905 * t * t);
         let spin = drop.origin.rotation * Quat::from_rotation_x(-5. * t);
         let at = root.rotation.inverse() * (point - root.translation) / root.scale;
         Some(
             Transform::from_translation(f.arms.rotation.inverse() * (at - f.arms.translation))
-                .with_rotation((root.rotation * f.arms.rotation).inverse() * spin),
+                .with_rotation(((root.rotation * f.arms.rotation).inverse() * spin).normalize()),
         )
     }
 }
@@ -707,6 +711,42 @@ mod tests {
                 assert!(stage.at_rifle(), "{name} {stage:?}");
                 println!("{name} cut {t:.2}: {:.2} mm, {peak:.1} deg/s", step * 1000.);
             }
+        }
+    }
+
+    #[test]
+    fn cleared_empty_keeps_falling_when_reload_freezes_and_the_rifle_moves() {
+        let map = sim::Range::default();
+        let mut magazine = Magazine::default();
+        let dt = 1. / 30.;
+        // Last two samples of extraction before an interruption. At 120 mm
+        // of pull the empty is clear even though the hand is still cupped.
+        let mut h = Handling {
+            reload: 0.313,
+            ..default()
+        };
+        let root = Transform::IDENTITY;
+        let before = pose(h);
+        assert!(magazine.props(root, &before, h, dt, &map).spent.is_none());
+        h.reload = 0.3366;
+        let f = pose(h);
+        let release = magazine.props(root, &f, h, dt, &map);
+        assert!(release.pouched);
+        let mut last = f.arms * release.spent.unwrap();
+        let grip = before.arms * actions::magazine(&before);
+        assert!(last.translation.distance(grip.translation) < 0.04);
+        let mut depth = 0.;
+        for frame in 1..=6 {
+            let root = Transform::from_xyz(0.1 * frame as f32, 0.3, 0.)
+                .with_rotation(Quat::from_rotation_y(0.25 * frame as f32));
+            let collapsed = pose(Handling::default());
+            let props = magazine.props(root, &collapsed, h, dt, &map);
+            assert!(props.pouched);
+            let world = root * (collapsed.arms * props.spent.unwrap());
+            let step = last.translation.y - world.translation.y;
+            assert!(step > depth && step < 0.11, "{frame}: {step}");
+            depth = step;
+            last = world;
         }
     }
 
