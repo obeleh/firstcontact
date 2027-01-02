@@ -347,6 +347,8 @@ const HEEL: f32 = 0.06;
 const ANKLE: f32 = 0.066;
 /// Contact point at the ball of the foot, relative to the ankle.
 pub const BOOT_BALL: Vec3 = vec3(0., -ANKLE, -BALL);
+/// Where the rear boot of a crouch stands on its toe cap, from its ankle.
+pub const BOOT_TOE_CAP: Vec3 = vec3(0., -ANKLE, -CROUCH_TOE);
 /// The heel and ball of a boot's sole, from its ankle.
 const SOLE: [Vec3; 2] = [vec3(0., -ANKLE, HEEL), BOOT_BALL];
 /// Ankle to the tip of the toe cap and to the back of the heel counter,

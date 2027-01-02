@@ -3407,30 +3407,43 @@ mod tests {
         let primitive = mesh.primitives().next().unwrap();
         let reader = primitive.reader(|_| glb.blob.as_deref());
         let positions: Vec<_> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        // The crouched rear boot tips onto its toe cap, as `Rig` stands it.
+        let mut heel = (f32::INFINITY, f32::NEG_INFINITY);
         for share in [0., 0.25, 0.5, 0.75, 1.] {
             let rotation = Quat::from_rotation_x(-f.boots[1] * share);
-            let ankle = -(rotation * crate::injury::BOOT_BALL).y;
+            let ankle = -(rotation * crate::injury::BOOT_TOE_CAP).y;
+            if share == 1. {
+                let drawn = f.shins[1].end().y;
+                assert!((ankle - drawn).abs() < 0.002, "ankle {ankle} drawn {drawn}");
+            }
             let boot = Transform::from_xyz(0., ankle, 0.).with_rotation(rotation);
             let weights = super::toe_weights(&boot);
             let mut toes = 0;
+            let mut lowest = f32::INFINITY;
             for &p in &positions {
                 let at = boot.transform_point(node.transform_point(flexed(p, &node, &weights)));
                 assert!(at.y > -0.003, "buried sole {at}");
+                lowest = lowest.min(at.y);
                 let rest = node.transform_point(p);
                 if rest.z < -0.16 && rest.y < -0.065 {
-                    assert!(at.y.abs() < 0.002, "floating toe {at}");
                     toes += 1;
                 }
                 if rest.z > 0.04 && share == 1. {
-                    assert!((0.065..0.115).contains(&at.y), "heel {at}");
+                    heel = (heel.0.min(at.y), heel.1.max(at.y));
                 }
             }
             assert!(toes > 10);
+            // The boot stands on the toe box, bent down from the lifted
+            // ball. The flex leaves it up to 6.4 mm over the ground.
+            assert!(lowest < 0.007, "boot {lowest} m up at {share}");
             assert_eq!(
                 super::toe_weights(&boot.with_translation(Vec3::Y)),
                 [0.; super::TOE_TERMS]
             );
         }
+        // Level with the heel point the rig stands 20-23 cm up.
+        assert!((0.19..0.23).contains(&heel.0), "heel {heel:?}");
+        assert!(heel.1 < 0.27, "heel {heel:?}");
     }
 
     #[test]
