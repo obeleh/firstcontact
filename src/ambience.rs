@@ -15,6 +15,8 @@ enum Bed {
     /// Weather (#491): a drizzle and a downpour.
     Rain,
     Downpour,
+    Desert,
+    ShelteredRain,
 }
 
 #[derive(Component)]
@@ -32,14 +34,15 @@ struct Ambience {
     shelter: f32,
     next_sample: f32,
     next_cue: f32,
-    levels: [f32; 5],
+    levels: [f32; 7],
     seed: u32,
-    level: Option<Level>,
+    level: Option<(Level, Option<[u8; 32]>)>,
+    water: Handle<AudioSource>,
 }
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, setup)
-        .add_systems(Update, (update, waterwheel_cues));
+        .add_systems(Update, (update, waterwheel_cues, running_water));
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>) {
@@ -48,6 +51,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         (Bed::Street, "amb-embassy-street.ogg"),
         (Bed::Room, "amb-embassy-room.ogg"),
         (Bed::Rain, "rain-light.ogg"),
+        (Bed::Desert, "amb-desert.ogg"),
+        (Bed::ShelteredRain, "rain-shelter.ogg"),
         (Bed::Downpour, "rain-heavy.ogg"),
     ] {
         commands.spawn((
@@ -68,9 +73,10 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         shelter: 0.,
         next_sample: 0.,
         next_cue: 4.,
-        levels: [0.; 5],
+        levels: [0.; 7],
         seed: getrandom::u32().unwrap_or(71039),
         level: None,
+        water: assets.load("amb-water.ogg"),
     });
 }
 
@@ -129,6 +135,7 @@ fn update(
     time: Res<Time>,
     map: Res<Range>,
     player: Res<Player>,
+    controls: Res<super::Controls>,
     browser: Res<Browser>,
     sky: Res<super::atmosphere::Sky>,
     mut ambience: ResMut<Ambience>,
@@ -139,9 +146,11 @@ fn update(
     mut cues: Query<(Entity, &OutdoorCue, Option<&mut AudioSink>)>,
 ) {
     let dt = time.delta_secs();
-    let eye = player.eye();
-    if ambience.level != Some(map.3) {
-        ambience.level = Some(map.3);
+    let listener = controls.listener.as_ref().unwrap_or(&player);
+    let eye = listener.eye();
+    if ambience.level != Some((map.3, map.4)) {
+        ambience.level = Some((map.3, map.4));
+        ambience.shelter = 0.;
         ambience.next_sample = 0.;
         ambience.next_cue = 4.;
         ambience.room = 0.;
@@ -149,8 +158,7 @@ fn update(
             commands.entity(entity).despawn();
         }
     }
-    let weather = weather_targets(&sky.now, 0., false);
-    if map.3 == Level::Embassy || weather.iter().any(|&level| level > 0.) {
+    {
         ambience.next_sample -= dt;
         if ambience.next_sample <= 0. {
             ambience.shelter = overhead_cover(&map, eye);
@@ -161,7 +169,28 @@ fn update(
     }
     let [wind, street, room] = targets(map.3, ambience.room, browser.open);
     let [gust, rain, downpour] = weather_targets(&sky.now, ambience.room, browser.open);
-    let desired = [wind.max(gust), street, room, rain, downpour];
+    let outside = 1. - ambience.room * 0.78;
+    let (breeze, town, desert) = if browser.open {
+        (0., 0., 0.)
+    } else {
+        match map.5.name.as_str() {
+            "oasis" => (0., 0., 0.33),
+            "waldau" => (0.15, 0.19, 0.),
+            "castle" | "temple" => (0.23, 0., 0.),
+            "kestrel-pass" | "the-country" => (0.32, 0., 0.),
+            _ => (0., 0., 0.),
+        }
+    };
+    let covered = ambience.room;
+    let desired = [
+        wind.max(breeze * outside).max(gust),
+        street + town * outside,
+        room,
+        rain * (1. - covered),
+        downpour * (1. - covered),
+        desert * outside,
+        (rain + downpour) * covered,
+    ];
     let mix = 1. - (-4.2 * dt).exp();
     for (gain, target) in ambience.levels.iter_mut().zip(desired) {
         *gain = gain.lerp(target, mix);
@@ -173,11 +202,13 @@ fn update(
             Bed::Room => 2,
             Bed::Rain => 3,
             Bed::Downpour => 4,
+            Bed::Desert => 5,
+            Bed::ShelteredRain => 6,
         };
         sink.set_volume(Volume::Linear(ambience.levels[i] * master.audible()));
     }
-    let outdoor = matches!(map.3, Level::Range | Level::Embassy);
-    if browser.open || !(outdoor || map.5.name == "the-country") {
+    let outdoor = matches!(map.3, Level::Range | Level::Embassy) || breeze > 0.;
+    if browser.open || !outdoor {
         for (_, _, sink) in &mut cues {
             if let Some(mut sink) = sink {
                 sink.set_volume(Volume::SILENT);
@@ -185,11 +216,7 @@ fn update(
         }
         return;
     }
-    let indoor_atten = if map.3 == Level::Embassy {
-        1. - ambience.room * 0.78
-    } else {
-        1.
-    };
+    let indoor_atten = outside;
     for (_, cue, sink) in &mut cues {
         if let Some(mut sink) = sink {
             sink.set_volume(Volume::Linear(
@@ -197,17 +224,22 @@ fn update(
             ));
         }
     }
-    if !outdoor {
-        return;
-    }
     ambience.next_cue -= dt;
     if ambience.next_cue > 0. {
         return;
     }
     if map.3 == Level::Embassy {
-        // Periodic faint wind creak from nearby swaying Embassy trees (#115).
-        ambience.next_cue = 9. + 10. * ambience.random();
-        let Some(clip) = clips.get(&ambience.creak) else {
+        // Keep birds off the street loop so they move between distant trees
+        // and never repeat in sync with traffic. Keep nearby tree creaks (#115).
+        ambience.next_cue = 12. + 12. * ambience.random();
+        let bird = ambience.room < 0.5 && sky.now.rain == 0. && ambience.random() < 0.65;
+        let (handle, distances, height, gain) = if bird {
+            let index = usize::from(ambience.random() < 0.5);
+            (&ambience.cues[index], 14. ..32., 6., 0.19)
+        } else {
+            (&ambience.creak, 4. ..34., 4.5, 0.16)
+        };
+        let Some(clip) = clips.get(handle) else {
             return;
         };
         let trees = map
@@ -215,7 +247,7 @@ fn update(
             .iter()
             .filter(|(name, pose)| {
                 matches!(*name, "fir" | "pine" | "birch" | "linden")
-                    && (4. ..34.).contains(&eye.distance(pose.translation))
+                    && distances.contains(&eye.distance(pose.translation))
             })
             .map(|(_, pose)| pose.translation);
         let mut chosen = None;
@@ -225,9 +257,8 @@ fn update(
             }
         }
         if let Some(tree) = chosen {
-            let position = tree + Vec3::Y * 4.5;
-            let gain = 0.16;
-            let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+            let position = tree + Vec3::Y * height;
+            let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
             commands.spawn((
                 AudioPlayer(voices.add(voice)),
                 PlaybackSettings::DESPAWN
@@ -250,7 +281,8 @@ fn update(
         .1
         .iter()
         .filter(|(name, pose)| {
-            *name == "fir" && (8. ..36.).contains(&eye.distance(pose.translation))
+            matches!(*name, "fir" | "pine" | "birch" | "tree" | "oak")
+                && (8. ..36.).contains(&eye.distance(pose.translation))
         })
         .map(|(_, pose)| pose.translation);
     // Reservoir sampling gives nearby trees equal weight without allocating.
@@ -263,7 +295,7 @@ fn update(
     if let Some(tree) = chosen {
         let position = tree + Vec3::Y * if index == 2 { 2. } else { 6. };
         let gain = if index == 2 { 0.28 } else { 0.20 };
-        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+        let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
         commands.spawn((
             AudioPlayer(voices.add(voice)),
             PlaybackSettings::DESPAWN
@@ -275,6 +307,77 @@ fn update(
     }
 }
 
+#[derive(Component)]
+struct RunningWater;
+
+/// One loop for the nearest fountain or stretch of the Country creek.
+/// The creek consists of many adjoining collision boxes.
+fn water_source(map: &Range, eye: Vec3) -> Option<Vec3> {
+    let fountains = map.5.fountains.iter().map(|f| Vec3::from(f.surface));
+    let creek = (map.5.name == "the-country")
+        .then_some(&map.0)
+        .into_iter()
+        .flatten()
+        .filter(|s| s.name == "water")
+        .map(|s| s.pose.translation);
+    fountains
+        .chain(creek)
+        .filter(|p| eye.distance_squared(*p) < 24. * 24.)
+        .min_by(|a, b| {
+            eye.distance_squared(*a)
+                .total_cmp(&eye.distance_squared(*b))
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn running_water(
+    mut commands: Commands,
+    time: Res<Time>,
+    map: Res<Range>,
+    player: Res<Player>,
+    controls: Res<super::Controls>,
+    browser: Res<Browser>,
+    master: Res<volume::MasterVolume>,
+    ambience: Res<Ambience>,
+    clips: Res<Assets<AudioSource>>,
+    mut voices: ResMut<Assets<directional::Voice>>,
+    mut next: Local<f32>,
+    mut playing: Query<
+        (Entity, &mut directional::Emitter, Option<&mut AudioSink>),
+        With<RunningWater>,
+    >,
+) {
+    *next -= time.delta_secs();
+    if *next > 0. && !browser.open {
+        return;
+    }
+    *next = 0.14;
+    let listener = controls.listener.as_ref().unwrap_or(&player);
+    let eye = listener.eye();
+    let Some(pos) = water_source(&map, eye).filter(|_| !browser.open) else {
+        for (entity, _, _) in &mut playing {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    let gain = 0.42 * (1. - eye.distance(pos) / 24.).powi(2);
+    if let Ok((_, mut emitter, sink)) = playing.single_mut() {
+        emitter.source = pos;
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(gain * master.audible()));
+        }
+    } else if let Some(clip) = clips.get(&ambience.water) {
+        let (mut voice, emitter) = directional::Voice::new(clip.clone(), pos, listener, 0.);
+        voice.looped = true;
+        commands.spawn((
+            RunningWater,
+            emitter,
+            AudioPlayer(voices.add(voice)),
+            PlaybackSettings::ONCE.with_volume(Volume::Linear(gain)),
+        ));
+    }
+}
+
 /// Paddle splashes and occasional bearing creaks follow the wheel's
 /// animation phase. Each voice uses the normal directional ambience mixer.
 #[allow(clippy::too_many_arguments)]
@@ -282,6 +385,7 @@ fn waterwheel_cues(
     mut commands: Commands,
     time: Res<Time>,
     player: Res<Player>,
+    controls: Res<super::Controls>,
     browser: Res<Browser>,
     master: Res<volume::MasterVolume>,
     ambience: Res<Ambience>,
@@ -290,6 +394,7 @@ fn waterwheel_cues(
     wheels: Query<(Entity, &Waterwheel)>,
     mut last: Local<Option<(Entity, u64)>>,
 ) {
+    let listener = controls.listener.as_ref().unwrap_or(&player);
     let Some((entity, wheel)) = wheels.iter().next() else {
         *last = None;
         return;
@@ -302,14 +407,14 @@ fn waterwheel_cues(
         return;
     }
     let mut play = |source: &Handle<AudioSource>, position, gain, speed| {
-        let volume = cue_volume(gain, player.eye().distance(position)) * master.audible();
+        let volume = cue_volume(gain, listener.eye().distance(position)) * master.audible();
         if volume <= 0. {
             return;
         }
         let Some(clip) = clips.get(source) else {
             return;
         };
-        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+        let (voice, emitter) = directional::Voice::new(clip.clone(), position, listener, 0.);
         commands.entity(entity).with_child((
             AudioPlayer(voices.add(voice)),
             PlaybackSettings::DESPAWN
@@ -338,6 +443,14 @@ fn waterwheel_cues(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_nearby_running_water_plays() {
+        let map = Level::Embassy.build();
+        let pos = Vec3::from(map.5.fountains[0].surface);
+        assert_eq!(water_source(&map, pos + Vec3::Y), Some(pos));
+        assert_eq!(water_source(&map, pos + Vec3::Y * 25.), None);
+    }
 
     #[test]
     fn embassy_shelter_blends_from_open_avenue_into_hall() {

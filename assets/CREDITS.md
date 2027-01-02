@@ -92,7 +92,7 @@ The M4 and MK12 reports, the hall and distance layers, both near-miss snaps, the
 
 The suppressed M4A1's and the M18's reports shot-sopmod.ogg and shot-m18.ogg are made from the same shot.ogg by `scripts/make-sopmod-and-pistol-sounds.py`: the first filtered to a short, dull thump with the credited reload bolt cue under it, the second higher and shorter.
 
-The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
+The street, room, woodland wind, desert, running water, bird, rustle, rain and alternate thunder effects were generated with OpenAI Sound for First Contact. The street loop layers distant traffic with light wind in leaves. The indoor room uses separate filtered traffic. The loops are crossfaded and filtered, including the sheltered rain mix. The original tree creak and first thunder take are synthesized effects.
 
 The first hit confirmation combines filtered wound and clothing recordings credited above. The other two confirmations and the lighter limb wound use original padded impact effects generated with OpenAI Sound for First Contact. The countdown tick is synthesized. The two round results use original OpenAI Sound stingers mixed with a low pop for a win and a muted contact for a loss.
 

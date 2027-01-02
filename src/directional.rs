@@ -209,7 +209,7 @@ struct Mix([Lane; 2]);
 
 #[derive(Component)]
 pub struct Emitter {
-    source: Vec3,
+    pub(super) source: Vec3,
     mix: Arc<Mix>,
     /// None for a voice that always plays straight from its source.
     route: Option<Route>,
