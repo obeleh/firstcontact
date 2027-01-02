@@ -653,19 +653,106 @@ const FRANKFORT_REST: f32 = 0.038;
 /// The share of an aim's pitch the chest takes; the arms take it all.
 pub const CHEST_LOOK: f32 = 0.3;
 
-/// A prone soldier's knee at rest, in the soldier frame, and the shin from
-/// it to the ankle; `side` is -1 left, 1 right. The legs splay from the
-/// hips with a little bend at each knee, and the firing-side hip turns out
-/// to draw that knee up beside the body, as in a relaxed firing position.
-/// Each segment is about the skinned thigh and shin long, and the knees and
-/// shins rest on the ground.
-fn prone_leg(side: f32) -> (Vec3, Vec3) {
+/// Where a prone soldier's knee rests, in the soldier frame; `side` is -1
+/// left, 1 right. The left leg lies out behind the hip and the firing-side
+/// knee is drawn up beside the body, about 51 deg out from it, as in a
+/// relaxed firing position. [`prone_knee`] puts it at the thigh's length.
+fn prone_knee_rest(side: f32) -> Vec3 {
     if side < 0. {
-        (vec3(-0.135, 0.090, 0.412), vec3(0.013, -0.015, 0.400))
+        vec3(-0.135, 0.090, 0.412)
     } else {
-        // About 50.5 degrees of horizontal hip abduction keeps the knee and boot planted.
-        (vec3(0.398, 0.085, 0.232), vec3(-0.075, -0.007, 0.393))
+        vec3(0.398, 0.085, 0.232)
     }
+}
+
+/// A prone thigh and shin, about the skinned ones long.
+const PRONE_THIGH: f32 = 0.4;
+const PRONE_SHIN: f32 = 0.4;
+
+/// How the lying pelvis turns toward the drawn-up right knee: a yaw, and a
+/// roll onto the left hip, the right hip up. Drawing a knee up beside a
+/// flat pelvis turns the hip out 66 deg, past the 40-60 deg people reach
+/// (AAOS 45). 16 deg of roll, with the knee drawn 23 deg less far, brings
+/// it to 39. The spine takes the roll well inside its 45 deg of twist.
+const PRONE_YAW: f32 = 0.14;
+const PRONE_ROLL: f32 = 0.28;
+
+/// How far the pelvis yaws and rolls each way crawling ahead or back. A
+/// thigh of fixed length draws its knee 0.2 m along the ground only by
+/// swinging out round the hip; the pelvis turning 17 deg and rolling 24
+/// deg after it keeps that hip inside 45 deg of abduction and turn, the
+/// trunk inside its 30 deg of side bend and 45 of twist.
+const CRAWL_YAW: f32 = 0.30;
+const CRAWL_ROLL: f32 = 0.42;
+
+/// Which knee is drawn up, -1 the left, 1 the right, `blend` of the way
+/// from lying still (the right) to crawling along `dir`, where the right
+/// knee is furthest toward the head as its push starts. Crawling sideways
+/// draws neither knee up, so the pelvis keeps its rest.
+fn crawl_drawn(stride: f32, blend: f32, dir: Vec3) -> f32 {
+    let ahead = -dir.z;
+    let drawn = -(stride * CRAWL_STRIDE_MULT).cos();
+    1f32.lerp(drawn * ahead.signum(), blend * ahead.abs())
+}
+
+/// The lying pelvis, `share` of the way from the rest of a left knee drawn
+/// up (-1) to that of the right knee (1).
+fn prone_pelvis(share: f32) -> Quat {
+    Quat::from_rotation_y(PRONE_YAW * share) * Quat::from_rotation_z(PRONE_ROLL * share)
+}
+
+/// Crawling ahead or back, each knee cycles about this far from its rest,
+/// left then right: the straight left leg's from ahead of it, the drawn-up
+/// right knee's from behind it, so neither hip swings out past 45 deg.
+const PRONE_CRAWL_KNEE: [Vec3; 2] = [Vec3::new(0., 0., -0.10), Vec3::new(0., 0., 0.07)];
+
+/// Crawling sideways, each knee cycles about this far from its rest, left
+/// then right: the drawn-up right knee in toward the body, so its planted
+/// push out to the side turns the hip out 45 deg at most, not 80.
+const PRONE_CRAWL_SIDE_KNEE: [Vec3; 2] = [Vec3::ZERO, Vec3::new(-0.125, 0., 0.)];
+
+/// How the lying shin turns in from the line of the thigh, seen from above:
+/// a little at each knee, then a degree for every degree the thigh is out
+/// past 22 deg. A knee bent further in across the ground turns the hip out
+/// past its range.
+const PRONE_KNEE_GIVE: f32 = 0.12;
+const PRONE_TUCK: f32 = 0.45;
+const PRONE_TUCK_FROM: f32 = 0.38;
+
+/// How high a lying ankle rests, left then right: each boot on its inside
+/// edge and toe cap.
+const PRONE_ANKLE: [f32; 2] = [0.075, 0.078];
+
+/// The knee a thigh of [`PRONE_THIGH`] from `hip` reaches at `target`'s
+/// height, nearest `target`. Crawling along `dir`, it keeps `target`'s
+/// distance along `dir` (a planted knee) and sweeps sideways round the hip.
+fn prone_knee(hip: Vec3, target: Vec3, dir: Vec3) -> Vec3 {
+    let drop = target.y - hip.y;
+    let reach = (PRONE_THIGH * PRONE_THIGH - drop * drop).max(0.).sqrt();
+    let flat = (target - hip).with_y(0.);
+    let out = if dir == Vec3::ZERO {
+        flat.normalize_or(Vec3::Z) * reach
+    } else {
+        let along = flat.dot(dir).clamp(-0.98 * reach, 0.98 * reach);
+        let across = (flat - dir * flat.dot(dir)).normalize_or(Vec3::Y.cross(dir));
+        dir * along + across * (reach * reach - along * along).sqrt()
+    };
+    hip + out + Vec3::Y * drop
+}
+
+/// The ankle of a lying shin of [`PRONE_SHIN`] from `knee`, turned in from
+/// its thigh by [`PRONE_KNEE_GIVE`], and by [`PRONE_TUCK`] as far as the
+/// pelvis is `rolled` onto the other hip, the boot raised by `lift` of a
+/// crawling stride.
+fn prone_ankle(side: f32, hip: Vec3, knee: Vec3, lift: f32, rolled: f32) -> Vec3 {
+    let out = knee - hip;
+    let thigh = (side * out.x).atan2(out.z);
+    let tuck = PRONE_TUCK * (thigh - PRONE_TUCK_FROM).max(0.) * rolled;
+    let heading = thigh - PRONE_KNEE_GIVE - tuck;
+    let y = PRONE_ANKLE[usize::from(side > 0.)] + lift * 0.09;
+    let drop = y - knee.y;
+    let run = (PRONE_SHIN * PRONE_SHIN - drop * drop).max(0.).sqrt();
+    knee + vec3(side * run * heading.sin(), drop, run * heading.cos())
 }
 
 /// How a prone soldier's boot turns from its standing rest, in the soldier
@@ -778,11 +865,26 @@ impl Rig {
             crouch,
             hips: 0.,
             look: 0.,
-            // Rotate the prone pelvis 8 deg toward the drawn-up right leg (yaw
-            // + deeper roll) so the belt tilts into the hip and softens the notch.
-            pelvis: Quat::from_rotation_y(0.14 * prone) * Quat::from_rotation_z(0.22 * prone),
+            // Lying down, the pelvis turns toward the drawn-up right leg.
+            pelvis: prone_pelvis(prone),
             limp: [0.; 2],
         }
+    }
+
+    /// How a crawl turns the lying pelvis from its rest: it rolls onto the
+    /// hip away from the knee that draws up and turns toward it, half a
+    /// stride each way, as the rest does toward the right knee.
+    pub fn crawl_sway(&self, stride: f32, speed: Vec3) -> Quat {
+        let blend = crawl_blend(self.prone, speed.clamp_length_max(3.) / 3.);
+        if blend <= 0. {
+            return Quat::IDENTITY;
+        }
+        let dir = speed.with_y(0.).normalize_or_zero();
+        let share = self.prone * crawl_drawn(stride, blend, dir);
+        let yaw = PRONE_YAW.lerp(CRAWL_YAW, blend * dir.z.abs());
+        prone_pelvis(self.prone).inverse()
+            * Quat::from_rotation_y(yaw * share)
+            * Quat::from_rotation_z(PRONE_ROLL.lerp(CRAWL_ROLL, blend * dir.z.abs()) * share)
     }
 
     /// Walks favouring the leg a [`Limp`] names.
@@ -904,13 +1006,23 @@ impl Rig {
         } else {
             (0., 0.)
         };
-        let (knee_rest, shin_rest) = prone_leg(side);
+        // The thigh keeps its length. Its knee lies where it rests, then
+        // crawling planted along the way the soldier goes and swept
+        // sideways round the hip as far as the thigh reaches.
+        let rest = prone_knee(start, prone_knee_rest(side), Vec3::ZERO);
         let flare = crawl_lift * 0.06;
-        let mut knee_prone =
-            knee_rest + (dir * along + vec3(side * flare, crawl_lift * 0.055, 0.)) * blend;
-        knee_prone.y = knee_prone.y.max(0.08);
-        let mut foot_prone = knee_prone + shin_rest + Vec3::Y * crawl_lift * 0.035;
-        foot_prone.y = foot_prone.y.max(0.075);
+        let i = usize::from(side > 0.);
+        let crawl = PRONE_CRAWL_KNEE[i] * dir.z.abs()
+            + PRONE_CRAWL_SIDE_KNEE[i] * dir.x.abs()
+            + dir * along
+            + vec3(side * flare, crawl_lift * 0.055, 0.);
+        let mut target = rest + crawl * blend;
+        target.y = target.y.max(0.08);
+        let knee_prone = prone_knee(start, target, dir);
+        // The knee tucks in once the pelvis has rolled half way onto the
+        // other hip, not before.
+        let rolled = (side * crawl_drawn(stride, blend, dir) * 2. - 1.).max(0.);
+        let foot_prone = prone_ankle(side, start, knee_prone, crawl_lift, rolled);
         (
             [
                 start,
@@ -2700,6 +2812,7 @@ impl Figure {
         let climbing = speed.y.abs() > 0.35 && speed.xz().length() < 0.25;
         let phase = stride.sin();
         let mut rig = *rig;
+        rig.pelvis *= rig.crawl_sway(stride, speed);
         // The pelvis bone's turn on top of the chest's.
         let mut pelvis = rig.pelvis;
         // The head holds its heading against the chest's walking turn.
@@ -4327,9 +4440,10 @@ mod tests {
             .normalize()
             .y
             .asin();
-        // Prone pelvis rotates ~8 deg toward the bent right leg (roll ~12.6 deg,
-        // yaw ~8 deg) and right hip abduction drops ~12 deg to ~50.5 deg.
-        assert!((0.19..0.26).contains(&roll), "{roll}");
+        // The pelvis rolls 16 deg onto the left hip and yaws 8 deg toward the
+        // drawn-up right knee, so that hip turns out 39 deg, not 66: inside
+        // the 40-60 deg people reach.
+        assert!((0.25..0.31).contains(&roll), "{roll}");
         let yaw = -(right.at.translation - left.at.translation)
             .normalize()
             .z
@@ -6108,7 +6222,10 @@ mod tests {
             let seat = heading(solve(&drawn)[ROOT].rotation * Vec3::X);
             let [left, right] = f.thighs.map(|t| t.at.translation);
             let hips = heading(right - left);
-            assert!((seat - hips).abs() < 0.2, "{i}: seat {seat} deg, hips {hips} deg");
+            assert!(
+                (seat - hips).abs() < 0.2,
+                "{i}: seat {seat} deg, hips {hips} deg"
+            );
             turns.push(seat);
         }
         // Perry: the pelvis turns 8-10 deg in all through a walking stride.
@@ -6827,11 +6944,13 @@ mod tests {
             let (thigh, shin) = (figure.thighs[i], figure.shins[i]);
             let (hip, knee, ankle) = (thigh.at.translation, shin.at.translation, shin.end());
             // Both knees give a little; the firing-side hip turns out and
-            // draws its knee up beside the body.
+            // draws its knee up beside the body. The rolled pelvis carries
+            // the knee out, so it bends 23 deg, which keeps the hip's turn
+            // inside the human range.
             let bend = (knee - hip).angle_between(ankle - knee);
             assert!(bend > 0.08, "leg {side} straight");
             if side > 0. {
-                assert!(bend > 0.5 && knee.x - hip.x > 0.2, "firing knee {knee}");
+                assert!(bend > 0.35 && knee.x - hip.x > 0.2, "firing knee {knee}");
             }
             // The toes turn out and down onto the ground, and the collar
             // stays on the trouser leg: the boot's shaft runs along the shin.
@@ -6875,6 +6994,59 @@ mod tests {
             max_left_z - min_left_z > 0.18,
             "crawl legs must visibly cycle"
         );
+    }
+
+    /// A leg's hip flexion, abduction and turn and its knee bend, degrees,
+    /// as the ragdoll's hip measures them: the thigh swung from straight
+    /// down the drawn pelvis, then the way the knee bends from straight
+    /// back, the foot inward (the hip turned out) negative.
+    fn hip_turns(f: &Figure, i: usize) -> [f32; 4] {
+        let d = f.drivers();
+        let pelvis = d.pelvis * d.chest.rotation;
+        let side = [-1., 1.][i];
+        let (hip, knee, ankle) = (d.hips[i], d.knees[i], d.ankles[i]);
+        let thigh = pelvis.inverse() * (knee - hip).normalize();
+        let shin = Quat::from_rotation_arc(Vec3::NEG_Y, thigh).inverse()
+            * (pelvis.inverse() * (ankle - knee).normalize());
+        [
+            (-thigh.z).atan2(-thigh.y),
+            (side * thigh.x).clamp(-1., 1.).asin(),
+            (side * shin.x).atan2(shin.z),
+            shin.angle_between(Vec3::NEG_Y),
+        ]
+        .map(f32::to_degrees)
+    }
+
+    /// Lying still and crawling every way, each thigh keeps its length and
+    /// each hip stays in the human range: extension 30 deg to flexion 120,
+    /// abduction -25..45 deg and, with the knee bent past 15 deg, the hip
+    /// turned out no further than 45 deg (AAOS) or in 40 (the ragdoll's
+    /// limit).
+    #[test]
+    fn a_prone_and_crawling_soldiers_hips_stay_in_the_human_range() {
+        let rig = Rig::new(0.68, 0., 0.);
+        let mut worst = [[f32::INFINITY, f32::NEG_INFINITY]; 4];
+        for dir in [Vec3::ZERO, Vec3::NEG_Z, Vec3::Z, Vec3::NEG_X, Vec3::X] {
+            for step in 0..48 {
+                let stride = step as f32 * std::f32::consts::TAU / 3. / 48.;
+                let f = Figure::new(&rig, stride, dir * 0.85, 0.);
+                for i in 0..2 {
+                    let at = format!("{dir} stride {stride:.2} leg {i}");
+                    let thigh = f.thighs[i].length;
+                    assert!((thigh - PRONE_THIGH).abs() < 1e-3, "{at}: thigh {thigh}");
+                    let [flex, abd, turn, bend] = hip_turns(&f, i);
+                    let turn = if bend > 15. { turn } else { 0. };
+                    for (k, v) in [flex, abd, turn, bend].into_iter().enumerate() {
+                        worst[k] = [worst[k][0].min(v), worst[k][1].max(v)];
+                    }
+                }
+            }
+        }
+        let [flex, abd, turn, _] = worst;
+        let inside = |[lo, hi]: [f32; 2], min: f32, max: f32| lo >= min && hi <= max;
+        assert!(inside(flex, -30., 120.), "hip flexion {flex:?} deg");
+        assert!(inside(abd, -25., 45.), "hip abduction {abd:?} deg");
+        assert!(inside(turn, -45., 40.), "hip turn {turn:?} deg");
     }
 
     /// The region a bullet travelling along `dir` strikes when aimed
