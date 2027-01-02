@@ -509,6 +509,8 @@ pub(super) fn limit_roll(f: &mut Figure, i: usize) {
     }
 }
 
+pub(super) const OPTICS_GRASP: f32 = 0.44;
+
 // Both endpoints are sampled on today's body. Move the receiver to its
 // sling across the front of the jacket and let the support arm unfold.
 fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
@@ -562,16 +564,17 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
         }
     }
     if let Some(h) = &mut f.hold {
-        // The pair is in the chest pouch until the right hand reaches it.
-        // Pull the cups out with the glove, then lift them with both hands.
+        // Lock the barrel in the turning palm, not the sling frame.
+        // On reversal, keep the same grasp until the cups are inside
+        // the carrier. The hand can then open to reacquire the rifle.
         let pair = b.arms * h.pair;
-        let pocket = f.chest.transform_point(vec3(0.11, 0.30, -0.065));
-        let turn = rot.inverse() * pair.rotation;
-        let in_hand =
-            f.hands[1] - turn * (pair.rotation.inverse() * (end.held[1] - pair.translation));
-        let lift = ((t - 0.24) / 0.38).clamp(0., 1.);
+        let palm = rot.inverse() * start.hands[1].slerp(end.hands[1], t);
+        let turn = palm * end.hands[1].inverse() * pair.rotation;
+        let socket = pair.rotation.inverse() * (end.held[1] - pair.translation);
+        let pocket = local(f.chest.transform_point(vec3(0.11, 0.30, -0.065)));
+        let lift = ((t - 0.10) / (OPTICS_GRASP - 0.10)).clamp(0., 1.);
         h.pair = Transform::from_translation(
-            local(pocket).lerp(in_hand, lift * lift * (3. - 2. * lift)),
+            pocket.lerp(f.hands[1] - turn * socket, lift * lift * (3. - 2. * lift)),
         )
         .with_rotation(turn);
     }
@@ -1054,6 +1057,9 @@ mod tests {
             let previous = d.hands[0];
             fall.advance(&map, Transform::IDENTITY, dt);
             fall.release_hands(&mut d);
+            if frame >= 18 {
+                assert!(d.fingers[0][1..].iter().all(|&curl| curl < 0.15));
+            }
             if frame > 0 {
                 peak = peak.max(previous.angle_between(d.hands[0]).to_degrees() / dt);
             }

@@ -351,6 +351,7 @@ fn support(d: &Drivers, rifle: Quat) -> [f32; 5] {
 // The sling turns with the receiver. The firing palm turns away
 // from it towards the glasses in the pouch, in either direction.
 const RELEASE_ARC: f32 = 1.18;
+const BARREL_INDEX: f32 = 0.215;
 const PISTOL_GRIP: [f32; 5] = [0.535, 0., 0.435, 0.405, 0.385];
 
 fn grip_angle(d: &Drivers, rifle: Quat) -> f32 {
@@ -362,18 +363,16 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
 }
 
 fn close_at(d: &mut Drivers, prop: Transform, glassing: bool, draw: f32) {
-    let mut seating = 1.;
     // Approximate the seated curls at both ends while crossing empty
     // space. Blend back to the measured capsule after the hand lands.
-    let barrel_curl = [0.50, 0.21, 0.32, 0.32, 0.24];
+    let barrel_curl = [0.469, BARREL_INDEX, 0.334, 0.334, 0.257];
     if glassing {
         // The glove opens on leaving the rifle and closes as the
         // optics clear the pouch. Both directions use the same path,
         // even with the rifle canted during a cancelled reload.
-        let t = (draw / 0.56).min(1.);
-        seating = ((draw - 0.62) / 0.20).clamp(0., 1.);
+        let t = (draw / super::handling::OPTICS_GRASP).min(1.);
         d.rifle =
-            (draw < 1. && grip_angle(d, d.arms.rotation) < RELEASE_ARC).then_some(d.arms.rotation);
+            (t < 1. && grip_angle(d, d.arms.rotation) < RELEASE_ARC).then_some(d.arms.rotation);
         // Keep the idle hand relaxed until it actually reaches for
         // the other barrel. Its height changes in the sling frame.
         d.fingers[0] = injury::glasses_fingers(false)[0];
@@ -391,6 +390,10 @@ fn close_at(d: &mut Drivers, prop: Transform, glassing: bool, draw: f32) {
         let held = local(d.held[i]);
         let pair = barrel(side);
         let mut grasp = 1.;
+        if glassing && i == 0 && draw < 1. {
+            // The off hand only reaches for its barrel during the lift.
+            continue;
+        }
         if glassing {
             // Uncurl before passing the objective bell. Waiting for the
             // palm to touch first carries the hooked index through it.
@@ -426,12 +429,6 @@ fn close_at(d: &mut Drivers, prop: Transform, glassing: bool, draw: f32) {
             d.fingers[i][finger] = d.fingers[i][finger].lerp(contact, grasp);
         }
     }
-    if seating < 1. {
-        let open = injury::glasses_fingers(false)[0];
-        for (i, start) in [open, barrel_curl].into_iter().enumerate() {
-            d.fingers[i] = std::array::from_fn(|j| start[j].lerp(d.fingers[i][j], seating));
-        }
-    }
 }
 
 // Wrap each phalanx around the ribbed guard, preserving its bind length.
@@ -442,7 +439,11 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
     // Keep the index outside the trigger guard. Share the curve
     // between both hinges instead of lifting a straight finger at the base.
     let index = FIRST[1][1];
-    let t = (grip_angle(d, rifle) / RELEASE_ARC).min(1.);
+    // A curled index has left the trigger even if the slung rifle
+    // has not yet finished turning away from the palm.
+    let t = (grip_angle(d, rifle) / RELEASE_ARC)
+        .max(d.fingers[1][1] / BARREL_INDEX)
+        .min(1.);
     let palm = d.hands[1] * grip_rotation(1.).inverse();
     let mut at = b[index].translation + palm * vec3(0.008, 0.009, -0.002) * (1. - t);
     for (j, slope) in [vec2(0.17, 0.31), vec2(0.045, 0.13), vec2(-0.05, -0.05)]
@@ -569,6 +570,37 @@ fn action_grip(f: &injury::Figure, draw: f32) -> [Transform; BONES.len()] {
 mod tests {
     use super::*;
     use crate::injury::{Figure, Rig};
+
+    #[test]
+    fn optics_stay_in_the_turning_glove_until_stowed() {
+        use super::super::{AimSpring, Handling, Item, handling::OPTICS_GRASP};
+        let p = crate::net::Pose::of(1, &crate::sim::Player::default());
+        let mut worst = 0_f32;
+        for i in 0..=50 {
+            let draw = OPTICS_GRASP.lerp(1., i as f32 / 50.);
+            let f = Handling {
+                item: Item::Glasses,
+                draw,
+                ..default()
+            }
+            .pose(
+                &p,
+                fc_sim::character_profile::standard().gait,
+                &AimSpring::default(),
+                0.,
+                None,
+            );
+            let pair = f.arms * f.hold.unwrap().pair;
+            let bones = action_grip(&f, draw);
+            for j in FIRST[1] {
+                let p = pair.rotation.inverse() * (tip(&bones, j) - pair.translation);
+                let gap = barrel(1.).gap(p);
+                worst = worst.max(gap.abs());
+            }
+        }
+        println!("Seated glove worst gap {:.2} mm", worst * 1000.);
+        assert!(worst < 0.003);
+    }
 
     #[test]
     fn fingers_follow_the_magazine_without_a_release_snap() {

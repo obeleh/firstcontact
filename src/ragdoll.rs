@@ -101,6 +101,7 @@ pub(in crate::client::kit) const SLING: f32 = 0.67;
 struct Grip {
     socket: Vec3,
     fingers: [f32; 5],
+    rest: [f32; 5],
     duration: f32,
     broken: bool,
     barrel: bool,
@@ -113,7 +114,18 @@ impl Grip {
         let phase = (((seed % 101) * 37 + i as u64 * 29) % 101) as f32 / 100.;
         Self {
             socket: gun.rotation.inverse() * (hand - gun.translation),
-            fingers: f.drivers().fingers[i],
+            // The empty support hand was already off the guard during
+            // extraction. Do not remake a rifle fist on the way down.
+            fingers: if i == 0 && injury::reload_phases(f.reload).0 > 0. {
+                injury::glasses_fingers(false)[0]
+            } else {
+                f.drivers().fingers[i]
+            },
+            rest: if i == 0 {
+                [0.20, 0.055, 0.08, 0.105, 0.135]
+            } else {
+                SLACK
+            },
             duration: 0.37 + 0.19 * phase,
             barrel: f.hold.is_some(),
             // The carrying hand stays on the right barrel throughout
@@ -128,7 +140,7 @@ impl Grip {
     }
 
     fn curl(&self, t: f32) -> [f32; 5] {
-        std::array::from_fn(|i| self.fingers[i].lerp(SLACK[i], super::ease(t / self.duration)))
+        std::array::from_fn(|i| self.fingers[i].lerp(self.rest[i], super::ease(t / self.duration)))
     }
 
     fn pull(&mut self, b: &mut RigBodies, i: usize, contacts: &[Contact], t: f32) {
