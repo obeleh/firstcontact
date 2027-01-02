@@ -92,15 +92,15 @@ BAND = 0.006
 SLACK = 1e-6
 
 
-def wanted(across, top, bottom):
+def wanted(across, top, bottom, reach=np.inf):
     """The margins an eye is fitted to, per column: between the eye's own
     corners, the upper lid's rounded arch and the scan's lower curve, NaN
-    past them."""
+    past them. Its outer corner comes no further out than `reach`."""
     open_ = ~np.isnan(top)
     first, last = np.flatnonzero(open_)[[0, -1]]
     # Out towards the temple the lids end where they first meet, and the
     # sliver of eyeball past it is closed.
-    shut = np.flatnonzero((across > 0) & open_ & (top - bottom < CORNER))
+    shut = np.flatnonzero((across > 0) & open_ & ((top - bottom < CORNER) | (across > reach)))
     if len(shut):
         last = min(last, shut[0])
     ends = across[[first, last]]
@@ -186,10 +186,16 @@ def main():
     points = rest.copy()
     report = []
     tucked = []
+    reach = np.inf
     for eye, _ in EYES:
         centre, white, _, ball = close.ball(glb, nodes[eye])
         across, top, bottom = level.margins(points, tris, centre, ball)
-        want_top, want_bottom, corner = wanted(across, top, bottom)
+        want_top, want_bottom, corner = wanted(across, top, bottom, reach)
+        # The fitted eye's lids meet no further out than the reference's:
+        # open past it, its upper lid hung in a curtain down to a long
+        # slit of eyeball, a dip in its outer third from the side.
+        if eye == level.REFERENCE:
+            reach = corner
         # The eye scripts/level-veteran-eyes.py fitted turns gently at its
         # corners as it did there: turned about +X, the skin at its outer
         # corner folded into the opening.
