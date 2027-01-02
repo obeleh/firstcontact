@@ -1,5 +1,6 @@
 //! Shared minimap observations. A blip carries no target identity or height.
-use crate::sim::Range;
+use crate::sim::{self, Range, Smoke};
+use crate::weather::Environment;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -268,15 +269,78 @@ pub fn marks(tracks: &HashMap<u64, Track>, now: f32, mode: EnemyMap) -> Vec<Blip
     marks.truncate(BLIPS);
     marks
 }
-/// Whether anyone at `eyes` has a clear sightline to the enemy's torso.
-pub fn spotted(map: &Range, eyes: &[Vec3], enemy: &Enemy, height: f32) -> bool {
-    let targets = [0.55, 0.9].map(|share| enemy.feet + Vec3::Y * height * share);
+/// What a look meets on its way to an enemy besides the map: smoke, and
+/// fog that hides a silhouette beyond `range` metres.
+#[derive(Clone, Copy)]
+pub struct Sight<'a> {
+    pub smoke: &'a [Smoke],
+    pub range: f32,
+}
+
+impl Sight<'_> {
+    pub const CLEAR: Sight<'static> = Sight {
+        smoke: &[],
+        range: f32::INFINITY,
+    };
+
+    /// Today's fog on `map`, as bots see it, and `smoke`.
+    pub fn new<'a>(map: &Range, environment: Environment, smoke: &'a [Smoke]) -> Sight<'a> {
+        Sight {
+            smoke,
+            range: crate::bot::Visibility::new(map, environment).range(),
+        }
+    }
+}
+
+/// Whether anyone at `eyes` can see the enemy: within the fog's range,
+/// with no solid, camouflage net, smoke or foliage hiding every part of
+/// them. Whole glass hides nothing. It is the sightline bots spot along.
+pub fn spotted(map: &Range, sight: Sight, eyes: &[Vec3], enemy: &Enemy, height: f32) -> bool {
+    let head = enemy.feet + Vec3::Y * height * 0.92;
     eyes.iter().any(|&eye| {
-        targets.iter().any(|&to| {
-            let (dir, dist) = (to - eye).normalize_and_length();
-            dist < 1e-3
-                || (map.ray(eye, dir, dist * 0.995).is_none()
-                    && !map.sight_blocked_by_camo_net(eye, to))
-        })
+        eye.distance(head) < sight.range
+            && sim::body_visible_through(map, sight.smoke, eye, enemy.feet, height, head, |to| {
+                map.5.foliage.depth(eye, to) < 1.
+            })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::math::vec3;
+
+    #[test]
+    fn the_map_sees_no_enemy_behind_a_wall_in_smoke_or_past_the_fog() {
+        let mut map = Range::default();
+        map.block("wall", vec3(6., 2., -12.), vec3(6., 4., 0.4), 0);
+        let eyes = [Vec3::Y * 1.6];
+        let at = |x: f32, z: f32| Enemy {
+            id: 1,
+            feet: vec3(x, 0., z),
+            speed: 0.,
+            alive: true,
+            shots: None,
+        };
+        let sees = |sight: Sight, enemy: &Enemy| spotted(&map, sight, &eyes, enemy, 1.75);
+        let in_the_open = at(0., -20.);
+        assert!(sees(Sight::CLEAR, &in_the_open));
+        assert!(!sees(Sight::CLEAR, &at(10., -20.)), "behind the wall");
+
+        let mut cloud = Smoke::new(vec3(0., 0., -12.));
+        cloud.settle(&map);
+        cloud.age = 5.;
+        let smoke = Sight {
+            smoke: std::slice::from_ref(&cloud),
+            range: f32::INFINITY,
+        };
+        assert!(!sees(smoke, &in_the_open), "through the smoke");
+
+        let fog = Sight {
+            smoke: &[],
+            range: 15.,
+        };
+        assert!(!sees(fog, &in_the_open), "beyond the fog");
+        assert!(sees(fog, &at(0., -10.)), "inside the fog");
+    }
 }
