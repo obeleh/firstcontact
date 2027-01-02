@@ -66,28 +66,31 @@ impl Leg {
         // Rotate the thigh over the pad, then unfold the lower leg.
         // Reversing the same arc brings the boots back under the pack.
         let angle = |v: Vec3| v.z.atan2(-v.y);
-        // The forward foot has a longer sweep. Start and end it
-        // gently. The rear thigh opens later, after its toe has rolled.
-        // Ease the trailing thigh into a moving crawl earlier, so the
-        // final toe sweep and the first pull do not add on the same tick.
+        // Lead the drop with the toe roll. Unfold while the knee
+        // still carries weight, leaving less hip travel for the last
+        // part of the drop (and the first part of the push up).
         let moving = injury::crawl_blend(1., velocity / 3.);
+        let mid = 4. * t * (1. - t);
         let bias = if i == 0 {
-            -0.07 - 0.70 * (2. * t - 1.).powi(2)
+            -0.97 + 1.20 * t + mid * (0.86 - 0.51 * (2. * t - 1.) - 0.58 * (1. - ease(t / 0.44)))
         } else {
-            0.02 - t + 0.56 * ease((t - 0.56) / 0.44) * moving
+            -0.04 - 0.16 * t
+                + mid * (0.22 + 0.52 * (2. * t - 1.) - 0.14 * moving)
+                + 0.56 * ease((t - 0.56) / 0.44) * moving
         };
         let u = t + t * (1. - t) * bias;
         let theta = angle(b - a).lerp(angle(thigh), u);
         let x = (b.x - a.x).lerp(thigh.x, weight)
             + side
                 * (if lead {
-                    -0.05
+                    -0.007
                 } else if free {
-                    0.126 - 0.011 * moving
+                    0.135 - 0.011 * moving
                 } else {
-                    0.084
+                    0.105
                 })
-                * (4. * t * (1. - t)).powi(2);
+                * mid
+                * mid;
         let radius = (LEG * LEG - x * x).max(0.).sqrt();
         self.knee = self.hip + vec3(x, -radius * theta.cos(), radius * theta.sin());
 
@@ -108,8 +111,13 @@ impl Leg {
         }
         // The forward ankle starts almost directly below the knee.
         // Rolling it up early forces the shin through a large turn.
-        let roll = if i == 0 { 0.77 } else { 0.57 };
-        pitch.lerp(1.65, (t / roll).min(1.))
+        let roll = if i == 0 {
+            let toe = (t / 0.655).min(1.);
+            toe + 0.14 * toe * (1. - toe)
+        } else {
+            t + 0.89 * t * (1. - t)
+        };
+        pitch.lerp(1.65, roll)
     }
 
     fn rest(&mut self, side: f32, floor: f32) {
@@ -240,9 +248,9 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         // Keep the belt over the toes until the knee takes the load.
         // The rest of the descent opens the knee towards prone.
         let hip = f.chest.translation.y;
-        let over_toes = (0.525 - 0.12 * t - hip) * (1. - ease((t - 0.4) / 0.42));
+        let over_toes = (0.525 - 0.105 * t - hip) * (1. - ease((t - 0.384) / 0.296));
         translation.y = (PAD - legs[lead].knee.y)
-            .min(0.46 - hip)
+            .min(0.429 - hip)
             .max(over_toes)
             .max(0.);
         for (i, leg) in legs.iter_mut().enumerate() {
@@ -251,15 +259,24 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         }
         // After the toe roll the sound knee takes the weight. Let the
         // body pass over the fixed pad before the leg slides out behind.
-        let load = ease(t / 0.50) * (1. - ease((t - 0.56) / 0.26));
-        let plant = vec3(side * 0.23, 0., if lead == 0 { 0.015 } else { 0.035 });
+        // Centre the patch on the shared knee arc. Pulling it further
+        // back advances both knees together as the pad releases.
+        let load = ease((t - 0.38) / 0.12) * (1. - ease((t - 0.56) / 0.16));
+        let plant = vec3(side * 0.26, 0., 0.148);
         let shift = (plant - legs[lead].knee).with_y(0.);
-        translation += shift.clamp_length_max(0.065) * load * (1. - moving);
+        // Once the elbows arrive, keep the shoulders over the pads as
+        // the hips settle. Avoid dragging the upper body after the knee.
+        let press = ease((t - 0.56) / 0.22) * (1. - ease((t - 0.78) / 0.22));
+        let brace = Vec3::Z * (0.055 * press);
+        translation += (shift.clamp_length_max(0.035) * load + brace) * (1. - moving);
 
         // Fold at the hip as the knee takes the load. Keep the pelvis
         // over the pad and carry the shoulder sockets down with the ribs.
-        let reach = ease(t / 0.55) * (1. - ease((t - 0.50) / 0.50));
-        let bend = Quat::from_rotation_x(-0.38 * reach);
+        // Let the elbows bear the pack as the knees start to tuck.
+        // Match the rise of the hips with a forward lean until the
+        // arms can leave the ground together.
+        let reach = ease(t / 0.55) * ((1. - t) / 0.22).min(1.);
+        let bend = Quat::from_rotation_x(-0.40 * reach);
         let pivot = f.chest.translation;
         f.chest.rotation = bend * f.chest.rotation;
         f.pelvis *= bend.inverse();
@@ -408,6 +425,11 @@ mod tests {
                 }
                 for (i, side) in SIDES.into_iter().enumerate() {
                     let elbow = |f: &Figure| f.arms.transform_point(f.elbows[i]);
+                    if t >= 0.80 {
+                        // The hips have started up, but the elbow pads
+                        // should still be close to the floor.
+                        assert!(elbow(&f).y < 0.10, "{limp:?} t {t} {:?}", elbow(&f));
+                    }
                     let wrist = skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
                     let arm = f.elbows[i] - f.shoulders[i];
                     let fore = wrist - f.elbows[i];
