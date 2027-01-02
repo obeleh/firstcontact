@@ -228,7 +228,53 @@ fn guard_distance(d: &Drivers, rifle: Quat) -> f32 {
     Capsule(injury::CARRY_SUPPORT, injury::PRONE_SUPPORT, 0.).gap(palm)
 }
 
+fn support(d: &Drivers, rifle: Quat) -> [f32; 5] {
+    let distance = guard_distance(d, rifle);
+    let cup = ((0.36 - distance) / 0.22).clamp(0., 1.);
+    let relaxed = injury::glasses_fingers(false)[0];
+    let grasp = [0.46, 0.37, 0.44, 0.47, 0.51];
+    std::array::from_fn(|j| relaxed[j].lerp(grasp[j], cup))
+}
+
+// The sling turns with the receiver. The firing palm turns away
+// from it towards the glasses in the pouch, in either direction.
+const RELEASE_ARC: f32 = 1.18;
+
+fn grip_angle(d: &Drivers, rifle: Quat) -> f32 {
+    d.hands[1].angle_between(rifle * grip_rotation(1.))
+}
+
 fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
+    let mut seating = 1.;
+    // Approximate the seated curls at both ends while crossing empty
+    // space. Blend back to the measured capsule after the hand lands.
+    let barrel_curl = [0.50, 0.21, 0.32, 0.32, 0.24];
+    if glassing {
+        // On the lift both barrels pitch about the arms' X axis.
+        // On the sling they are still in the pouch or the other hand.
+        let aligned = (prop.rotation * Vec3::X).distance(d.arms.rotation * Vec3::X) < 0.001
+            && barrel(1.).gap(prop.rotation.inverse() * (d.held[1] - prop.translation)) < 0.022;
+        let angle = grip_angle(d, d.arms.rotation);
+        if !aligned {
+            seating = ((angle - RELEASE_ARC) / 0.28).clamp(0., 1.);
+        }
+        let t = if aligned {
+            1.
+        } else {
+            (angle / RELEASE_ARC).min(1.)
+        };
+        d.rifle = (t < 1.).then_some(d.arms.rotation);
+        // Keep the idle hand relaxed until it actually reaches for
+        // the other barrel. Its height changes in the sling frame.
+        d.fingers[0] = injury::glasses_fingers(false)[0];
+        if t < 1. {
+            let start = support(d, d.arms.rotation);
+            d.fingers[0] = std::array::from_fn(|j| start[j].lerp(d.fingers[0][j], t));
+            let pistol = [0.535, 0., 0.435, 0.405, 0.385];
+            d.fingers[1] = std::array::from_fn(|j| pistol[j].lerp(barrel_curl[j], t));
+            return;
+        }
+    }
     let b = solve(d);
     let inverse = prop.rotation.inverse();
     for (i, side) in [-1., 1.].into_iter().enumerate() {
@@ -250,11 +296,7 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
                 continue;
             }
         } else if i == 0 {
-            let distance = guard_distance(d, prop.rotation);
-            let cup = ((0.36 - distance) / 0.22).clamp(0., 1.);
-            let relaxed = injury::glasses_fingers(false)[0];
-            let grasp = [0.46, 0.37, 0.44, 0.47, 0.51];
-            d.fingers[0] = std::array::from_fn(|j| relaxed[j].lerp(grasp[j], cup));
+            d.fingers[0] = support(d, prop.rotation);
             continue;
         }
         let turn = inverse * d.hands[i];
@@ -275,6 +317,12 @@ fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
             d.fingers[i][finger] = d.fingers[i][finger].lerp(contact, grasp);
         }
     }
+    if seating < 1. {
+        let open = injury::glasses_fingers(false)[0];
+        for (i, start) in [open, barrel_curl].into_iter().enumerate() {
+            d.fingers[i] = std::array::from_fn(|j| start[j].lerp(d.fingers[i][j], seating));
+        }
+    }
 }
 
 // Wrap each phalanx around the ribbed guard, preserving its bind length.
@@ -285,20 +333,23 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
     // Keep the index outside the trigger guard. Share the curve
     // between both hinges instead of lifting a straight finger at the base.
     let index = FIRST[1][1];
-    let mut at = b[index].translation + rifle * vec3(0.008, 0.009, -0.002);
+    let t = (grip_angle(d, rifle) / RELEASE_ARC).min(1.);
+    let palm = d.hands[1] * grip_rotation(1.).inverse();
+    let mut at = b[index].translation + palm * vec3(0.008, 0.009, -0.002) * (1. - t);
     for (j, slope) in [vec2(0.17, 0.31), vec2(0.045, 0.13), vec2(-0.05, -0.05)]
         .into_iter()
         .enumerate()
     {
         let bone = index + j;
         let rest = BONES[bone].tail - BONES[bone].head;
-        let along = rifle * slope.extend(-1.).normalize();
+        let along = palm * slope.extend(-1.).normalize();
         let rotation = Quat::from_rotation_arc(d.hands[1] * rest.normalize(), along) * d.hands[1];
+        let rotation = rotation.slerp(b[bone].rotation, t);
         b[bone] = Transform::from_translation(at).with_rotation(rotation);
         at += rotation * rest;
     }
     // Relax each phalanx from the wrapped pose over the whole reach.
-    let grip = (1. - guard_distance(d, rifle) / 0.12).clamp(0., 1.);
+    let grip = (1. - guard_distance(d, rifle) / 0.12).clamp(0., 1.) * (1. - t);
     if grip > 0. {
         let origin = d.held[1] - rifle * (injury::PALM - Vec3::Z * 0.008);
         let tilt = (GUARD.1 - GUARD.0).normalize();
@@ -386,7 +437,16 @@ mod tests {
 
     #[test]
     fn fingers_follow_the_magazine_without_a_release_snap() {
-        use super::super::{AimSpring, Handling, Request};
+        check_fingers(false);
+    }
+
+    #[test]
+    fn fingers_follow_a_cancelled_reload_onto_and_off_the_sling() {
+        check_fingers(true);
+    }
+
+    fn check_fingers(switch: bool) {
+        use super::super::{AimSpring, Handling, Item, Request};
         use crate::{net::Pose, sim::Player};
         let dt = 1. / 30.;
         let mut stage = Handling::default();
@@ -394,9 +454,19 @@ mod tests {
         let mut prev = None;
         let mut worst = 0f32;
         let mut reached = 0f32;
-        for i in 0..90 {
+        let mut drawn = 0f32;
+        for i in 0..110 {
             let request = Request {
-                reload: (crate::sim::RELOAD_SECONDS - i as f32 * dt).max(0.),
+                item: if switch && (20..45).contains(&i) {
+                    Item::Glasses
+                } else {
+                    Item::Rifle
+                },
+                reload: if switch && i >= 20 {
+                    0.
+                } else {
+                    (crate::sim::RELOAD_SECONDS - i as f32 * dt).max(0.)
+                },
                 ..default()
             };
             let f = stage.advance(request, dt, |stage| {
@@ -409,6 +479,7 @@ mod tests {
                 )
             });
             reached = reached.max(stage.reload);
+            drawn = drawn.max(stage.draw);
             stage.finish();
             let b = action_grip(&f);
             let current = [b, crate::skeleton::local(&b)];
@@ -426,6 +497,9 @@ mod tests {
         }
         println!("peak digit speed {worst:.1} deg/s");
         assert!(reached > 0.95 && stage.at_rifle(), "{stage:?}");
+        if switch {
+            assert!(drawn > 0.62, "glove did not reach the pouch: {drawn}");
+        }
         assert!(worst < 400., "{worst}");
     }
 

@@ -105,7 +105,9 @@ impl Handling {
             let at = start.between(goal, t);
             let f = sample(at);
             let mut cost = seconds(&from, &f);
-            if start.reload != at.reload {
+            if start.reload != at.reload
+                || (start.draw != at.draw && (from.hold.is_some() || f.hold.is_some()))
+            {
                 cost = cost.max(super::contact::finger_seconds(&from, &f));
             }
             if cost <= dt + 1e-5 {
