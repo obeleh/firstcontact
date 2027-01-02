@@ -11,6 +11,10 @@ use bevy::prelude::*;
 
 #[path = "ragdoll_contact.rs"]
 mod collision;
+#[path = "ragdoll_fingers.rs"]
+pub(in crate::client::kit) mod fingers;
+#[path = "ragdoll_props.rs"]
+mod props;
 #[path = "ragdoll_rig.rs"]
 mod rig;
 #[path = "ragdoll_solver.rs"]
@@ -123,6 +127,8 @@ impl Grip {
 }
 
 struct Island {
+    props: props::Props,
+    fingers: Option<Vec<fingers::Finger>>,
     optics: bool,
     grips: [Grip; 2],
     links: RigBodies,
@@ -218,6 +224,23 @@ impl Collapse {
             self.start(&f, history.previous.take());
         }
         self
+    }
+
+    pub(in crate::client::kit) fn interrupt(
+        self,
+        history: &mut History,
+        action: kit::Handling,
+        held: Option<(crate::client::frag::Held, Transform)>,
+    ) -> Self {
+        let last = history.last;
+        let previous = history.previous;
+        let mut c = self.from_live(history);
+        if let Some((f, _)) = last
+            && let Some(island) = c.island.as_mut()
+        {
+            island.props = props::Props::take(island, &f, action, held, c.speed, previous);
+        }
+        c
     }
 
     fn strike(&self, b: &RigBodies, shapes: &[Shape]) -> (usize, f32, Option<Vec3>) {
@@ -423,6 +446,8 @@ impl Collapse {
             }
         }
         self.island = Some(Box::new(Island {
+            props: default(),
+            fingers: None,
             optics,
             grips: std::array::from_fn(|i| Grip::new(&b, f, self.seed, i)),
             shapes,
@@ -469,6 +494,7 @@ impl Collapse {
         let dt = dt.clamp(0., 0.25);
         // DeathView and sight easing keep their own clock. A short prone
         // fall can go to sleep before the camera has reached the head.
+        island.props.step(map, base, dt);
         self.view_time += dt;
         self.remainder += dt;
         while self.remainder >= H - 1e-7 {

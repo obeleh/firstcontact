@@ -1529,3 +1529,160 @@ fn the_glasses_descend_with_the_loaded_gloves_before_release() {
         assert!(drop > 0.12, "lift {lift}, drop {drop}");
     }
 }
+
+#[test]
+fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
+    use crate::client::{
+        frag,
+        kit::{ArmJoint, Handling, Item},
+    };
+    let map = floor();
+    let speed = vec3(0.35, 0., -1.2);
+    let sample = |h: Handling| {
+        h.pose(
+            &crate::net::Pose::of(1, &default()),
+            fc_sim::character_profile::standard().gait,
+            &kit::AimSpring::default(),
+            0.,
+            None,
+        )
+    };
+    let mount = Transform::from_xyz(-0.02, 0.045, -0.035);
+    let grenade = |f: &Figure| f.arms * ArmJoint::GripHand.pose(f) * mount;
+    let mag = |f: &Figure| f.arms * ArmJoint::Magazine.pose(f);
+    let mut count = 0;
+    for t in [0.09, 0.28, 0.42, 0.54, 0.60, 0.83] {
+        for name in ["reload", "bolt", "raise", "lower", "throw", "released"] {
+            let at = |t: f32| match name {
+                "reload" => Handling {
+                    reload: t,
+                    ..default()
+                },
+                "bolt" => Handling {
+                    bolt: t,
+                    ..default()
+                },
+                "raise" | "lower" => Handling {
+                    item: Item::Glasses,
+                    draw: 1.,
+                    lift: if name == "raise" { t } else { 1. - t },
+                    ..default()
+                },
+                "throw" => Handling {
+                    item: Item::Grenade,
+                    draw: 1.,
+                    charge: t,
+                    ..default()
+                },
+                _ => Handling {
+                    item: Item::Grenade,
+                    draw: 1.,
+                    charge: 1.,
+                    through: t,
+                    ..default()
+                },
+            };
+            let h = at(t);
+            let f = sample(h);
+            let old = sample(at(t - H));
+            let mut history = History::default();
+            history.sample(&old, 0., H);
+            history.sample(&f, 0., H);
+            let held = (name == "throw").then_some((frag::Held::Grenade, mount));
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), speed, 0., 1)
+                .interrupt(&mut history, h, held);
+            let island = c.island.as_ref().unwrap();
+            let b = &island.links;
+            let now = spawn(&f);
+            let was = spawn(&old);
+            assert_eq!(b[GUN].at, now[GUN].at);
+            let v = speed + ((now[GUN].centre() - was[GUN].centre()) / H).clamp_length_max(8.);
+            assert!(b[GUN].body.linear_velocity.distance(v) < 1e-4);
+            let optics = matches!(name, "raise" | "lower");
+            assert_eq!(c.stowed().is_some(), optics);
+            if let Some(at) = c.stowed() {
+                let mount = b[CHEST].at * at;
+                let live = f.arms * ArmJoint::Rifle.pose(&f);
+                assert!(mount.translation.distance(live.translation) < 1e-5);
+                assert!(
+                    (mount.rotation * live.rotation.inverse())
+                        .to_scaled_axis()
+                        .length()
+                        < 1e-5
+                );
+            }
+            if matches!(name, "throw" | "released") {
+                assert!(island.grips.iter().all(|g| g.broken));
+            }
+            let loose = name == "reload" && matches!(t, 0.28 | 0.54 | 0.60);
+            assert_eq!(
+                c.magazine().is_some(),
+                optics || loose || (name == "reload" && t == 0.42)
+            );
+            let position = |c: &Collapse| {
+                let figure = c.figure(&Rig::new(STAND_HEIGHT, 0., 0.));
+                let chest = c.island.as_ref().unwrap().links[CHEST].at;
+                let item = c.held(&figure);
+                assert_eq!(item.is_some(), name == "throw");
+                if let Some((_, local)) = item {
+                    return Some(chest * ArmJoint::GripHand.pose(&figure) * local);
+                }
+                c.magazine().map(|at| chest * at)
+            };
+            if loose || name == "throw" {
+                let (a, b) = if loose {
+                    (mag(&old), mag(&f))
+                } else {
+                    (grenade(&old), grenade(&f))
+                };
+                let first = position(&c).unwrap();
+                assert!(first.translation.distance(b.translation) < 1e-5);
+                assert!(
+                    (first.rotation * b.rotation.inverse())
+                        .to_scaled_axis()
+                        .length()
+                        < 1e-5,
+                    "{name} {t}: {first:?} vs {b:?}"
+                );
+                c.advance(&map, Transform::IDENTITY, H);
+                let next = position(&c).unwrap();
+                let expected = b.translation
+                    + (speed + ((b.translation - a.translation) / H).clamp_length_max(8.)) * H
+                    - Vec3::Y * (4.905 * H * H);
+                assert!(
+                    expected.distance(next.translation) < 1e-5,
+                    "{name} {t}: {expected} vs {}",
+                    next.translation
+                );
+                let spin = ((b.rotation * a.rotation.inverse()).to_scaled_axis() / H)
+                    .clamp_length_max(12.);
+                assert!(
+                    (Quat::from_scaled_axis(spin * H) * b.rotation * next.rotation.inverse())
+                        .to_scaled_axis()
+                        .length()
+                        < 1e-5
+                );
+            }
+            for _ in 0..5 {
+                c.advance(&map, Transform::IDENTITY, 0.22);
+            }
+            assert_eq!(c.pose().fingers, [SLACK; 2]);
+            if loose || name == "throw" {
+                let landed = position(&c).unwrap();
+                assert!(
+                    (0.04..0.19).contains(&landed.translation.y),
+                    "{name} {t}: {landed:?}"
+                );
+                c.advance(&map, Transform::IDENTITY, 0.1);
+                assert!(
+                    landed
+                        .translation
+                        .distance(position(&c).unwrap().translation)
+                        < 1e-5
+                );
+            }
+            count += 1;
+        }
+    }
+    println!("{count} fatal interruptions, 6 cuts per action");
+}

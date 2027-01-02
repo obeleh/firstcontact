@@ -329,6 +329,7 @@ pub fn animate(
 #[derive(Component)]
 pub struct LocalShadowBody {
     retained: Option<frag::Held>,
+    dropped: Option<(frag::Held, Transform)>,
     handling: Handling,
     magazine: handling::Magazine,
     alive: bool,
@@ -343,6 +344,7 @@ impl Default for LocalShadowBody {
     fn default() -> Self {
         Self {
             retained: None,
+            dropped: None,
             handling: default(),
             magazine: default(),
             alive: true,
@@ -381,8 +383,15 @@ pub struct ShadowOnlyMaterial(Handle<ShadowOnly>);
 
 pub fn shadow_only_plugin(app: &mut App) {
     app.add_systems(
+        Update,
+        collapse::fingers::sample
+            .after(remotes)
+            .after(local_shadow)
+            .before(skin::pose),
+    );
+    app.add_systems(
         PostUpdate,
-        (collapse::show_prop, sling::draw)
+        (collapse::fingers::unload, collapse::show_prop, sling::draw)
             .chain()
             .before(bevy::transform::TransformSystems::Propagate),
     );
@@ -488,7 +497,10 @@ pub fn local_shadow(
     map: Res<Range>,
     time: Res<Time>,
     mut belts: Query<(&Belt, &mut MeshMorphWeights)>,
-    mut items: Query<(&frag::Held, &mut Visibility), Without<ArmJoint>>,
+    mut items: Query<
+        (&frag::Held, &mut Visibility, &mut Transform),
+        (Without<ArmJoint>, Without<Joint>, Without<LocalShadowBody>),
+    >,
     mut body: Single<
         (&mut LocalShadowBody, &mut Transform, &Children),
         (Without<Remote>, Without<Joint>, Without<ArmJoint>),
@@ -505,9 +517,20 @@ pub fn local_shadow(
     let (actor, root, children) = &mut *body;
     let dt = time.delta_secs();
     let tick = time.elapsed_secs_f64() / crate::sim::DT as f64;
+    // A cancelled wind-up still owns the grenade until the hand has
+    // returned to the carrier. Actual throws release at the simulation edge.
+    if p.health.hp == 0 && actor.alive && p.frag_cooldown <= 0. {
+        actor.dropped = items
+            .iter()
+            .find(|(item, _, _)| Some(**item) == actor.retained)
+            .map(|(item, _, mount)| (*item, *mount));
+    }
+    let mut fallen = None;
     if p.health.hp > 0 {
         if !actor.alive || actor.collapse.is_some() {
             actor.collapse = None;
+            actor.magazine = default();
+            actor.handling = default();
             actor.breath = Breath::default();
             actor.alive = true;
         }
@@ -579,20 +602,28 @@ pub fn local_shadow(
     } else {
         actor.retained = None;
         if actor.alive || actor.collapse.is_none() {
-            actor.handling = default();
-            actor.magazine = default();
             actor.rest_feet = p.feet;
             actor.rest_yaw = p.yaw;
-            actor.collapse =
-                Some(Collapse::local(&p, link.as_deref()).from_live(&mut actor.motion));
+            let action = actor.handling;
+            let dropped = actor.dropped;
+            actor.collapse = Some(Collapse::local(&p, link.as_deref()).interrupt(
+                &mut actor.motion,
+                action,
+                dropped,
+            ));
             actor.alive = false;
         }
         let base = Transform::from_translation(actor.rest_feet)
             .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
+        let actor = &mut **actor;
         let collapse = actor.collapse.as_mut().unwrap();
         **root = collapse.advance(&map, base, dt);
         let rig = collapse::collapsed_rig(p.health, collapse);
         let figure = collapse.figure(&rig);
+        let props = actor
+            .magazine
+            .props(**root, &figure, actor.handling, dt, &map);
+        fallen = collapse.held(&figure);
         let dressed = collapse::dressed(collapse, &figure);
         for child in children.iter() {
             if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
@@ -605,14 +636,29 @@ pub fn local_shadow(
                         &mut arm_joints,
                         &figure,
                         Some(collapse),
-                        default(),
+                        props,
                     );
                 }
             }
         }
     }
     let held = actor.retained;
-    for (item, mut visibility) in &mut items {
+    for (item, mut visibility, mut mount) in &mut items {
+        if p.health.hp > 0
+            && let Some((kind, rest)) = actor.dropped
+            && *item == kind
+        {
+            *mount = rest;
+            actor.dropped = None;
+        }
+        // A fallen body keeps the item it died holding, away from the glove.
+        if let Some((kind, at)) = fallen
+            && *item == kind
+        {
+            *mount = at;
+            visibility.set_if_neq(Visibility::Inherited);
+            continue;
+        }
         visibility.set_if_neq(if Some(*item) == held {
             Visibility::Inherited
         } else {
@@ -1211,11 +1257,12 @@ pub fn remotes(
                 actor.rest_yaw = pose.yaw;
                 let fatal = wound_queue.take_fatal_impact(actor.id);
                 let seed = actor.id ^ (pose.feet.x.to_bits() as u64).wrapping_mul(31);
+                let action = actor.handling;
                 actor.collapse = Some(
                     Collapse::from_hit(fatal, None, pose.feet, actor.speed, pose.yaw, seed)
                         .with_stance(actor.height)
                         .with_stride(actor.stride)
-                        .from_live(&mut actor.motion),
+                        .interrupt(&mut actor.motion, action, None),
                 );
                 actor.alive = false;
                 flashes.clear_remote(actor.id);
@@ -1949,6 +1996,16 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
                 if !show {
                     continue;
                 }
+            }
+            if let Some(c) = fall
+                && let Some(at) = match *part {
+                    ArmJoint::Rifle => c.stowed(),
+                    ArmJoint::Magazine => c.magazine(),
+                    _ => None,
+                }
+            {
+                *transform = at;
+                continue;
             }
             *transform = match *part {
                 ArmJoint::SpentMagazine => props.spent.unwrap_or_default(),
@@ -3484,8 +3541,52 @@ mod tests {
         player(&mut app).frag_cooldown = 0.;
         assert!(player(&mut app).switch_weapon(WeaponSlot::Smoke));
         check(&mut app, Some(frag::Held::Grenade));
+        // A death before release drops the existing shadow mesh. It
+        // stays parented to the glove but no longer follows the glove.
+        let mount = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<(&frag::Held, &Transform)>()
+                .iter(world)
+                .find(|(kind, _)| **kind == frag::Held::Grenade)
+                .unwrap()
+                .1
+                .translation
+        };
+        let rest = mount(&mut app);
+        // Model skin::pose having written a non-default knuckle transform.
+        // On death the new skin pass would otherwise lose its fitted arch.
+        let world = app.world_mut();
+        let body = world
+            .query_filtered::<Entity, With<skin::SkinnedBody>>()
+            .single(world)
+            .unwrap();
+        let live = Transform::from_xyz(0.01, -0.01, 0.02).with_rotation(Quat::from_rotation_x(0.5));
+        let digit = world
+            .spawn((ChildOf(body), Name::new("finger1-1.R"), live))
+            .id();
+        app.add_systems(Update, collapse::fingers::sample.after(local_shadow))
+            .add_systems(PostUpdate, collapse::fingers::unload);
         player(&mut app).health.hp = 0;
+        check(&mut app, Some(frag::Held::Grenade));
+        let finger = |app: &App| *app.world().get::<Transform>(digit).unwrap();
+        let first = finger(&app);
+        assert!(first.translation.distance(live.translation) < 0.003);
+        assert!(first.rotation.angle_between(live.rotation) < 0.05);
+        for _ in 0..7 {
+            app.update();
+        }
+        assert!(mount(&mut app).distance(rest) > 0.1);
+        assert!(finger(&app).rotation.angle_between(first.rotation) > 0.1);
+        for _ in 0..12 {
+            app.update();
+        }
+        let relaxed = finger(&app);
+        app.update();
+        assert_eq!(finger(&app), relaxed);
+        *player(&mut app) = Player::default();
         check(&mut app, None);
+        assert_eq!(mount(&mut app), rest);
     }
 
     #[test]
