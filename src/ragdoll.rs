@@ -404,7 +404,8 @@ impl Collapse {
     }
 
     pub(crate) fn advance(&mut self, map: &Range, base: Transform, dt: f32) -> Transform {
-        if self.island.is_none() {
+        let handoff = self.island.is_some();
+        if !handoff {
             let speed = self.speed.with_y(0.);
             let rig = collapsed_rig(Health::default(), self);
             let f = |stride| Figure::new(&rig, stride, speed, 0.);
@@ -418,12 +419,17 @@ impl Collapse {
             // initial overlaps without adding separation energy.
             let b = &mut island.links;
             trace::projection(b, base, false);
+            let (fit, horizon) = if handoff {
+                (solver::Step::Handoff, 0.)
+            } else {
+                (solver::Step::Spawn, H)
+            };
             for _ in 0..6 {
-                let c = contacts(b, &island.shapes, map, base, 0);
+                let c = contacts(b, &island.shapes, map, base, 0, horizon);
                 if !c.iter().any(|c| c.gap < -0.003) {
                     break;
                 }
-                solver::step(b, &c, None, &mut island.cache);
+                solver::step(b, &c, fit, &mut island.cache);
             }
             trace::projection(b, base, true);
         }
@@ -446,7 +452,7 @@ impl Collapse {
             }
             let b = &mut island.links;
             collision::release(b, &island.shapes, &mut island.released);
-            let mut c = contacts(b, &island.shapes, map, base, island.released);
+            let mut c = contacts(b, &island.shapes, map, base, island.released, H);
             for (i, grip) in island.grips.iter_mut().enumerate() {
                 grip.pull(b, i, &c, self.elapsed);
             }
@@ -460,7 +466,7 @@ impl Collapse {
             let slipped = solver::step(
                 b,
                 &c,
-                Some((speed * 0.1).min(0.8) * fade),
+                solver::Step::Tick((speed * 0.1).min(0.8) * fade),
                 &mut island.cache,
             );
             island.plants.release(slipped);

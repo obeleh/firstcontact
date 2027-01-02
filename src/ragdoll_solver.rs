@@ -331,14 +331,21 @@ impl<'a> Constraint<'a> {
     }
 }
 
-pub(super) fn step(
-    b: &mut RigBodies,
-    contacts: &[Contact],
-    motor: Option<f32>,
-    cache: &mut Cache,
-) -> u32 {
-    let project = motor.is_none();
-    let strength = motor.unwrap_or_default();
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    // Match the visible joints when a drawn pose exists. A synthetic
+    // start has no preceding frame and can anticipate the first tick.
+    Handoff,
+    Spawn,
+    Tick(f32),
+}
+
+pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &mut Cache) -> u32 {
+    let (project, strength) = match step {
+        Step::Tick(motor) => (false, motor),
+        _ => (true, 0.),
+    };
+    let handoff = matches!(step, Step::Handoff);
     let tree = Tree::new(b);
     let mut mass = Mass {
         m: [[0.; N]; N],
@@ -363,7 +370,14 @@ pub(super) fn step(
                 let deep = ((depth - 0.02) / 0.025).clamp(0., 1.);
                 (l.at.translation, 28. + 112. * deep)
             }
-            (true, Joint::Knee) if l.q.x > 1.8 => (l.at.translation, 18.),
+            // Preserve the bend as well as the end of each visible
+            // chain. Otherwise most of a shoulder overlap comes out of
+            // the light forearm, or the knee swings around a buried toe.
+            (true, Joint::Knee) if l.q.x > 1.8 => {
+                (l.at.translation, if handoff { 48. } else { 18. })
+            }
+            (true, Joint::Elbow(_)) if handoff => (l.at.translation, 8.),
+            (true, Joint::Wrist(_)) if handoff => (l.at.translation, 3.),
             (true, Joint::Wrist(_)) => (l.at.translation, 1.),
             _ => (l.centre(), l.mass),
         };

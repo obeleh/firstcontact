@@ -235,12 +235,15 @@ pub(super) fn sling(out: &mut Vec<Contact>, b: &RigBodies) {
     }
 }
 
+// Use a zero prediction horizon when fitting a drawn pose. Otherwise
+// incoming impact velocity can move the wrist before the first tick.
 pub(super) fn contacts(
     b: &RigBodies,
     shapes: &[Shape],
     map: &Range,
     base: Transform,
     released: u32,
+    dt: f32,
 ) -> Vec<Contact> {
     let mut out = Vec::new();
     let inv = base.rotation.inverse();
@@ -300,11 +303,11 @@ pub(super) fn contacts(
             // the ground. Reserve part of its next step before the wrist
             // reaches the hard contact, while it can still turn away.
             let gap = if z.link == CHEST && matches!(b[a].joint, Joint::Wrist(_)) {
-                gap - (-rel.dot(normal) * H * 0.4).clamp(0., 0.009)
+                gap - (-rel.dot(normal) * dt * 0.4).clamp(0., 0.009)
             } else {
                 gap
             };
-            if gap + H * rel.dot(normal).min(0.) > 0.015 {
+            if gap + dt * rel.dot(normal).min(0.) > 0.015 {
                 continue;
             }
             out.push(Contact {
@@ -339,7 +342,7 @@ pub(super) fn contacts(
                     .body
                     .velocity_at_point(inv * (point - base.translation) - b[a].centre())
                     .dot(inv * normal)
-                    * H
+                    * dt
                     > -gap + 0.010
             {
                 return;

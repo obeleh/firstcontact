@@ -338,7 +338,7 @@ fn land(map: &Range, base: Transform, speed: Vec3) -> (Vec3, Vec3, Vec<(usize, V
         if tick == 30 {
             mid = body
         }
-        let cs = contacts(&island.links, &island.shapes, map, base, island.released);
+        let cs = contacts(&island.links, &island.shapes, map, base, island.released, H);
         let mut support = Vec::new();
         for a in cs.iter().filter(|a| a.b == COUNT) {
             assert!(
@@ -1257,7 +1257,7 @@ fn an_overloaded_pad_loses_its_anchor_instead_of_snapping_back() {
     let slipped = solver::step(
         &mut b,
         std::slice::from_ref(&pad),
-        Some(0.),
+        solver::Step::Tick(0.),
         &mut solver::Cache::default(),
     );
     assert_eq!(slipped, 1 << ankle);
@@ -1305,7 +1305,7 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
             c.advance(&m, base, H);
             let island = c.island.as_ref().unwrap();
             let b = &island.links;
-            let cs = contacts(b, &island.shapes, &m, base, island.released);
+            let cs = contacts(b, &island.shapes, &m, base, island.released, H);
             let ground = |i| {
                 cs.iter()
                     .any(|p| p.a == i && p.b == COUNT && p.gap < 0.003 && p.normal.y > 0.5)
@@ -1361,5 +1361,90 @@ fn trapped_wrist_pack_against_wall_and_boot_over_stair_edge_settle() {
         let pose = island.links.each_ref().map(|l| l.at);
         c.advance(&m, base, 0.2);
         assert_eq!(pose, c.island.unwrap().links.map(|l| l.at));
+    }
+}
+
+#[test]
+fn the_dressed_handoff_is_independent_of_impact_before_the_first_tick() {
+    // Anatomical pivots, before the skin's sleeve volume correction.
+    // The animation trace also measures the final drawn bone positions.
+    use skeleton::*;
+    let map = floor();
+    let joints = [
+        ROOT,
+        SPINE01,
+        NECK01,
+        UPPERLEG01_L,
+        LOWERLEG01_L,
+        FOOT_L,
+        UPPERLEG01_R,
+        LOWERLEG01_R,
+        FOOT_R,
+        UPPERARM01_L,
+        LOWERARM01_L,
+        WRIST_L,
+        UPPERARM01_R,
+        LOWERARM01_R,
+        WRIST_R,
+    ];
+    for (name, height, speed) in [
+        ("stand", STAND_HEIGHT, 0.),
+        ("crouch", 1.25, 0.),
+        ("prone", 0.5, 0.),
+        ("walk", STAND_HEIGHT, 1.4),
+        ("run", STAND_HEIGHT, 3.5),
+        ("ADS", STAND_HEIGHT, 0.),
+        ("reload", STAND_HEIGHT, 0.),
+        ("binoculars", STAND_HEIGHT, 0.),
+    ] {
+        let v = Vec3::NEG_Z * speed;
+        let mut worst = (0., "");
+        for frame in 0..=16 {
+            let t = frame as f32 / 16.;
+            let mut f = if name == "binoculars" {
+                crate::client::binoculars::local(&crate::sim::Player::default(), t)
+            } else {
+                let reload = if name == "reload" {
+                    (1. - t) * crate::sim::RELOAD_SECONDS
+                } else {
+                    0.
+                };
+                Figure::with_aim(
+                    &Rig::new(height, 0., 0.),
+                    t * std::f32::consts::TAU,
+                    v,
+                    reload,
+                    f32::from(name == "ADS"),
+                )
+            };
+            f.breathe(5. + t, 0.618, speed / 6.);
+            kit::AimSpring::default().pose(&mut f, 0.);
+            kit::relax_support(&mut f, 0.618, speed);
+            kit::seat_stock(&mut f);
+            let bones = solve(&live(&f));
+            let [a, b] = [Vec3::X, Vec3::NEG_X].map(|dir| {
+                let mut history = History::default();
+                history.sample(&f, 0., H);
+                let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), v, 0., 0)
+                    .with_stance(height)
+                    .from_live(&mut history);
+                c.advance(&map, Transform::IDENTITY, 0.);
+                assert_eq!(c.elapsed, 0.);
+                let fitted = solve(&drivers(&c.island.unwrap().links));
+                joints.map(|j| fitted[j].translation)
+            });
+            assert_eq!(a, b, "{name} frame {frame}");
+            for (j, point) in joints.into_iter().zip(a) {
+                let delta = bones[j].translation.distance(point);
+                if delta > worst.0 {
+                    worst = (delta, BONES[j].name);
+                }
+            }
+        }
+        println!(
+            "{name} worst pre-tick correction {} {:.2} mm",
+            worst.1,
+            worst.0 * 1000.
+        );
     }
 }
