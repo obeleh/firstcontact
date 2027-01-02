@@ -42,6 +42,8 @@ pub enum ArmJoint {
     SupportHand,
     GripHand,
     Binoculars,
+    /// Accepted phase of the visible item transfer, read by grip fitting.
+    Transfer(f32),
     /// Carries the rifle bodies, the rifle slot and the muzzle flash, so
     /// they rise to the eye with the hands when the soldier aims (#717).
     Rifle,
@@ -496,12 +498,13 @@ pub fn local_shadow(
         (Without<LocalShadowBody>, Without<Remote>, Without<ArmJoint>),
     >,
     mut arm_joints: Query<
-        (&ArmJoint, &mut Transform, Option<&mut Visibility>),
+        (&mut ArmJoint, &mut Transform, Option<&mut Visibility>),
         (Without<LocalShadowBody>, Without<Remote>, Without<Joint>),
     >,
 ) {
     let (actor, root, children) = &mut *body;
     let dt = time.delta_secs();
+    let tick = time.elapsed_secs_f64() / crate::sim::DT as f64;
     if p.health.hp > 0 {
         if !actor.alive || actor.collapse.is_some() {
             actor.collapse = None;
@@ -534,7 +537,7 @@ pub fn local_shadow(
                 released: p.frag_cooldown > 0.,
                 bolt: super::rifle_models::cycle(&p, 0.).unwrap_or_default(),
             };
-            actor.handling.advance(request, dt, |stage| {
+            actor.handling.advance_at(request, tick, dt, |stage| {
                 stage.pose(
                     &pose,
                     fc_sim::character_profile::standard().gait,
@@ -879,6 +882,7 @@ pub fn soldier(
                 Visibility::Hidden,
             ))
             .with_children(|pair| super::binoculars::model(pair, assets, false));
+        upper.spawn((ArmJoint::Transfer(0.), Transform::IDENTITY));
         let holder = super::rocket_launcher::Holder::Soldier(owner);
         super::rocket_launcher::model(upper, assets, holder);
         for (side, grasp) in [(-1., SUPPORT), (1., GRIP)] {
@@ -942,7 +946,7 @@ pub fn remotes(
     )>,
     mut joints: BodyJoints,
     mut arm_joints: Query<
-        (&ArmJoint, &mut Transform, Option<&mut Visibility>),
+        (&mut ArmJoint, &mut Transform, Option<&mut Visibility>),
         (Without<Remote>, Without<Joint>),
     >,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
@@ -999,6 +1003,7 @@ pub fn remotes(
         return;
     };
     let dt = time.delta_secs();
+    let tick = time.elapsed_secs_f64() / crate::sim::DT as f64;
     launchers.update(&poses);
     held.0.clear();
     lit.0 = poses
@@ -1083,7 +1088,7 @@ pub fn remotes(
                     stage.pose(pose, profile.gait, &lag, held_turn, Some((phase, idle)))
                 };
                 if action {
-                    actor.handling.advance(request, dt, sample)
+                    actor.handling.advance_at(request, tick, dt, sample)
                 } else {
                     if actor.handling.sights != request.aim
                         || actor.handling.pitch != Some(request.pitch)
@@ -1094,7 +1099,7 @@ pub fn remotes(
                         if actor.footing.stepping().is_some() {
                             goal.aim = goal.aim.min(actor.handling.sights + 1.5 * dt);
                         }
-                        actor.handling.advance(goal, dt, sample);
+                        actor.handling.advance_at(goal, tick, dt, sample);
                     }
                     let mut drawn = *pose;
                     if let Some(pitch) = actor.handling.pitch {
@@ -1833,19 +1838,27 @@ fn snap(posed: &mut Transform, turn: Quat) {
 
 #[derive(Clone, Copy, Default)]
 struct Props {
+    draw: f32,
     spent: Option<Transform>,
     pouched: bool,
 }
 
 fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     children: &Children,
-    arm_joints: &mut Query<(&ArmJoint, &mut Transform, Option<&mut Visibility>), F>,
+    arm_joints: &mut Query<(&mut ArmJoint, &mut Transform, Option<&mut Visibility>), F>,
     figure: &Figure,
     fall: Option<&Collapse>,
     props: Props,
 ) {
     for child in children.iter() {
-        if let Ok((part, mut transform, visible)) = arm_joints.get_mut(child) {
+        if let Ok((mut part, mut transform, visible)) = arm_joints.get_mut(child) {
+            if let ArmJoint::Transfer(phase) = *part {
+                if phase != props.draw {
+                    *part = ArmJoint::Transfer(props.draw);
+                }
+                continue;
+            }
+            let part = &*part;
             if matches!(part, ArmJoint::Binoculars) {
                 if let Some(mut visible) = visible {
                     visible.set_if_neq(if figure.hold.is_some() && fall.is_none() {
@@ -1921,6 +1934,7 @@ impl ArmJoint {
                 figure.elbows[side_index(side)],
             ),
             Self::Magazine => actions::magazine(figure),
+            Self::Transfer(_) => Transform::IDENTITY,
             Self::SpentMagazine => actions::pulled(figure, actions::DROP),
             Self::Rifle => cant(Transform::from_translation(figure.raise)),
             Self::Binoculars => figure.hold.map_or(Transform::IDENTITY, |h| h.pair),
@@ -1999,7 +2013,7 @@ type DummyArmJoints<'w, 's> = Query<
     'w,
     's,
     (
-        &'static ArmJoint,
+        &'static mut ArmJoint,
         &'static mut Transform,
         Option<&'static mut Visibility>,
     ),
@@ -2559,7 +2573,7 @@ mod tests {
                     reload: pose.reload,
                     ..default()
                 };
-                let mut f = handling.advance(request, dt, |h| {
+                let mut f = handling.advance_at(request, (t / sim::DT) as f64, dt, |h| {
                     h.pose(
                         &pose,
                         fc_sim::character_profile::standard().gait,

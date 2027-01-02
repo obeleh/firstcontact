@@ -310,11 +310,17 @@ pub(in crate::client) fn fit(
     parts: &Query<(&ArmJoint, &Transform)>,
 ) {
     if glassing {
-        if let Some(pair) = children.iter().find_map(|child| match parts.get(child) {
-            Ok((ArmJoint::Binoculars, at)) => Some(*at),
-            _ => None,
-        }) {
-            close(d, d.arms * pair, true);
+        let mut pair = None;
+        let mut draw = 1.;
+        for child in children.iter() {
+            match parts.get(child) {
+                Ok((ArmJoint::Binoculars, at)) => pair = Some(*at),
+                Ok((ArmJoint::Transfer(t), _)) => draw = *t,
+                _ => {}
+            }
+        }
+        if let Some(pair) = pair {
+            close_at(d, d.arms * pair, true, draw);
         }
     } else if let Some(at) = rifle
         && d.rifle.is_some()
@@ -351,25 +357,22 @@ fn grip_angle(d: &Drivers, rifle: Quat) -> f32 {
 }
 
 fn close(d: &mut Drivers, prop: Transform, glassing: bool) {
+    close_at(d, prop, glassing, 1.);
+}
+
+fn close_at(d: &mut Drivers, prop: Transform, glassing: bool, draw: f32) {
     let mut seating = 1.;
     // Approximate the seated curls at both ends while crossing empty
     // space. Blend back to the measured capsule after the hand lands.
     let barrel_curl = [0.50, 0.21, 0.32, 0.32, 0.24];
     if glassing {
-        // On the lift both barrels pitch about the arms' X axis.
-        // On the sling they are still in the pouch or the other hand.
-        let aligned = (prop.rotation * Vec3::X).distance(d.arms.rotation * Vec3::X) < 0.001
-            && barrel(1.).gap(prop.rotation.inverse() * (d.held[1] - prop.translation)) < 0.022;
-        let angle = grip_angle(d, d.arms.rotation);
-        if !aligned {
-            seating = ((angle - RELEASE_ARC) / 0.28).clamp(0., 1.);
-        }
-        let t = if aligned {
-            1.
-        } else {
-            (angle / RELEASE_ARC).min(1.)
-        };
-        d.rifle = (t < 1.).then_some(d.arms.rotation);
+        // The glove opens on leaving the rifle and closes as the
+        // optics clear the pouch. Both directions use the same path,
+        // even with the rifle canted during a cancelled reload.
+        let t = (draw / 0.56).min(1.);
+        seating = ((draw - 0.62) / 0.20).clamp(0., 1.);
+        d.rifle =
+            (draw < 1. && grip_angle(d, d.arms.rotation) < RELEASE_ARC).then_some(d.arms.rotation);
         // Keep the idle hand relaxed until it actually reaches for
         // the other barrel. Its height changes in the sling frame.
         d.fingers[0] = injury::glasses_fingers(false)[0];
@@ -501,9 +504,9 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
 
 // A small change of palm position can uncurl an entire finger. Budget
 // the solved phalanges, both relative to their parent and in the body.
-pub(super) fn finger_seconds(a: &injury::Figure, b: &injury::Figure) -> f32 {
-    let a = action_grip(a);
-    let b = action_grip(b);
+pub(super) fn finger_seconds(a: &injury::Figure, from: f32, b: &injury::Figure, to: f32) -> f32 {
+    let a = action_grip(a, from);
+    let b = action_grip(b, to);
     let mut angle = 0f32;
     for (hand, bases) in [WRIST_L, WRIST_R].into_iter().zip(FIRST) {
         for base in bases {
@@ -521,11 +524,11 @@ pub(super) fn finger_seconds(a: &injury::Figure, b: &injury::Figure) -> f32 {
     angle / 6.4
 }
 
-fn action_grip(f: &injury::Figure) -> [Transform; BONES.len()] {
+fn action_grip(f: &injury::Figure, draw: f32) -> [Transform; BONES.len()] {
     let mut d = f.drivers();
     if let Some(h) = f.hold {
         d.fingers = injury::glasses_fingers(f.hands[0].y > 0.);
-        close(&mut d, f.arms * h.pair, true);
+        close_at(&mut d, f.arms * h.pair, true, draw);
     } else {
         close(
             &mut d,
@@ -575,19 +578,24 @@ mod tests {
                 },
                 ..default()
             };
-            let f = stage.advance(request, dt, |stage| {
-                stage.pose(
-                    &p,
-                    fc_sim::character_profile::standard().gait,
-                    &AimSpring::default(),
-                    0.,
-                    None,
-                )
-            });
+            let f = stage.advance_at(
+                request,
+                i as f64 * (dt / crate::sim::DT) as f64,
+                dt,
+                |stage| {
+                    stage.pose(
+                        &p,
+                        fc_sim::character_profile::standard().gait,
+                        &AimSpring::default(),
+                        0.,
+                        None,
+                    )
+                },
+            );
             reached = reached.max(stage.reload);
             drawn = drawn.max(stage.draw);
             stage.finish();
-            let b = action_grip(&f);
+            let b = action_grip(&f, stage.draw);
             let current = [b, crate::skeleton::local(&b)];
             if let Some(old) = prev.replace(current) {
                 for (a, b) in old.iter().zip(&current) {

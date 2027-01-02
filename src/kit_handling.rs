@@ -17,11 +17,41 @@ pub(super) enum Item {
     Grenade,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Magazine,
+    Draw,
+    Stow,
+}
+
+/// Fractional simulation ticks on the playback timeline. A reversal
+/// starts from the accepted phase, never from a preview that was too fast.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ActionClock {
+    action: Action,
+    start_tick: f64,
+    from: f32,
+}
+
+impl ActionClock {
+    fn phase(self, tick: f64) -> f32 {
+        let elapsed = (tick - self.start_tick).max(0.) as f32 * sim::DT;
+        let duration = match self.action {
+            Action::Magazine => sim::RELOAD_SECONDS,
+            // About 65 cm from the fore-end to the hanging palm.
+            Action::Draw => 0.82,
+            Action::Stow => -0.82,
+        };
+        (self.from + elapsed / duration).clamp(0., 1.)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(super) struct Handling {
     pub pitch: Option<Pitch>,
     pub item: Item,
     pub draw: f32,
+    pub clock: Option<ActionClock>,
     pub sights: f32,
     pub lift: f32,
     pub charge: f32,
@@ -83,7 +113,7 @@ impl Handling {
         self.draw == 0. && self.reload == 0. && self.bolt == 0.
     }
 
-    /// The launcher takes both hands immediately and skips advance().
+    /// The launcher takes both hands immediately and skips advance_at().
     /// A suspended grenade would otherwise reappear when it is lowered.
     pub fn stow_grenade(&mut self) {
         if self.item == Item::Grenade {
@@ -108,16 +138,17 @@ impl Handling {
 
     // Only one path changes at a time. On reversal, walk back from the
     // last drawn sample, including when a second switch cancels the first.
-    pub fn advance(
+    pub fn advance_at(
         &mut self,
         request: Request,
+        tick: f64,
         dt: f32,
         sample: impl Fn(Self) -> Figure,
     ) -> Figure {
         let previous = *self.pitch.get_or_insert(request.pitch);
         let start = *self;
         let dt = dt.min(1. / 30.);
-        let mut goal = self.next(request, dt);
+        let mut goal = self.next(request, tick, dt);
         // A large mouse delta must not monopolize the action clock.
         // Propose one short arc, then measure how much fits this frame.
         let step = 3.5 * dt;
@@ -140,7 +171,9 @@ impl Handling {
                 || start.lift != at.lift
                 || (start.draw != at.draw && (from.hold.is_some() || f.hold.is_some()))
             {
-                cost = cost.max(super::contact::finger_seconds(&from, &f));
+                cost = cost.max(super::contact::finger_seconds(
+                    &from, start.draw, &f, at.draw,
+                ));
             }
             if cost <= dt + 1e-5 {
                 *self = at;
@@ -163,6 +196,8 @@ impl Handling {
                 rate: a.rate.lerp(b.rate, t),
             });
         }
+        // An endpoint preview can still be rejected by the reach budget.
+        goal.clock = goal.clock.or(self.clock);
         goal.draw = self.draw.lerp(goal.draw, t);
         goal.sights = self.sights.lerp(goal.sights, t);
         goal.lift = self.lift.lerp(goal.lift, t);
@@ -174,7 +209,46 @@ impl Handling {
         goal
     }
 
-    fn next(mut self, r: Request, dt: f32) -> Self {
+    fn draw_toward(&mut self, drawing: bool, tick: f64, dt: f32) {
+        if self.item != Item::Glasses {
+            self.draw += (f32::from(drawing) - self.draw).clamp(-2. * dt, 2. * dt);
+            return;
+        }
+        let action = if drawing { Action::Draw } else { Action::Stow };
+        let clock = self
+            .clock
+            .filter(|c| c.action == action)
+            .unwrap_or(ActionClock {
+                action,
+                start_tick: tick - (dt / sim::DT) as f64,
+                from: self.draw,
+            });
+        let target = clock.phase(tick);
+        self.draw += (target - self.draw).clamp(-2. * dt, 2. * dt);
+        self.clock = (self.draw != f32::from(drawing)).then_some(clock);
+    }
+
+    /// The remaining-time sample gives us the start even if we joined
+    /// mid-reload. Never release ahead of the timer. Re-anchor on a
+    /// seek or a correction larger than a simulation tick.
+    fn magazine_phase(&mut self, tick: f64, remaining: f32) -> f32 {
+        let phase = injury::reload_progress(remaining);
+        let clock = self
+            .clock
+            .filter(|c| {
+                c.action == Action::Magazine
+                    && (c.phase(tick) - phase).abs() * sim::RELOAD_SECONDS <= sim::DT
+            })
+            .unwrap_or(ActionClock {
+                action: Action::Magazine,
+                start_tick: tick - (phase * sim::RELOAD_SECONDS / sim::DT) as f64,
+                from: 0.,
+            });
+        self.clock = Some(clock);
+        clock.phase(tick).min(phase).max(self.reload)
+    }
+
+    fn next(mut self, r: Request, tick: f64, dt: f32) -> Self {
         let approach = |a: f32, b: f32, rate: f32| a + (b - a).clamp(-dt * rate, dt * rate);
         if self.sights > 0. && (r.item != Item::Rifle || r.reload > 0. || r.bolt > 0.) {
             self.sights = self.aim(0., dt);
@@ -194,7 +268,7 @@ impl Handling {
                     self.charge = approach(self.charge, if keep { r.charge } else { 0. }, 1.);
                 }
             } else {
-                self.draw = approach(self.draw, f32::from(keep), 2.);
+                self.draw_toward(keep, tick, dt);
             }
             return self;
         }
@@ -212,7 +286,7 @@ impl Handling {
             // After release park the replacement in the pouch or finish
             // seating it if it has already cleared the lip.
             let goal = if r.reload > 0. && !switching {
-                injury::reload_progress(r.reload).max(self.reload)
+                self.magazine_phase(tick, r.reload)
             } else if self.reload < actions::DROP {
                 0.
             } else if switching && self.reload < actions::CLEAR {
@@ -227,7 +301,7 @@ impl Handling {
         }
         self.item = r.item;
         if switching {
-            self.draw = (dt * 2.).min(1.);
+            self.draw_toward(true, tick, dt);
         } else {
             self.sights = self.aim(r.aim, dt);
         }
@@ -239,7 +313,10 @@ impl Handling {
             self.bolt = 0.;
             self.release = 0.;
         }
-        if self.reload == 1. {
+        if self.reload == 0. || self.reload == 1. {
+            if self.clock.is_some_and(|c| c.action == Action::Magazine) {
+                self.clock = None;
+            }
             self.reload = 0.;
         }
         if self.through == 1. {
@@ -464,6 +541,21 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
             wrist,
             local(start.elbows[i].lerp(end.elbows[i], t)),
         );
+        // During an interrupted reload the support hand travels from
+        // the pouch to rest. Roll the free palm about the wrist instead
+        // of forcing the entire elbow around a nearly straight arm.
+        if i == 0 && b.hold.is_some() && t < 1. {
+            let fore = (wrist - f.elbows[i]).normalize_or_zero();
+            let thumb = turn * super::wrist_thumb(i);
+            let deviation = fore.dot(thumb).clamp(-1., 1.).asin();
+            let limit = 24_f32.to_radians();
+            if deviation.abs() > limit {
+                let axis = fore.cross(thumb).normalize_or(Vec3::X);
+                let free = Quat::from_axis_angle(axis, deviation - deviation.clamp(-limit, limit));
+                f.rolls[i] = free * f.rolls[i];
+                f.hands[i] = wrist + free * (f.hands[i] - wrist);
+            }
+        }
     }
     if let Some(h) = &mut f.hold {
         // The pair is in the chest pouch until the right hand reaches it.
@@ -508,6 +600,7 @@ impl Magazine {
     ) -> super::Props {
         super::Props {
             spent: self.update(root, f, h.reload, dt, map),
+            draw: h.draw,
             pouched: h.reload >= actions::DROP && h.reload <= actions::TAKE && f.prone <= 0.5,
         }
     }
@@ -612,7 +705,7 @@ mod tests {
                             ..default()
                         },
                     );
-                    let f = stage.advance(request, dt, |at| {
+                    let f = stage.advance_at(request, (t / sim::DT) as f64, dt, |at| {
                         at.pose(
                             &p,
                             fc_sim::character_profile::standard().gait,
@@ -674,7 +767,7 @@ mod tests {
                     ..default()
                 };
                 for frame in 0..fps * 4 {
-                    let f = h.advance(request, dt, pose);
+                    let f = h.advance_at(request, frame as f64 * (dt / sim::DT) as f64, dt, pose);
                     held = h.held(held, (frame < fps).then_some(false));
                     assert_eq!(held, (h.through < 0.34).then_some(true));
                     let mut d = f.drivers();
@@ -732,12 +825,128 @@ mod tests {
                 } else {
                     HandAction::None
                 };
-                h.advance(Request::remote(&p), dt, pose);
+                h.advance_at(
+                    Request::remote(&p),
+                    i as f64 * (dt / sim::DT) as f64,
+                    dt,
+                    pose,
+                );
                 through = through.max(h.through);
                 h.finish();
             }
             assert!(through > 0.9, "{fps} fps stopped at {through}");
             assert!(h.at_rifle());
+        }
+    }
+
+    #[test]
+    fn free_wrist_stays_in_range_through_a_complete_interrupted_exchange() {
+        use skeleton::{LOWERARM01_L, WRIST_L};
+        let dt = 1. / 30.;
+        // The same switch can land before or after release, depending
+        // on how far the sights have to come down before extraction.
+        for sights in [0., 0.39, 1.] {
+            let mut h = Handling {
+                sights,
+                ..default()
+            };
+            let mut peak = 0_f32;
+            for i in 0..180 {
+                let item = if (19..79).contains(&i) {
+                    Item::Glasses
+                } else {
+                    Item::Rifle
+                };
+                let request = Request {
+                    item,
+                    reload: if i < 19 {
+                        sim::RELOAD_SECONDS - (i + 1) as f32 * dt
+                    } else {
+                        0.
+                    },
+                    ..default()
+                };
+                let f = h.advance_at(request, i as f64 * (dt / sim::DT) as f64, dt, pose);
+                if i == 78 {
+                    assert_eq!(h.draw, 1.);
+                }
+                if f.hold.is_some() {
+                    let bones = super::super::contact::solve_grip(&f.drivers());
+                    let hand = bones[WRIST_L];
+                    let fore = (hand.translation - bones[LOWERARM01_L].translation).normalize();
+                    let dev = fore
+                        .dot(hand.rotation * super::super::wrist_thumb(0))
+                        .asin()
+                        .to_degrees();
+                    peak = peak.max(dev.abs());
+                }
+                h.finish();
+            }
+            println!("Interrupted exchange from {sights} peak left deviation {peak:.3} degrees");
+            assert!(peak <= 25. && h.at_rifle(), "{peak}, {h:?}");
+        }
+    }
+
+    #[test]
+    fn magazine_clock_recovers_the_start_and_waits_for_release() {
+        let start = 1234.;
+        let mut h = Handling::default();
+        for elapsed in [0.20_f32, 0.24, 0.28] {
+            let tick = start + (elapsed / sim::DT) as f64;
+            let remaining = sim::RELOAD_SECONDS - elapsed;
+            let target = h.magazine_phase(tick, remaining);
+            assert!((target * sim::RELOAD_SECONDS - elapsed).abs() < 1e-5);
+            assert!((h.clock.unwrap().start_tick - start).abs() < 1e-5);
+        }
+        let held = (1. - actions::DROP) * sim::RELOAD_SECONDS + 0.005;
+        let tick = start + (actions::DROP * sim::RELOAD_SECONDS / sim::DT) as f64;
+        assert!(h.magazine_phase(tick, held) < actions::DROP);
+        assert!(h.magazine_phase(tick + 1., held - sim::DT) >= actions::DROP);
+    }
+
+    #[test]
+    fn transfer_uses_one_tick_origin_even_when_reversed() {
+        let start = 180_000.;
+        let mut endpoints = Vec::new();
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            let tick = |i: i32| start + i as f64 / (hz as f64 * sim::DT as f64);
+            let mut stage = Handling::default();
+            let glasses = Request {
+                item: Item::Glasses,
+                ..default()
+            };
+            for i in 1..=hz / 2 {
+                let previous = stage.draw;
+                let f = stage.advance_at(glasses, tick(i), dt, pose);
+                let clock = stage.clock.unwrap();
+                assert_eq!(clock.action, Action::Draw);
+                assert!((clock.start_tick - start).abs() < 1e-5);
+                assert!(stage.draw > previous && stage.draw <= clock.phase(tick(i)) + 1e-5);
+                let pair = f.arms * f.hold.unwrap().pair;
+                if i == hz / 2 {
+                    endpoints.push(pair.translation);
+                }
+            }
+            let at = stage.draw;
+            for i in hz / 2 + 1..=2 * hz {
+                let previous = stage.draw;
+                let f = stage.advance_at(Request::default(), tick(i), dt, pose);
+                if stage.at_rifle() {
+                    assert!(f.hold.is_none());
+                    break;
+                }
+                let clock = stage.clock.unwrap();
+                assert_eq!(clock.action, Action::Stow);
+                assert_eq!(clock.from, at);
+                assert!(stage.draw < previous);
+            }
+            assert!(stage.at_rifle());
+        }
+        for point in &endpoints[1..] {
+            let delta = endpoints[0].distance(*point);
+            println!("Transfer at 0.5 s differs by {delta:.5} m");
+            assert!(delta < 0.005);
         }
     }
 
@@ -818,7 +1027,12 @@ mod tests {
                 let mut step = 0f32;
                 for frame in 0..210 {
                     let dt = 1. / 30.;
-                    let f = stage.advance(if frame < 90 { request } else { rifle }, dt, pose);
+                    let f = stage.advance_at(
+                        if frame < 90 { request } else { rifle },
+                        frame as f64 * (dt / sim::DT) as f64,
+                        dt,
+                        pose,
+                    );
                     stage.finish();
                     collapse::tests::check_action(&f);
                     let d = f.drivers();
@@ -942,11 +1156,12 @@ mod tests {
             } else if i == 34 {
                 assert!((0. ..0.08).contains(&world.translation.y));
             }
-            stage.advance(
+            stage.advance_at(
                 Request {
                     item: Item::Glasses,
                     ..default()
                 },
+                (t / sim::DT) as f64,
                 1. / 30.,
                 pose,
             );
