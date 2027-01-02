@@ -112,7 +112,7 @@ impl Plan {
 #[inline]
 pub(in crate::client) fn parade(shots: &Shots, map: &Range) -> Option<Vec<Pose>> {
     let Some(plan) = plan() else {
-        return shots.parade();
+        return shots.parade_on(map);
     };
     let mut poses = shots.parade_on(map)?;
     let [pose] = poses.as_mut_slice() else {
