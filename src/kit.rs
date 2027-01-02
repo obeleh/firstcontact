@@ -527,9 +527,6 @@ pub fn local_shadow(
                 released: p.frag_cooldown > 0.,
                 bolt: super::rifle_models::cycle(&p, 0.).unwrap_or_default(),
             };
-            if item == Item::Rifle && actor.handling.at_rifle() {
-                actor.handling.sights = p.ads;
-            }
             actor.handling.advance(request, dt, |stage| {
                 stage.pose(
                     &pose,
@@ -637,7 +634,7 @@ impl Remote {
     pub fn alive(&self) -> bool {
         self.alive
     }
-    /// How far the sights are up, 0 to 1, eased like the server raises them.
+    /// Drawn sight raise, 0 to 1, including the time to shoulder the rifle.
     pub fn ads(&self) -> f32 {
         self.ads
     }
@@ -1022,16 +1019,9 @@ pub fn remotes(
             let profile = &profiles.all[actor.profile];
             let idle = injury::IdleProfile::draw(phase, profile.idle);
             let held_turn = actor.footing.turning();
-            let aim = super::killcam::ease_sights(
-                if actor.handling.draw > 0. {
-                    0.
-                } else {
-                    actor.ads
-                },
-                pose.aiming && !pose.glasses && actor.handling.at_rifle(),
-                crate::sim::RifleVariant::default(),
-                dt,
-            );
+            let aim = actor
+                .handling
+                .aim(f32::from(pose.aiming && !pose.glasses), dt);
             let action =
                 !pose.rocket && (!actor.handling.at_rifle() || pose.glasses || actor.reload > 0.);
             let mut figure = if !action {
@@ -1460,14 +1450,10 @@ fn relax_support(f: &mut Figure, phase: f32, speed: f32) {
     f.elbows[0] = crate::skeleton::elbow(f.shoulders[0], wrist, f.elbows[0]);
 }
 
-/// Align the rear aperture with the aiming eye.
-/// Move the carried assembly together. Keep the prone elbows on the
-/// ground and leave the initial head lead at the start of a turn intact.
+/// Keep 78–98 mm of eye relief. The sight raise already fades to
+/// zero at full prone, where the head rests against the stock.
 fn seat_stock(f: &mut Figure) {
-    if f.hold.is_some() || f.climbing {
-        return;
-    }
-    let weld = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.).max(f.prone)
+    let weld = (f.raise.y / injury::AIM_RAISE.y + f.prone).clamp(0., 1.)
         * (1. - injury::reload_phases(f.reload).0);
     if weld <= 0. {
         return;
@@ -1477,11 +1463,28 @@ fn seat_stock(f: &mut Figure) {
         .arms
         .transform_point(injury::RIFLE + f.raise + vec3(0., 0.01, -0.274));
     let gap = f.arms.rotation.inverse() * (eye - aperture);
-    // Keep 7-10 cm behind the rear aperture. The planted elbows
-    // constrain the vertical adjustment when prone.
-    let relief = 0.078.lerp(0.098, f.prone);
-    let offset = vec3(gap.x, gap.y * (1. - f.prone), gap.z - relief);
-    f.arms.translation += f.arms.rotation * offset.clamp_length_max(0.045) * weld;
+    let offset = gap - Vec3::Z * 0.078.lerp(0.098, f.prone);
+    // Keep the planted elbows. For a steep shot bring the aperture
+    // the remaining way to the eye without displacing the whole
+    // shoulder girdle with it.
+    let lift = offset
+        .with_y(offset.y * (1. - f.prone))
+        .clamp_length_max(0.045);
+    let slide = (offset - lift) * weld;
+    f.arms.translation += f.arms.rotation * offset * weld;
+    if slide != Vec3::ZERO {
+        let turns = f.hand_rotations();
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let wrist = crate::skeleton::wrist(side, f.hands[i], turns[i]);
+            // With a 320/260 mm arm, 200..470 mm gives 141..72° of
+            // flexion. Let the clavicle follow only as far as necessary,
+            // with a little margin for the actor's nonuniform scale.
+            let reach = f.shoulders[i] - slide - wrist;
+            let follow = (reach.clamp_length(0.20, 0.47) - reach).clamp_length_max(slide.length());
+            f.shoulders[i] += follow - slide;
+            f.elbows[i] += follow - slide;
+        }
+    }
 }
 
 /// Critically damped response to the aim rate. The steady yaw gain and
@@ -1520,8 +1523,12 @@ impl AimSpring {
         if let Some((phase, pace)) = habit {
             relax_support(f, phase, pace);
         }
-        seat_stock(f);
         contact::carry(f);
+        // Keep the planted support elbow's bend plane. At steep angles
+        // the glove must roll around the handguard to avoid overtwist.
+        if f.prone > 0. && f.hold.is_none() && !f.climbing && f.reload >= 1. {
+            handling::limit_roll(f, 0);
+        }
     }
 
     fn grip(&self, f: &mut Figure, held: f32) {
@@ -1568,6 +1575,7 @@ impl AimSpring {
         let pad = vec3(0.001, -0.001, 0.004);
         if f.reload < 1. {
             actions::reload(f, turn, pad);
+            seat_stock(f);
             if grip > 0. {
                 Self::brace_support(f, grip);
             }
@@ -1583,6 +1591,7 @@ impl AimSpring {
         // Seat the firing glove slightly farther forward on the grip,
         // keeping the middle phalanx outside the front strap as it curls.
         f.hands[1] += Vec3::NEG_Z * 0.008;
+        seat_stock(f);
         let rear = crate::skeleton::wrist(1., f.hands[1], f.hand_rotations()[1]);
         f.elbows[1] = crate::skeleton::elbow(f.shoulders[1], rear, f.elbows[1]);
         Self::brace_support(f, 1.);
@@ -2121,6 +2130,113 @@ mod tests {
         }
         println!("Firing elbow peak {:.4} mm", 1000. * worst);
         assert!(worst < 0.001);
+    }
+
+    fn check_rifle_contacts(f: &Figure, aimed: bool) -> f32 {
+        use crate::skeleton::*;
+        let gun = f.arms * ArmJoint::Rifle.pose(f);
+        let point = |p| gun.transform_point(injury::RIFLE + p);
+        let bones = contact::solve_grip(&f.drivers());
+        let support = injury::CARRY_SUPPORT.lerp(injury::PRONE_SUPPORT, f.prone);
+        for (i, side, target, max) in [
+            (WRIST_L, -1., support, 0.005),
+            (WRIST_R, 1., injury::PALM, 0.010),
+        ] {
+            let at = bones[i];
+            let palm = at.translation - wrist(side, Vec3::ZERO, at.rotation);
+            let error = palm.distance(point(target));
+            assert!(error < max, "palm {side} {error}");
+        }
+        let [s, e, w] = [UPPERARM01_R, LOWERARM01_R, WRIST_R].map(|i| bones[i].translation);
+        let bend = (e - s).angle_between(w - e).to_degrees();
+        assert!(bend <= 145., "firing elbow {bend} at {}", f.look);
+        if aimed {
+            let eye = f.head().transform_point(vec3(0.032, 0.65, -0.125));
+            let sight = point(vec3(0., 0.01, -0.196 + 0.020 * f.prone));
+            let cheek = eye.distance(sight);
+            let butt = point(vec3(0., -0.079, -0.045));
+            let pocket = f.chest.rotation.inverse() * (butt - s);
+            // The heel moves around the inner shoulder as the muzzle
+            // rises. Measure from the actual pivot in the chest frame.
+            assert!(pocket.x < -0.10 && pocket.length() < 0.24, "{pocket:?}");
+            assert!(pocket.yz().length() < 0.13, "{pocket:?}");
+            assert!(cheek < 0.04, "eye to aperture target {cheek}");
+            let [s, e, w] = [UPPERARM01_L, LOWERARM01_L, WRIST_L].map(|i| bones[i]);
+            let upper = (e.translation - s.translation).normalize();
+            let lower = (w.translation - e.translation).normalize();
+            let roll = collapse::limits::forearm_twist(-1., upper, lower, w.rotation).unwrap();
+            assert!(roll.abs().to_degrees() <= 80.);
+        }
+        bend
+    }
+
+    #[test]
+    fn vertical_stock_follows_the_eye_through_the_pitch_range() {
+        let mut peak = 0f32;
+        for height in [1.75, 1.25, 0.95, 0.68] {
+            for i in -55..=55 {
+                let pitch = i as f32 * 0.02;
+                let rig = Rig::new(height, 0., 0.).looking(pitch);
+                let mut f = Figure::with_aim(&rig, 0., Vec3::ZERO, 0., 1.);
+                AimSpring::default().pose(&mut f, 0.);
+                peak = peak.max(check_rifle_contacts(&f, true));
+            }
+        }
+        println!("Vertical peak {peak:.2} deg");
+    }
+
+    #[test]
+    fn sprint_stop_shot_keeps_grip_through_breath_and_recoil() {
+        use crate::{net, sim};
+        let dt = net::DT;
+        let mut range = sim::Range::default();
+        range.block("floor", vec3(0., -0.1, 0.), vec3(100., 0.2, 100.), 0);
+        let mut player = sim::Player::default();
+        let seed = 1.236;
+        let mut breath = Breath::new(seed);
+        let mut lag = AimSpring::default();
+        let mut handling = Handling::default();
+        let mut shots = 0;
+        let mut fastest = 0f32;
+        let mut drift = 0f32;
+        for i in 0..(5. / dt) as usize {
+            let t = i as f32 * dt;
+            player.jog = t < 3.;
+            let movement = if player.jog { Vec2::NEG_Y } else { Vec2::ZERO };
+            player.walk(&range, movement, false, dt);
+            player.ads =
+                super::super::killcam::ease_sights(player.ads, t >= 3.25, player.rifle, dt);
+            // The simulation resolves the ray before applying kick.
+            let direction = player.rot() * Vec3::NEG_Z;
+            let yaw = player.yaw;
+            if let Some(shot) = player.tick(&range, i == (3.75 / dt) as usize, false, dt) {
+                assert!(direction.angle_between(shot.aim - shot.eye) < 0.001);
+                assert_eq!(handling.sights, 1.);
+                shots += 1;
+            }
+            let p = net::Pose::of(1, &player);
+            handling.sights = handling.aim(player.ads, dt);
+            let mut f = fc_server::rewind::body_with_aim(&p, handling.sights).figure;
+            let speed = p.speed.length();
+            fastest = fastest.max(speed);
+            lag.advance(p.yaw - yaw, p.pitch, dt);
+            lag.pose(&mut f, 0.);
+            let before = f.arms.rotation;
+            let chest = f.chest.rotation;
+            breath.advance(dt, injury::IdleProfile::of(seed).breath_hz, speed);
+            breath.apply(&mut f, t, seed);
+            let common = f.chest.rotation * chest.inverse();
+            assert!(
+                (f.arms.rotation * Vec3::NEG_Z).distance(common * before * Vec3::NEG_Z) < 0.00001
+            );
+            check_rifle_contacts(&f, handling.sights == 1.);
+            if handling.sights == 1. {
+                let drawn = Quat::from_rotation_y(p.yaw) * f.arms.rotation * Vec3::NEG_Z;
+                drift = drift.max(drawn.angle_between(direction).to_degrees());
+            }
+        }
+        println!("Sprint {fastest:.2} m/s, {shots} shot, peak ADS drift {drift:.3} deg");
+        assert!(fastest > 4.4 && shots == 1 && drift < 2.);
     }
 
     #[test]

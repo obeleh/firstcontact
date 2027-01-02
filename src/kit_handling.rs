@@ -45,6 +45,14 @@ impl Handling {
         }
     }
 
+    /// The rendered arms cover about 17 cm on the way to the eye,
+    /// most of it in the middle of the eased raise. Give them enough
+    /// time to traverse that arc independently of camera zoom.
+    pub fn aim(self, target: f32, dt: f32) -> f32 {
+        let step = 2.8 * dt.min(1. / 30.);
+        self.sights + (target - self.sights).clamp(-step, step)
+    }
+
     pub fn at_rifle(self) -> bool {
         self.draw == 0. && self.reload == 0. && self.bolt == 0.
     }
@@ -98,7 +106,7 @@ impl Handling {
     fn next(mut self, r: Request, dt: f32) -> Self {
         let approach = |a: f32, b: f32, rate: f32| a + (b - a).clamp(-dt * rate, dt * rate);
         if self.sights > 0. && (r.item != Item::Rifle || r.reload > 0. || r.bolt > 0.) {
-            self.sights = approach(self.sights, 0., 4.);
+            self.sights = self.aim(0., dt);
             return self;
         }
         if self.draw > 0. {
@@ -149,6 +157,8 @@ impl Handling {
         self.item = r.item;
         if switching {
             self.draw = (dt * 2.).min(1.);
+        } else {
+            self.sights = self.aim(r.aim, dt);
         }
         self
     }
@@ -275,23 +285,28 @@ fn bolt(f: &mut Figure, t: f32, release: f32) {
     delta.z *= length;
     f.hands[1] += delta * (1. - release);
     f.rolls[1] = hand.rotation.slerp(Quat::IDENTITY, release) * f.rolls[1];
-    // Roll about the forearm as the bolt comes back towards the shoulder.
-    // Re-solve the wrist because its pivot is behind the palm.
-    let pole = f.elbows[1];
+    limit_roll(f, 1);
+}
+
+/// Roll the glove about the forearm without moving its grip socket.
+/// Re-solve the wrist because its pivot is behind the palm.
+pub(super) fn limit_roll(f: &mut Figure, i: usize) {
+    let side = [-1., 1.][i];
+    let pole = f.elbows[i];
     for _ in 0..4 {
-        let turn = f.hand_rotations()[1];
-        let w = skeleton::wrist(1., f.hands[1], turn);
-        let elbow = skeleton::elbow(f.shoulders[1], w, pole);
-        f.elbows[1] = elbow;
-        let upper = (elbow - f.shoulders[1]).normalize();
+        let turn = f.hand_rotations()[i];
+        let w = skeleton::wrist(side, f.hands[i], turn);
+        let elbow = skeleton::elbow(f.shoulders[i], w, pole);
+        f.elbows[i] = elbow;
+        let upper = (elbow - f.shoulders[i]).normalize();
         let lower = (w - elbow).normalize();
         let twist =
-            super::collapse::limits::forearm_twist(1., upper, lower, turn).unwrap_or_default();
+            super::collapse::limits::forearm_twist(side, upper, lower, turn).unwrap_or_default();
         let roll = twist.clamp(-1.27, 1.27) - twist;
         if roll.abs() < 0.001 {
             break;
         }
-        f.rolls[1] = Quat::from_axis_angle(lower, roll) * f.rolls[1];
+        f.rolls[i] = Quat::from_axis_angle(lower, roll) * f.rolls[i];
     }
 }
 
@@ -470,6 +485,14 @@ mod tests {
                     },
                     glasses,
                 ),
+                (
+                    "aim",
+                    Handling {
+                        sights: t,
+                        ..default()
+                    },
+                    glasses,
+                ),
                 ("raise", Handling { lift: t, ..optics }, rifle),
                 (
                     "lower",
@@ -485,6 +508,17 @@ mod tests {
                         item: Item::Grenade,
                         draw: 1.,
                         charge: t,
+                        ..default()
+                    },
+                    rifle,
+                ),
+                (
+                    "recovery",
+                    Handling {
+                        item: Item::Grenade,
+                        draw: 1.,
+                        charge: 1.,
+                        through: t,
                         ..default()
                     },
                     rifle,
