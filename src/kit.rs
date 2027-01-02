@@ -1527,6 +1527,62 @@ fn relax_support(f: &mut Figure, phase: f32, speed: f32) {
     f.elbows[0] = crate::skeleton::elbow(f.shoulders[0], wrist, f.elbows[0]);
 }
 
+/// The original clavicle follow precedes the stock fit and brace.
+/// Re-evaluate the elevation on the loaded arm in the jacket frame,
+/// keeping the reach around the ribs and both grips on the receiver.
+fn follow_raise(f: &mut Figure) {
+    use crate::skeleton::{BONES, CLAVICLE_L, CLAVICLE_R, PELVIS, elbow, wrist};
+    let weight = (f.raise.y / injury::AIM_RAISE.y).clamp(0., 1.)
+        * (1. - f.prone)
+        * (1. - injury::reload_phases(f.reload).0);
+    if weight == 0. {
+        return;
+    }
+    let chest = Joint::Chest.pose(f);
+    let turn = chest.rotation.inverse() * f.arms.rotation;
+    let hands = f.hand_rotations();
+    for (i, (side, bone)) in [(-1., CLAVICLE_L), (1., CLAVICLE_R)]
+        .into_iter()
+        .enumerate()
+    {
+        let start = f.shoulders[i];
+        let upper = turn * (f.elbows[i] - start);
+        let elevation = upper.angle_between(Vec3::NEG_Y);
+        // Rocketbox: around six degrees above rest at a 62 degree
+        // carry, and 0.16-0.26 degrees per degree through a high raise.
+        let goal = -13.5_f32.to_radians() + 0.195 * (elevation - 30_f32.to_radians());
+        let shoulder =
+            chest.rotation.inverse() * (f.arms.transform_point(start) - chest.translation);
+        let reach = shoulder - (BONES[bone].head - PELVIS);
+        let flat = reach.with_y(0.);
+        let target = (flat.normalize_or(Vec3::X * side) * goal.cos() + Vec3::Y * goal.sin())
+            * reach.length();
+        // Leave 2 mm of the 24 mm allowance for the moving brace.
+        let delta = (target - reach).clamp_length_max(0.022) * weight;
+        let end = wrist(side, f.hands[i], hands[i]);
+        let mut next = start + turn.inverse() * delta;
+        if i == 1 {
+            // Do not shrug away from the butt at steep downward aim.
+            let heel = contact::stock(f);
+            let span = start.distance(heel).max(0.238);
+            // Keep the 200 mm minimum reach from seat_stock. The
+            // dressed elbow projects another 18 mm at a deep bend.
+            // Remove only the component that would fold it further.
+            let toward = end - start;
+            let axis = toward.normalize_or_zero();
+            let room = (toward.length() - 0.20).max(0.);
+            // The stock and wrist act in different directions.
+            // Recheck the pocket after taking up the wrist slack.
+            for _ in 0..3 {
+                next = heel + (next - heel).clamp_length_max(span);
+                next -= axis * ((next - start).dot(axis) - room).max(0.);
+            }
+        }
+        f.shoulders[i] = next;
+        f.elbows[i] = elbow(f.shoulders[i], end, f.elbows[i]);
+    }
+}
+
 /// The prone trunk cannot be fully counter-rotated by the neck. The
 /// muzzle already has its pitch. Let the eyes take the rest of the look
 /// before seating the stock, including the last few degrees of nod.
@@ -1680,6 +1736,12 @@ impl AimSpring {
         }
         contact::carry(f, pitch);
         if f.hold.is_none() && !f.climbing {
+            follow_raise(f);
+            // Lead a pitch sweep after seating the rifle. The damped
+            // gaze carries through reversal without using the eye
+            // offset to pull the shoulders off the jacket.
+            f.look += 0.035 * self.rate.y.clamp(-1., 1.) * (1. - f.prone);
+            settle_neck(f);
             align_wrist(f, 1);
             // The moving pouch can draw the support wrist too far
             // toward the thumb as the replacement clears the lip.
@@ -2524,6 +2586,105 @@ mod tests {
             assert!(pitch.abs() <= 45., "{pitch} degrees");
             check_rifle_contacts(&f, true);
         }
+    }
+
+    #[test]
+    fn clavicles_follow_the_loaded_arm_through_a_vertical_sweep() {
+        use crate::skeleton::{BONES, CLAVICLE_L, CLAVICLE_R, PELVIS};
+        let posed = |pitch: f32, ads: f32| {
+            let rig = Rig::new(1.75, 0., 0.).looking(pitch);
+            let mut f = Figure::with_aim(&rig, 0., Vec3::ZERO, 0., ads);
+            AimSpring::default().pose(&mut f, 0.);
+            let d = f.drivers();
+            let chest = Joint::Chest.pose(&f);
+            let q = chest.rotation.inverse();
+            [CLAVICLE_L, CLAVICLE_R].map(|bone| {
+                let i = usize::from(bone == CLAVICLE_R);
+                let reach = q * (d.shoulders[i] - chest.translation) - (BONES[bone].head - PELVIS);
+                let arm = q * (d.elbows[i] - d.shoulders[i]);
+                (
+                    arm.angle_between(Vec3::NEG_Y).to_degrees(),
+                    reach.normalize().y.asin().to_degrees(),
+                )
+            })
+        };
+        let rest = posed(0., 0.);
+        let aim = posed(0., 1.);
+        let high = posed(1., 1.);
+        let low = posed(-0.85, 1.);
+        println!("Arm and clavicle: rest {rest:.2?} low {low:.2?} aim {aim:.2?} high {high:.2?}");
+        for i in [0, 1] {
+            let gain = (high[i].1 - low[i].1) / (high[i].0 - low[i].0);
+            assert!((0.16..=0.26).contains(&gain), "{i} gain {gain}");
+            assert!(high[i].1 > aim[i].1 && aim[i].1 > rest[i].1);
+        }
+    }
+
+    #[test]
+    fn head_leads_the_receiver_then_settles_after_reversal() {
+        let mut lag = AimSpring::default();
+        let mut gap = Vec::new();
+        let dt = 1. / 60.;
+        for i in 0..60 {
+            let pitch = (12 - (i - 12_i32).abs()).max(0) as f32 * dt;
+            lag.advance(0., pitch, dt);
+            let rig = Rig::new(1.75, 0., 0.).looking(pitch);
+            let mut f = Figure::with_aim(&rig, 0., Vec3::ZERO, 0., 1.);
+            lag.pose(&mut f, 0.);
+            let angle = |q: Quat| (q * Vec3::NEG_Z).y.asin().to_degrees();
+            gap.push(angle(f.head().rotation) - angle(f.arms.rotation));
+        }
+        let rest = gap[0];
+        let offset = |i: usize| gap[i] - rest;
+        println!(
+            "Relative head lead up {:.2}, reversal {:.2}, down {:.2}, settled {:.2} degrees",
+            offset(12),
+            offset(13),
+            offset(24),
+            offset(59)
+        );
+        assert!((4.5..9.).contains(&offset(12)));
+        assert!(offset(13) > 0.);
+        assert!((-9. ..-4.5).contains(&offset(24)));
+        assert!(offset(59).abs() < 0.1);
+    }
+
+    #[test]
+    fn loaded_shrug_respects_the_stock_and_elbow_at_the_bottom_of_a_flick() {
+        let mut travel = 0_f32;
+        let mut bend = 0_f32;
+        for rate in [-3., 0., 3.] {
+            let lag = AimSpring {
+                rate: vec2(0., rate),
+                ..default()
+            };
+            for i in -55..=55 {
+                let pitch = i as f32 * 0.02;
+                let rig = Rig::new(1.75, 0., 0.).looking(pitch);
+                let mut f = Figure::with_aim(&rig, 0., Vec3::ZERO, 0., 1.);
+                let mut before = f;
+                settle_neck(&mut before);
+                lag.grip(&mut before, 0.);
+                contact::carry(&mut before, pitch);
+                lag.pose(&mut f, 0.);
+                // Include any secondary displacement from the eye fit.
+                let start = before.drivers().shoulders;
+                for (p, q) in start.into_iter().zip(f.drivers().shoulders) {
+                    travel = travel.max(p.distance(q));
+                }
+                let hand = f.hand_rotations()[1];
+                let end = crate::skeleton::wrist(1., f.hands[1], hand);
+                // Include the full skin::shape_sleeves projection.
+                let at = f.elbows[1];
+                let arm = (at - f.shoulders[1]).normalize();
+                let fore = (end - at).normalize();
+                let point = at + 0.018 * (arm - fore).normalize_or_zero();
+                let angle = (point - f.shoulders[1]).angle_between(end - point);
+                bend = bend.max(angle.to_degrees());
+            }
+        }
+        println!("Peak shrug {travel:.5} m, firing elbow {bend:.3} degrees");
+        assert!(travel <= 0.02401 && bend <= 145.);
     }
 
     #[test]
