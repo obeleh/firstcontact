@@ -1398,7 +1398,7 @@ fn the_dressed_handoff_is_independent_of_impact_before_the_first_tick() {
         ("binoculars", STAND_HEIGHT, 0.),
     ] {
         let v = Vec3::NEG_Z * speed;
-        let mut worst = (0., "");
+        let mut worst = (0., "", 0);
         for frame in 0..=16 {
             let t = frame as f32 / 16.;
             let mut f = if name == "binoculars" {
@@ -1417,11 +1417,16 @@ fn the_dressed_handoff_is_independent_of_impact_before_the_first_tick() {
                     f32::from(name == "ADS"),
                 )
             };
-            f.breathe(5. + t, 0.618, speed / 6.);
-            kit::AimSpring::default().pose(&mut f, 0.);
-            kit::relax_support(&mut f, 0.618, speed);
-            kit::seat_stock(&mut f);
-            let bones = solve(&live(&f));
+            // Match the remote order. pose_with seats the stock and arm
+            // once, then the common breath moves the whole assembly.
+            let seed = 0.618;
+            if name != "binoculars" {
+                kit::AimSpring::default().pose_with(&mut f, 0., Some((seed, speed)));
+            }
+            let mut breath = kit::Breath::new(seed);
+            breath.advance(5. + t, injury::IdleProfile::of(seed).breath_hz, speed);
+            breath.apply(&mut f, 5. + t, seed);
+            let bones = kit::contact::solve_grip(&live(&f));
             let [a, b] = [Vec3::X, Vec3::NEG_X].map(|dir| {
                 let mut history = History::default();
                 history.sample(&f, 0., H);
@@ -1437,14 +1442,15 @@ fn the_dressed_handoff_is_independent_of_impact_before_the_first_tick() {
             for (j, point) in joints.into_iter().zip(a) {
                 let delta = bones[j].translation.distance(point);
                 if delta > worst.0 {
-                    worst = (delta, BONES[j].name);
+                    worst = (delta, BONES[j].name, frame);
                 }
             }
         }
         println!(
-            "{name} worst pre-tick correction {} {:.2} mm",
+            "{name} worst pre-tick correction {} {:.2} mm at {}/16",
             worst.1,
-            worst.0 * 1000.
+            worst.0 * 1000.,
+            worst.2
         );
     }
 }
