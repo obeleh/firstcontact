@@ -78,6 +78,8 @@ mod character_profile;
 use character_profile::Profiles;
 #[path = "eye_optics.rs"]
 mod eye_optics;
+#[path = "face_material.rs"]
+mod face_material;
 #[path = "skin.rs"]
 mod skin;
 #[path = "trace.rs"]
@@ -1363,6 +1365,7 @@ fn launch(
             view_finish::plugin,
             garment::plugin,
             eye_optics::plugin,
+            face_material::plugin,
             foliage::wind_plugin,
             foliage::glow_plugin,
             instances::plugin,
