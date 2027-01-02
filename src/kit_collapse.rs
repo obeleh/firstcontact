@@ -21,8 +21,11 @@ impl Collapse {
         p: &crate::sim::Player,
         link: Option<&crate::net::Client>,
     ) -> Self {
-        let fatal = link.and_then(|l| recorded_hit(&l.recording, l.id));
-        Self::from_hit(fatal, p.health.last, p.feet, p.speed, p.yaw, 0)
+        let fatal = link.and_then(|l| recorded_hit(&l.recording, l.id, l.snapshot_tick()));
+        // Local prediction and remote interpolation need not agree on the
+        // low bits of feet.x. The victim ID is stable on both clients.
+        let seed = link.map_or(0, |l| l.id);
+        Self::from_hit(fatal, p.health.last, p.feet, p.speed, p.yaw, seed)
             .with_stance(p.height)
             .with_stride(p.stride)
     }
@@ -91,8 +94,9 @@ pub(super) fn show_prop(
 pub(super) fn recorded_hit(
     recording: &crate::playback::Recording,
     id: u64,
+    shown: u64,
 ) -> Option<PendingWound> {
-    let tick = recording.death(id)?;
+    let tick = recording.death(id).filter(|&t| t <= shown)?;
     recording
         .events(tick.saturating_sub(1), tick)
         .find_map(|e| {
@@ -102,7 +106,7 @@ pub(super) fn recorded_hit(
                 region: strike.region,
                 world_point: e.shot.end,
                 shot_dir: (e.shot.end - e.shot.muzzle).normalize_or_zero(),
-                damage: strike.damage,
+                damage: strike.damage.max(strike.region.damage()),
             })
         })
 }
@@ -288,7 +292,8 @@ pub(in crate::client) mod tests {
         q.record_confirmed_strike(Some(9), &shot, 0.);
         q.record_confirmed_strike(None, &shot, 0.);
         q.pending.clear();
-        assert_eq!(q.take_fatal_impact(9).unwrap().world_point, end);
+        let queued = q.take_fatal_impact(9).unwrap();
+        assert_eq!(queued.world_point, end);
         assert!(q.take_fatal_impact(9).is_none());
         assert!(dummy_hit(&map, 0, &q.fatal_dummies).is_none());
         assert_eq!(
@@ -317,11 +322,22 @@ pub(in crate::client) mod tests {
             victim: Some(2),
             ..event
         });
-        assert!(recorded_hit(&recording, 9).is_none());
+        assert!(recorded_hit(&recording, 9, 9).is_none());
+        recording.event(Event {
+            landed: false,
+            ..event
+        });
+        assert!(recorded_hit(&recording, 9, 9).is_none());
         recording.event(event);
-        let hit = recorded_hit(&recording, 9).unwrap();
+        assert!(recorded_hit(&recording, 9, 8).is_none());
+        let hit = recorded_hit(&recording, 9, 9).unwrap();
         assert_eq!(hit.world_point, end);
         assert_eq!(hit.shot_dir, Vec3::NEG_Z);
+        assert_eq!(hit.victim, queued.victim);
+        assert_eq!(hit.region, queued.region);
+        assert_eq!(hit.world_point, queued.world_point);
+        assert_eq!(hit.shot_dir, queued.shot_dir);
+        assert_eq!(hit.damage, queued.damage);
     }
 
     fn struck(region: Region, point: Vec3, dir: Vec3, elapsed: f32) -> Figure {

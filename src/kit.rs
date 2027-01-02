@@ -981,7 +981,7 @@ type BodyJoints<'w, 's> = Query<
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn remotes(
-    link: Option<ResMut<net::Client>>,
+    mut link: Option<ResMut<net::Client>>,
     mut commands: Commands,
     mut existing: Query<(
         Entity,
@@ -1025,7 +1025,7 @@ pub fn remotes(
     // player whose eyes the camera looks through (#255).
     let (poses, hidden) = if let Some((poses, eyes)) = watch.shown() {
         (poses.to_vec(), eyes)
-    } else if let Some(mut link) = link {
+    } else if let Some(link) = link.as_deref_mut() {
         let live = if link.error.is_some() {
             vec![]
         } else {
@@ -1033,7 +1033,7 @@ pub fn remotes(
         };
         // The killcam shows everyone where they were, except the killer whose
         // eyes the camera looks through.
-        let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
+        let (poses, hidden) = super::killcam::poses(link, &killcam, fixed.overstep_fraction())
             .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
         // Nor the teammate being watched (#267).
         let hidden = hidden.or_else(|| spectate.eyes(&poses));
@@ -1256,8 +1256,31 @@ pub fn remotes(
                 // Fresh death: snapshot last live pose and seed directional collapse (#133).
                 actor.rest_feet = pose.feet;
                 actor.rest_yaw = pose.yaw;
-                let fatal = wound_queue.take_fatal_impact(actor.id);
-                let seed = actor.id ^ (pose.feet.x.to_bits() as u64).wrapping_mul(31);
+                // A killcam can show our own death as a remote after the
+                // live wound queue has drained. Never consume a live hit
+                // while watching an earlier tick or a saved recording.
+                let replay = killcam.replay.as_ref();
+                let queued = if replay.is_none() && watch.shown().is_none() {
+                    wound_queue.take_fatal_impact(actor.id)
+                } else {
+                    None
+                };
+                let fatal = link
+                    .as_deref()
+                    .filter(|_| watch.shown().is_none())
+                    .and_then(|l| {
+                        let tick = replay.map_or_else(
+                            || l.playback.view().map(|v| v.a),
+                            |r| Some(r.tick(fixed.overstep_fraction()) as u64),
+                        )?;
+                        collapse::recorded_hit(&l.recording, actor.id, tick)
+                    })
+                    .or(queued);
+                let seed = if preview {
+                    actor.id ^ (pose.feet.x.to_bits() as u64).wrapping_mul(31)
+                } else {
+                    actor.id
+                };
                 let action = actor.handling;
                 actor.collapse = Some(
                     Collapse::from_hit(fatal, None, pose.feet, actor.speed, pose.yaw, seed)

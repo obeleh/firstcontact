@@ -1116,6 +1116,9 @@ fn mirrored_frontal_impacts_select_the_posed_limb_and_turn_it_about_its_centre()
     f.shoulders[1] = mirror * f.shoulders[0];
     f.elbows[1] = mirror * f.elbows[0];
     let turns = f.hand_rotations();
+    // Keep both forearms clear of the shared rifle grip. A point in
+    // overlapping capsules does not uniquely identify a side.
+    f.hands[0].x = -0.18;
     f.hands[1] = mirror * skeleton::wrist(-1., f.hands[0], turns[0])
         - skeleton::wrist(1., Vec3::ZERO, turns[1]);
     f.thighs[1] = Limb::between(
@@ -1128,13 +1131,28 @@ fn mirrored_frontal_impacts_select_the_posed_limb_and_turn_it_about_its_centre()
     let yaw = 1.24;
     let world = Quat::from_rotation_y(yaw);
     let speed = Vec3::NEG_Z * 2.;
-    for (region, limbs) in [(Region::UpperArm, ARM), (Region::Thigh, THIGH)] {
+    for (region, limbs) in [
+        (Region::UpperArm, ARM),
+        (Region::Forearm, ARM.map(|j| j + 1)),
+        (Region::Thigh, THIGH),
+        (Region::Shin, THIGH.map(|j| j + 1)),
+    ] {
         let response = [0, 1].map(|i| {
             let j = limbs[i];
             let hit = initial[j].centre() + vec3(SIDES[i] * 0.036, 0.02, -0.07);
-            let mut c =
-                Collapse::with_impact(Some(region), Some(world * Vec3::Z), world * speed, yaw, 42)
-                    .at_point(feet + world * hit, feet, yaw);
+            let wound = crate::client::wounds::PendingWound {
+                victim: Some(42),
+                region,
+                world_point: feet + world * hit,
+                shot_dir: world * Vec3::Z,
+                damage: 1,
+            };
+            let mut c = Collapse::from_hit(Some(wound), None, feet, world * speed, yaw, 42);
+            assert_eq!(
+                c.strike(&initial, &collision::shapes(&initial, false)).0,
+                j,
+                "{region:?} {i} {hit:?}"
+            );
             c.start(&f, None);
             let b = &c.island.as_ref().unwrap().links;
             let other = &b[limbs[1 - i]].body;
@@ -1154,6 +1172,49 @@ fn mirrored_frontal_impacts_select_the_posed_limb_and_turn_it_about_its_centre()
             response[0].1.distance(-mirror * response[1].1) < 0.001,
             "{region:?}: {response:?}"
         );
+    }
+}
+
+#[test]
+fn missing_points_keep_the_direction_and_seed_without_an_off_centre_kick() {
+    use crate::client::wounds::PendingWound;
+    let f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 0., Vec3::ZERO, 0.);
+    let b = spawn(&f);
+    let shapes = collision::shapes(&b, false);
+    for (region, limbs) in [
+        (Region::UpperArm, ARM),
+        (Region::Forearm, ARM.map(|j| j + 1)),
+        (Region::Thigh, THIGH),
+        (Region::Shin, THIGH.map(|j| j + 1)),
+    ] {
+        for seed in 0..5 {
+            for dir in [Vec3::NEG_Z, Vec3::X, Vec3::NEG_X] {
+                let plain = Collapse::with_impact(Some(region), Some(dir), Vec3::ZERO, 0., seed);
+                let mut missing = Collapse::from_hit(
+                    Some(PendingWound {
+                        victim: Some(seed),
+                        region,
+                        world_point: Vec3::NAN,
+                        shot_dir: dir,
+                        damage: 1,
+                    }),
+                    None,
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    0.,
+                    seed,
+                );
+                let (link, side, point) = missing.strike(&b, &shapes);
+                assert_eq!((link, side, point), plain.strike(&b, &shapes));
+                assert_eq!(point, None);
+                let right = dir.x < 0. || (dir.x == 0. && seed % 2 == 1);
+                assert_eq!(link, limbs[usize::from(right)]);
+                missing.start(&f, None);
+                let body = &missing.island.as_ref().unwrap().links[link].body;
+                assert_eq!(body.angular_velocity, Vec3::ZERO);
+                assert!(body.linear_velocity.dot(dir) > 0.);
+            }
+        }
     }
 }
 
