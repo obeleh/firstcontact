@@ -15,6 +15,7 @@ pub struct Profile {
     pub gait: Gait,
     pub turn: Turn,
     pub idle: Idle,
+    pub movement: Movement,
     pub face_driver: FaceDriver,
 }
 
@@ -99,6 +100,23 @@ pub struct Idle {
     pub shift_period_s: Range,
     pub shift_depth_m: Range,
     pub breath_hz: Range,
+    pub sink_bias_m: f32,
+    pub scan_rate: f32,
+    /// Total low-ready depression at rest, before lean and breathing.
+    pub muzzle_rad: Range,
+}
+
+/// Presentation only. Never change root speed, gait phase or the rewind fit.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Movement {
+    pub tactical_drop_m: f32,
+    /// Additional forward reach of the free boot during swing.
+    pub stride_reach_m: f32,
+    pub tactical_dip_rad: f32,
+    pub brake_rate: f32,
+    /// Time constant of the drop in exertion after a sprint.
+    pub recovery_s: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -108,6 +126,7 @@ pub struct FaceDriver {
     pub lid_pitch_rad: f32,
     pub lid_drift: f32,
     pub blink_gap_s: Range,
+    pub fixation_scale: f32,
     pub breath_hz: f32,
     pub jaw_open: f32,
     pub brow_outer: f32,
@@ -117,6 +136,14 @@ pub struct FaceDriver {
     pub cheek: f32,
     pub mouth_roll: f32,
     pub press: f32,
+}
+
+impl FaceDriver {
+    /// Time on the soldier's fixation clock. Blinks and other facial cues
+    /// stay on real time when a profile holds a target for longer.
+    pub fn fixation_time(&self, seconds: f32) -> f32 {
+        seconds / self.fixation_scale
+    }
 }
 
 pub fn standard() -> &'static Profile {
@@ -147,6 +174,7 @@ impl Profile {
         let g = p.gait;
         let t = p.turn;
         let i = p.idle;
+        let m = p.movement;
         let f = p.face_driver;
         for (name, value, min, max) in [
             ("pelvis_roll_rad", g.pelvis_roll_rad, 0., 0.07),
@@ -168,6 +196,14 @@ impl Profile {
             ("turn.shift_m", t.shift_m, 0., 0.12),
             ("sink_m", i.sink_m, 0., 0.05),
             ("yaw_rad", i.yaw_rad, 0., 0.3),
+            ("sink_bias_m", i.sink_bias_m, -0.01, 0.02),
+            ("scan_rate", i.scan_rate, 0.5, 1.6),
+            ("fixation_scale", f.fixation_scale, 0.6, 1.6),
+            ("tactical_drop_m", m.tactical_drop_m, 0., 0.035),
+            ("stride_reach_m", m.stride_reach_m, -0.025, 0.025),
+            ("tactical_dip_rad", m.tactical_dip_rad, 0.035, 0.18),
+            ("brake_rate", m.brake_rate, 0.75, 1.4),
+            ("recovery_s", m.recovery_s, 2., 6.),
             ("rest_pitch_rad", f.rest_pitch_rad, -0.4, 0.3),
             ("lid_pitch_rad", f.lid_pitch_rad, 0.01, 1.),
             ("face_driver.breath_hz", f.breath_hz, 0.01, 2.),
@@ -181,6 +217,7 @@ impl Profile {
             ("shift_period_s", i.shift_period_s, 0.1, 120.),
             ("shift_depth_m", i.shift_depth_m, 0., 0.03),
             ("breath_hz", i.breath_hz, 0.01, 2.),
+            ("muzzle_rad", i.muzzle_rad, 0.05, 0.42),
             ("blink_gap_s", f.blink_gap_s, 0.2, 60.),
         ] {
             if r.0 < min || r.1 < 0. || r.sample(1.) > max {

@@ -221,9 +221,103 @@ mod tests {
             assert_eq!((p.kit.vest_scene, p.head.scene), (2 * i, 2 * i + 1));
             assert_eq!(p.kit.ghillie.legs, i == 1);
             assert_eq!(p.kit.knit_collar, i == 2);
-            assert_eq!(p.idle, standard().idle);
-            assert_eq!(p.turn, standard().turn);
-            assert_eq!(p.face_driver, standard().face_driver);
+            assert_eq!(p.gait, standard().gait);
+            assert_eq!(p.body, standard().body);
+        }
+    }
+
+    #[test]
+    fn character_profiles_keep_distinct_seeded_stances_and_planted_boots() {
+        use fc_sim::injury::{Figure, IdleProfile, Rig};
+        let cast = "rifleman,ghillie,veteran,operator";
+        let profiles = Profiles::load(Path::new("assets"), Some(cast)).unwrap();
+        let rig = Rig::new(1.75, 0., 0.);
+        let at = |i: usize| &profiles.all[profiles.index(i, true)];
+        for second in 0..=30 {
+            let rank: Vec<_> = (0..16)
+                .map(|i| {
+                    let p = at(i);
+                    let phase = (i + 1) as f32 * 0.618;
+                    let idle = IdleProfile::draw(phase, p.idle);
+                    assert_eq!(idle, IdleProfile::draw(phase, p.idle));
+                    let mut f = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+                    f.plant_with([0.; 2], [0.; 2], idle.load, p.turn);
+                    f.habit_with(phase, 1., idle);
+                    f.look_around_with(second as f32, phase, 1., idle);
+                    let ahead = f.chest.rotation * Vec3::NEG_Z;
+                    (
+                        f.chest.translation * profiles.scale(profiles.index(i, true)),
+                        (-ahead.x).atan2(-ahead.z).to_degrees(),
+                    )
+                })
+                .collect();
+            for (i, &(hips, yaw)) in rank.iter().enumerate() {
+                for (j, &(other, heading)) in rank[..i].iter().enumerate() {
+                    assert!(
+                        hips.distance(other) >= 0.015 || (yaw - heading).abs() >= 2.,
+                        "actors {} and {} at {second}s: {} mm, {} deg",
+                        i + 1,
+                        j + 1,
+                        hips.distance(other) * 1000.,
+                        yaw - heading
+                    );
+                }
+            }
+        }
+
+        let speed = Vec3::NEG_Z * 1.4;
+        for i in 0..4 {
+            let p = at(i);
+            let mut peak = 0f32;
+            for k in 0..64 {
+                let phase = std::f32::consts::TAU * k as f32 / 64.;
+                let mut f = Figure::with_gait(&rig, phase, speed, 0., 0., p.gait);
+                let original = f;
+                f.tactical(speed, 0., p.movement, speed.length());
+                let drop = original.chest.translation.y - f.chest.translation.y;
+                assert!((drop - p.movement.tactical_drop_m).abs() < 1e-5);
+                for (leg, [heel, ball]) in original.soles().into_iter().enumerate() {
+                    let delta = f.shins[leg].end() - original.shins[leg].end();
+                    if heel.y.min(ball.y) <= 0.01 {
+                        assert!(delta.length() < 1e-5);
+                    }
+                    peak = peak.max(delta.length());
+                    assert!((f.thighs[leg].length - original.thighs[leg].length).abs() < 1e-4);
+                    assert!((f.shins[leg].length - original.shins[leg].length).abs() < 1e-4);
+                }
+                let mut aimed = Figure::with_gait(&rig, phase, speed, 0., 1., p.gait);
+                let before = aimed;
+                aimed.tactical(speed, 1., p.movement, speed.length());
+                assert_eq!((aimed.arms, aimed.chest), (before.arms, before.chest));
+            }
+            assert!((peak - p.movement.stride_reach_m.abs()).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn character_profiles_unload_the_stride_before_the_last_plant() {
+        use fc_sim::injury::{Figure, Rig, Surge};
+        let profiles = Profiles::load(Path::new("assets"), None).unwrap();
+        let rig = Rig::new(1.75, 0., 0.);
+        for p in &profiles.all {
+            let mut surge = Surge::default();
+            let mut last_drop = p.movement.tactical_drop_m;
+            for pace in [1.4, 0.65].into_iter().chain([0.; 30]) {
+                let speed = Vec3::NEG_Z * pace;
+                surge.follow_with(speed, 1. / 30., p.movement.brake_rate);
+                let mut f = Figure::with_gait(&rig, 1.1, speed, 0., 0., p.gait);
+                let before = f;
+                f.tactical(speed, 0., p.movement, surge.pace());
+                let drop = before.chest.translation.y - f.chest.translation.y;
+                if pace < 0.8 {
+                    for i in 0..2 {
+                        assert!(before.shins[i].end().distance(f.shins[i].end()) < 1e-5);
+                    }
+                }
+                assert!(drop <= last_drop + 1e-5 && last_drop - drop < 0.012);
+                last_drop = drop;
+            }
+            assert_eq!(last_drop, 0.);
         }
     }
 
@@ -282,6 +376,17 @@ mod tests {
             json.replace("arkit52", "arkit25"),
         ] {
             assert!(Profile::parse(&bad).is_err());
+        }
+        for (section, field, value) in [
+            ("face_driver", "fixation_scale", 0.),
+            ("movement", "stride_reach_m", 0.4),
+            ("movement", "recovery_s", -1.),
+            ("movement", "brake_rate", 0.),
+            ("idle", "scan_rate", 10.),
+        ] {
+            let mut bad: serde_json::Value = serde_json::from_str(json).unwrap();
+            bad[section][field] = value.into();
+            assert!(Profile::parse(&bad.to_string()).is_err());
         }
         let mut p = Profile::parse(json).unwrap();
         p.head.scene = 0;

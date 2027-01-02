@@ -21,12 +21,25 @@ impl Breath {
     /// The target is constant over this sample. Integrate the exponential
     /// itself so splitting a frame changes neither the rate nor the phase.
     pub(super) fn advance(&mut self, dt: f32, hz: f32, speed: f32) {
+        self.advance_with(
+            dt,
+            hz,
+            speed,
+            fc_sim::character_profile::standard().movement.recovery_s,
+        );
+    }
+
+    pub(super) fn advance_with(&mut self, dt: f32, hz: f32, speed: f32, recovery_s: f32) {
         if dt <= 0. {
             return;
         }
         let dt = f64::from(dt);
         let target = f64::from((speed / 6.).clamp(0., 1.));
-        let tau = if target > self.exertion { 1.2 } else { 3.5 };
+        let tau = if target > self.exertion {
+            1.2
+        } else {
+            f64::from(recovery_s)
+        };
         let change = (self.exertion - target) * (-dt / tau).exp_m1();
         let area = target * dt - tau * change;
         self.exertion += change;
@@ -140,6 +153,25 @@ mod tests {
         reference.advance(0., hz, 4.5);
         assert_eq!(reference.phase(), end.phase());
         assert_eq!(reference.effort(), end.effort());
+    }
+
+    #[test]
+    fn each_profile_recovers_on_its_own_clock() {
+        let profiles = crate::client::Profiles::default();
+        for p in &profiles.all {
+            let hz = IdleProfile::draw(0.618, p.idle).breath_hz;
+            let tau = p.movement.recovery_s;
+            let mut clock = Breath::new(0.618);
+            clock.advance_with(6., hz, 4.5, tau);
+            let peak = clock.effort();
+            let mut split = clock;
+            clock.advance_with(tau, hz, 0., tau);
+            for _ in 0..120 {
+                split.advance_with(tau / 120., hz, 0., tau);
+            }
+            assert!((clock.effort() - peak / std::f32::consts::E).abs() < 1e-6);
+            assert!((clock.phase() - split.phase()).abs() < 1e-5);
+        }
     }
 
     #[test]

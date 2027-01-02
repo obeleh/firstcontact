@@ -1077,6 +1077,7 @@ pub fn remotes(
             if !actor.alive || actor.collapse.is_some() {
                 actor.ads = 0.;
                 actor.breath = Breath::new(phase);
+                actor.surge = default();
                 actor.handling = Handling::new(pose);
                 actor.grenade_smoke = None;
                 actor.magazine = default();
@@ -1109,6 +1110,10 @@ pub fn remotes(
             actor.reload = pose.rifle_reload();
             let profile = &profiles.all[actor.profile];
             let idle = injury::IdleProfile::draw(phase, profile.idle);
+            let velocity = root.rotation.inverse() * pose.speed;
+            let surge = actor
+                .surge
+                .follow_with(velocity, dt, profile.movement.brake_rate);
             let held_turn = actor.footing.turning();
             let request = Request {
                 pitch: Pitch::new(pose.pitch, actor.lag.rate.y),
@@ -1133,9 +1138,9 @@ pub fn remotes(
                 super::rocket_launcher::hold(&mut f, super::rocket_launcher::Carry::of(pose));
                 f
             } else {
-                let sample = |stage: Handling| {
-                    stage.pose(pose, profile.gait, &lag, held_turn, Some((phase, idle)))
-                };
+                let habit = (phase, idle, profile.movement, actor.surge.pace());
+                let sample =
+                    |stage: Handling| stage.pose(pose, profile.gait, &lag, held_turn, Some(habit));
                 if action {
                     actor.handling.advance_at(request, tick, dt, sample)
                 } else {
@@ -1200,8 +1205,11 @@ pub fn remotes(
                     idle,
                 );
             }
+            if !action && !pose.rocket {
+                figure.tactical(velocity, actor.ads, profile.movement, actor.surge.pace());
+            }
             let neutral = figure.chest.rotation;
-            figure.lean_into(actor.surge.follow(root.rotation.inverse() * pose.speed, dt));
+            figure.lean_into(surge);
             figure.look_around_with(
                 time.elapsed_secs(),
                 phase,
@@ -1225,9 +1233,12 @@ pub fn remotes(
             } else {
                 actor.carry = default();
             }
-            actor
-                .breath
-                .advance(dt, idle.breath_hz, pose.speed.length());
+            actor.breath.advance_with(
+                dt,
+                idle.breath_hz,
+                pose.speed.length(),
+                profile.movement.recovery_s,
+            );
             actor
                 .breath()
                 .carry(&mut figure, time.elapsed_secs(), phase, pose, neutral);
@@ -2826,7 +2837,12 @@ mod tests {
                         fc_sim::character_profile::standard().gait,
                         &AimSpring::default(),
                         0.,
-                        Some((seed, idle)),
+                        Some((
+                            seed,
+                            idle,
+                            fc_sim::character_profile::standard().movement,
+                            speed,
+                        )),
                     )
                 });
                 handling.finish();

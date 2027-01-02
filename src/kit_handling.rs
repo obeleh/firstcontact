@@ -7,7 +7,7 @@ use crate::{
     sim, skeleton,
 };
 use bevy::prelude::*;
-use fc_sim::character_profile::Gait;
+use fc_sim::character_profile::{Gait, Movement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(super) enum Item {
@@ -331,7 +331,7 @@ impl Handling {
         gait: Gait,
         lag: &AimSpring,
         held: f32,
-        habit: Option<(f32, injury::IdleProfile)>,
+        habit: Option<(f32, injury::IdleProfile, Movement, f32)>,
     ) -> Figure {
         let mut input = *p;
         let mut lag = *lag;
@@ -350,14 +350,15 @@ impl Handling {
         };
         let speed = p.speed.length();
         let mut f = fc_server::rewind::body_with_gait(&rifle, ads, gait).figure;
-        if let Some((phase, idle)) = habit {
+        if let Some((phase, idle, style, pace)) = habit {
             f.habit_with(
                 phase,
                 (1. - ads) * (1. - speed / 2.) * (1. - self.draw),
                 idle,
             );
+            f.tactical(Quat::from_rotation_y(-p.yaw) * p.speed, ads, style, pace);
         }
-        lag.pose_with(&mut f, held, habit.map(|(phase, _)| (phase, speed)));
+        lag.pose_with(&mut f, held, habit.map(|(phase, ..)| (phase, speed)));
         if self.bolt > 0. {
             bolt(&mut f, self.bolt, self.release);
         }
@@ -665,7 +666,12 @@ mod tests {
             fc_sim::character_profile::standard().gait,
             &AimSpring::default(),
             0.,
-            Some((seed, injury::IdleProfile::of(seed))),
+            Some((
+                seed,
+                injury::IdleProfile::of(seed),
+                fc_sim::character_profile::standard().movement,
+                0.,
+            )),
         )
     }
 

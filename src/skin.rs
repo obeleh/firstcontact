@@ -938,6 +938,8 @@ struct Cue<'a> {
     ads: f32,
     /// Ground speed, metres a second.
     speed: f32,
+    /// Sampled once by the body, even if the face skips a frame.
+    respiration: Option<(f32, f32)>,
     /// Each eye's yaw right and pitch up, subject's left eye first.
     gaze: [Vec2; 2],
     /// When a large shift of his gaze started, which he blinks with.
@@ -988,7 +990,7 @@ fn mix_with(cue: &Cue<'_>, driver: &FaceDriver) -> FaceRig {
     brows_follow(&mut rig, cue.gaze, driver);
     pain(&mut rig, cue.flinch.max(0.4 * cue.shot));
     aim(&mut rig, cue.ads);
-    breathe(&mut rig, cue.seconds, cue.id, cue.speed, driver);
+    breathe(&mut rig, cue, driver);
     if let Some((t, line)) = cue.speech {
         for (viseme, w) in face_speech::weights(line, t) {
             for &(name, mix) in viseme.mix() {
@@ -1035,15 +1037,19 @@ fn aim(rig: &mut FaceRig, ads: f32) {
     rig.add(BROW_DOWN[1], 0.2 * ads);
 }
 
-/// Breath through a mouth that opens a little on each breath in, in step
-/// with the chest (`injury::Figure::breathe`), further when running; and a
-/// running soldier's effort: the mouth pulled wide and the brows down.
-fn breathe(rig: &mut FaceRig, seconds: f32, id: u64, speed: f32, driver: &FaceDriver) {
-    use std::f32::consts::TAU;
-    let effort = (speed / 6.).clamp(0., 1.);
-    let phase = (id % 97) as f32 * 0.618;
-    let breath = (TAU * (driver.breath_hz + 0.3 * effort) * seconds + phase).sin();
-    let run = ((speed - 2.) / 1.5).clamp(0., 1.);
+/// Keep the mouth in phase with the chest through exertion and recovery.
+fn breathe(rig: &mut FaceRig, cue: &Cue<'_>, driver: &FaceDriver) {
+    let (breath, effort) = cue.respiration.unwrap_or_else(|| {
+        // Standalone face previews lack a body clock.
+        let effort = (cue.speed / 6.).clamp(0., 1.);
+        let phase = (cue.id % 97) as f32 * 0.618;
+        let rate = driver.breath_hz + 0.3 * effort;
+        (
+            (std::f32::consts::TAU * rate * cue.seconds + phase).sin(),
+            effort,
+        )
+    });
+    let run = ((effort * 6. - 2.) / 1.5).clamp(0., 1.);
     rig.add(
         JAW_OPEN,
         (driver.jaw_open + 0.065 * run) * (0.5 + 0.5 * breath),
@@ -1335,6 +1341,7 @@ pub(super) fn face(
             shot: flashes.remotes.get(&id).map_or(0., |f| f.intensity()),
             ads: remote.ads(),
             speed: remote.speed(),
+            respiration: Some((remote.breath().wave(), remote.breath().effort())),
             gaze: face.gaze,
             glanced: face.glanced,
             speech: Speech::at(speech.as_deref(), id, now),
@@ -1421,7 +1428,10 @@ fn held_cue(mut cue: Cue) -> Cue {
             "flinch" => cue.flinch = *w,
             "shot" => cue.shot = *w,
             "ads" => cue.ads = *w,
-            "speed" => cue.speed = *w,
+            "speed" => {
+                cue.speed = *w;
+                cue.respiration = None;
+            }
             _ => panic!("FC_CUE: no cue {name:?}"),
         }
     }
@@ -1503,7 +1513,16 @@ pub(super) fn eyes(
                 _ => {
                     let mid = transform.translation.with_x(0.);
                     let last = held.map(|(_, a, _)| a);
-                    let next = attend(last, head, mid, viewer, now, remote.id());
+                    // Scale the target clock only. Keep cache age, blinks
+                    // and microsaccades on wall time.
+                    let next = attend(
+                        last,
+                        head,
+                        mid,
+                        viewer,
+                        driver.fixation_time(now),
+                        remote.id(),
+                    );
                     let mid = head.transform_point(mid);
                     let glanced = held.and_then(|(_, _, g)| g);
                     let glanced = match last {
@@ -2098,6 +2117,7 @@ mod eye_tests {
         // over 0.2 s after.
         let standard = fc_sim::character_profile::standard().face_driver;
         let cue = |seconds: f32| Cue {
+            respiration: None,
             seconds,
             id: 7,
             alive: true,

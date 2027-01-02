@@ -1,4 +1,4 @@
-use crate::character_profile::{Gait, Idle, Turn, standard};
+use crate::character_profile::{Gait, Idle, Movement, Turn, standard};
 use crate::sim::{Hit, Player, Range, Shot};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
@@ -557,6 +557,7 @@ fn ready_stance(speed: Vec3, prone: f32) -> f32 {
 
 /// How far the muzzle dips at rest, in radians: a low ready.
 pub const LOW_READY: f32 = 0.2;
+const WALK_DIP: f32 = 0.045;
 
 /// How far the rear boot of a crouch tips onto its ball, toes down, radians.
 const CROUCH_HEEL: f32 = 0.40;
@@ -1067,6 +1068,9 @@ pub struct IdleProfile {
     pub shift_depth: f32,
     /// Breaths a second at rest.
     pub breath_hz: f32,
+    pub scan_rate: f32,
+    /// Muzzle angle relative to the common low ready.
+    pub muzzle_rad: f32,
 }
 impl IdleProfile {
     pub fn of(phase: f32) -> Self {
@@ -1079,11 +1083,14 @@ impl IdleProfile {
         let side = if n.rem_euclid(2.) == 1. { 1. } else { -1. };
         Self {
             load: side * ranges.load.sample(draw(0.618_034)),
-            sink: ranges.sink_m * (2. * draw(0.236_068) - 1.),
+            sink: ranges.sink_bias_m + ranges.sink_m * (2. * draw(0.236_068) - 1.),
             yaw: ranges.yaw_rad * (2. * draw(0.449_489_7) - 1.),
             shift_period: ranges.shift_period_s.sample(draw(0.732_050_8)),
             shift_depth: ranges.shift_depth_m.sample(draw(0.618_034)),
             breath_hz: ranges.breath_hz.sample(draw(0.645_751_3)),
+            scan_rate: ranges.scan_rate,
+            // The golden-ratio phase spaces adjacent muzzles apart.
+            muzzle_rad: ranges.muzzle_rad.sample(phase.fract()) - LOW_READY,
         }
     }
 }
@@ -1105,6 +1112,22 @@ impl Surge {
     /// Follows `velocity`, metres a second in the soldier frame, over `dt`
     /// seconds; returns the swell for [`Figure::lean_into`].
     pub fn follow(&mut self, velocity: Vec3, dt: f32) -> Vec3 {
+        self.follow_with(velocity, dt, 1.)
+    }
+
+    /// Use the same short velocity follower to settle the tactical stance
+    /// through a stop, so the knees do not straighten on the last tick.
+    pub fn pace(&self) -> f32 {
+        self.quick.xz().length()
+    }
+
+    pub fn follow_with(&mut self, velocity: Vec3, dt: f32, brake_rate: f32) -> Vec3 {
+        // Compress the braking response in time without amplifying the lean.
+        let dt = if velocity.length_squared() < self.slow.length_squared() {
+            dt * brake_rate
+        } else {
+            dt
+        };
         if !self.primed {
             *self = Self {
                 quick: velocity,
@@ -1370,7 +1393,8 @@ impl Figure {
 
     pub fn look_around_with(&mut self, seconds: f32, phase: f32, calm: f32, profile: IdleProfile) {
         let calm = calm.clamp(0., 1.);
-        let slow = (seconds * 0.23 + phase).sin() + 0.5 * (seconds * 0.61 + 1.7 * phase).sin();
+        let scan = seconds * profile.scan_rate;
+        let slow = (scan * 0.23 + phase).sin() + 0.5 * (scan * 0.61 + 1.7 * phase).sin();
         self.glance += 0.16 * (slow / 1.5).clamp(-1., 1.) * calm;
         if self.climbing {
             return;
@@ -1479,19 +1503,46 @@ impl Figure {
 
     pub fn habit_with(&mut self, phase: f32, idle: f32, profile: IdleProfile) {
         let idle = idle.clamp(0., 1.) * (1. - self.prone);
-        // Soldiers numbered in turn stand side by side. `phase` steps by the
-        // golden ratio, so its fraction puts neighbours' muzzles far apart
-        // where a hash can bunch them.
-        let spread = |k: f32| (phase * k).fract() * 2. - 1.;
         let q = Quat::from_rotation_z(0.055 * habit_draw(phase, 1.3) * idle)
             * Quat::from_rotation_y(profile.yaw * idle);
         let pelvis = self.chest.translation;
         self.chest.rotation = q * self.chest.rotation;
         self.arms.translation = pelvis + q * (self.arms.translation - pelvis);
         self.arms.rotation =
-            q * self.arms.rotation * Quat::from_rotation_x(-0.15 * (spread(1.) + 0.3) * idle);
+            q * self.arms.rotation * Quat::from_rotation_x(-profile.muzzle_rad * idle);
         // Some stand taller, some sink into their knees.
         self.move_hips(Vec3::NEG_Y * (profile.sink * idle));
+    }
+
+    /// Draw-only low ready. Keep the simulation's phase and planted prints.
+    /// The free boot reaches a little earlier or later above the ground.
+    pub fn tactical(&mut self, speed: Vec3, aim: f32, style: Movement, filtered_pace: f32) {
+        let pace = speed.xz().length();
+        let weight = smoothstep((filtered_pace - 0.18) / 1.15)
+            * (1. - smoothstep((pace.max(filtered_pace) - 1.6) / 1.1))
+            * (1. - smoothstep(aim))
+            * (1. - self.crouch)
+            * (1. - self.prone)
+            * (1. - smoothstep((speed.y.abs() - 0.1) / 0.25));
+        if weight <= 0. || self.climbing || self.hold.is_some() {
+            return;
+        }
+        // End the extra reach before the last plant. The gait owns the
+        // footfall even when a snapshot drops straight to a shuffle.
+        let reach = speed.with_y(0.).normalize_or_zero()
+            * (weight * style.stride_reach_m * smoothstep((pace - 0.8) / 0.6));
+        let offsets = self
+            .soles()
+            .map(|[heel, ball]| reach * smoothstep((heel.y.min(ball.y) - 0.01) / 0.05));
+        self.shift_legs(Vec3::NEG_Y * (weight * style.tactical_drop_m), offsets);
+        // Use the same shoulder pivot as carry, before grip IK.
+        let pivot = shoulder(1.).midpoint(shoulder(-1.));
+        let at = self.arms.rotation * pivot;
+        let ready =
+            smoothstep(pace / 1.4) * (1. - smoothstep(self.reload.min(1. - self.reload) * 8.));
+        self.arms.rotation *=
+            Quat::from_rotation_x((WALK_DIP - style.tactical_dip_rad) * weight * ready);
+        self.arms.translation += at - self.arms.rotation * pivot;
     }
 
     /// Moves the hips, the trunk and the rifle by `by`, the boots staying
@@ -1500,10 +1551,17 @@ impl Figure {
         if by == Vec3::ZERO {
             return;
         }
+        self.shift_legs(by, [Vec3::ZERO; 2]);
+    }
+
+    fn shift_legs(&mut self, by: Vec3, offsets: [Vec3; 2]) {
         self.chest.translation += by;
         self.arms.translation += by;
-        for i in 0..2 {
-            let (hip, ankle) = (self.thighs[i].at.translation + by, self.shins[i].end());
+        for (i, offset) in offsets.into_iter().enumerate() {
+            let (hip, ankle) = (
+                self.thighs[i].at.translation + by,
+                self.shins[i].end() + offset,
+            );
             let open =
                 self.shins[i].at.translation - self.thighs[i].at.translation.lerp(ankle, 0.5);
             let knee = knee(hip, ankle, self.thighs[i].length, open + Vec3::NEG_Z * 1e-3);
@@ -2157,7 +2215,7 @@ impl Figure {
         let width = 0.3 * std::f32::consts::TAU;
         let after = (2. * (stride - peak) + width * 0.5).rem_euclid(std::f32::consts::TAU) / width;
         let impact = (std::f32::consts::PI * after.min(1.)).sin().powi(2) - 0.15;
-        let pitch = (0.045 + 0.19 * run + (0.025 + 0.08 * run) * impact) * weight + low;
+        let pitch = (WALK_DIP + 0.19 * run + (0.025 + 0.08 * run) * impact) * weight + low;
         // The muzzle trails the shoulders' turn a little.
         let trail = 0.014 * (stride - 1.2).cos() * weight * (1. - run);
         let pivot = shoulder(1.).midpoint(shoulder(-1.));
