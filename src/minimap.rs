@@ -66,9 +66,10 @@ const CONE_COLOR: u32 = 0x9be05a;
 const ARROW_RES: u32 = 32;
 const CONE_RES: u32 = 128;
 
+use crate::sighting::{self, Conditions, Target};
 #[cfg(test)]
 use net::radar::VAGUE;
-use net::radar::{self, BLIPS, Enemy, EnemyMap, SCAN, Sight, Track, spotted};
+use net::radar::{self, BLIPS, Enemy, EnemyMap, SCAN, Track};
 
 #[derive(Component)]
 pub(super) struct Minimap;
@@ -640,7 +641,7 @@ struct Seen {
 }
 
 /// The killer's chart from everyone's recorded `poses`: the enemies the
-/// killer or a teammate has a sightline to (`sees`, from their eyes) and,
+/// killer or a teammate has in view (`sees`, from their looks) and,
 /// when `teammates` is set, their living teammates. Sensor contacts and
 /// sounds only ever reach the victim's own side, so the replay leaves them
 /// out. A live killcam passes `teammates: false` (#966): the killer's
@@ -650,16 +651,16 @@ fn killer_view(
     poses: &[net::Pose],
     killer: u64,
     team: impl Fn(u64) -> Option<net::Team>,
-    sees: impl Fn(&[Vec3], &net::Pose) -> bool,
+    sees: impl Fn(&[(Vec3, Vec3)], &net::Pose) -> bool,
     teammates: bool,
 ) -> Option<Seen> {
     let at = poses.iter().find(|p| p.id == killer)?;
     let side = team(killer);
     let friend = |id| id == killer || side.is_some() && team(id) == side;
-    let eyes: Vec<Vec3> = poses
+    let looks: Vec<_> = poses
         .iter()
         .filter(|p| p.alive() && friend(p.id))
-        .map(|p| p.feet + Vec3::Y * p.height * 0.92)
+        .map(sighting::look)
         .collect();
     let mut marks: Vec<Mark> = poses
         .iter()
@@ -669,7 +670,7 @@ fn killer_view(
     marks.extend(
         poses
             .iter()
-            .filter(|p| p.alive() && !friend(p.id) && sees(&eyes, p))
+            .filter(|p| p.alive() && !friend(p.id) && sees(&looks, p))
             .map(|p| Mark {
                 at: p.feet.xz(),
                 alpha: 1.,
@@ -696,18 +697,11 @@ pub(super) fn follow_killer(
     fixed: Res<Time<Fixed>>,
     mut view: ResMut<KillerView>,
 ) {
-    let sight = link.as_deref().map_or(Sight::CLEAR, |link| {
-        Sight::new(&map, link.environment(), &[])
+    let conditions = link.as_deref().map_or(Conditions::CLEAR, |link| {
+        Conditions::new(&map, link.environment(), &[])
     });
-    let sees = |eyes: &[Vec3], p: &net::Pose| {
-        let enemy = Enemy {
-            id: p.id,
-            feet: p.feet,
-            speed: 0.,
-            alive: true,
-            shots: None,
-        };
-        spotted(&map, sight, eyes, &enemy, p.height)
+    let sees = |looks: &[(Vec3, Vec3)], p: &net::Pose| {
+        radar::spot_secs(&map, conditions, looks, &Target::of_pose(p, false)).is_some()
     };
     if let Some((poses, followed)) = watch.followed() {
         view.0 = killer_view(poses, followed, |id| watch.team(id), sees, true);
@@ -725,7 +719,7 @@ pub(super) fn follow_killer(
                 &poses,
                 replay.killer,
                 |id| link.team(id),
-                |eyes, p| shown && sees(eyes, p),
+                |looks, p| shown && sees(looks, p),
                 false,
             )
         });
@@ -863,9 +857,9 @@ impl Contacts {
         now: f32,
         listeners: &[Vec3],
         enemies: &[Enemy],
-        sees: impl FnMut(&Enemy) -> bool,
+        spot: impl FnMut(&Enemy) -> Option<f32>,
     ) {
-        radar::observe(&mut self.tracks, now, listeners, enemies, sees);
+        radar::observe(&mut self.tracks, now, listeners, enemies, spot);
     }
     fn marks(&self, now: f32) -> Vec<Mark> {
         radar::marks(&self.tracks, now, self.mode)
@@ -985,23 +979,25 @@ pub(super) fn contacts(
         }
         if now - contacts.scanned >= SCAN {
             contacts.scanned = now;
-            let mut eyes = vec![];
+            let mut looks = vec![];
             let mut listeners = vec![];
             if player.health.hp > 0 {
-                eyes.push(player.eye());
+                looks.push((player.eye(), sighting::forward(player.yaw, player.pitch)));
                 listeners.push(player.feet);
             }
             let mut enemies = vec![];
-            let mut heights = HashMap::new();
+            let mut targets = HashMap::new();
             for pose in &link.others {
                 if friend(pose.id) {
                     if pose.alive() {
-                        eyes.push(pose.feet + Vec3::Y * pose.height * 0.92);
+                        looks.push(sighting::look(pose));
                         listeners.push(pose.feet);
                     }
                     continue;
                 }
-                heights.insert(pose.id, pose.height);
+                let flash = flashes.remotes.get(&pose.id);
+                let firing = flash.is_some_and(|f| f.intensity() > 0.);
+                targets.insert(pose.id, Target::of_pose(pose, firing));
                 enemies.push(Enemy {
                     id: pose.id,
                     feet: pose.feet,
@@ -1014,9 +1010,9 @@ pub(super) fn contacts(
                         .map(|f| f.shots()),
                 });
             }
-            let sight = Sight::new(&map, link.environment(), &link.smokes);
+            let conditions = Conditions::new(&map, link.environment(), &link.smokes);
             contacts.observe(now, &listeners, &enemies, |e| {
-                spotted(&map, sight, &eyes, e, heights[&e.id])
+                radar::spot_secs(&map, conditions, &looks, &targets[&e.id])
             });
         }
         marks.extend(contacts.marks(now));
@@ -1080,8 +1076,8 @@ mod tests {
             soldier(6, 50., 100),
         ];
         let team = |id| Some(if [2, 3, 4].contains(&id) { Gold } else { Blue });
-        let sees = |eyes: &[Vec3], p: &net::Pose| {
-            assert_eq!(eyes.len(), 2, "the killer's and one living teammate's");
+        let sees = |looks: &[(Vec3, Vec3)], p: &net::Pose| {
+            assert_eq!(looks.len(), 2, "the killer's and one living teammate's");
             p.id != 6
         };
         // A watched recording shows the followed player's teammates.
@@ -1110,7 +1106,7 @@ mod tests {
             ..net::Pose::of(id, &Player::default())
         };
         let poses = [soldier(1, 0.), soldier(2, 10.), soldier(3, 20.)];
-        let seen = killer_view(&poses, 2, |_| None, |eyes, _| eyes.len() == 1, false).unwrap();
+        let seen = killer_view(&poses, 2, |_| None, |looks, _| looks.len() == 1, false).unwrap();
         let dots: Vec<_> = seen.marks.iter().map(|m| (m.at.x, m.team)).collect();
         assert_eq!(dots, [(0., None), (20., None)]);
     }
@@ -1308,7 +1304,7 @@ mod tests {
             assert!(friendly_mark(&pose, mine, mine).is_some());
         }
         let mut intel = Contacts::default();
-        intel.observe(0., &[], &[enemy(pose.feet, 0., 0)], |_| true);
+        intel.observe(0., &[], &[enemy(pose.feet, 0., 0)], |_| Some(0.));
         assert_eq!(intel.marks(0.)[0].color(), red);
     }
 
@@ -1316,8 +1312,8 @@ mod tests {
     fn spotted_enemies_hold_then_fade_where_last_seen() {
         let mut intel = Contacts::default();
         let far = vec3(80., 0., 0.);
-        intel.observe(0., &[Vec3::ZERO], &[enemy(far, 0., 0)], |_| true);
-        intel.observe(1., &[Vec3::ZERO], &[enemy(far + Vec3::X, 0., 0)], |_| false);
+        intel.observe(0., &[Vec3::ZERO], &[enemy(far, 0., 0)], |_| Some(0.));
+        intel.observe(1., &[Vec3::ZERO], &[enemy(far + Vec3::X, 0., 0)], |_| None);
         let at = |t| intel.marks(t).first().copied();
         assert_eq!(at(1.).unwrap().at, far.xz(), "marked where last seen");
         assert!(at(1.).unwrap().exact);
@@ -1331,9 +1327,9 @@ mod tests {
         let heard = |distance: f32, speed: f32, fired: bool| {
             let mut intel = Contacts::default();
             let feet = vec3(0., 0., -distance);
-            intel.observe(0., &[Vec3::ZERO], &[enemy(feet, speed, 0)], |_| false);
+            intel.observe(0., &[Vec3::ZERO], &[enemy(feet, speed, 0)], |_| None);
             let after = enemy(feet, speed, u32::from(fired));
-            intel.observe(0.1, &[Vec3::ZERO], &[after], |_| false);
+            intel.observe(0.1, &[Vec3::ZERO], &[after], |_| None);
             intel
                 .marks(0.1)
                 .first()
@@ -1354,7 +1350,9 @@ mod tests {
         let feet = vec3(5., 0., 0.);
         let shown = |seen: bool| {
             let mut intel = Contacts::default();
-            intel.observe(0., &[Vec3::ZERO], &[enemy(feet, 3., 0)], |_| seen);
+            intel.observe(0., &[Vec3::ZERO], &[enemy(feet, 3., 0)], |_| {
+                seen.then_some(0.)
+            });
             ["all", "los+noise", "los", "noise", "sensor", "off"].map(|words| {
                 intel.mode = EnemyMap::parse(words).unwrap();
                 intel.marks(0.1).len()
@@ -1383,7 +1381,7 @@ mod tests {
         let mut intel = Contacts::default();
         let feet = vec3(100., 0., 0.);
         let team = [Vec3::ZERO, vec3(95., 0., 0.)];
-        intel.observe(0., &team, &[enemy(feet, 3., 0)], |_| false);
+        intel.observe(0., &team, &[enemy(feet, 3., 0)], |_| None);
         assert!((intel.marks(1.)[0].alpha - 0.3).abs() < 1e-5);
         assert!(intel.marks(2.).is_empty());
     }
@@ -1515,12 +1513,12 @@ mod tests {
     #[test]
     fn dead_enemies_drop_off_the_map() {
         let mut intel = Contacts::default();
-        intel.observe(0., &[Vec3::ZERO], &[enemy(Vec3::X, 3., 0)], |_| true);
+        intel.observe(0., &[Vec3::ZERO], &[enemy(Vec3::X, 3., 0)], |_| Some(0.));
         let mut down = enemy(Vec3::X, 0., 0);
         down.alive = false;
-        intel.observe(0.1, &[Vec3::ZERO], &[down], |_| true);
+        intel.observe(0.1, &[Vec3::ZERO], &[down], |_| Some(0.));
         assert!(intel.marks(0.1).is_empty());
-        intel.observe(0.2, &[Vec3::ZERO], &[], |_| true);
+        intel.observe(0.2, &[Vec3::ZERO], &[], |_| Some(0.));
         assert!(intel.tracks.is_empty());
     }
 
