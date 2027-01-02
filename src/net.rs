@@ -970,6 +970,7 @@ struct TeamMap {
 }
 
 impl TeamMap {
+    #[allow(clippy::too_many_arguments)]
     fn scan(
         &mut self,
         map: &Range,
@@ -978,6 +979,7 @@ impl TeamMap {
         soldiers: &[(u64, Option<Team>, &Player)],
         shots: &std::collections::HashMap<u64, u32>,
         sensors: &[Deployed],
+        sight: radar::Sight,
     ) {
         let mut eyes = vec![];
         let mut listeners = vec![];
@@ -1001,7 +1003,7 @@ impl TeamMap {
             }
         }
         radar::observe(&mut self.tracks, now, &listeners, &enemies, |e| {
-            radar::spotted(map, &eyes, e, heights[&e.id])
+            radar::spotted(map, sight, &eyes, e, heights[&e.id])
         });
         self.blips.clear();
         // Only team-owned sensor readings. Never expose a faint return's exact position.
@@ -5653,6 +5655,10 @@ fn serve_hosted(
                             &soldiers,
                             &combat.map_shots,
                             &combat.sensors,
+                            radar::Sight {
+                                smoke: &combat.smokes,
+                                range: visibility.range(),
+                            },
                         );
                     } else {
                         combat.team_maps[team.index()] = default();
@@ -9302,6 +9308,7 @@ mod tests {
 
     #[test]
     fn team_map_uses_shared_sight_sound_and_only_its_own_sensor_cells() {
+        const CLEAR: radar::Sight = radar::Sight::CLEAR;
         let mut map = Range::default();
         map.block("wall", vec3(0., 2., -12.), vec3(30., 4., 0.4), 0);
         let mut intel = TeamMap::default();
@@ -9318,13 +9325,13 @@ mod tests {
         let blue = Some(Team::Blue);
         let mut shots = std::collections::HashMap::new();
         let soldiers = [(1, gold, &observer), (2, gold, &ally), (3, blue, &foe)];
-        intel.scan(&map, 0., Team::Gold, &soldiers, &shots, &[]);
+        intel.scan(&map, 0., Team::Gold, &soldiers, &shots, &[], CLEAR);
         assert_eq!(intel.blips[0].at, foe.feet.xz());
         let last = foe.feet;
         foe.feet.x += 2.;
         foe.speed.x = 3.;
         let pair = [(1, gold, &observer), (3, blue, &foe)];
-        intel.scan(&map, 6., Team::Gold, &pair, &shots, &[]);
+        intel.scan(&map, 6., Team::Gold, &pair, &shots, &[], CLEAR);
         assert_eq!(intel.blips[0].at, last.xz());
         assert!(intel.blips[0].alpha < 1.);
         let sensor = Deployed {
@@ -9333,7 +9340,7 @@ mod tests {
             pos: foe.feet,
             age: 0.,
         };
-        intel.scan(&map, 8., Team::Gold, &pair, &shots, &[sensor]);
+        intel.scan(&map, 8., Team::Gold, &pair, &shots, &[sensor], CLEAR);
         assert!(intel.blips.is_empty());
         intel.scan(
             &map,
@@ -9346,14 +9353,15 @@ mod tests {
                 owner: 1,
                 ..sensor
             }],
+            CLEAR,
         );
         assert_eq!(intel.blips[0].at, faint_position(foe.feet).xz());
         assert!(!intel.blips[0].exact);
         shots.insert(3, 1);
-        intel.scan(&map, 10., Team::Gold, &pair, &shots, &[]);
+        intel.scan(&map, 10., Team::Gold, &pair, &shots, &[], CLEAR);
         assert!(!intel.blips[0].exact);
         assert_ne!(intel.blips[0].at, foe.feet.xz());
-        intel.scan(&map, 12., Team::Gold, &pair, &shots, &[]);
+        intel.scan(&map, 12., Team::Gold, &pair, &shots, &[], CLEAR);
         assert!(intel.blips.is_empty());
 
         // Bots read the same map, so the admin's mode limits it too. Here a
@@ -9366,7 +9374,7 @@ mod tests {
         shots.insert(3, 2);
         let mut blips = |mode| {
             intel.mode = mode;
-            intel.scan(&map, 13., Team::Gold, &pair, &shots, &[ours]);
+            intel.scan(&map, 13., Team::Gold, &pair, &shots, &[ours], CLEAR);
             intel.blips.len()
         };
         let only = |words| radar::EnemyMap::parse(words).unwrap();

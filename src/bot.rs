@@ -459,6 +459,11 @@ impl Visibility {
         Self { clear, limit }
     }
 
+    /// The distance at which fog hides a silhouette.
+    pub(crate) fn range(self) -> f32 {
+        self.limit
+    }
+
     fn delay(self, distance: f32) -> Option<f32> {
         if distance >= self.limit {
             return None;

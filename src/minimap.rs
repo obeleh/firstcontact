@@ -68,7 +68,7 @@ const CONE_RES: u32 = 128;
 
 #[cfg(test)]
 use net::radar::VAGUE;
-use net::radar::{self, BLIPS, Enemy, EnemyMap, SCAN, Track, spotted};
+use net::radar::{self, BLIPS, Enemy, EnemyMap, SCAN, Sight, Track, spotted};
 
 #[derive(Component)]
 pub(super) struct Minimap;
@@ -696,6 +696,9 @@ pub(super) fn follow_killer(
     fixed: Res<Time<Fixed>>,
     mut view: ResMut<KillerView>,
 ) {
+    let sight = link.as_deref().map_or(Sight::CLEAR, |link| {
+        Sight::new(&map, link.environment(), &[])
+    });
     let sees = |eyes: &[Vec3], p: &net::Pose| {
         let enemy = Enemy {
             id: p.id,
@@ -704,7 +707,7 @@ pub(super) fn follow_killer(
             alive: true,
             shots: None,
         };
-        spotted(&map, eyes, &enemy, p.height)
+        spotted(&map, sight, eyes, &enemy, p.height)
     };
     if let Some((poses, followed)) = watch.followed() {
         view.0 = killer_view(poses, followed, |id| watch.team(id), sees, true);
@@ -1011,8 +1014,9 @@ pub(super) fn contacts(
                         .map(|f| f.shots()),
                 });
             }
+            let sight = Sight::new(&map, link.environment(), &link.smokes);
             contacts.observe(now, &listeners, &enemies, |e| {
-                spotted(&map, &eyes, e, heights[&e.id])
+                spotted(&map, sight, &eyes, e, heights[&e.id])
             });
         }
         marks.extend(contacts.marks(now));
