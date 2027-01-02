@@ -851,6 +851,20 @@ const LID_SHAPES: [[usize; 6]; 2] = [
         arkit("eyeLookOutRight"),
     ],
 ];
+/// The blink and the lids following the eyes: what every level of a
+/// face's detail keeps running.
+const LIDS: [usize; 10] = [
+    BLINK[0],
+    BLINK[1],
+    arkit("eyeLookUpLeft"),
+    arkit("eyeLookDownLeft"),
+    arkit("eyeLookInLeft"),
+    arkit("eyeLookOutLeft"),
+    arkit("eyeLookUpRight"),
+    arkit("eyeLookDownRight"),
+    arkit("eyeLookInRight"),
+    arkit("eyeLookOutRight"),
+];
 const CHEEK: [usize; 2] = pair("cheekSquintLeft", "cheekSquintRight");
 const SMILE: [usize; 2] = pair("mouthSmileLeft", "mouthSmileRight");
 const BROW_DOWN: [usize; 2] = pair("browDownLeft", "browDownRight");
@@ -896,16 +910,33 @@ impl FaceRig {
         }
     }
 
-    /// This frame's rig at a level of detail: all of it, the blink on the
-    /// `held` expression, or the blink alone.
+    /// This frame's rig at a level of detail: all of it, the lids on the
+    /// `held` expression, or the lids alone. The lids blink and follow the
+    /// eyes at every distance, as the eyes themselves turn at every
+    /// distance: held, they would stay looking one way as the eyes look
+    /// another.
     fn level(self, held: &FaceRig, lod: FaceLod) -> FaceRig {
         let mut out = match lod {
             FaceLod::Full => return self,
             FaceLod::Frozen => *held,
             FaceLod::BlinkOnly => FaceRig::default(),
         };
-        for k in BLINK {
+        for k in LIDS {
             out.0[k] = self.0[k];
+        }
+        out
+    }
+
+    /// Part way, `t` from 0 to 1, from `from` to this rig, easing in and
+    /// out; the lids, which run at every level, stay as they are unless
+    /// `lids` says to blend them too.
+    fn blend(self, from: &FaceRig, t: f32, lids: bool) -> FaceRig {
+        let s = t * t * (3. - 2. * t);
+        let mut out = self;
+        for (k, (w, was)) in out.0.iter_mut().zip(from.0).enumerate() {
+            if lids || !LIDS.contains(&k) {
+                *w = was + (*w - was) * s;
+            }
         }
         out
     }
@@ -1165,22 +1196,55 @@ pub(super) struct Face {
     gaze: [Vec2; 2],
     /// When a large shift of its gaze started, set by `eyes`.
     glanced: Option<f32>,
-    /// Its last weights before `FaceRig::shut_lids`: what a face beyond
-    /// `FACE_FREEZE` keeps.
+    /// Its last weights before `FaceRig::shut_lids`, as shown.
     pub(super) rig: FaceRig,
+    /// The expression it keeps at `FaceLod::Frozen`: what it had as it
+    /// froze.
+    held: FaceRig,
+    /// Its level of detail.
+    lod: FaceLod,
+    /// What it showed as its level changed or its soldier died, and when,
+    /// which it blends from for `FACE_BLEND`; and whether the lids blend
+    /// too, as they do into death.
+    from: Option<(FaceRig, f32, bool)>,
     /// Whether its soldier was alive when `rig` was kept.
     alive: bool,
 }
 
-/// Beyond this many metres from the nearest camera a face keeps the
-/// expression it had and only blinks (plan 1.7): at 15 m it is about 25
-/// pixels tall on a 1440p screen, too small to read a new expression.
-const FACE_FREEZE: f32 = 15.;
-/// Beyond this a face rests with only the blink left.
-const FACE_BLINK_ONLY: f32 = 30.;
+impl Face {
+    fn new(soldier: Option<Entity>) -> Self {
+        Face {
+            soldier,
+            gaze: [Vec2::ZERO; 2],
+            glanced: None,
+            rig: FaceRig::default(),
+            held: FaceRig::default(),
+            lod: FaceLod::Full,
+            from: None,
+            alive: true,
+        }
+    }
+}
 
-/// How much of a face's rig runs at its distance.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Beyond this many metres from the nearest camera a face keeps the
+/// expression it had and only its lids move (plan 1.7): at 15 m it is
+/// about 25 pixels tall on a 1440p screen, too small to read a new
+/// expression.
+const FACE_FREEZE: f32 = 15.;
+/// Beyond this a face rests with only its lids moving.
+const FACE_BLINK_ONLY: f32 = 30.;
+/// A face goes back to more detail only this many metres nearer than the
+/// distance it left it at, so one at the border does not switch to and fro.
+const FACE_LOD_MARGIN: f32 = 1.;
+/// Seconds a face takes to blend to another level of detail, or from a
+/// living expression to a dead one: about a blink.
+const FACE_BLEND: f32 = 0.3;
+/// The camera's field of view with nothing raised, in radians (see
+/// `client::display`). A narrower one brings a face nearer on screen.
+const UNZOOMED_FOV: f32 = 1.05;
+
+/// How much of a face's rig runs at its distance, from the most.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 enum FaceLod {
     Full,
     Frozen,
@@ -1190,9 +1254,12 @@ enum FaceLod {
 impl Face {
     /// This frame's weights, in one ordered pass: the profile's drivers,
     /// the shapes `FC_FACE` holds, the smile's cheeks, the level of detail
-    /// at this distance, and last the other lid shapes giving way to the
-    /// blink, once. Keeps the weights before that last step for a frozen
-    /// face.
+    /// at this distance (on screen), the blend from a last change of level
+    /// or from life, and last the other lid shapes giving way to the
+    /// blink, once.
+    ///
+    /// A death shows at every distance, blending into the dead face; a
+    /// respawn is a new body, with the level of its distance at once.
     fn compose(
         &mut self,
         cue: &Cue<'_>,
@@ -1200,19 +1267,39 @@ impl Face {
         held: &[(usize, f32)],
         distance: f32,
     ) -> FaceRig {
-        let mut rig = mix_with(cue, driver);
+        let mut live = mix_with(cue, driver);
         for &(k, w) in held {
-            rig.0[k] = w;
+            live.0[k] = w;
         }
-        rig.lift_cheeks();
-        // A death or a respawn shows at once, whatever the distance: the
-        // kept expression is a living one, or a dead one.
-        let lod = if cue.alive && self.alive {
-            face_lod(distance)
+        live.lift_cheeks();
+        if !cue.alive {
+            if self.alive {
+                self.from = Some((self.rig, cue.seconds, true));
+            }
+            self.lod = FaceLod::Full;
+        } else if !self.alive {
+            self.from = None;
+            self.held = live;
+            self.lod = face_lod(distance, FaceLod::BlinkOnly);
         } else {
-            FaceLod::Full
-        };
-        let mut rig = rig.level(&self.rig, lod);
+            let lod = face_lod(distance, self.lod);
+            if lod != self.lod {
+                if lod == FaceLod::Frozen {
+                    self.held = live;
+                }
+                self.from = Some((self.rig, cue.seconds, false));
+                self.lod = lod;
+            }
+        }
+        let mut rig = live.level(&self.held, self.lod);
+        if let Some((from, start, lids)) = self.from {
+            let t = (cue.seconds - start) / FACE_BLEND;
+            if t < 1. {
+                rig = rig.blend(&from, t.max(0.), lids);
+            } else {
+                self.from = None;
+            }
+        }
         self.rig = rig;
         self.alive = cue.alive;
         rig.shut_lids();
@@ -1220,14 +1307,31 @@ impl Face {
     }
 }
 
-fn face_lod(distance: f32) -> FaceLod {
-    if distance > FACE_BLINK_ONLY {
-        FaceLod::BlinkOnly
-    } else if distance > FACE_FREEZE {
-        FaceLod::Frozen
+/// A face's level of detail at `distance` metres on screen, having been at
+/// `was`: it returns to more detail only `FACE_LOD_MARGIN` nearer.
+fn face_lod(distance: f32, was: FaceLod) -> FaceLod {
+    let at = |distance| {
+        if distance > FACE_BLINK_ONLY {
+            FaceLod::BlinkOnly
+        } else if distance > FACE_FREEZE {
+            FaceLod::Frozen
+        } else {
+            FaceLod::Full
+        }
+    };
+    let lod = at(distance);
+    if lod < was {
+        at(distance + FACE_LOD_MARGIN)
     } else {
-        FaceLod::Full
+        lod
     }
+}
+
+/// How far off a face at `distance` metres looks through a lens `fov`
+/// radians wide: through a scope or binoculars, as near as their
+/// magnification brings it.
+fn on_screen(distance: f32, fov: f32) -> f32 {
+    distance * (fov / 2.).tan() / (UNZOOMED_FOV / 2.).tan()
 }
 
 /// The teeth, tongue and mouth bag behind a scanned face's lips
@@ -1331,7 +1435,7 @@ pub(super) fn face(
         (With<Mouth>, Without<Face>),
     >,
     (cameras, globals): (
-        Query<&GlobalTransform, With<Camera3d>>,
+        Query<(&GlobalTransform, &Projection), With<Camera3d>>,
         Query<&GlobalTransform>,
     ),
 ) {
@@ -1340,26 +1444,29 @@ pub(super) fn face(
             let soldier = parents
                 .iter_ancestors(entity)
                 .find(|e| remotes.contains(*e));
-            commands.entity(entity).insert(Face {
-                soldier,
-                gaze: [Vec2::ZERO; 2],
-                glanced: None,
-                rig: FaceRig::default(),
-                alive: true,
-            });
+            commands.entity(entity).insert(Face::new(soldier));
         } else if profiles.all.iter().any(|p| p.head.mouth == name.as_str()) {
             commands.entity(entity).insert(Mouth);
         }
     }
     let now = time.elapsed_secs();
-    let eyes: Vec<Vec3> = cameras.iter().map(GlobalTransform::translation).collect();
+    let eyes: Vec<(Vec3, f32)> = cameras
+        .iter()
+        .map(|(at, lens)| {
+            let fov = match lens {
+                Projection::Perspective(lens) => lens.fov,
+                _ => UNZOOMED_FOV,
+            };
+            (at.translation(), fov)
+        })
+        .collect();
     for (mut face, head, mut weights) in &mut faces {
         let Some(remote) = face.soldier.and_then(|e| remotes.get(e).ok()) else {
             continue;
         };
         let distance = globals.get(head.parent()).map_or(0., |at| {
             eyes.iter()
-                .map(|eye| eye.distance(at.translation()))
+                .map(|(eye, fov)| on_screen(eye.distance(at.translation()), *fov))
                 .fold(f32::INFINITY, f32::min)
         });
         let id = remote.id();
@@ -2195,29 +2302,51 @@ mod rig_tests {
     use super::*;
 
     #[test]
-    fn a_face_freezes_beyond_15_m_and_only_blinks_beyond_30_m() {
-        assert_eq!(face_lod(0.), FaceLod::Full);
-        assert_eq!(face_lod(14.9), FaceLod::Full);
-        assert_eq!(face_lod(15.1), FaceLod::Frozen);
-        assert_eq!(face_lod(29.9), FaceLod::Frozen);
-        assert_eq!(face_lod(30.1), FaceLod::BlinkOnly);
-        // A smiling face that turns to speak and blinks.
+    fn a_face_freezes_beyond_15_m_and_only_moves_its_lids_beyond_30_m() {
+        use FaceLod::*;
+        for was in [Full, Frozen, BlinkOnly] {
+            assert_eq!(face_lod(0., was), Full);
+            assert_eq!(face_lod(17., was), Frozen);
+            assert_eq!(face_lod(30.1, was), BlinkOnly);
+        }
+        // Coming nearer, it takes a metre past each border to change.
+        assert_eq!(face_lod(14.5, Full), Full);
+        assert_eq!(face_lod(14.5, Frozen), Frozen);
+        assert_eq!(face_lod(13.9, Frozen), Full);
+        assert_eq!(face_lod(29.5, BlinkOnly), BlinkOnly);
+        assert_eq!(face_lod(28.9, BlinkOnly), Frozen);
+        // A smiling face that turns to speak, blinks and looks up.
         let mut held = FaceRig::default();
         held.both(SMILE, 0.6);
         let mut now = FaceRig::default();
         now.add(JAW_OPEN, 0.4);
         now.both(BLINK, 0.9);
-        assert_eq!(now.level(&held, FaceLod::Full), now);
-        // Frozen: the held smile, no speech, the blink.
-        let frozen = now.level(&held, FaceLod::Frozen);
+        now.add(arkit("eyeLookUpLeft"), 0.5);
+        assert_eq!(now.level(&held, Full), now);
+        // Frozen: the held smile, no speech, the lids.
+        let frozen = now.level(&held, Frozen);
         assert_eq!(frozen.get("mouthSmileLeft"), 0.6);
         assert_eq!(frozen.get("jawOpen"), 0.);
         assert_eq!(sides(&frozen, "eyeBlink"), (0.9, 0.9));
-        // Far off: only the blink.
-        let far = now.level(&held, FaceLod::BlinkOnly);
+        assert_eq!(frozen.get("eyeLookUpLeft"), 0.5);
+        // Far off: only the lids.
+        let far = now.level(&held, BlinkOnly);
         assert_eq!(sides(&far, "eyeBlink"), (0.9, 0.9));
-        let others = far.0.iter().enumerate().filter(|(k, _)| !BLINK.contains(k));
+        assert_eq!(far.get("eyeLookUpLeft"), 0.5);
+        let others = far.0.iter().enumerate().filter(|(k, _)| !LIDS.contains(k));
         assert!(others.clone().all(|(_, w)| *w == 0.), "{far:?}");
+    }
+
+    #[test]
+    fn a_scope_brings_a_face_as_near_as_it_magnifies_it() {
+        assert_eq!(on_screen(20., UNZOOMED_FOV), 20.);
+        // Four times through the binoculars: 40 m looks like 10 m.
+        let glasses = super::binoculars::fov(UNZOOMED_FOV, 4., 1.);
+        assert!((on_screen(40., glasses) - 10.).abs() < 1e-3);
+        assert_eq!(
+            face_lod(on_screen(40., glasses), FaceLod::BlinkOnly),
+            FaceLod::Full
+        );
     }
 
     fn standard() -> FaceDriver {
@@ -2225,12 +2354,18 @@ mod rig_tests {
     }
 
     fn fresh_face() -> Face {
+        Face::new(None)
+    }
+
+    /// A face that has been `distance` metres off for a while, holding
+    /// `rig` if frozen.
+    fn settled(distance: f32, rig: FaceRig) -> Face {
+        let lod = face_lod(distance, FaceLod::Full);
         Face {
-            soldier: None,
-            gaze: [Vec2::ZERO; 2],
-            glanced: None,
-            rig: FaceRig::default(),
-            alive: true,
+            rig: rig.level(&rig, lod),
+            held: rig,
+            lod,
+            ..Face::new(None)
         }
     }
 
@@ -2260,13 +2395,13 @@ mod rig_tests {
                             before.0[k] = w;
                         }
                         before.lift_cheeks();
-                        let mut face = fresh_face();
                         for distance in [0., 20., 40.] {
+                            let mut face = settled(distance, before);
                             let after = face.compose(&cue, &standard(), &held, distance);
                             for (eye, others) in LID_SHAPES.iter().enumerate() {
                                 assert_eq!(after.0[BLINK[eye]], blink);
                                 for &k in others {
-                                    let want = if distance > FACE_BLINK_ONLY {
+                                    let want = if distance > FACE_BLINK_ONLY && !LIDS.contains(&k) {
                                         0.
                                     } else {
                                         before.0[k] * give(blink)
@@ -2318,6 +2453,18 @@ mod rig_tests {
         assert!(shut < 40 && later < 40, "{shut} and {later} of 400");
     }
 
+    /// The most any weight but the lids' may move in a frame at 60 frames a
+    /// second as a face changes level or dies: an eased `FACE_BLEND`
+    /// across the whole range, with a little room for the live drivers.
+    const STEP: f32 = 1.5 / FACE_BLEND / 60. + 0.01;
+
+    fn largest_step(a: &FaceRig, b: &FaceRig, lids: bool) -> (f32, &'static str) {
+        (0..ARKIT.len())
+            .filter(|k| lids || !LIDS.contains(k))
+            .map(|k| ((a.0[k] - b.0[k]).abs(), ARKIT[k]))
+            .fold((0., ""), |m, s| if s.0 > m.0 { s } else { m })
+    }
+
     #[test]
     fn a_death_and_a_respawn_show_on_the_face_at_every_distance() {
         let smile = arkit("mouthSmileLeft");
@@ -2330,22 +2477,96 @@ mod rig_tests {
         for distance in [0., 20., 40.] {
             let mut face = fresh_face();
             face.compose(&living(1.), &standard(), &[(smile, 0.7)], 0.);
-            let dead = Cue {
-                alive: false,
-                ..living(2.)
-            };
-            let body = face.compose(&dead, &standard(), &[], distance);
-            assert_eq!(body, drive(&dead), "dead at {distance} m");
-            assert_eq!(body.0[smile], 0.);
-            // Back alive: the slack jaw and the shut lids go.
+            let mut last = face.rig;
+            for frame in 0..=60 {
+                let t = 2. + frame as f32 / 60.;
+                let dead = Cue {
+                    alive: false,
+                    ..living(t)
+                };
+                let body = face.compose(&dead, &standard(), &[], distance);
+                let (step, name) = largest_step(&face.rig, &last, true);
+                assert!(step <= STEP, "{name} jumps {step} at {t} s, {distance} m");
+                if t >= 2. + FACE_BLEND {
+                    assert_eq!(body, drive(&dead), "dead at {distance} m");
+                }
+                last = face.rig;
+            }
+            // Back alive, a new body: the slack jaw and the shut lids go at
+            // once, to the face's level at its distance.
             let back = face.compose(&living(3.), &standard(), &[], distance);
-            assert_eq!(back, drive(&living(3.)), "respawned at {distance} m");
+            let mut want = mix_with(&living(3.), &standard());
+            want.lift_cheeks();
+            let mut want = want.level(&want, face_lod(distance, FaceLod::Full));
+            want.shut_lids();
+            assert_eq!(back, want, "respawned at {distance} m");
             let again = face.compose(&living(3.5), &standard(), &[], distance);
             assert!(
                 again.0[JAW_OPEN] < 0.12 && again.0[BLINK[0]] < 0.75,
                 "{distance} m"
             );
         }
+    }
+
+    #[test]
+    fn a_face_coming_near_going_off_and_seen_through_a_scope_never_jumps() {
+        let smile = arkit("mouthSmileLeft");
+        let glasses = super::binoculars::fov(UNZOOMED_FOV, 4., 1.);
+        // Metres off and the lens, by second: he walks from 5 m out to 40
+        // m and back, stands at 15 m rocking a little, and is watched at 25
+        // m through binoculars raised and lowered at once.
+        let course = |t: f32| match t {
+            t if t < 10. => (5. + 3.5 * t, UNZOOMED_FOV),
+            t if t < 20. => (40. - 3.5 * (t - 10.), UNZOOMED_FOV),
+            t if t < 25. => (15. + 0.6 * (3. * t).sin(), UNZOOMED_FOV),
+            t if t < 27. => (25., UNZOOMED_FOV),
+            t if t < 29. => (25., glasses),
+            _ => (25., UNZOOMED_FOV),
+        };
+        let mut face = fresh_face();
+        let mut last: Option<FaceRig> = None;
+        let mut changes = 0;
+        let mut lod = face.lod;
+        for frame in 0..31 * 60 {
+            let t = frame as f32 / 60.;
+            // His expression and gaze drift slowly the whole time.
+            let cue = Cue {
+                seconds: t,
+                id: 11,
+                alive: true,
+                gaze: [vec2(0.3 * (0.7 * t).sin(), REST_PITCH + 0.2 * (0.5 * t).cos()); 2],
+                ..default()
+            };
+            let held = [
+                (smile, 0.4 + 0.3 * (0.9 * t).sin()),
+                (JAW_OPEN, 0.2 + 0.2 * (1.3 * t).cos()),
+            ];
+            let (metres, fov) = course(t);
+            let out = face.compose(&cue, &standard(), &held, on_screen(metres, fov));
+            // Before the other lid shapes give way to a blink, which they
+            // do at a blink's pace at every level.
+            if let Some(last) = last {
+                let (step, name) = largest_step(&face.rig, &last, false);
+                assert!(step <= STEP, "{name} jumps {step} at {t} s");
+            }
+            // The lids follow the eyes and blink at every distance.
+            let mut live = mix_with(&cue, &standard());
+            for (k, w) in held {
+                live.0[k] = w;
+            }
+            live.lift_cheeks();
+            let mut live = live.level(&out, FaceLod::BlinkOnly);
+            live.shut_lids();
+            for k in LIDS {
+                assert!((out.0[k] - live.0[k]).abs() < 1e-6, "{} at {t} s", ARKIT[k]);
+            }
+            if (20.5..25.).contains(&t) && face.lod != lod {
+                changes += 1;
+            }
+            lod = face.lod;
+            last = Some(face.rig);
+        }
+        assert!(changes <= 1, "{changes} changes of level rocking at 15 m");
     }
 
     fn cue(seconds: f32) -> Cue<'static> {
