@@ -190,12 +190,14 @@ pub(in crate::client) fn stagger(
     f: &mut Figure,
 ) {
     use crate::client::wounds::FLINCH_DURATION;
+    // A knee already taking weight cannot take a second catch step.
+    let upright = ease((f.chest.translation.y - 0.66) / 0.14);
     let weight = match flinch.region {
         Region::Thigh | Region::Shin => return,
         Region::Head => 0.5,
         Region::UpperArm | Region::Forearm => 0.6,
         Region::Chest | Region::Abdomen | Region::Pelvis => 1.,
-    } * (1. - f.prone);
+    } * upright;
     let u = flinch.elapsed / FLINCH_DURATION;
     let inverse = root.rotation.inverse();
     let push = (inverse * flinch.dir).with_y(0.).normalize_or_zero();

@@ -150,7 +150,7 @@ impl Grip {
 }
 
 struct Island {
-    recovering: bool,
+    recovery: Option<solver::Recovery>,
     props: props::Props,
     fingers: Option<Vec<fingers::Finger>>,
     optics: bool,
@@ -248,7 +248,13 @@ impl Collapse {
         let recovering = history.reaction.take().is_some();
         if let Some((f, _)) = history.last.take() {
             self.start(&f, history.previous.take());
-            self.island.as_mut().unwrap().recovering = recovering;
+            if recovering {
+                let d = f.drivers();
+                self.island.as_mut().unwrap().recovery = Some(solver::Recovery {
+                    ankles: d.ankles,
+                    palms: d.held,
+                });
+            }
         }
         self
     }
@@ -473,7 +479,7 @@ impl Collapse {
             }
         }
         self.island = Some(Box::new(Island {
-            recovering: false,
+            recovery: None,
             props: default(),
             fingers: None,
             optics,
@@ -505,19 +511,20 @@ impl Collapse {
             // initial overlaps without adding separation energy.
             let b = &mut island.links;
             trace::projection(b, base, false);
+            let recovery = island.recovery.take();
             let (fit, horizon) = if handoff {
                 (
                     solver::Step::Handoff {
-                        recovering: island.recovering,
+                        recovery: recovery.as_ref(),
                     },
                     0.,
                 )
             } else {
                 (solver::Step::Spawn, H)
             };
-            for _ in 0..6 {
+            for pass in 0..6 {
                 let c = contacts(b, &island.shapes, map, base, 0, horizon);
-                if !c.iter().any(|c| c.gap < -0.003) {
+                if (pass >= 3 || recovery.is_none()) && !c.iter().any(|c| c.gap < -0.003) {
                     break;
                 }
                 solver::step(b, &c, fit, &mut island.cache);

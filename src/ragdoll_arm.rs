@@ -12,6 +12,24 @@ pub(super) struct Support {
     offset: Vec3,
 }
 
+// A forearm can cross the centreline. Resolve the side from the
+// segment at impact, before the next gait or weapon sample.
+pub(super) fn struck_side(f: &Figure, region: Region, at: Vec3) -> usize {
+    let distance = |i: usize| {
+        let arm = |v| f.arms.transform_point(v);
+        let (a, b) = match region {
+            Region::UpperArm => (arm(f.shoulders[i]), arm(f.elbows[i])),
+            Region::Forearm => (arm(f.elbows[i]), arm(f.hands[i])),
+            Region::Thigh => (f.thighs[i].at.translation, f.shins[i].at.translation),
+            Region::Shin => (f.shins[i].at.translation, f.shins[i].end()),
+            _ => unreachable!(),
+        };
+        let d = b - a;
+        at.distance_squared(a + d * ((at - a).dot(d) / d.length_squared().max(1e-6)).clamp(0., 1.))
+    };
+    usize::from(distance(1) < distance(0))
+}
+
 impl Support {
     // The wire carries no arm bits. Remember the side in the victim's
     // frame at impact, before the victim can turn or crawl past the point.
@@ -26,19 +44,7 @@ impl Support {
         {
             self.seen = Some(hit.last_trigger);
             let at = Quat::from_rotation_y(-p.yaw) * (hit.point - p.feet);
-            let local = f.arms.rotation.inverse() * (at - f.arms.translation);
-            let distance = |i: usize| {
-                let (a, b) = if hit.region == Region::UpperArm {
-                    (f.shoulders[i], f.elbows[i])
-                } else {
-                    (f.elbows[i], f.hands[i])
-                };
-                let d = b - a;
-                local.distance_squared(
-                    a + d * ((local - a).dot(d) / d.length_squared().max(1e-6)).clamp(0., 1.),
-                )
-            };
-            self.hurt = Some(usize::from(distance(1) < distance(0)));
+            self.hurt = Some(struck_side(f, hit.region, at));
         }
     }
 
@@ -52,8 +58,9 @@ impl Support {
         }
         let good = usize::from(self.load < 0.);
         let ease = super::super::ease;
+        // Let the butt clear the ground before shifting onto the sound elbow.
         let support = ease(self.load.abs())
-            * ease((f.prone - 0.60) / 0.40)
+            * ease((f.prone - 0.70) / 0.30)
             * ease((f.reload - 0.9) / 0.1)
             * (1. - ease((f.look.abs() - 0.04) / 0.22));
         let velocity = Quat::from_rotation_y(-p.yaw) * p.speed.with_y(0.);
@@ -104,6 +111,7 @@ impl History {
         local: Option<&Health>,
         dt: f32,
     ) {
+        fc_server::rewind::brace_rifle(f, p);
         let state = &mut self.support;
         if let Some(h) = local {
             let wounded = [false, true].map(|right| {
@@ -118,7 +126,6 @@ impl History {
         } else {
             state.observe(p, f, hit);
         }
-        fc_server::rewind::brace_rifle(f, p);
         state.apply(f, p, dt.max(0.));
     }
 }
@@ -226,6 +233,35 @@ mod tests {
                     }
                     last = Some(pad(good));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_arm_hit_cannot_pull_the_stock_off_its_plant() {
+        let gait = fc_sim::character_profile::standard().gait;
+        let mut history = History::default();
+        for k in 0..=24 {
+            let t = 0.56 + k as f32 * 0.0025;
+            let mut p = prone();
+            p.height = 1.25 - 0.57 * t;
+            let mut f = fc_server::rewind::body_with_gait(&p, 0., gait).figure;
+            let planted = fc_server::rewind::body(&p).figure;
+            let i = usize::from(k >= 12);
+            let hit = FlinchState {
+                region: Region::UpperArm,
+                point: planted.arms.transform_point(planted.elbows[i]),
+                dir: Vec3::Z,
+                elapsed: (k % 12) as f32 / 60.,
+                last_trigger: i as f32 * 0.2,
+            };
+            history.arm_support(&mut f, &p, Some(&hit), None, 1. / 60.);
+            history.react(&hit, &Transform::IDENTITY, &mut f, 0., 1. / 60.);
+            assert!(f.arms.translation.distance(planted.arms.translation) < 1e-5);
+            assert!(f.arms.rotation.angle_between(planted.arms.rotation) < 0.002);
+            assert_eq!(f.hands, planted.hands);
+            for j in [0, 1] {
+                assert_eq!(f.shins[j].at.translation, planted.shins[j].at.translation);
             }
         }
     }

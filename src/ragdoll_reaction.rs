@@ -33,6 +33,8 @@ pub(super) struct Reaction {
     elbows: Motor,
     buckle: Motor,
     trigger: Option<f32>,
+    lever: Vec3,
+    side: usize,
 }
 
 impl History {
@@ -76,6 +78,31 @@ impl Reaction {
     }
 
     fn drive(&mut self, hit: &FlinchState, root: &Transform, f: &mut Figure, speed: f32, dt: f32) {
+        let inverse = root.rotation.inverse();
+        let local = inverse * (hit.point - root.translation);
+        let push = inverse * hit.dir.normalize_or_zero();
+        let lever = (local - f.chest.translation).clamp_length_max(0.65);
+        if self.trigger != Some(hit.last_trigger) {
+            self.trigger = Some(hit.last_trigger);
+            // The strike belongs to this pose. Using the world point on
+            // subsequent frames would switch sides as the victim moves.
+            self.lever = lever;
+            if matches!(
+                hit.region,
+                Region::UpperArm | Region::Forearm | Region::Thigh | Region::Shin
+            ) {
+                self.side = super::arm::struck_side(f, hit.region, local);
+                self.lever.x = SIDES[self.side] * lever.x.abs().max(0.001);
+            }
+            // Bound angular momentum on repeated fire, preserving the
+            // previous displacement and direction of recovery.
+            let impulse = lever.cross(push) * 2.4;
+            self.trunk.velocity = (self.trunk.velocity + impulse).clamp_length_max(4.);
+        }
+        let hit = &FlinchState {
+            point: root.transform_point(f.chest.translation + self.lever),
+            ..*hit
+        };
         let mut goal = *f;
         hit.apply(root, &mut goal);
         // The gait already transfers support. A second catch step there
@@ -84,11 +111,13 @@ impl Reaction {
             super::super::stagger(hit, root, &mut goal);
         }
 
-        // A running knee is already carrying the gait's extension and
+        // A crouched knee is folded already. A running knee carries extension and
         // toe-off. Give at the hip around that knee without pulling the
         // planted shin forward or cutting across the next swing.
         let mut yield_angles = Vec3::ZERO;
-        if speed >= 0.1 && matches!(hit.region, Region::Thigh | Region::Shin) {
+        if (speed >= 0.1 || f.chest.translation.y < 0.68)
+            && matches!(hit.region, Region::Thigh | Region::Shin)
+        {
             goal.pelvis = f.pelvis;
             let mut shift = Vec3::ZERO;
             for i in 0..2 {
@@ -107,19 +136,12 @@ impl Reaction {
             goal.chest.translation = f.chest.translation + shift;
         }
 
-        let inverse = root.rotation.inverse();
-        let local = inverse * (hit.point - root.translation);
-        let push = inverse * hit.dir.normalize_or_zero();
-        let lever = (local - f.chest.translation).clamp_length_max(0.65);
-        if self.trigger != Some(hit.last_trigger) {
-            self.trigger = Some(hit.last_trigger);
-            // Bound angular momentum on repeated fire, preserving the
-            // previous displacement and direction of recovery.
-            let impulse = lever.cross(push) * 2.4;
-            self.trunk.velocity = (self.trunk.velocity + impulse).clamp_length_max(4.);
-        }
+        // Cap the extra turn when the actor already leans over a held
+        // prop. A catch step must not unwind the entire action in one hit.
         let turn = self.trunk.track(
-            (goal.chest.rotation * f.chest.rotation.inverse()).to_scaled_axis(),
+            (goal.chest.rotation * f.chest.rotation.inverse())
+                .to_scaled_axis()
+                .clamp_length_max(0.30),
             34.,
             dt,
         );
@@ -133,12 +155,17 @@ impl Reaction {
         // shoulders recoil more across the ground than into it. Apply
         // the restraint to the motor output, including any momentum
         // carried down from a hit while crouching or a repeated shot.
-        let brace = super::super::ease(f.prone);
+        let brace = super::super::ease(f.prone / 0.18);
         let free = 1. - brace;
         let turn = turn.lerp(
             (turn * vec3(0.06, 0.10, 0.12)).clamp_length_max(0.022),
             brace,
         );
+        // Keep the loaded stock fixed while transferring weight from
+        // the knee to the elbows. Restore the prone recoil on landing.
+        let support = super::super::ease((f.prone - 0.25) / 0.28)
+            * (1. - super::super::ease((f.prone - 0.70) / 0.30));
+        let turn = turn * (1. - support);
         let shift = shift * free;
         let roll = roll * free;
         let q = Quat::from_scaled_axis(turn);
@@ -156,9 +183,7 @@ impl Reaction {
         // This leaves both grips and the elbow's hinge angle unchanged.
         let mut twist = Vec3::ZERO;
         if matches!(hit.region, Region::UpperArm | Region::Forearm) {
-            let at = |i: usize| f.arms.transform_point(f.elbows[i]).distance_squared(local);
-            let i = usize::from(at(1) < at(0));
-            twist[i] = -SIDES[i] * 0.12 * hit.angle();
+            twist[self.side] = -SIDES[self.side] * 0.12 * hit.angle();
         }
         let swivel = self.elbows.track(twist, 38., dt) * (1. - 0.65 * brace);
         let buckle = self.buckle.track(yield_angles, 30., dt) * free;

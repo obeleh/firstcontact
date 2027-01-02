@@ -342,16 +342,28 @@ impl<'a> Constraint<'a> {
     }
 }
 
+// Match the last powered pose, including any contact lost when a
+// forearm or hip reached its anatomical stop on entry to the island.
+pub(super) struct Recovery {
+    pub ankles: [Vec3; 2],
+    pub palms: [Vec3; 2],
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum Step {
+pub(super) enum Step<'a> {
     // Match the visible joints when a drawn pose exists. A synthetic
     // start has no preceding frame and can anticipate the first tick.
-    Handoff { recovering: bool },
+    Handoff { recovery: Option<&'a Recovery> },
     Spawn,
     Tick(f32),
 }
 
-pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &mut Cache) -> u32 {
+pub(super) fn step(
+    b: &mut RigBodies,
+    contacts: &[Contact],
+    step: Step<'_>,
+    cache: &mut Cache,
+) -> u32 {
     let (project, strength) = match step {
         Step::Tick(motor) => (false, motor),
         _ => (true, 0.),
@@ -378,6 +390,9 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
         // On a deeply folded leg keep the knee in the fit too, otherwise
         // a straight ankle target can flick the knee out by 15 cm.
         let (centre, weight) = match (project, l.joint) {
+            (true, Joint::Ankle) if matches!(step, Step::Handoff { recovery: Some(_) }) => {
+                (l.at.translation, 140.)
+            }
             (true, Joint::Ankle) => {
                 let depth = contacts
                     .iter()
@@ -402,7 +417,7 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
             // A second impact during recovery must not undo the
             // powered grip. Minimize displacement at the palm contact
             // itself. These are fit weights, never dynamic masses.
-            (true, Joint::Wrist(side)) if matches!(step, Step::Handoff { recovering: true }) => (
+            (true, Joint::Wrist(side)) if matches!(step, Step::Handoff { recovery: Some(_) }) => (
                 l.at.translation - skeleton::wrist(side, Vec3::ZERO, l.at.rotation),
                 96.,
             ),
@@ -411,7 +426,18 @@ pub(super) fn step(b: &mut RigBodies, contacts: &[Contact], step: Step, cache: &
             _ => (l.centre(), l.mass),
         };
         let (p, spin) = if project {
-            (Vec3::ZERO, Vec3::ZERO)
+            // Solve contact displacement along with penetration. Only
+            // this projection uses the targets, leaving momentum intact.
+            let goal = match (step, l.joint) {
+                (Step::Handoff { recovery: Some(r) }, Joint::Ankle) => {
+                    r.ankles[usize::from(i == THIGH[1] + 2)]
+                }
+                (Step::Handoff { recovery: Some(r) }, Joint::Wrist(s)) => {
+                    r.palms[usize::from(s > 0.)]
+                }
+                _ => centre,
+            };
+            (weight * (goal - centre) / H, Vec3::ZERO)
         } else {
             (
                 weight * (l.body.linear_velocity + Vec3::NEG_Y * (9.81 * H)),

@@ -2292,3 +2292,234 @@ fn fatal_hits_inherit_the_wounded_crawl_and_settle() {
     }
     println!("16 wounded crawl deaths, peak {peak:.2} deg/s, asleep by {sleep:.3} s");
 }
+
+#[test]
+fn repeated_strikes_follow_the_action_through_recovery_and_fatal_cuts() {
+    use crate::{
+        client::{
+            kit::{Handling, Item},
+            wounds::FlinchState,
+        },
+        net::Pose,
+        sim::Player,
+    };
+    let dt = 1. / 60.;
+    let gait = fc_sim::character_profile::standard().gait;
+    let map = floor();
+    let mut peaks = [0f32; 5];
+    let mut count = 0;
+    for action in [
+        "carry", "aim", "reload", "bolt", "lift", "lower", "throw", "release", "crouch", "crawl",
+        "drop",
+    ] {
+        for moving in [false, true] {
+            let speed = if !moving {
+                0.
+            } else if matches!(action, "crawl" | "drop") {
+                0.55
+            } else {
+                1.4
+            };
+            let velocity = vec3(0.8, 0., -0.6) * speed;
+            for region in [
+                Region::UpperArm,
+                Region::Forearm,
+                Region::Chest,
+                Region::Thigh,
+                Region::Shin,
+            ] {
+                // Replay the same timeline up to either side of the
+                // repeat, the return stroke, or completed recovery.
+                for end in [11, 12, 23, 37, 80] {
+                    let mut history = History::default();
+                    let mut incident = None;
+                    let mut prev = [Vec3::ZERO; 2];
+                    let mut prior_turn = Quat::IDENTITY;
+                    for frame in 0..=end {
+                        let t = frame as f32 * dt;
+                        let u = 0.08 + 0.65 * t;
+                        let h = match action {
+                            "aim" => Handling {
+                                sights: u,
+                                ..default()
+                            },
+                            "reload" => Handling {
+                                reload: u,
+                                ..default()
+                            },
+                            "bolt" => Handling {
+                                bolt: u,
+                                ..default()
+                            },
+                            "lift" | "lower" => Handling {
+                                item: Item::Glasses,
+                                draw: 1.,
+                                lift: if action == "lift" { u } else { 1. - u },
+                                ..default()
+                            },
+                            "throw" => Handling {
+                                item: Item::Grenade,
+                                draw: 1.,
+                                charge: u,
+                                ..default()
+                            },
+                            "release" => Handling {
+                                item: Item::Grenade,
+                                draw: 1.,
+                                charge: 1.,
+                                through: u,
+                                ..default()
+                            },
+                            _ => Handling::default(),
+                        };
+                        let height = match action {
+                            "crouch" => 1.25,
+                            "crawl" => 0.68,
+                            "drop" => (1.12 - 0.35 * t).max(0.68),
+                            _ => STAND_HEIGHT,
+                        };
+                        let stride = t * injury::gait_rate(velocity, height) * speed;
+                        let p = Pose::of(
+                            1,
+                            &Player {
+                                feet: velocity * t,
+                                speed: velocity,
+                                height,
+                                stride,
+                                ..default()
+                            },
+                        );
+                        let root = Transform::from_translation(p.feet);
+                        let mut f = h.pose(&p, gait, &kit::AimSpring::default(), 0., None);
+                        fc_server::rewind::brace_rifle(&mut f, &p);
+                        let live = f;
+                        let d = live.drivers();
+                        if frame == 0 || frame == 12 {
+                            let j = usize::from(frame == 12);
+                            let at = match region {
+                                Region::UpperArm => d.shoulders[j].lerp(d.elbows[j], 0.5),
+                                Region::Forearm => d.elbows[j].lerp(d.held[j], 0.5),
+                                Region::Thigh => d.hips[j].lerp(d.knees[j], 0.5),
+                                Region::Shin => d.knees[j].lerp(d.ankles[j], 0.5),
+                                _ => d.chest.transform_point(vec3(SIDES[j] * 0.1, 0.3, 0.)),
+                            };
+                            incident = Some(FlinchState {
+                                region,
+                                elapsed: 0.,
+                                last_trigger: t,
+                                point: p.feet + at,
+                                dir: if j == 0 { Vec3::Z } else { Vec3::NEG_X },
+                            });
+                        }
+                        let hit = incident.as_mut().unwrap();
+                        hit.elapsed = t - hit.last_trigger;
+                        history.react(hit, &root, &mut f, speed, dt);
+                        history.sample(&f, 0., dt);
+                        assert_eq!(f.hands, live.hands);
+                        assert_eq!(f.reload, live.reload);
+                        assert_eq!(f.hold.is_some(), live.hold.is_some());
+                        let turn = f.chest.rotation * live.chest.rotation.inverse();
+                        if matches!(frame, 6 | 18) {
+                            assert!(
+                                turn.to_scaled_axis().length() > 0.001,
+                                "no response {action} {speed} {region:?} {frame}"
+                            );
+                        }
+                        let rate = (turn * prior_turn.inverse()).to_scaled_axis().length() / dt;
+                        peaks[0] = peaks[0].max(rate.to_degrees());
+                        assert!(rate < limits::RATE);
+                        prior_turn = turn;
+                        let posed = f.drivers();
+                        for i in 0..2 {
+                            let offset = posed.held[i] - d.held[i];
+                            peaks[1] = peaks[1].max(offset.distance(prev[i]) * 1000.);
+                            prev[i] = offset;
+                            if moving
+                                || matches!(region, Region::Thigh | Region::Shin)
+                                || live.prone > 0.
+                                || action == "crouch"
+                            {
+                                let drift = posed.ankles[i].distance(d.ankles[i]);
+                                peaks[2] = peaks[2].max(drift * 1000.);
+                                assert!(drift < 1e-4);
+                            }
+                            if frame == 80 {
+                                assert!(history.reaction.is_none());
+                                assert!(offset.length() < 1e-4);
+                                assert!(posed.ankles[i].distance(d.ankles[i]) < 1e-4);
+                                assert!(turn.to_scaled_axis().length() < 1e-4);
+                            }
+                        }
+                        if frame != end || end == 80 {
+                            continue;
+                        }
+                        let before = spawn(&history.previous.unwrap().0);
+                        let mut c = Collapse::with_impact(
+                            Some(Region::Chest),
+                            Some(Vec3::Z),
+                            velocity,
+                            0.,
+                            1,
+                        )
+                        .interrupt(&mut history, h, None);
+                        assert!(history.reaction.is_none());
+                        let links = &c.island.as_ref().unwrap().links;
+                        let now = spawn(&f);
+                        for j in [GUN, THIGH[0] + 2, THIGH[1] + 2, ARM[0] + 2, ARM[1] + 2] {
+                            assert_eq!(links[j].at, now[j].at);
+                            let vel = velocity
+                                + ((now[j].centre() - before[j].centre()) / dt)
+                                    .clamp_length_max(8.);
+                            assert!(links[j].body.linear_velocity.distance(vel) < 0.001);
+                        }
+                        c.advance(&map, root, 0.);
+                        let fit = drivers(&c.island.as_ref().unwrap().links);
+                        for i in 0..2 {
+                            peaks[3] = peaks[3].max(fit.held[i].distance(posed.held[i]) * 1000.);
+                            peaks[4] =
+                                peaks[4].max(fit.ankles[i].distance(posed.ankles[i]) * 1000.);
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{count} fatal cuts. Peak trunk deg/s, palm step, plant, fatal palm and ankle mm {peaks:?}"
+    );
+    assert!(peaks[1] < 60. && peaks[3] < 20. && peaks[4] < 20.);
+}
+
+#[test]
+fn the_victim_can_move_past_the_hit_without_switching_sides() {
+    use crate::client::wounds::FlinchState;
+    let v = vec3(1.4, 0., 0.);
+    let dt = 1. / 60.;
+    for region in [Region::Chest, Region::UpperArm, Region::Thigh] {
+        let mut history = [History::default(), History::default()];
+        for frame in 0..28 {
+            let t = frame as f32 * dt;
+            let f = Figure::new(&Rig::new(STAND_HEIGHT, 0., 0.), 2.5 * t, v, 0.);
+            let hit = FlinchState {
+                region,
+                elapsed: t,
+                last_trigger: 0.,
+                point: vec3(0.11, 1.2, -0.05),
+                dir: Vec3::Z,
+            };
+            // Identical gait seen on a treadmill and traversing the range.
+            let [a, b] = [0, 1].map(|i| {
+                let mut pose = f;
+                let root = Transform::from_translation(v * t * i as f32);
+                history[i].react(&hit, &root, &mut pose, v.length(), dt);
+                pose.drivers()
+            });
+            assert!(a.chest.rotation.angle_between(b.chest.rotation) < 0.002);
+            for i in [0, 1] {
+                assert!(a.elbows[i].distance(b.elbows[i]) < 1e-5);
+                assert!(a.hips[i].distance(b.hips[i]) < 1e-5);
+            }
+        }
+    }
+}
