@@ -1040,6 +1040,7 @@ fn hit_direction_tracks_view_rotation() {
     assert!((bearing(Vec3::NEG_Z, FRAC_PI_2) - FRAC_PI_2).abs() < 0.0001);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
@@ -2116,6 +2117,7 @@ pub(super) fn scenery(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_map(
     commands: &mut ChildSpawnerCommands,
     map: &Range,

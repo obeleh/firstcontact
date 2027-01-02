@@ -282,7 +282,7 @@ impl Collapse {
         self
     }
 
-    pub(in crate::client::kit) fn from_live(mut self, history: &mut History) -> Self {
+    pub(in crate::client::kit) fn with_live(mut self, history: &mut History) -> Self {
         history.support = default();
         let recovering = history.reaction.take().is_some();
         if let Some((f, _)) = history.last.take() {
@@ -307,7 +307,7 @@ impl Collapse {
     ) -> Self {
         let last = history.last;
         let previous = history.previous;
-        let mut c = self.from_live(history);
+        let mut c = self.with_live(history);
         if let Some((f, _)) = last
             && let Some(island) = c.island.as_mut()
         {
@@ -406,7 +406,7 @@ impl Collapse {
         } else {
             let side = if dir.x.abs() > 0.2 {
                 dir.x.signum()
-            } else if self.seed % 2 == 0 {
+            } else if self.seed.is_multiple_of(2) {
                 1.
             } else {
                 -1.

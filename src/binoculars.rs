@@ -460,6 +460,7 @@ fn lift(f: &mut crate::injury::Figure, ads: f32) {
 /// Holds the first-person binoculars below the view, then lifts them to the
 /// eyes as aim comes up; the lens view takes over once they are there.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn view(
     p: Res<Player>,
     c: Res<Controls>,

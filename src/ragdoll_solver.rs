@@ -165,7 +165,7 @@ impl Mass {
 
 fn dot(a: &Row, b: &Row) -> f32 {
     let mut sum = Vec4::ZERO;
-    for (a, b) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
         sum += Vec4::from_slice(a) * Vec4::from_slice(b);
     }
     sum.element_sum() + a[N - 2] * b[N - 2] + a[N - 1] * b[N - 1]

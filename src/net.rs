@@ -11489,7 +11489,7 @@ mod tests {
     #[test]
     fn a_limp_survives_the_wire_in_the_yaw_without_turning_the_soldier() {
         use injury::Limp;
-        for yaw in [0., 2.1, -3.14159, 1e-3, 812.5] {
+        for yaw in [0., 2.1, -std::f32::consts::PI, 1e-3, 812.5] {
             for limp in [Limp::None, Limp::Left, Limp::Right] {
                 let pose = Pose {
                     yaw,

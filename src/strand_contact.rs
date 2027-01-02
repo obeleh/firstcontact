@@ -86,7 +86,7 @@ impl Ground {
     ) {
         for (slot, ys) in controls[FIELD..]
             .iter_mut()
-            .zip(self.heights.chunks_exact(4))
+            .zip(self.heights.as_chunks::<4>().0)
         {
             *slot = Vec4::from_slice(ys);
         }
@@ -94,7 +94,9 @@ impl Ground {
         controls[HEADER] = self.origin.extend(self.scale).extend(guards.len() as f32);
         controls[CONTROLS - 1] = receiver_right.extend(f32::from(receiver_right != Vec3::ZERO));
         for (i, (slot, c)) in controls[HEADER + 1..]
-            .chunks_exact_mut(2)
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
             .zip(guards)
             .enumerate()
         {

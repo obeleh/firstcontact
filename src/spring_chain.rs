@@ -232,6 +232,7 @@ fn pocket_rotation(side: f32, spring: &Dangle, thigh_pose: Transform, floor: f32
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn swing(
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,

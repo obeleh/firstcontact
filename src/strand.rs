@@ -315,6 +315,7 @@ impl Drape {
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn simulate(
     time: Res<Time>,
     camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
@@ -500,7 +501,7 @@ pub(super) fn simulate(
             .fibers
             .iter_mut()
             .zip(guides)
-            .zip(sway.current.chunks_exact_mut(2))
+            .zip(sway.current.as_chunks_mut::<2>().0)
             .enumerate()
         {
             if gap > 0. {

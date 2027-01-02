@@ -1088,7 +1088,7 @@ mod tests {
                     Item::Rifle
                 },
                 charge: ((i as f32 - 44.) / 30.).clamp(0., 1.),
-                released: i >= 99 && i < 129,
+                released: (99..129).contains(&i),
                 ..default()
             };
             let before = h.through;

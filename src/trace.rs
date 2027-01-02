@@ -335,6 +335,7 @@ fn image(shot: usize, frame: u32, settle: u32, frames: u32) -> Option<String> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_frame(
     shots: Res<Shots>,
     mut out: ResMut<Output>,

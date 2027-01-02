@@ -290,7 +290,7 @@ pub(super) fn bind_boot(
                     })
                     .collect();
                 let targets = (0..BOOT_TERMS)
-                    .flat_map(|k| shapes.iter().map(move |s| s[k].clone()))
+                    .flat_map(|k| shapes.iter().map(move |s| s[k]))
                     .collect();
                 meshes
                     .get_mut(part.id())
@@ -1644,6 +1644,7 @@ type NewEye = (Added<Name>, Without<Eye>, Without<Mesh3d>);
 
 /// Turn each eyeball towards what it looks at, and its lids with it.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub(super) fn eyes(
     profiles: Res<Profiles>,
     mut commands: Commands,
@@ -3255,21 +3256,34 @@ mod tests {
         assert_eq!(corrective_weights(&rest), [0.; 6]);
         // Each weight rises with its own angle alone, linearly from the start
         // of its range to the end.
-        let cases: [(&dyn Fn(f32) -> [f32; 6], usize, (f32, f32)); 3] =
-            [(&knee, 0, KNEE_FOLDS), (&hip, 2, SEAT_ROUND), (&arm, 4, DELTOID_LIFT)];
+        #[allow(clippy::type_complexity)]
+        let cases: [(&dyn Fn(f32) -> [f32; 6], usize, (f32, f32)); 3] = [
+            (&knee, 0, KNEE_FOLDS),
+            (&hip, 2, SEAT_ROUND),
+            (&arm, 4, DELTOID_LIFT),
+        ];
         for (pose, k, (from, to)) in cases {
             let mut last = -1.;
             for step in 0..=24 {
                 let deg = 5. * step as f32;
                 let w = pose(deg);
                 let want = ((deg - from) / (to - from)).clamp(0., 1.);
-                assert!((w[k] - want).abs() < 0.02, "{} at {deg}: {} not {want}", CORRECTIVES[k], w[k]);
+                assert!(
+                    (w[k] - want).abs() < 0.02,
+                    "{} at {deg}: {} not {want}",
+                    CORRECTIVES[k],
+                    w[k]
+                );
                 assert!(w[k] >= last, "{} falls at {deg}", CORRECTIVES[k]);
                 last = w[k];
                 // The other side and the other shapes stay put.
                 for (j, other) in w.iter().enumerate() {
                     if j != k && !(k == 2 && j == 0) {
-                        assert_eq!(*other, 0., "{} moved with {}", CORRECTIVES[j], CORRECTIVES[k]);
+                        assert_eq!(
+                            *other, 0.,
+                            "{} moved with {}",
+                            CORRECTIVES[j], CORRECTIVES[k]
+                        );
                     }
                 }
             }
@@ -3286,11 +3300,18 @@ mod tests {
             let d = Figure::with_aim(&Rig::new(height, 0., 0.), 0., Vec3::ZERO, 0., aim).drivers();
             corrective_weights(&solve(&d))
         };
-        let (stand, aim, crouch, crouch_aim) =
-            (weights(1.75, 0.), weights(1.75, 1.), weights(1.25, 0.), weights(1.25, 1.));
+        let (stand, aim, crouch, crouch_aim) = (
+            weights(1.75, 0.),
+            weights(1.75, 1.),
+            weights(1.25, 0.),
+            weights(1.25, 1.),
+        );
         // Standing at the ready: the knees' slight bend folds a little, the
         // seat and the trigger arm's shoulder stay as modelled.
-        assert!(stand[..2].iter().all(|w| (0.1..0.35).contains(w)), "{stand:?}");
+        assert!(
+            stand[..2].iter().all(|w| (0.1..0.35).contains(w)),
+            "{stand:?}"
+        );
         assert_eq!(stand[2..4], [0., 0.], "{stand:?}");
         // Aiming lifts both shoulders' contours over half way.
         for k in 4..6 {
@@ -3438,7 +3459,7 @@ mod tests {
             );
         }
         let indices: Vec<_> = read.read_indices().unwrap().into_u32().collect();
-        for tri in indices.chunks_exact(3) {
+        for tri in indices.as_chunks::<3>().0 {
             let z = tri.iter().map(|&i| points[i as usize][2]);
             assert!(
                 z.clone().fold(f32::NEG_INFINITY, f32::max) - z.fold(f32::INFINITY, f32::min)
@@ -3602,8 +3623,16 @@ mod tests {
             let toes = super::toe_shapes(p, Vec3::Y, &node);
             let shafts = super::shaft_shapes(p, Vec3::Y, &node);
             let moved = p
-                + toes.iter().zip(toe).map(|(s, w)| s.position * *w).sum::<Vec3>()
-                + shafts.iter().zip(shaft).map(|(s, w)| s.position * *w).sum::<Vec3>();
+                + toes
+                    .iter()
+                    .zip(toe)
+                    .map(|(s, w)| s.position * *w)
+                    .sum::<Vec3>()
+                + shafts
+                    .iter()
+                    .zip(shaft)
+                    .map(|(s, w)| s.position * *w)
+                    .sum::<Vec3>();
             boot.transform_point(node.transform_point(moved))
         };
         // Rings of the shaft at the collar and 8 cm below it.
@@ -3626,17 +3655,26 @@ mod tests {
                 let shin = f.shins[1].at.rotation * Vec3::Y;
                 let (toe, shaft) = (super::toe_weights(&boot), super::shaft_weights(&boot, shin));
                 let centre = |ring: &[Vec3]| {
-                    ring.iter().map(|&p| posed(p, &boot, &toe, &shaft)).sum::<Vec3>() / ring.len() as f32
+                    ring.iter()
+                        .map(|&p| posed(p, &boot, &toe, &shaft))
+                        .sum::<Vec3>()
+                        / ring.len() as f32
                 };
                 let axis = (centre(&top) - centre(&low)).normalize();
                 let off = axis.angle_between(shin).to_degrees();
                 worst = worst.max(off);
                 let rigid = boot.rotation * Vec3::Y;
                 before = before.max(rigid.angle_between(shin).to_degrees());
-                assert!(off < 6., "{speed} m/s at {phase:.2}: shaft {off:.1} degrees off the shin");
+                assert!(
+                    off < 6.,
+                    "{speed} m/s at {phase:.2}: shaft {off:.1} degrees off the shin"
+                );
                 // The toe box, the forward 9 cm, keeps its shape: the shaft's
                 // shapes leave it where the toe's put it.
-                for &p in positions.iter().filter(|&&p| node.transform_point(p).z < -0.14) {
+                for &p in positions
+                    .iter()
+                    .filter(|&&p| node.transform_point(p).z < -0.14)
+                {
                     let still = posed(p, &boot, &toe, &[0.; 8]);
                     assert!(posed(p, &boot, &toe, &shaft).distance(still) < 1e-4);
                 }
@@ -3645,7 +3683,11 @@ mod tests {
         eprintln!("shaft off the shin: {worst:.1} degrees at worst, {before:.1} rigid");
         // Standing square on it, the shaft stays as modelled.
         let boot = Transform::IDENTITY;
-        assert!(super::shaft_weights(&boot, Vec3::Y).iter().all(|w| w.abs() < 1e-6));
+        assert!(
+            super::shaft_weights(&boot, Vec3::Y)
+                .iter()
+                .all(|w| w.abs() < 1e-6)
+        );
     }
 
     #[test]

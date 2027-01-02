@@ -12,12 +12,12 @@ fn carrier_gap(a: Vec3, b: Vec3, radius: f32) -> f32 {
     use avian3d::parry::{
         math::Pose, query::details::closest_points_segment_segment_with_locations, shape::Segment,
     };
-    let arm = Segment::new(a.into(), b.into());
+    let arm = Segment::new(a, b);
     super::collapse::chest_capsules().fold(f32::INFINITY, |best, ([p, q], r)| {
-        let trunk = Segment::new(p.into(), q.into());
+        let trunk = Segment::new(p, q);
         let (u, v) = closest_points_segment_segment_with_locations(&Pose::IDENTITY, &arm, &trunk);
-        let x: Vec3 = arm.point_at(&u).into();
-        let y: Vec3 = trunk.point_at(&v).into();
+        let x: Vec3 = arm.point_at(&u);
+        let y: Vec3 = trunk.point_at(&v);
         best.min(x.distance(y) - radius - r)
     })
 }
@@ -944,8 +944,8 @@ mod tests {
             }
             let link = |j: usize| {
                 Segment::new(
-                    b[j].translation.into(),
-                    b[j].transform_point(BONES[j].tail - BONES[j].head).into(),
+                    b[j].translation,
+                    b[j].transform_point(BONES[j].tail - BONES[j].head),
                 )
             };
             for l in FINGER1_1_L..=FINGER5_3_L {
@@ -953,8 +953,8 @@ mod tests {
                     let (a, b) = (link(l), link(r));
                     let (u, v) =
                         closest_points_segment_segment_with_locations(&Pose::IDENTITY, &a, &b);
-                    let x: Vec3 = a.point_at(&u).into();
-                    let y: Vec3 = b.point_at(&v).into();
+                    let x: Vec3 = a.point_at(&u);
+                    let y: Vec3 = b.point_at(&v);
                     closest = closest.min(x.distance(y));
                 }
             }
@@ -1152,7 +1152,7 @@ mod tests {
             let mut motion = collapse::History::default();
             motion.sample(&f, 0., 1. / 60.);
             let mut fall =
-                collapse::Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).from_live(&mut motion);
+                collapse::Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).with_live(&mut motion);
             let root = fall.advance(&map, Transform::IDENTITY, 0.);
             let mut after = d;
             fall.release_hands(&mut after);
@@ -1244,7 +1244,7 @@ mod tests {
                     let mut motion = collapse::History::default();
                     motion.sample(&f, 0., 1. / 60.);
                     let mut fall = collapse::Collapse::new(Some(Region::Chest), velocity, 0.)
-                        .from_live(&mut motion);
+                        .with_live(&mut motion);
                     let root = fall.advance(&map, Transform::IDENTITY, 0.);
                     let mut after = d;
                     fall.release_hands(&mut after);

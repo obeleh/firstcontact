@@ -202,7 +202,9 @@ impl Path {
 
     fn frame(&self, i: usize) -> impl Iterator<Item = Vec3> + '_ {
         self.frames[i]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) * 0.001)
     }
 

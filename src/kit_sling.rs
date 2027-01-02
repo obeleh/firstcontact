@@ -109,6 +109,7 @@ fn over_magazine(p: Vec3, magazine: Transform, prone: f32, margin: f32) -> Vec3 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drape(
     end: Vec3,
     front: bool,
@@ -386,6 +387,7 @@ fn webbing(
         .with_computed_area_weighted_normals()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     mut commands: Commands,
     mut slings: Query<(
@@ -883,7 +885,7 @@ fn prone_sling_clears_both_magazines_through_the_reload() {
             .fold(0f32, f32::max);
         peak = peak.max(jump);
         last = now;
-        for run in vertices.chunks_exact(12 * (STEPS + 1)) {
+        for run in vertices.as_chunks::<{ 12 * (STEPS + 1) }>().0 {
             for pair in run.windows(24).step_by(12) {
                 for edge in [0, 5, 6, 11] {
                     for sample in 0..=4 {

@@ -194,6 +194,7 @@ pub(super) fn mesh(strips: &[Strip]) -> Mesh {
 // Replace only a newly dressed observer's trousers, keeping the skinned
 // mesh and its corrective morphs intact. One draw for both legs.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dress(
     mut commands: Commands,
     kit: Res<Wardrobe>,

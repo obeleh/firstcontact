@@ -16,7 +16,7 @@ fn runner_keeps_the_live_stride_and_limb_momentum() {
     let f = Figure::new(&rig, 0.7, speed, 0.);
     motion.sample(&previous, 0., dt);
     motion.sample(&f, 0., dt);
-    let c = Collapse::new(Some(Region::Head), speed, 0.).from_live(&mut motion);
+    let c = Collapse::new(Some(Region::Head), speed, 0.).with_live(&mut motion);
     let b = &c.island.as_ref().unwrap().links;
     let before = spawn(&previous);
     for j in THIGH {
@@ -627,7 +627,7 @@ fn runner_starts_from_the_last_live_stride() {
         history.sample(&live, 0., 1. / 60.);
         let c = Collapse::new(Some(Region::Chest), speed, 0.)
             .with_stride(stride)
-            .from_live(&mut history);
+            .with_live(&mut history);
         let first = c.figure(&rig);
         for i in 0..2 {
             let error = live.shins[i].end().distance(first.shins[i].end());
@@ -956,7 +956,7 @@ fn the_contact_fit_keeps_the_live_ankles_and_impact_velocity() {
             let mut c = Collapse::new(Some(Region::Chest), v, 0.)
                 .with_stance(height)
                 .with_stride(stride)
-                .from_live(&mut motion);
+                .with_live(&mut motion);
             let before = c
                 .island
                 .as_ref()
@@ -1054,7 +1054,7 @@ fn the_staggered_rifleman_lands_on_the_carrier_instead_of_balancing_on_his_helme
             let mut c =
                 Collapse::with_impact(Some(Region::Chest), Some(Vec3::NEG_Z), Vec3::ZERO, 0., seed)
                     .with_stance(height)
-                    .from_live(&mut history);
+                    .with_live(&mut history);
             let mut upright = 0;
             for _ in 0..90 {
                 c.advance(&map, Transform::IDENTITY, dt);
@@ -1821,7 +1821,7 @@ fn the_dressed_handoff_is_independent_of_impact_before_the_first_tick() {
                 history.sample(&f, 0., H);
                 let mut c = Collapse::with_impact(Some(Region::Chest), Some(dir), v, 0., 0)
                     .with_stance(height)
-                    .from_live(&mut history);
+                    .with_live(&mut history);
                 c.advance(&map, Transform::IDENTITY, 0.);
                 assert_eq!(c.elapsed, 0.);
                 let fitted = solve(&drivers(&c.island.unwrap().links));
@@ -1857,7 +1857,7 @@ fn the_free_prop_starts_on_the_live_binoculars_without_a_rifle_impulse() {
             H,
         );
         history.sample(&f, 0., H);
-        let c = Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).from_live(&mut history);
+        let c = Collapse::new(Some(Region::Chest), Vec3::ZERO, 0.).with_live(&mut history);
         assert!(c.has_optics());
         let island = c.island.as_ref().unwrap();
         let prop = &island.links[GUN];
@@ -1877,7 +1877,7 @@ fn the_free_prop_starts_on_the_live_binoculars_without_a_rifle_impulse() {
         // The reviewed hit drives the head back away from the cups.
         // On a forward fall the helmet can strike them in the first tick.
         let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., 0)
-            .from_live(&mut history);
+            .with_live(&mut history);
         c.advance(&map, Transform::IDENTITY, 1. / 30.);
         let at = c.island.as_ref().unwrap().links[GUN].at;
         // Both gloves still hold the raised pair and carry it 32 mm
@@ -1897,7 +1897,7 @@ fn the_glasses_descend_with_the_loaded_gloves_before_release() {
         let mut history = History::default();
         history.sample(&f, 0., H);
         let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), Vec3::ZERO, 0., 1)
-            .from_live(&mut history);
+            .with_live(&mut history);
         let start = c.island.as_ref().unwrap();
         assert_eq!(start.grips[0].broken, lift == 0.);
         assert!(!start.grips[1].broken);
@@ -2211,8 +2211,9 @@ fn powered_hits_keep_the_current_action_and_hand_off_recovery_velocity() {
                     }
                     c.advance(&map, root, 0.);
                     let d = drivers(&c.island.as_ref().unwrap().links);
-                    for i in 0..2 {
-                        residual = residual.max(d.held[i].distance(f.drivers().held[i]));
+                    let live = f.drivers();
+                    for (held, live) in d.held.iter().zip(&live.held) {
+                        residual = residual.max(held.distance(*live));
                     }
                 }
                 history.sample(&f, 0., dt);
@@ -2335,7 +2336,7 @@ fn the_unloaded_shin_falls_after_the_knee_catches_on_a_step() {
             yaw,
             seed,
         )
-        .from_live(&mut history);
+        .with_live(&mut history);
         let mut audit = ContactAudit::default();
         for tick in 0..=360 {
             c.advance(&m, base, if tick == 0 { 0. } else { H });
@@ -2447,7 +2448,7 @@ fn fatal_hits_inherit_the_wounded_crawl_and_settle() {
                     history.arm_support(&mut f, &pose, None, Some(&p.health), dt);
                     history.sample(&f, 0., dt);
                 }
-                let mut c = Collapse::new(Some(Region::Chest), speed, 0.).from_live(&mut history);
+                let mut c = Collapse::new(Some(Region::Chest), speed, 0.).with_live(&mut history);
                 let mut audit = JointAudit::default();
                 for tick in 1..=360 {
                     c.advance(&map, Transform::IDENTITY, H);
@@ -3148,7 +3149,7 @@ fn powered_burst_stacks_inside_the_brace_and_passes_momentum_to_the_fatal_link()
                 );
                 fatal.start(&current, None);
                 let kick = fatal.island.take().unwrap();
-                let cut = fatal.from_live(motion);
+                let cut = fatal.with_live(motion);
                 for (j, l) in cut.island.unwrap().links.iter().enumerate() {
                     assert_eq!(l.at, posed[j].at);
                     let linear = (posed[j].centre() - prior[j].centre()) / dt;

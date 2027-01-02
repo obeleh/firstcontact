@@ -326,16 +326,16 @@ fn the_launcher_clears_the_helmet_chest_and_support_sleeve_during_both_turns() {
             // its 70 mm flared end, with the narrower 52 mm shell.
             for (from, to, radius) in [(-0.56, 0.64, 0.052), (0.64, 0.70, 0.070)] {
                 let at = |z| f.arms.transform_point(tube.transform_point(Vec3::Z * z));
-                let bore = Segment::new(at(from).into(), at(to).into());
+                let bore = Segment::new(at(from), at(to));
                 let clear = |a: Vec3, b: Vec3, r: f32, part| {
-                    let body = Segment::new(a.into(), b.into());
+                    let body = Segment::new(a, b);
                     let (u, v) = closest_points_segment_segment_with_locations(
                         &Pose::IDENTITY,
                         &bore,
                         &body,
                     );
-                    let x: Vec3 = bore.point_at(&u).into();
-                    let y: Vec3 = body.point_at(&v).into();
+                    let x: Vec3 = bore.point_at(&u);
+                    let y: Vec3 = body.point_at(&v);
                     let gap = x.distance(y) - radius - r;
                     assert!(gap >= 0., "{part} gap {gap} at {left} s left, aim {aim}");
                 };

@@ -312,6 +312,7 @@ impl LauncherHistory {
 
 // Only soldier tubes have a Joint::Arms parent. In particular this
 // never changes the inventory or the first-person view model.
+#[allow(clippy::type_complexity)]
 pub(in crate::client::kit) fn launchers(
     mut tubes: Query<(&ChildOf, &Children, &mut Transform, &mut Visibility), With<Launcher>>,
     mut rounds: Query<(&mut Transform, &mut Visibility), (With<Round>, Without<Launcher>)>,

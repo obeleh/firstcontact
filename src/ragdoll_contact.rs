@@ -221,12 +221,12 @@ pub(super) fn separation(a: &Shape, b: &Shape, links: &RigBodies) -> (Vec3, Vec3
         if (ARM.contains(&s.link) || THIGH.contains(&s.link)) && matches!(other, CHEST | SEAT) {
             p = p.lerp(q, 0.52);
         }
-        Segment::new(p.into(), q.into())
+        Segment::new(p, q)
     };
     let (u, v) = (axis(a, b.link), axis(b, a.link));
     let (x, y) = closest_points_segment_segment_with_locations(&Pose::IDENTITY, &u, &v);
-    let p: Vec3 = u.point_at(&x).into();
-    let q: Vec3 = v.point_at(&y).into();
+    let p: Vec3 = u.point_at(&x);
+    let q: Vec3 = v.point_at(&y);
     let n = (p - q).normalize_or(Vec3::Y);
     (p - n * a.radius, n, p.distance(q) - a.radius - b.radius)
 }

@@ -4913,6 +4913,7 @@ mod tests {
     /// the client does, and returns per frame the head's lead over the
     /// pelvis, the pelvis's yaw, each foot's heading and lift and the hips'
     /// shift, all in the clip's frame (degrees and metres).
+    #[allow(clippy::type_complexity)]
     fn turn_like(clip: &crate::reference::Clip) -> Vec<(f32, f32, [f32; 2], [f32; 2], Vec3)> {
         let rest = Figure::new(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0.);
         let mut feet = Footing::default();
@@ -5728,6 +5729,7 @@ mod tests {
             }
             map.solids_mut();
         };
+        #[allow(clippy::type_complexity)]
         let builds: [(&str, &dyn Fn(&mut Range)); 2] = [("20 deg", &slope), ("stairs", &stairs)];
         for (ground, build) in builds {
             let mut map = Range::default();

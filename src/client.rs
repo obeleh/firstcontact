@@ -12,6 +12,8 @@ mod auto_lod;
 mod binoculars;
 #[path = "callout.rs"]
 mod callout;
+#[path = "character_profile_client.rs"]
+mod character_profile;
 #[path = "console.rs"]
 mod console;
 #[path = "debug_geometry.rs"]
@@ -77,8 +79,6 @@ mod security_gate;
 mod shards;
 #[path = "sign.rs"]
 mod sign;
-#[path = "character_profile_client.rs"]
-mod character_profile;
 use character_profile::Profiles;
 #[path = "eye_optics.rs"]
 mod eye_optics;
@@ -110,10 +110,10 @@ mod impact_prediction;
 mod killcam;
 #[path = "kit.rs"]
 mod kit;
-#[path = "kit_morphs.rs"]
-mod kit_morphs;
 #[path = "kit_menu.rs"]
 mod kit_menu;
+#[path = "kit_morphs.rs"]
+mod kit_morphs;
 #[path = "rifle_models.rs"]
 mod rifle_models;
 #[path = "spectate.rs"]

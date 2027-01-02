@@ -569,6 +569,7 @@ fn held_item(p: &Player) -> Option<frag::Held> {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn local_shadow(
     p: Res<Player>,
     link: Option<Res<net::Client>>,
@@ -675,7 +676,7 @@ pub fn local_shadow(
         actor
             .motion
             .arm_support(&mut figure, &pose, None, Some(&p.health), dt);
-        contact::plant_elbows(&mut figure, &root, &map);
+        contact::plant_elbows(&mut figure, root, &map);
         settle_neck(&mut figure);
         actor.motion.sample(&figure, p.yaw, dt);
         let handling = actor.handling;
@@ -1654,6 +1655,7 @@ struct NapeSkins {
     bind: Option<Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bind_nape(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
     heads: Query<(&ChildOf, &garment::Outfit)>,
@@ -1757,6 +1759,7 @@ pub(super) struct Belt {
 /// Give the belt ring of a vest scene the morphs of [`belt_turns`], so it
 /// rolls with the pelvis as the skin of the seat under it does rather than
 /// staying square on the rib cage.
+#[allow(clippy::too_many_arguments)]
 fn bind_belt(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
     outfits: Query<&garment::Outfit>,
@@ -2504,6 +2507,7 @@ type DummyArmJoints<'w, 's> = Query<
     (Without<Dummy>, Without<Joint>),
 >;
 
+#[allow(clippy::too_many_arguments)]
 pub fn react(
     mut commands: Commands,
     mut wounds: Option<ResMut<wounds::WoundQueue>>,
@@ -2532,7 +2536,7 @@ pub fn react(
                 let yaw = base.rotation.to_euler(EulerRot::YXZ).0;
                 dummy.collapse = Some(
                     Collapse::from_hit(fatal, health.last, base.translation, Vec3::ZERO, yaw, 0)
-                        .from_live(&mut dummy.motion),
+                        .with_live(&mut dummy.motion),
                 );
             } else if health.hits == 0 {
                 // T reset or respawn restores the standing dummy and clears wound marks.
@@ -2865,7 +2869,7 @@ mod tests {
         let mut last = rest;
         for angle in [0., 0.075, 0.075, 0.075] {
             let yaw = Quat::from_rotation_y(angle);
-            let mut pose = f.clone();
+            let mut pose = f;
             carry.follow(&mut pose, yaw, 0., 0., 1. / 30.);
             let hands = pose.drivers().held.map(|p| yaw * p);
             for (p, previous) in hands.into_iter().zip(last) {

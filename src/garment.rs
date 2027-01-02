@@ -1023,7 +1023,7 @@ const SEAM_OUT: f32 = 0.08;
 fn jacket_seam(positions: &[[f32; 3]], indices: &bevy::mesh::Indices) -> Vec<Vec3> {
     let mut edges = std::collections::HashMap::<(usize, usize), u32>::new();
     let all: Vec<_> = indices.iter().collect();
-    for t in all.chunks_exact(3) {
+    for t in all.as_chunks::<3>().0 {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             *edges.entry((a.min(b), a.max(b))).or_default() += 1;
@@ -1093,7 +1093,7 @@ fn collar_from(neck: &Mesh) -> Option<Mesh> {
     let count = positions.len() as u32;
     let mut kept = Vec::new();
     let all: Vec<_> = indices.iter().collect();
-    for t in all.chunks_exact(3) {
+    for t in all.as_chunks::<3>().0 {
         if t.iter().all(|&i| rim(i)) {
             continue;
         }
@@ -1159,7 +1159,7 @@ fn collar_roll_from(neck: &Mesh) -> Option<Mesh> {
     }
     let mut kept: Vec<u32> = Vec::new();
     let all: Vec<_> = indices.iter().collect();
-    for t in all.chunks_exact(3) {
+    for t in all.as_chunks::<3>().0 {
         if t.iter().all(|&i| rim(i)) {
             continue;
         }
@@ -2538,7 +2538,7 @@ mod ghillie_tests {
         // above the ear where the face opening closes.
         let mut longest = 0_f32;
         let faces: Vec<_> = mesh.indices().unwrap().iter().collect();
-        for tri in faces.chunks_exact(3) {
+        for tri in faces.as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(p[tri[i]]));
             let centre = (a + b + c) / 3.;
             if (0.69..0.74).contains(&centre.y) && (centre.z - HOOD_AXIS_Z).abs() < 0.045 {
@@ -2582,7 +2582,7 @@ mod ghillie_tests {
         // One repeat per 14-17 cm, allowing for the slope of the cloth.
         let mut edges = 0;
         let faces: Vec<_> = shell.indices().unwrap().iter().collect();
-        for tri in faces.chunks_exact(3) {
+        for tri in faces.as_chunks::<3>().0 {
             if tri.iter().any(|&i| p[i][1] > HOOD_TOP - 0.001) {
                 for k in 0..3 {
                     let (a, b) = (tri[k], tri[(k + 1) % 3]);
@@ -2959,7 +2959,12 @@ mod ghillie_tests {
                 }
             }
         }
-        assert!(widest.0 < 0.03, "bare cape {} m round {}", widest.0, widest.1);
+        assert!(
+            widest.0 < 0.03,
+            "bare cape {} m round {}",
+            widest.0,
+            widest.1
+        );
         // The strips tied over it are 8 to 15 cm long, in groups.
         let over: Vec<f32> = cape
             .iter()
@@ -2967,10 +2972,7 @@ mod ghillie_tests {
             .map(length)
             .collect();
         assert!(over.len() > 60, "{}", over.len());
-        assert!(
-            over.iter().all(|l| (0.075..0.16).contains(l)),
-            "{over:?}"
-        );
+        assert!(over.iter().all(|l| (0.075..0.16).contains(l)), "{over:?}");
     }
 
     #[test]
@@ -3307,7 +3309,10 @@ mod face_tests {
             for (centre, half) in VETERAN_EYES {
                 let lid = sample(color, centre.to_array());
                 let above = sample(color, (centre - vec2(0., 2.5 * half.y)).to_array());
-                assert!(lid.element_sum() > 0.6 * above.element_sum(), "{lid} vs {above}");
+                assert!(
+                    lid.element_sum() > 0.6 * above.element_sum(),
+                    "{lid} vs {above}"
+                );
                 let hue = |c: Vec3| c / c.element_sum();
                 assert!(hue(lid).distance(hue(above)) < 0.05, "{lid} vs {above}");
             }
@@ -3455,7 +3460,9 @@ mod face_tests {
         }
         let skin: Vec<_> = head
             .index
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| [0, 1, 2].map(|i| points[t[i]]))
             .collect();
         for eye in ["Veteran eye L", "Veteran eye R"] {
@@ -3603,9 +3610,7 @@ mod face_tests {
         // upper lip sits about 4 mm behind it and the lower lip about 2 mm,
         // give or take 2 mm. The scan's lips are 6 and 5 mm behind it; the
         // recessed ones were 11 and 8 mm behind and read as pinched.
-        let behind = |y: f32, lip: f32| {
-            nose + (chin - nose) * (0.625 - y) / (0.625 - 0.558) - lip
-        };
+        let behind = |y: f32, lip: f32| nose + (chin - nose) * (0.625 - y) / (0.625 - 0.558) - lip;
         let (upper, lower) = (behind(0.598, upper_lip), behind(0.584, lower_lip));
         assert!(
             (0.002..0.008).contains(&upper) && (0.001..0.007).contains(&lower),
@@ -3805,7 +3810,7 @@ mod collar_tests {
             "{reach:?}"
         );
         // Its faces look out and up or out and down, never into the neck.
-        for t in used.chunks_exact(3) {
+        for t in used.as_chunks::<3>().0 {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(points[i]));
             let face = (b - a).cross(c - a);
             assert!(face.dot(a.with_y(0.)) > 0., "{a} {b} {c}");
