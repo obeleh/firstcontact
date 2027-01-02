@@ -8,6 +8,8 @@ pub(super) struct Support {
     hurt: Option<usize>,
     hp: u8,
     load: f32,
+    planted: Option<Vec3>,
+    offset: Vec3,
 }
 
 impl Support {
@@ -44,6 +46,8 @@ impl Support {
         let target = self.hurt.map_or(0., |i| SIDES[i]);
         self.load += (target - self.load).clamp(-dt * 5., dt * 5.);
         if self.load == 0. || f.prone == 0. || f.hold.is_some() || f.climbing || p.rocket {
+            self.planted = None;
+            self.offset = Vec3::ZERO;
             return;
         }
         let good = usize::from(self.load < 0.);
@@ -61,11 +65,31 @@ impl Support {
         // The support grip is higher than the trigger elbow at rest.
         let roll = if good == 1 { -0.055 } else { 0.12 };
         let turn = Quat::from_rotation_z(roll * support);
-        let pull = velocity.normalize_or_zero() * along + Vec3::Y * (lift * 0.025);
-        // The belt already travels over each planted knee. Subtract
-        // that travel once so the elbow pulls at ground speed.
-        let belt = (f.chest.translation - Vec3::X * p.lean * 0.24).with_y(0.);
-        let shift = Vec3::Y * (0.081 - pad.y) + pull * walk - belt;
+        // With two working legs the opposite knee already supplies the
+        // pull. Keep its travel, including during recovery, so we don't
+        // reach past the sling on every second half of the stroke.
+        let mut shift = Vec3::Y * (0.081 + lift * walk * 0.025 - pad.y);
+        if p.limp != injury::Limp::None {
+            // The belt already travels over each planted knee. Subtract
+            // that travel once so the elbow pulls at ground speed.
+            let belt = (f.chest.translation - Vec3::X * p.lean * 0.24).with_y(0.);
+            shift += velocity.normalize_or_zero() * along * walk - belt;
+        }
+        // The elbow pole still moves a little relative to the stock.
+        // Lock the pad in world space only while loaded. Limit corrections
+        // through a sharp turn or a missing snapshot and release on lift.
+        if lift == 0. && walk >= 1. && support >= 0.99 {
+            let yaw = Quat::from_rotation_y(p.yaw);
+            let world = p.feet + yaw * (pad + shift);
+            let anchor = *self.planted.get_or_insert(world);
+            self.offset = (yaw.inverse() * (anchor - world))
+                .with_y(0.)
+                .clamp_length_max(0.022);
+        } else {
+            self.planted = None;
+            self.offset *= (-26. * dt).exp();
+        }
+        shift += self.offset;
         f.arms.translation = pad + turn * (f.arms.translation - pad) + shift * support;
         f.arms.rotation = turn * f.arms.rotation;
     }
@@ -197,7 +221,7 @@ mod tests {
                     assert!(pad(hurt).y > pad(good).y + 0.02);
                     if let Some(previous) = last {
                         let slip = pad(good).distance(previous);
-                        assert!(slip < 0.004, "arm {hurt} {dir} slipped {slip}");
+                        assert!(slip < 0.0001, "arm {hurt} {dir} slipped {slip}");
                     }
                     last = Some(pad(good));
                 }

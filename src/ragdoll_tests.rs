@@ -2239,3 +2239,56 @@ fn prone_flinches_yield_without_lifting_the_base_or_losing_the_rifle() {
     }
     println!("Prone peak held displacement {peak:.5} m");
 }
+
+#[test]
+fn fatal_hits_inherit_the_wounded_crawl_and_settle() {
+    // The four standard sweeps start from a stance. Also interrupt the
+    // rendered pull, including the previous frame used for momentum.
+    use crate::{
+        net::Pose,
+        sim::{PRONE_HEIGHT, Player},
+    };
+    let map = floor();
+    let mut peak = 0f32;
+    let mut sleep = 0f32;
+    for region in [Region::Thigh, Region::Forearm] {
+        for right in [false, true] {
+            for dir in [Vec3::NEG_Z, Vec3::Z, Vec3::X, Vec3::NEG_X] {
+                let speed = dir * 0.55;
+                let mut p = Player {
+                    height: PRONE_HEIGHT,
+                    speed,
+                    ..default()
+                };
+                p.health.wound(region, right);
+                let mut history = History::default();
+                let dt = 1. / 30.;
+                for frame in 0..12 {
+                    p.stride = frame as f32 * dt * 4.8 * 0.55;
+                    let pose = Pose::of(1, &p);
+                    let mut f = fc_server::rewind::body(&pose).figure;
+                    kit::AimSpring::default().pose_with(&mut f, 0., Some((0.618, 0.55)));
+                    history.arm_support(&mut f, &pose, None, Some(&p.health), dt);
+                    history.sample(&f, 0., dt);
+                }
+                let mut c = Collapse::new(Some(Region::Chest), speed, 0.).from_live(&mut history);
+                let mut audit = JointAudit::default();
+                for tick in 1..=360 {
+                    c.advance(&map, Transform::IDENTITY, H);
+                    let island = c.island.as_ref().unwrap();
+                    audit.sample(&island.links, tick);
+                    if island.quiet >= SLEEP {
+                        break;
+                    }
+                }
+                assert!(
+                    c.island.as_ref().unwrap().quiet >= SLEEP,
+                    "{region:?} {right} {dir}"
+                );
+                peak = peak.max(audit.rate.value);
+                sleep = sleep.max(c.elapsed);
+            }
+        }
+    }
+    println!("16 wounded crawl deaths, peak {peak:.2} deg/s, asleep by {sleep:.3} s");
+}
