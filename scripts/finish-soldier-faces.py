@@ -79,6 +79,28 @@ def smile(glb, head):
         target["POSITION"] = arkit.append_sparse(glb, delta)
 
 
+def attention(glb, head):
+    # The leading brow and zygomatic pad lift together. Keep the two
+    # correctives before the ARKit suffix. Neither touches a lid vertex.
+    part, = head["primitives"]
+    x, y, z = glb.view(part["attributes"]["POSITION"]).astype(float).T
+    for side, sign in (("Left", -1), ("Right", 1)):
+        lateral = x * sign
+        brow = smooth((y - 0.659) / 0.010) * smooth((0.692 - y) / 0.020)
+        cheek = smooth((y - 0.595) / 0.025) * smooth((0.635 - y) / 0.013)
+        weight = smooth((lateral - 0.010) / 0.021) * smooth((0.070 - lateral) / 0.026)
+        weight *= smooth((-z - 0.085) / 0.030)
+        delta = np.column_stack((
+            sign * 0.0004 * cheek,
+            0.0026 * brow + 0.0021 * cheek,
+            -0.0008 * cheek,
+        )) * weight[:, None]
+        index = head["extras"]["targetNames"].index("eyeBlinkLeft")
+        head["extras"]["targetNames"].insert(index, "attention" + side)
+        head["weights"].insert(index, 0.)
+        part["targets"].insert(index, {"POSITION": arkit.append_sparse(glb, delta)})
+
+
 def main():
     glb = arkit.cars.Glb(MODEL)
     meshes = {n["name"]: glb.doc["meshes"][n["mesh"]] for n in glb.doc["nodes"] if "mesh" in n}
@@ -95,6 +117,8 @@ def main():
     if not head["extras"].get("roundedSmile"):
         smile(glb, head)
         head["extras"]["roundedSmile"] = True
+    if "attentionLeft" not in head["extras"]["targetNames"]:
+        attention(glb, head)
     arkit.compact(glb)
     glb.save(MODEL)
 

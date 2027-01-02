@@ -1185,6 +1185,33 @@ fn lid_drift(seconds: f32, id: u64) -> f32 {
     wander(seconds, id ^ 0x5851_F42D_4C95_7F2D, 0.55, 0.25)
 }
 
+/// A change of focus briefly lifts the leading brow and cheek. Compare
+/// binocular direction to a slower fixation so convergence cancels and
+/// a held look relaxes. The two corrective shapes stop short of the lids.
+fn attention_lift(
+    fixation: &mut Option<Vec2>,
+    weights: &mut [f32],
+    gaze: [Vec2; 2],
+    strength: f32,
+    dt: f32,
+) {
+    let direction = (gaze[0] + gaze[1]) * 0.5;
+    let held = fixation.get_or_insert(direction);
+    *held = held.lerp(direction, 1. - (-dt / 0.32).exp());
+    let shift = direction - *held;
+    // Ignore slow tracking drift. Reach full travel on a deliberate
+    // refocus and ease the pads up more slowly than a saccade.
+    let lift = ((shift.length() - 0.002) / 0.009).clamp(0., 1.) * strength;
+    let side = shift.normalize_or_zero().x;
+    let follow = 1. - (-dt / 0.12).exp();
+    for (weight, share) in weights
+        .iter_mut()
+        .zip([0.72 - 0.28 * side, 0.72 + 0.28 * side])
+    {
+        *weight += (lift * share - *weight) * follow;
+    }
+}
+
 /// A scanned face (`face1`, `Veteran head`) and the soldier it belongs to.
 /// `face` drives its 52 ARKit shapes through a `FaceRig`; the older
 /// `blink`, `wince` and `squeeze` targets stay in the file (the ARKit
@@ -1196,6 +1223,7 @@ pub(super) struct Face {
     gaze: [Vec2; 2],
     /// When a large shift of its gaze started, set by `eyes`.
     glanced: Option<f32>,
+    fixation: Option<Vec2>,
     /// Its last weights before `FaceRig::shut_lids`, as shown.
     pub(super) rig: FaceRig,
     /// The expression it keeps at `FaceLod::Frozen`: what it had as it
@@ -1215,6 +1243,7 @@ impl Face {
     fn new(soldier: Option<Entity>) -> Self {
         Face {
             soldier,
+            fixation: None,
             gaze: [Vec2::ZERO; 2],
             glanced: None,
             rig: FaceRig::default(),
@@ -1489,7 +1518,23 @@ pub(super) fn face(
             continue;
         };
         let out = weights.weights_mut();
-        if out[..first].iter().any(|w| *w != 0.) {
+        // The veteran has two extra correctives after blink, wince
+        // and squeeze. Older heads have only the three legacy shapes.
+        if remote.profile == super::character_profile::VETERAN && first == 5 {
+            out[..3].fill(0.);
+            let calm = if cue.alive && face.lod == FaceLod::Full {
+                1. - cue.flinch.max(cue.ads).clamp(0., 1.)
+            } else {
+                0.
+            };
+            attention_lift(
+                &mut face.fixation,
+                &mut out[3..5],
+                cue.gaze,
+                calm,
+                time.delta_secs(),
+            );
+        } else {
             out[..first].fill(0.);
         }
         if out[first..] != rig.0 {
@@ -2300,6 +2345,30 @@ mod eye_tests {
 mod rig_tests {
     use super::arkit_tests::Head;
     use super::*;
+
+    #[test]
+    fn refocus_ignores_convergence_and_relaxes_at_a_held_target() {
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            let mut held = None;
+            let mut weights = [0.; 2];
+            for sign in [-1., 1.] {
+                attention_lift(&mut held, &mut weights, [Vec2::X, -Vec2::X], 1., dt);
+                assert!(weights.iter().all(|w| *w < 0.001));
+                let gaze = [Vec2::X * sign * 0.02; 2];
+                for _ in 0..hz / 5 {
+                    attention_lift(&mut held, &mut weights, gaze, 1., dt);
+                }
+                let leading = usize::from(sign > 0.);
+                assert!(weights[leading] > 0.7 && weights[1 - leading] < 0.4);
+                for _ in 0..2 * hz {
+                    attention_lift(&mut held, &mut weights, gaze, 1., dt);
+                }
+                assert!(weights.iter().all(|w| *w < 0.001));
+                held = None;
+            }
+        }
+    }
 
     #[test]
     fn a_face_freezes_beyond_15_m_and_only_moves_its_lids_beyond_30_m() {
