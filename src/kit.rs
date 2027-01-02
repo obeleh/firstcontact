@@ -3353,9 +3353,13 @@ mod tests {
                 assert!(v.a.distance(head.transform_point(vec3(0., 0.60, -0.035))) < 1e-5);
                 assert!(v.b.distance(head.transform_point(vec3(0., 0.719, -0.03))) < 1e-5);
                 if height == 0.5 && pitch == 0. {
+                    // The neck extends 44 deg at most; the head nods down
+                    // over the stock and the eyes turn up the rest of the
+                    // way to the sights, no more than 20 deg.
+                    let nod = (v.b.z - v.a.z) / v.b.distance(v.a);
                     assert!(
-                        (v.b.z - v.a.z).abs() < 0.02,
-                        "prone eyes look along the sights"
+                        (-0.34..0.17).contains(&nod),
+                        "prone eyes look along the sights: {nod}"
                     );
                 }
             }
@@ -3384,7 +3388,8 @@ mod tests {
             let at = vec3(3., 0.2, -7.);
             let yaw = 0.7;
             let world = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw));
-            let figure = Figure::new(&Rig::new(height, lean, 0.), stride, speed, reload);
+            let figure =
+                Figure::new(&Rig::new(height, lean, 0.), stride, speed, reload).carrying_rifle();
             let body = injury::Body::from_pose(
                 at,
                 yaw,
