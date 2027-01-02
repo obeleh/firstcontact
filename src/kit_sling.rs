@@ -104,6 +104,7 @@ fn drape(
     floor: f32,
     capsules: &[Capsule],
     magazines: &Magazines,
+    seated: Option<Transform>,
 ) -> [Vec3; STEPS + 1] {
     // When loaded, keep both runs close to the carrier. With the gun
     // forward let the long run hang outside the support elbow.
@@ -144,6 +145,15 @@ fn drape(
             }
             for magazine in magazines.iter().flatten() {
                 p = over_magazine(p, *magazine);
+            }
+            if let Some(mag) = seated {
+                // Both swivels sit on the left. Round that face of the
+                // seated shell rather than climbing up into the receiver.
+                let v = mag.rotation.inverse() * (p - mag.translation);
+                let edge = (v.yz() + vec2(0.075, 0.011)).abs() - vec2(0.102, 0.045);
+                let left = -0.027 - margin - 0.006 + edge.max(Vec2::ZERO).length();
+                let near = ((0.09 - v.x) / 0.04).clamp(0., 1.);
+                p -= mag.rotation * Vec3::X * ((v.x - left).max(0.) * near);
             }
             path[i] = p - down * (p.dot(down) - floor).max(0.);
         }
@@ -195,12 +205,17 @@ fn webbing(
     // A seated magazine moves with the swivels. Follow the actual
     // mounts of the active reload and the previous discard separately.
     let well = rifle.transform_point(crate::injury::MAG);
-    let magazines = mags.map(|m| {
-        m.filter(|m| m.translation.distance(well) > 0.05).map(|m| {
+    let mut magazines = mags.map(|m| {
+        m.map(|m| {
             Transform::from_translation(local(m.translation))
                 .with_rotation(chest.rotation.inverse() * m.rotation)
         })
     });
+    let seated = if mags[0].is_some_and(|m| m.translation.distance(well) <= 0.05) {
+        magazines[0].take()
+    } else {
+        None
+    };
     let mut vertices = Vec::with_capacity(24 * (STEPS + 1) + 64);
     let mut colors = Vec::with_capacity(vertices.capacity());
     let mut indices = Vec::with_capacity(144 * STEPS + 336);
@@ -217,6 +232,7 @@ fn webbing(
             floor,
             &capsules,
             &magazines,
+            seated,
         )
         .map(|p| chest.transform_point(p));
         // Lay both tails flat when they are pulled across the plate.
@@ -512,7 +528,7 @@ fn the_dressed_sling_clears_the_sleeve_and_rounds_the_edge_of_the_plate() {
             .chain(collapse::arm_capsules(arm))
             .map(Capsule::new)
             .collect();
-        let path = drape(end, true, slack, down, 1., &obstacles, &[None; 2]);
+        let path = drape(end, true, slack, down, 1., &obstacles, &[None; 2], None);
         for triple in path.windows(3) {
             let a = triple[1] - triple[0];
             let b = triple[2] - triple[1];
@@ -558,6 +574,7 @@ fn the_front_run_stays_outside_the_sleeve_as_the_chest_rolls() {
             1.,
             &obstacles,
             &[None; 2],
+            None,
         )
     };
     let a = path(
@@ -602,7 +619,7 @@ fn the_loose_magazine_clears_the_webbing_between_draws() {
         ),
     ];
     let paths = frames.map(|(end, down, slack, m)| {
-        drape(end, true, slack, down, 1., &[], &[Some(m), None])
+        drape(end, true, slack, down, 1., &[], &[Some(m), None], None)
             .map(|p| m.rotation.inverse() * (p - m.translation))
     });
     let half = vec3(0.027, 0.102, 0.045);
@@ -620,4 +637,72 @@ fn the_loose_magazine_clears_the_webbing_between_draws() {
             }
         }
     }
+}
+
+#[test]
+fn prone_sling_clears_the_seated_magazine() {
+    use super::{AimSpring, Handling, actions};
+    use crate::{net::Pose, sim, skeleton};
+    let p = Pose::of(
+        1,
+        &sim::Player {
+            height: 0.5,
+            ..default()
+        },
+    );
+    let mut clearance = f32::INFINITY;
+    for k in 0..=45 {
+        let reload = k as f32 / 45.;
+        if (actions::DROP..actions::SEAT).contains(&reload) {
+            continue;
+        }
+        let f = Handling {
+            reload,
+            ..default()
+        }
+        .pose(
+            &p,
+            fc_sim::character_profile::standard().gait,
+            &AimSpring::default(),
+            0.,
+            None,
+        );
+        let gun = f.arms * ArmJoint::Rifle.pose(&f) * Transform::from_translation(RIFLE);
+        let mag = f.arms * actions::magazine(&f);
+        let d = f.drivers();
+        let sleeves = std::array::from_fn(|i| {
+            [
+                d.shoulders[i],
+                d.elbows[i],
+                skeleton::wrist([-1., 1.][i], d.held[i], d.hands[i]),
+            ]
+        });
+        let mesh = webbing(
+            Joint::Chest.pose(&f),
+            f.head(),
+            gun,
+            sleeves,
+            [Some(mag), None],
+        );
+        let vertices = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        for run in vertices.chunks_exact(12 * (STEPS + 1)) {
+            for pair in run.windows(24).step_by(12) {
+                for edge in [0, 5, 6, 11] {
+                    for sample in 0..=4 {
+                        let p = Vec3::from_array(pair[edge])
+                            .lerp(Vec3::from_array(pair[edge + 12]), sample as f32 / 4.);
+                        let v = mag.rotation.inverse() * (p - mag.translation);
+                        let gap = (v - vec3(0., -0.075, -0.011)).abs() - vec3(0.027, 0.102, 0.045);
+                        clearance = clearance.min(gap.max_element());
+                    }
+                }
+            }
+        }
+    }
+    println!("Prone webbing clearance {:.2} mm", clearance * 1000.);
+    assert!(clearance > 0.);
 }

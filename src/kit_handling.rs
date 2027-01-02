@@ -539,9 +539,18 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
             -0.92,
             0.,
         ));
+    // Pass the rifle to the left of the optics. The two paths need
+    // the most separation as the bells clear the pouch, about a third
+    // of the way through the stroke. Reverse the same arc on stow.
+    let pass = if b.hold.is_some() {
+        6.75 * t * (1. - t).powi(2)
+    } else {
+        0.
+    };
     let rot = gun.rotation.slerp(stow.rotation, t);
     f.arms = Transform::from_translation(
-        gun.translation.lerp(stow.translation, t) - rot * injury::RIFLE,
+        gun.translation.lerp(stow.translation, t) - rot * injury::RIFLE
+            + vec3(-0.070, 0., -0.024) * pass,
     )
     .with_rotation(rot);
     f.raise = Vec3::ZERO;
@@ -554,7 +563,12 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
         let turn = rot.inverse() * start.hands[i].slerp(end.hands[i], t);
         f.rolls[i] = turn * turns[i].inverse() * f.rolls[i];
         f.shoulders[i] = local(start.shoulders[i].lerp(end.shoulders[i], t));
-        f.hands[i] = local(start.held[i].lerp(end.held[i], t));
+        let clear = if i == 1 {
+            Vec3::X * (0.070 * pass)
+        } else {
+            Vec3::ZERO
+        };
+        f.hands[i] = local(start.held[i].lerp(end.held[i], t) + clear);
         let wrist = skeleton::wrist(side, f.hands[i], turn);
         f.elbows[i] = skeleton::elbow(
             f.shoulders[i],
@@ -585,7 +599,7 @@ fn exchange(a: Figure, b: Figure, t: f32) -> Figure {
         let palm = rot.inverse() * start.hands[1].slerp(end.hands[1], t);
         let turn = palm * end.hands[1].inverse() * pair.rotation;
         let socket = pair.rotation.inverse() * (end.held[1] - pair.translation);
-        let pocket = local(f.chest.transform_point(vec3(0.11, 0.30, -0.065)));
+        let pocket = local(f.chest.transform_point(vec3(0.175, 0.30, -0.065)));
         let lift = ((t - 0.10) / (OPTICS_GRASP - 0.10)).clamp(0., 1.);
         h.pair = Transform::from_translation(
             pocket.lerp(f.hands[1] - turn * socket, lift * lift * (3. - 2. * lift)),
@@ -771,6 +785,34 @@ mod tests {
                 0.,
             )),
         )
+    }
+
+    #[test]
+    fn both_objectives_clear_the_rear_sight_during_a_reversed_draw() {
+        let mut clearance = f32::INFINITY;
+        for reload in [0., actions::TAKE] {
+            for step in 1..=100 {
+                let f = pose(Handling {
+                    item: Item::Glasses,
+                    draw: step as f32 / 100.,
+                    reload,
+                    ..default()
+                });
+                let pair = f.hold.unwrap().pair;
+                // The windage drum spans 66 mm across the receiver.
+                // Bound it with a row of 12 mm radius spheres and
+                // include the rolled lip of each 63 mm objective.
+                for i in -5..=5 {
+                    let drum = injury::RIFLE + vec3(0.0065 * i as f32, -0.018, -0.293);
+                    let p = pair.rotation.inverse() * (drum - pair.translation);
+                    let dz = p.z - p.z.clamp(-0.146, -0.024);
+                    let dr = vec2(p.x.abs() - 0.034, p.y).length();
+                    clearance = clearance.min(dr.hypot(dz) - 0.012 - 0.0315);
+                }
+            }
+        }
+        println!("Rear sight to optics {:.1} mm", clearance * 1000.);
+        assert!(clearance > 0.);
     }
 
     #[test]
