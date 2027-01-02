@@ -62,7 +62,7 @@ impl Support {
         let support = ease(self.load.abs())
             * ease((f.prone - 0.70) / 0.30)
             * ease((f.reload - 0.9) / 0.1)
-            * (1. - ease((f.look.abs() - 0.04) / 0.22));
+            * (1. - ease((fc_server::rewind::rifle_pitch(f, p).abs() - 0.04) / 0.22));
         let velocity = Quat::from_rotation_y(-p.yaw) * p.speed.with_y(0.);
         let walk = injury::crawl_blend(1., velocity / 3.);
         let (along, lift) = injury::crawl_step(p.stride, SIDES[good], std::f32::consts::PI, 0.20);

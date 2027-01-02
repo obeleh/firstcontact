@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 
 #[path = "ragdoll_prone.rs"]
 mod prone;
-pub use prone::brace_rifle;
+pub use prone::{brace_rifle, rifle_pitch};
 
 /// The furthest back a shot can rewind by default, 16 ticks or 250 ms at 64 Hz.
 pub const MAX_TICKS: u64 = 16;

@@ -280,11 +280,17 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
     }
 }
 
+/// The rifle's pitch in the shared base pose. The drawn neck can hand
+/// part of a prone look to the eyes, which rewrites `Figure::look`.
+pub fn rifle_pitch(f: &Figure, p: &Pose) -> f32 {
+    p.pitch.clamp(-1.1, 1.1) * (1. - 0.6 * f.prone)
+}
+
 fn rifle_support(f: &Figure, p: &Pose) -> f32 {
     if f.climbing || f.hold.is_some() || p.rocket {
         return 0.;
     }
-    ease((f.reload - 0.90) / 0.10) * (1. - ease((f.look.abs() - 0.04) / 0.22))
+    ease((f.reload - 0.90) / 0.10) * (1. - ease((rifle_pitch(f, p).abs() - 0.04) / 0.22))
 }
 
 /// Plant the butt beside the firing shoulder on the way down and
