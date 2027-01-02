@@ -1,0 +1,207 @@
+//! Support on the sound elbow after a non-lethal arm strike.
+use super::*;
+use crate::{client::wounds::FlinchState, net::Pose};
+
+#[derive(Default)]
+pub(super) struct Support {
+    seen: Option<f32>,
+    hurt: Option<usize>,
+    hp: u8,
+    load: f32,
+}
+
+impl Support {
+    // The wire carries no arm bits. Remember the side in the victim's
+    // frame at impact, before the victim can turn or crawl past the point.
+    fn observe(&mut self, p: &Pose, f: &Figure, hit: Option<&FlinchState>) {
+        if p.hp > self.hp {
+            self.hurt = None;
+        }
+        self.hp = p.hp;
+        if let Some(hit) = hit
+            && self.seen != Some(hit.last_trigger)
+            && matches!(hit.region, Region::UpperArm | Region::Forearm)
+        {
+            self.seen = Some(hit.last_trigger);
+            let at = Quat::from_rotation_y(-p.yaw) * (hit.point - p.feet);
+            let local = f.arms.rotation.inverse() * (at - f.arms.translation);
+            let distance = |i: usize| {
+                let (a, b) = if hit.region == Region::UpperArm {
+                    (f.shoulders[i], f.elbows[i])
+                } else {
+                    (f.elbows[i], f.hands[i])
+                };
+                let d = b - a;
+                local.distance_squared(
+                    a + d * ((local - a).dot(d) / d.length_squared().max(1e-6)).clamp(0., 1.),
+                )
+            };
+            self.hurt = Some(usize::from(distance(1) < distance(0)));
+        }
+    }
+
+    fn apply(&mut self, f: &mut Figure, p: &Pose, dt: f32) {
+        let target = self.hurt.map_or(0., |i| SIDES[i]);
+        self.load += (target - self.load).clamp(-dt * 5., dt * 5.);
+        if self.load == 0. || f.prone == 0. || f.hold.is_some() || f.climbing || p.rocket {
+            return;
+        }
+        let good = usize::from(self.load < 0.);
+        let ease = super::super::ease;
+        let support = ease(self.load.abs())
+            * ease((f.prone - 0.60) / 0.40)
+            * ease((f.reload - 0.9) / 0.1)
+            * (1. - ease((f.look.abs() - 0.04) / 0.22));
+        let velocity = Quat::from_rotation_y(-p.yaw) * p.speed.with_y(0.);
+        let walk = injury::crawl_blend(1., velocity / 3.);
+        let (along, lift) = injury::crawl_step(p.stride, SIDES[good], std::f32::consts::PI, 0.20);
+        // Keep both hands on the weapon. Roll the shoulder line about
+        // the loaded pad and pull the weapon and gloves through together.
+        let pad = f.arms.transform_point(f.elbows[good]);
+        // The support grip is higher than the trigger elbow at rest.
+        let roll = if good == 1 { -0.055 } else { 0.12 };
+        let turn = Quat::from_rotation_z(roll * support);
+        let pull = velocity.normalize_or_zero() * along + Vec3::Y * (lift * 0.025);
+        // The belt already travels over each planted knee. Subtract
+        // that travel once so the elbow pulls at ground speed.
+        let belt = (f.chest.translation - Vec3::X * p.lean * 0.24).with_y(0.);
+        let shift = Vec3::Y * (0.081 - pad.y) + pull * walk - belt;
+        f.arms.translation = pad + turn * (f.arms.translation - pad) + shift * support;
+        f.arms.rotation = turn * f.arms.rotation;
+    }
+}
+
+impl History {
+    pub(in crate::client::kit) fn arm_support(
+        &mut self,
+        f: &mut Figure,
+        p: &Pose,
+        hit: Option<&FlinchState>,
+        local: Option<&Health>,
+        dt: f32,
+    ) {
+        let state = &mut self.support;
+        if let Some(h) = local {
+            let wounded = [false, true].map(|right| {
+                h.wounds & (Region::UpperArm.bit(right) | Region::Forearm.bit(right)) != 0
+            });
+            state.hurt = match (h.arms, wounded) {
+                (0, _) => None,
+                (_, [true, false]) => Some(0),
+                (_, [false, true]) => Some(1),
+                _ => None,
+            };
+        } else {
+            state.observe(p, f, hit);
+        }
+        state.apply(f, p, dt.max(0.));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::{PRONE_HEIGHT, Player};
+
+    fn prone() -> Pose {
+        Pose::of(
+            7,
+            &Player {
+                height: PRONE_HEIGHT,
+                ..default()
+            },
+        )
+    }
+
+    #[test]
+    fn remember_the_arm_at_impact_through_a_turn_until_treatment() {
+        for hurt in [0, 1] {
+            for region in [Region::UpperArm, Region::Forearm] {
+                let mut p = prone();
+                p.hp = 62;
+                p.yaw = -1.24;
+                p.feet = vec3(3., 1., -8.);
+                let f = fc_server::rewind::body(&p).figure;
+                let local = f.arms.transform_point(f.elbows[hurt]);
+                let mut hit = FlinchState {
+                    region,
+                    elapsed: 0.,
+                    last_trigger: 3.,
+                    point: p.feet + Quat::from_rotation_y(p.yaw) * local,
+                    dir: Vec3::Z,
+                };
+                let mut support = Support::default();
+                support.observe(&p, &f, Some(&hit));
+                assert_eq!(support.hurt, Some(hurt));
+                p.yaw += 2.8;
+                p.feet.z += 3.;
+                support.observe(&p, &f, Some(&hit));
+                assert_eq!(support.hurt, Some(hurt));
+                hit.region = Region::Chest;
+                hit.last_trigger += 1.;
+                support.observe(&p, &f, Some(&hit));
+                assert_eq!(support.hurt, Some(hurt));
+                p.hp = 100;
+                support.observe(&p, &f, Some(&hit));
+                assert_eq!(support.hurt, None);
+            }
+        }
+    }
+
+    #[test]
+    fn local_arm_wounds_transfer_the_load_and_release_after_treatment() {
+        for hurt in [0, 1] {
+            let p = prone();
+            let original = fc_server::rewind::body(&p).figure;
+            let mut f = original;
+            let mut health = Health {
+                arms: 1,
+                hp: 75,
+                wounds: Region::Forearm.bit(hurt == 1),
+                ..default()
+            };
+            let mut history = History::default();
+            history.arm_support(&mut f, &p, None, Some(&health), 0.25);
+            let pad = |i: usize| f.arms.transform_point(f.elbows[i]);
+            assert!((pad(1 - hurt).y - 0.081).abs() < 0.001);
+            assert!(pad(hurt).y > pad(1 - hurt).y + 0.02);
+            assert_eq!(original.hands, f.hands);
+            assert!(health.treat());
+            let mut f = original;
+            history.arm_support(&mut f, &p, None, Some(&health), 0.25);
+            assert_eq!(original.arms, f.arms);
+        }
+    }
+
+    #[test]
+    fn one_arm_pulls_at_ground_speed_without_counting_belt_travel_twice() {
+        for hurt in [0, 1] {
+            let good = 1 - hurt;
+            for dir in [Vec3::NEG_Z, Vec3::Z, Vec3::X, Vec3::NEG_X] {
+                let mut p = prone();
+                p.speed = dir * 0.55;
+                let mut support = Support {
+                    hurt: Some(hurt),
+                    ..default()
+                };
+                let mut last: Option<Vec3> = None;
+                // Eight samples inside the contralateral elbow stance.
+                for k in 0..8 {
+                    let phase = if good == 1 { 0. } else { 0.5 } + k as f32 * 0.025;
+                    p.stride = phase * std::f32::consts::TAU / 3.;
+                    p.feet = dir * p.stride / 4.8;
+                    let mut f = fc_server::rewind::body(&p).figure;
+                    kit::AimSpring::default().pose_with(&mut f, 0., Some((0.618, 0.55)));
+                    support.apply(&mut f, &p, 0.25);
+                    let pad = |i: usize| p.feet + f.arms.transform_point(f.elbows[i]);
+                    assert!(pad(hurt).y > pad(good).y + 0.02);
+                    if let Some(previous) = last {
+                        let slip = pad(good).distance(previous);
+                        assert!(slip < 0.004, "arm {hurt} {dir} slipped {slip}");
+                    }
+                    last = Some(pad(good));
+                }
+            }
+        }
+    }
+}

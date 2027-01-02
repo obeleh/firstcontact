@@ -584,6 +584,9 @@ pub fn local_shadow(
         actor
             .breath
             .carry(&mut figure, time.elapsed_secs(), 0., &pose, neutral);
+        actor
+            .motion
+            .arm_support(&mut figure, &pose, None, Some(&p.health), dt);
         contact::plant_elbows(&mut figure, &root, &map);
         settle_neck(&mut figure);
         actor.motion.sample(&figure, p.yaw, dt);
@@ -1229,7 +1232,9 @@ pub fn remotes(
                 .breath()
                 .carry(&mut figure, time.elapsed_secs(), phase, pose, neutral);
             trace::sequence::action(actor.id, &mut figure, &mut flashes);
-            if let Some(flinch) = wound_queue.flinches.get(&actor.id) {
+            let hit = wound_queue.flinches.get(&actor.id);
+            actor.motion.arm_support(&mut figure, pose, hit, None, dt);
+            if let Some(flinch) = hit {
                 actor
                     .motion
                     .react(flinch, &root, &mut figure, pose.speed.length(), dt);

@@ -9,6 +9,8 @@ use crate::{
 };
 use bevy::prelude::*;
 
+#[path = "ragdoll_arm.rs"]
+mod arm;
 #[path = "ragdoll_contact.rs"]
 mod collision;
 #[path = "ragdoll_fingers.rs"]
@@ -53,6 +55,7 @@ fn free_shin(b: &RigBodies, contacts: &[Contact], shin: usize) -> bool {
 // remote interpolation and the in-place parade need not move the root.
 #[derive(Default)]
 pub(in crate::client::kit) struct History {
+    support: arm::Support,
     reaction: Option<Box<reaction::Reaction>>,
     last: Option<(Figure, f32)>,
     previous: Option<(Figure, f32, f32)>,
@@ -241,6 +244,7 @@ impl Collapse {
     }
 
     pub(in crate::client::kit) fn from_live(mut self, history: &mut History) -> Self {
+        history.support = default();
         let recovering = history.reaction.take().is_some();
         if let Some((f, _)) = history.last.take() {
             self.start(&f, history.previous.take());
