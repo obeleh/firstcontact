@@ -3,7 +3,7 @@
 
     uv run -q --no-project --with numpy --with scipy python scripts/finish-soldier-faces.py
 
-Run once on assets/kit/torso.glb. Coordinates below are head-local metres,
+Run on assets/kit/torso.glb. Head coordinates below are local metres,
 forward along -Z. Reuse the fitted ICT geometry and the scan's own shapes.
 """
 
@@ -25,6 +25,12 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
+def update_bounds(glb, part):
+    index = part["attributes"]["POSITION"]
+    pos = glb.view(index)
+    glb.doc["accessors"][index].update(min=pos.min(0).tolist(), max=pos.max(0).tolist())
+
+
 def inner_cheek(glb, bag):
     # A three-quarter view looks along the inside of the far cheek.
     # Roll it in between the two arches, fading into the back of the
@@ -38,6 +44,7 @@ def inner_cheek(glb, bag):
     glb.view(bag["attributes"]["POSITION"])[:] = pos
     glb.view(bag["attributes"]["NORMAL"])[:] = arkit.vertex_normals(pos, tris)
 
+    update_bounds(glb, bag)
     material = glb.doc["materials"][bag["material"]]["pbrMetallicRoughness"]
     dark = np.array(material["baseColorFactor"][:3])
     flesh = np.array([0.24, 0.059, 0.052])
@@ -61,6 +68,7 @@ def lower_incisors(glb, enamel):
         x = abs(pos[tooth, 0].mean())
         if 0.006 < x < 0.010 and jaw[tooth, 1].mean() < -0.010:
             pos[tooth] += [0, -0.002, 0.003]
+    update_bounds(glb, enamel)
 
 
 def smile(glb, head):
@@ -101,6 +109,31 @@ def attention(glb, head):
         part["targets"].insert(index, {"POSITION": arkit.append_sparse(glb, delta)})
 
 
+def profile(glb, head):
+    # The restored scan puts the chin 15.7 mm behind the tip. The
+    # military profiles span 17-21 mm. Lengthen the short tip and give
+    # the lips some relief, keeping the jaw hinge and cheek volume.
+    part, = head["primitives"]
+    pos = glb.view(part["attributes"]["POSITION"]).astype(float)
+    x, y, z = pos.T
+    tip = smooth((-z - 0.133) / 0.021) * smooth((0.022 - np.abs(x)) / 0.017)
+    tip *= smooth((y - 0.601) / 0.019) * smooth((0.644 - y) / 0.018)
+    lips = smooth((-z - 0.132) / 0.012) * smooth((0.031 - np.abs(x)) / 0.020)
+    lips *= smooth((y - 0.569) / 0.014) * smooth((0.611 - y) / 0.012)
+    new = pos.copy()
+    new[:, 1] -= 0.0035 * tip
+    new[:, 2] -= 0.0036 * tip + 0.0016 * lips
+    tris = glb.view(part["indices"]).reshape(-1, 3)
+    normals = glb.view(part["attributes"]["NORMAL"])
+    change = arkit.vertex_normals(new, tris) - arkit.vertex_normals(pos, tris)
+    moved = np.linalg.norm(change, axis=1) > 1e-6
+    adjusted = normals[moved] + change[moved]
+    normals[moved] = adjusted / np.linalg.norm(adjusted, axis=1, keepdims=True)
+    index = part["attributes"]["POSITION"]
+    glb.view(index)[:] = new
+    update_bounds(glb, part)
+
+
 def main():
     glb = arkit.cars.Glb(MODEL)
     meshes = {n["name"]: glb.doc["meshes"][n["mesh"]] for n in glb.doc["nodes"] if "mesh" in n}
@@ -119,6 +152,9 @@ def main():
         head["extras"]["roundedSmile"] = True
     if "attentionLeft" not in head["extras"]["targetNames"]:
         attention(glb, head)
+    if not head["extras"].get("profileTip"):
+        profile(glb, head)
+        head["extras"]["profileTip"] = True
     arkit.compact(glb)
     glb.save(MODEL)
 
