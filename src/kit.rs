@@ -2062,7 +2062,7 @@ impl AimSpring {
         use crate::skeleton::hand_turn;
         let ready = hand_turn(-1., vec3(0.38, 0.35, 0.86), vec3(0.72, 0.47, -0.51));
         let aim = hand_turn(-1., vec3(0.42, 0.29, 0.86), vec3(0.56, 0.69, -0.46));
-        let prone = hand_turn(-1., vec3(0.05, 0.56, 0.83), vec3(0.69, 0.58, -0.435));
+        let prone = contact::prone_grip();
         let turn = ready.slerp(aim, raise).slerp(prone, f.prone);
         let pad = vec3(0.001, -0.001, 0.004);
         if f.reload < 1. {

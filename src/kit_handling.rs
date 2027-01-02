@@ -59,9 +59,6 @@ pub(super) struct Handling {
     pub bolt: f32,
     pub release: f32,
     pub reload: f32,
-    // At a planted prone elbow the hand clock can stay at the fore-end.
-    // The magazine catch still releases on the simulation timer.
-    pub magazine_phase: f32,
 }
 
 /// Keep the arm spring and the trunk on the same draw clock. The
@@ -113,7 +110,7 @@ impl Handling {
     }
 
     pub fn at_rifle(self) -> bool {
-        self.draw == 0. && self.reload == 0. && self.bolt == 0. && self.magazine_phase == 0.
+        self.draw == 0. && self.reload == 0. && self.bolt == 0.
     }
 
     /// The launcher takes both hands immediately and skips advance_at().
@@ -148,11 +145,6 @@ impl Handling {
         dt: f32,
         sample: impl Fn(Self) -> Figure,
     ) -> Figure {
-        self.magazine_phase = if request.reload > 0. && request.item == Item::Rifle {
-            injury::reload_progress(request.reload)
-        } else {
-            0.
-        };
         let previous = *self.pitch.get_or_insert(request.pitch);
         let start = *self;
         let dt = dt.min(1. / 30.);
@@ -346,7 +338,10 @@ impl Handling {
         let ads = self.sights;
         let mut rifle = *p;
         rifle.glasses = false;
-        rifle.reload = if self.reload == 0. {
+        // Preserve the planted poles across the first reload sample.
+        // The free-arm solve otherwise unplants both elbows at once.
+        let prone_reload = self.reload > 0. && injury::Rig::new(p.height, p.lean, 0.).prone > 0.5;
+        rifle.reload = if self.reload == 0. || prone_reload {
             0.
         } else {
             (1. - self.reload) * sim::RELOAD_SECONDS
@@ -362,6 +357,9 @@ impl Handling {
             f.tactical(Quat::from_rotation_y(-p.yaw) * p.speed, ads, style, pace);
         }
         lag.pose_with(&mut f, held, habit.map(|(phase, ..)| (phase, speed)));
+        if prone_reload {
+            actions::prone_reload(&mut f, self.reload);
+        }
         if self.bolt > 0. {
             bolt(&mut f, self.bolt, self.release);
         }
@@ -438,6 +436,7 @@ impl Request {
 }
 
 fn seconds(a: &Figure, b: &Figure, before: f32, after: f32) -> f32 {
+    let reaching = b.prone > 0.5 && (a.reload < 1. || b.reload < 1.);
     let a = a.drivers();
     let b = b.drivers();
     let mut time = 0f32;
@@ -469,7 +468,10 @@ fn seconds(a: &Figure, b: &Figure, before: f32, after: f32) -> f32 {
             .max((s - t).abs())
             .max(a.hands[i].angle_between(b.hands[i]))
             .max((l.inverse() * a.hands[i]).angle_between(m.inverse() * b.hands[i]));
-        time = time.max(distance / 0.80).max(rotation / 6.);
+        // The prone glove crosses the full forearm span in the
+        // TAKE..SEAT interval. Keep the angular budget on both arms.
+        let speed = if reaching && i == 0 { 1.5 } else { 0.8 };
+        time = time.max(distance / speed).max(rotation / 6.);
     }
     time
 }
@@ -693,20 +695,10 @@ impl Magazine {
         dt: f32,
         map: &sim::Range,
     ) -> super::Props {
-        let phase = if f.prone > 0.5 && h.reload < actions::DROP {
-            h.magazine_phase.max(h.reload)
-        } else {
-            h.reload
-        };
-        let take = if f.prone > 0.5 {
-            actions::CLEAR
-        } else {
-            actions::TAKE
-        };
         super::Props {
-            spent: self.update(root, f, phase, dt, map),
+            spent: self.update(root, f, h.reload, dt, map),
             draw: h.draw,
-            pouched: (actions::DROP..=take).contains(&phase),
+            pouched: (actions::DROP..=actions::TAKE).contains(&h.reload),
         }
     }
 
@@ -719,12 +711,7 @@ impl Magazine {
         map: &sim::Range,
     ) -> Option<Transform> {
         if self.previous < actions::DROP && (actions::DROP..actions::TAKE).contains(&phase) {
-            let empty = if f.prone > 0.5 {
-                actions::magazine(f)
-            } else {
-                actions::pulled(f, actions::DROP)
-            };
-            let origin = root * (f.arms * empty);
+            let origin = root * (f.arms * actions::pulled(f, actions::DROP));
             let velocity = root.rotation * f.arms.rotation * vec3(-0.15, 0., -0.18) - Vec3::Y;
             // The threshold usually falls between two drawn poses. Start
             // gravity there, without pausing the empty for a whole frame.
@@ -772,6 +759,85 @@ mod tests {
                 0.,
             )),
         )
+    }
+
+    #[test]
+    fn prone_reload_draws_carries_and_seats_on_the_reload_clock() {
+        for hz in [30, 60, 120] {
+            let dt = 1. / hz as f32;
+            let mut handling = Handling::default();
+            let player = sim::Player {
+                height: 0.5,
+                ..default()
+            };
+            let p = Pose::of(1, &player);
+            let phases = [actions::DROP, actions::TAKE, actions::SEAT, 1.];
+            let mut events = [None; 4];
+            let mut peak = [0_f32; 4];
+            let mut previous = None;
+            let mut gap = 0_f32;
+            for frame in 0..=2 * hz {
+                let t = frame as f32 * dt;
+                let request = Request {
+                    reload: (sim::RELOAD_SECONDS - t).max(0.),
+                    ..default()
+                };
+                let f = handling.advance_at(request, (t / sim::DT) as f64, dt, |at| {
+                    at.pose(
+                        &p,
+                        fc_sim::character_profile::standard().gait,
+                        &AimSpring::default(),
+                        0.,
+                        None,
+                    )
+                });
+                let phase = handling.reload;
+                let d = f.drivers();
+                let b = solve(&d);
+                let palm = d.held[0];
+                let mag = f.arms * actions::magazine(&f);
+                if (actions::TAKE..actions::SEAT).contains(&phase) {
+                    let socket = mag.transform_point(actions::CUP);
+                    gap = gap.max(socket.distance(palm));
+                }
+                for (event, at) in events.iter_mut().zip(phases) {
+                    if phase >= at && event.is_none() {
+                        *event = Some(t);
+                    }
+                }
+                let joints = [UPPERARM01_L, LOWERARM01_L, WRIST_L];
+                let [a, e, w] = joints.map(|j| b[j].translation);
+                let upper = (e - a).normalize();
+                let fore = (w - e).normalize();
+                let turn = b[WRIST_L].rotation;
+                let thumb = turn * super::super::wrist_thumb(0);
+                let twist = collapse::limits::forearm_twist(-1., upper, fore, turn).unwrap();
+                let bend = upper.angle_between(fore);
+                let dev = fore.dot(thumb).asin();
+                for (i, v) in [bend, twist, dev].into_iter().enumerate() {
+                    peak[i] = peak[i].max(v.abs().to_degrees());
+                }
+                let now = joints.map(|j| b[j].rotation);
+                if let Some(old) = previous.replace(now) {
+                    for (a, b) in old.into_iter().zip(now) {
+                        peak[3] = peak[3].max(a.angle_between(b).to_degrees() / dt);
+                    }
+                }
+                handling.finish();
+            }
+            println!(
+                "{hz} Hz prone event times {events:?}, elbow/twist/deviation/rate {peak:.2?}, palm slip {:.2} mm",
+                1000. * gap
+            );
+            assert!(handling.at_rifle() && gap < 0.001);
+            for (event, at) in events.into_iter().zip(phases) {
+                let delay = event.unwrap() - at * sim::RELOAD_SECONDS;
+                assert!((-1e-4..=dt + 0.001).contains(&delay), "{at}: {delay}");
+            }
+            for (angle, limit) in peak.into_iter().zip([145., 80., 25., 400.]) {
+                assert!(angle <= limit);
+            }
+        }
     }
 
     #[test]

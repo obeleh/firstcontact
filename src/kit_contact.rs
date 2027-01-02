@@ -340,9 +340,26 @@ fn guard_distance(d: &Drivers, rifle: Quat) -> f32 {
     Capsule(injury::CARRY_SUPPORT, injury::PRONE_SUPPORT, 0.).gap(palm)
 }
 
+pub(super) fn prone_grip() -> Quat {
+    crate::skeleton::hand_turn(-1., vec3(0.05, 0.56, 0.83), vec3(0.69, 0.58, -0.435))
+}
+
+// The prone hand cups the magazine close to the fore-end. The cant
+// about the pistol grip separates this from a reach for the guard.
+fn prone_exchange(d: &Drivers, rifle: Quat) -> f32 {
+    let down = -(d.chest.rotation * Vec3::NEG_Z).y;
+    let prone = ((down - 0.6) / 0.18).clamp(0., 1.);
+    // Use the roll component of reload_cant so tiny differences near
+    // identity don't move the knuckles on a resting rifle.
+    let cant = (d.arms.rotation.inverse() * rifle).z.abs();
+    prone * (cant / 0.174).min(1.)
+}
+
 fn support(d: &Drivers, rifle: Quat) -> [f32; 5] {
     let distance = guard_distance(d, rifle);
-    let cup = ((0.36 - distance) / 0.22).clamp(0., 1.);
+    let cup = ((0.36 - distance) / 0.22)
+        .clamp(0., 1.)
+        .max(prone_exchange(d, rifle));
     let relaxed = injury::glasses_fingers(false)[0];
     let grasp = [0.46, 0.37, 0.44, 0.47, 0.51];
     std::array::from_fn(|j| relaxed[j].lerp(grasp[j], cup))
@@ -459,12 +476,25 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
         at += rotation * rest;
     }
     // Relax each phalanx from the wrapped pose over the whole reach.
-    let grip = (1. - guard_distance(d, rifle) / 0.12).clamp(0., 1.) * (1. - t);
+    let distance = guard_distance(d, rifle);
+    let load = prone_exchange(d, rifle);
+    let grip = (1. - distance / 0.12).clamp(0., 1.) * (1. - t);
+    let contact = grip * (1. - load);
+    let carry = (load * 5.).min(1.);
+    let grip = grip.lerp(1., carry);
     if grip > 0. {
         let origin = d.held[1] - rifle * (injury::PALM - Vec3::Z * 0.008);
         let tilt = (GUARD.1 - GUARD.0).normalize();
         let up = Vec3::X.cross(tilt);
-        let frame = rifle * Quat::from_mat3(&Mat3::from_cols(Vec3::X, up, -tilt));
+        // Transfer the curl to a palm-local frame early in the
+        // cant. The bases leave the guard, but the fingertips keep
+        // wrapping around the ribs of the narrower magazine.
+        let wrap = if carry > 0. {
+            rifle.slerp(d.hands[0] * prone_grip().inverse(), carry)
+        } else {
+            rifle
+        };
+        let frame = wrap * Quat::from_mat3(&Mat3::from_cols(Vec3::X, up, -tilt));
         for (finger, first) in FIRST[0].into_iter().enumerate() {
             // The broad middle pad sits a little higher and farther
             // around the guard. Leave space behind it for the pinky.
@@ -475,7 +505,7 @@ pub(in crate::client) fn solve_grip(d: &Drivers) -> [Transform; BONES.len()] {
                 center + frame * vec3(GUARD.2 * theta.sin(), -GUARD.2 * theta.cos(), along)
             };
             let mut along = 0.;
-            let mut at = b[first].translation.lerp(point(angle, along), grip);
+            let mut at = b[first].translation.lerp(point(angle, along), contact);
             for j in 0..3 {
                 let bone = first + j;
                 let rest = BONES[bone].tail - BONES[bone].head;

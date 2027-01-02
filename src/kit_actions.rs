@@ -14,12 +14,16 @@ pub(super) const DROP: f32 = 0.32;
 const FOLLOW_THROUGH: f32 = 0.34;
 pub(super) const TAKE: f32 = 0.45;
 pub(super) const CLEAR: f32 = 0.565;
-const SEAT: f32 = 0.77;
+pub(super) const SEAT: f32 = 0.77;
 
 pub(super) fn pouch(f: &Figure) -> Transform {
     let relative = f.arms.rotation.inverse();
     let chest = Transform::from_translation(relative * (f.chest.translation - f.arms.translation))
         .with_rotation(relative * f.chest.rotation);
+    if f.prone > 0.5 {
+        // The upper lip of the left pocket faces the shoulder.
+        return chest * Transform::from_xyz(-0.105, 0.39, -0.20);
+    }
     // Keep the new magazine behind the canvas until the hand has
     // reached the left pouch. Lift the base over the lip before turning.
     let up = ease((f.reload - TAKE) / (CLEAR - TAKE));
@@ -36,7 +40,7 @@ fn insertion(t: f32) -> Vec3 {
 
 pub(super) fn pulled(f: &Figure, phase: f32) -> Transform {
     let pivot = injury::RIFLE + injury::GRIP + f.raise;
-    let (mag, angle, ..) = injury::reload_pose(phase);
+    let (mag, angle, ..) = injury::reload_pose(if f.prone > 0.5 { 1. } else { phase });
     let turn = injury::reload_cant(phase);
     Transform::from_translation(pivot + turn * (mag - injury::GRIP))
         .with_rotation(turn * Quat::from_rotation_x(angle))
@@ -45,13 +49,68 @@ pub(super) fn pulled(f: &Figure, phase: f32) -> Transform {
 pub(super) fn magazine(f: &Figure) -> Transform {
     let mag = pulled(f, f.reload);
 
-    if f.reload < DROP || f.reload >= SEAT || f.prone > 0.5 {
+    if f.reload < DROP || f.reload >= SEAT {
         return mag;
+    }
+    if f.prone > 0.5 {
+        return carried(f, travel((f.reload - TAKE) / (SEAT - TAKE)));
     }
     let fresh = pouch(f);
     let pull = ease((f.reload - CLEAR) / (SEAT - CLEAR));
     Transform::from_translation(fresh.translation.lerp(mag.translation, pull) + insertion(pull))
         .with_rotation(fresh.rotation.slerp(mag.rotation, pull))
+}
+
+// With the stock planted there is no room to withdraw an empty
+// vertically. Release it under gravity while reaching around the left
+// pouch. Keep a little speed through the lip and the push into the well.
+fn travel(t: f32) -> f32 {
+    t.clamp(0., 1.).lerp(ease(t), 0.45)
+}
+
+pub(super) const CUP: Vec3 = vec3(-0.017, -0.070, -0.023);
+
+fn carried(f: &Figure, t: f32) -> Transform {
+    let from = pouch(f);
+    let to = pulled(f, SEAT);
+    let turn = from.rotation.slerp(to.rotation, t);
+    let palm = from.transform_point(CUP).lerp(to.transform_point(CUP), t)
+        + vec3(-0.011, -0.052, -0.021) * (4. * t * (1. - t));
+    Transform::from_translation(palm - turn * CUP).with_rotation(turn)
+}
+
+/// Start and finish on the planted pose, keeping the firing elbow on
+/// its support. Swing the free elbow out to leave room for the wrist
+/// between the ground and the pouches. Keep the glove on the same
+/// magazine ribs from pickup through seating.
+pub(super) fn prone_reload(f: &mut Figure, phase: f32) {
+    let start = f.hand_rotations();
+    f.reload = phase;
+    let cant = injury::reload_cant(phase);
+    let pivot = injury::RIFLE + injury::GRIP + f.raise;
+    f.hands[1] = pivot + cant * (f.hands[1] - pivot);
+    let reach = travel(phase / TAKE);
+    let insert = travel((phase - TAKE) / (SEAT - TAKE));
+    let back = ((phase - SEAT) / (1. - SEAT)).max(0.);
+    let mag = carried(f, insert);
+    let guard = f.hands[0];
+    let grasp = mag.transform_point(CUP);
+    f.hands[0] = guard.lerp(grasp, reach).lerp(guard, back)
+        + vec3(0.053, -0.030, -0.112) * (4. * reach * (1. - reach))
+        + vec3(-0.017, -0.002, 0.) * (4. * back * (1. - back));
+    let cup = mag.rotation
+        * skeleton::hand_turn(-1., vec3(0.471, -0.677, 0.565), vec3(0.792, 0.607, 0.067));
+    let hand = start[0].slerp(cup, reach).slerp(start[0], back);
+    let pole =
+        f.shoulders[0] + vec3(-0.378, -0.177, -0.076).lerp(vec3(-0.112, -0.186, -0.192), insert);
+    f.elbows[0] = f.elbows[0].lerp(pole, reach * (1. - back));
+    for (i, turn) in [hand, cant * start[1]].into_iter().enumerate() {
+        let side = [-1., 1.][i];
+        f.rolls[i] = turn * f.hand_rotations()[i].inverse() * f.rolls[i];
+        let wrist = skeleton::wrist(side, f.hands[i], turn);
+        f.elbows[i] = skeleton::elbow(f.shoulders[i], wrist, f.elbows[i]);
+    }
+    super::align_wrist(f, 0);
 }
 
 /// Keep both wrists on their grips through the cant. The support palm
