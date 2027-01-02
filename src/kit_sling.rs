@@ -9,11 +9,19 @@ use bevy::{
 
 #[derive(Component)]
 #[require(Transform, Visibility)]
-pub(super) struct Sling(Owner, Option<([Transform; 3], Arms, Magazines)>);
+pub(super) struct Sling {
+    owner: Owner,
+    pose: Option<([Transform; 3], Arms, Magazines)>,
+    front: Option<Path>,
+}
 
 impl Sling {
     pub(super) fn new(owner: Owner) -> Self {
-        Self(owner, None)
+        Self {
+            owner,
+            pose: None,
+            front: None,
+        }
     }
 }
 
@@ -26,6 +34,7 @@ const STEPS: usize = 32;
 const WIDTH: f32 = 0.025;
 const THICKNESS: f32 = 0.002;
 const BEND: f32 = 0.035;
+type Path = [Vec3; STEPS + 1];
 type Magazines = [Option<Transform>; 2];
 type Arms = [[Vec3; 3]; 2];
 
@@ -109,7 +118,8 @@ fn drape(
     capsules: &[Capsule],
     magazines: &Magazines,
     guided: Option<Transform>,
-) -> [Vec3; STEPS + 1] {
+    previous: Option<&Path>,
+) -> Path {
     // When loaded, keep both runs close to the carrier. With the gun
     // forward let the long run hang outside the support elbow.
     let carry = ((-end.z - 0.31) / 0.28).clamp(0., 1.);
@@ -139,6 +149,16 @@ fn drape(
         }
         p
     });
+    // A steep aim or a draw can put the free-hanging curve through
+    // the arm. Carry the last route with the swivel, then let it move
+    // one bend radius toward free hang before resolving contacts.
+    if let Some(old) = previous {
+        let travel = end - old[STEPS];
+        for i in 1..STEPS {
+            let at = old[i] + travel * (i as f32 / STEPS as f32);
+            path[i] = at + (path[i] - at).clamp_length_max(BEND);
+        }
+    }
     let margin = (WIDTH * 0.5).hypot(THICKNESS * 0.5) + 0.004;
     for _ in 0..18 {
         resample(&mut path);
@@ -197,6 +217,7 @@ fn webbing(
     rifle: Transform,
     arms: Arms,
     mags: Magazines,
+    front: &mut Option<Path>,
 ) -> Mesh {
     let local = |p| chest.rotation.inverse() * (p - chest.translation);
     let face = local(head.transform_point(vec3(0., 0.65, -0.055)));
@@ -246,8 +267,16 @@ fn webbing(
             &capsules,
             &magazines,
             guided,
-        )
-        .map(|p| chest.transform_point(p));
+            if socket == FRONT {
+                front.as_ref()
+            } else {
+                None
+            },
+        );
+        if socket == FRONT {
+            *front = Some(path);
+        }
+        let path = path.map(|p| chest.transform_point(p));
         // Lay both tails flat when they are pulled across the plate.
         let across = ((end.z + 0.3) / 0.28).clamp(0., 1.);
         let initial = if socket == FRONT { Vec3::X } else { Vec3::Y };
@@ -346,13 +375,15 @@ pub(super) fn draw(
     for (entity, parent, mut sling, mut visible, mesh) in &mut slings {
         let shown = looks
             .iter()
-            .any(|(l, v)| l.owner == sling.0 && *v != Visibility::Hidden);
+            .any(|(l, v)| l.owner == sling.owner && *v != Visibility::Hidden);
         visible.set_if_neq(if shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
         if !shown {
+            sling.front = None;
+            sling.pose = None;
             continue;
         }
         let mut mags = [None; 2];
@@ -418,14 +449,14 @@ pub(super) fn draw(
         };
         // Sleeping bodies retain their last uploaded mesh.
         let pose = ([chest, head, rifle], sleeves, mags);
-        if sling.1 == Some(pose) {
+        if sling.pose == Some(pose) {
             continue;
         }
-        sling.1 = Some(pose);
+        sling.pose = Some(pose);
         for [shoulder, elbow, wrist] in &mut sleeves {
             *elbow = crate::skeleton::elbow(*shoulder, *wrist, *elbow);
         }
-        let shape = webbing(chest, head, rifle, sleeves, mags);
+        let shape = webbing(chest, head, rifle, sleeves, mags, &mut sling.front);
         if let Some(mesh) = mesh {
             if let Some(mut old) = meshes.get_mut(&mesh.0) {
                 *old = shape;
@@ -437,7 +468,7 @@ pub(super) fn draw(
                 bevy::camera::visibility::NoAutoAabb,
                 bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-2.), Vec3::splat(2.)),
             ));
-            if sling.0 == Owner::Local {
+            if sling.owner == Owner::Local {
                 child.insert((
                     MeshMaterial3d(shadow.0.clone()),
                     crate::client::flashlight::own_body(),
@@ -464,7 +495,14 @@ fn webbing_follows_both_swivels_and_takes_up_slack() {
     let chest = Transform::from_rotation(Quat::from_rotation_y(0.7));
     let midpoint = |span| {
         let rifle = chest * Transform::from_xyz(0., 0.389, 0.38 - span);
-        let mesh = webbing(chest, chest, rifle, [[Vec3::splat(3.); 3]; 2], [None; 2]);
+        let mesh = webbing(
+            chest,
+            chest,
+            rifle,
+            [[Vec3::splat(3.); 3]; 2],
+            [None; 2],
+            &mut None,
+        );
         let points = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()
@@ -499,7 +537,14 @@ fn webbing_follows_both_swivels_and_takes_up_slack() {
         .with_rotation(Quat::from_xyzw(0.165, 0.744, 0.606, -0.228).normalize());
     let low = Transform::from_xyz(-0.141, 0.046, 0.456)
         .with_rotation(Quat::from_xyzw(-0.272, -0.259, 0.671, 0.639).normalize());
-    let landed = webbing(chest, chest, low, [[Vec3::splat(3.); 3]; 2], [None; 2]);
+    let landed = webbing(
+        chest,
+        chest,
+        low,
+        [[Vec3::splat(3.); 3]; 2],
+        [None; 2],
+        &mut None,
+    );
     assert!(
         landed
             .attribute(Mesh::ATTRIBUTE_POSITION)
@@ -541,7 +586,9 @@ fn the_dressed_sling_clears_the_sleeve_and_rounds_the_edge_of_the_plate() {
             .chain(collapse::arm_capsules(arm))
             .map(Capsule::new)
             .collect();
-        let path = drape(end, true, slack, down, 1., &obstacles, &[None; 2], None);
+        let path = drape(
+            end, true, slack, down, 1., &obstacles, &[None; 2], None, None,
+        );
         for triple in path.windows(3) {
             let a = triple[1] - triple[0];
             let b = triple[2] - triple[1];
@@ -588,6 +635,7 @@ fn the_front_run_stays_outside_the_sleeve_as_the_chest_rolls() {
             &obstacles,
             &[None; 2],
             None,
+            None,
         )
     };
     let a = path(
@@ -605,7 +653,7 @@ fn the_front_run_stays_outside_the_sleeve_as_the_chest_rolls() {
 fn the_front_run_clears_the_rising_forearm_without_crossing_it() {
     // Movement restart, 0.667 to 0.700 s. The swivel travels 15 mm,
     // but choosing the opposite side of the sleeve moved the web 144 mm.
-    let mut previous: Option<[Vec3; STEPS + 1]> = None;
+    let mut previous: Option<Path> = None;
     for step in 0..=8 {
         let t = step as f32 / 8.;
         let arm = [
@@ -626,6 +674,7 @@ fn the_front_run_clears_the_rising_forearm_without_crossing_it() {
             &obstacles,
             &[None; 2],
             None,
+            None,
         );
         if let Some(old) = previous {
             for (p, q) in old.into_iter().zip(path) {
@@ -634,6 +683,41 @@ fn the_front_run_clears_the_rising_forearm_without_crossing_it() {
         }
         previous = Some(path);
     }
+}
+
+#[test]
+fn lowering_from_high_aim_keeps_the_web_on_the_same_side() {
+    // At 30 Hz the swivel moves 20 mm. Starting from a fresh curve
+    // at the second sample sent the middle of the strap through 192 mm.
+    let route = |t: f32, previous| {
+        let arm = [
+            vec3(-0.2017, 0.4789, -0.1084).lerp(vec3(-0.2037, 0.4739, -0.1067), t),
+            vec3(-0.2019, 0.4748, -0.4284).lerp(vec3(-0.2026, 0.4609, -0.4265), t),
+            vec3(-0.0337, 0.6729, -0.4368).lerp(vec3(-0.0343, 0.6588, -0.4359), t),
+        ];
+        let obstacles: Vec<_> = collapse::chest_capsules()
+            .chain(collapse::arm_capsules(arm))
+            .map(Capsule::new)
+            .collect();
+        drape(
+            vec3(-0.0030, 0.7967, -0.5539).lerp(vec3(-0.0039, 0.7776, -0.5582), t),
+            true,
+            0.5365 + 0.0234 * t,
+            vec3(-0.0097, -0.9757, -0.2188).lerp(vec3(-0.0099, -0.9716, -0.2365), t),
+            1.,
+            &obstacles,
+            &[None; 2],
+            None,
+            previous,
+        )
+    };
+    let a = route(0., None);
+    let b = route(1., Some(&a));
+    assert!(
+        a.into_iter()
+            .zip(b)
+            .all(|(p, q)| p.distance(q) < WIDTH * 2.)
+    );
 }
 
 #[test]
@@ -667,8 +751,18 @@ fn the_loose_magazine_clears_the_webbing_between_draws() {
         ),
     ];
     let paths = frames.map(|(end, down, slack, m)| {
-        drape(end, true, slack, down, 1., &[], &[Some(m), None], None)
-            .map(|p| m.rotation.inverse() * (p - m.translation))
+        drape(
+            end,
+            true,
+            slack,
+            down,
+            1.,
+            &[],
+            &[Some(m), None],
+            None,
+            None,
+        )
+        .map(|p| m.rotation.inverse() * (p - m.translation))
     });
     let half = vec3(0.027, 0.102, 0.045);
     for pair in paths.windows(2) {
@@ -701,6 +795,7 @@ fn prone_sling_clears_both_magazines_through_the_reload() {
     let mut clearance = f32::INFINITY;
     let mut magazine = super::handling::Magazine::default();
     let map = sim::Range::default();
+    let mut front = None;
     let mut last: Vec<Vec3> = vec![];
     let mut peak = 0f32;
     let steps = (sim::RELOAD_SECONDS * 30.).round() as usize;
@@ -736,6 +831,7 @@ fn prone_sling_clears_both_magazines_through_the_reload() {
             gun,
             sleeves,
             [Some(mag), empty],
+            &mut front,
         );
         let vertices = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
