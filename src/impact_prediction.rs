@@ -218,6 +218,7 @@ mod tests {
         let hit = Hit {
             surface: 0,
             name: "wall",
+            material: crate::sim::material::Material::named("wall"),
             point,
             normal: Vec3::Z,
         };

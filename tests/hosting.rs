@@ -29,6 +29,8 @@ fn a_hosted_game_runs_until_its_host_drops_it() {
     let mut hosted = Hosted::start_with(program, hosting).unwrap();
     let address = hosted.address();
     let mut client = hosting::join_own(&address, hosted.secret(), |_| {}).unwrap();
+    // The host waits out of the world until the game has built the map.
+    client.spawn().unwrap();
     let (mut map, mut player) = client.world();
     for _ in 0..64 * 8 {
         client

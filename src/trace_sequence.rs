@@ -36,19 +36,42 @@ enum Action {
     Magazine,
     Bolt,
     Throw,
+    Pistol,
+    Rocket,
+    Sopmod,
+}
+
+impl Plan {
+    fn weapon(&self) -> Option<RifleVariant> {
+        match self.action {
+            Some(Action::Pistol) => Some(RifleVariant::Pistol),
+            Some(Action::Bolt) => Some(RifleVariant::SniperBolt),
+            Some(Action::Sopmod) => Some(RifleVariant::Suppressed),
+            _ => None,
+        }
+    }
 }
 
 // Offline parades have no scoreboard to supply the remote rifle label.
 pub(in crate::client) fn parade_rifle() -> Option<&'static str> {
-    (plan()?.action == Some(Action::Bolt)).then(|| RifleVariant::SniperBolt.specs().label)
+    Some(plan()?.weapon()?.specs().label)
 }
 
 static PLAN: OnceLock<Plan> = OnceLock::new();
 
-pub(super) fn install() {
+pub(super) fn install(app: &mut App) {
     if let Ok(spec) = std::env::var("FC_PARADE_SEQUENCE") {
-        let plan = serde_json::from_str(&spec).expect("FC_PARADE_SEQUENCE JSON");
+        let plan: Plan = serde_json::from_str(&spec).expect("FC_PARADE_SEQUENCE JSON");
+        let rocket = plan.action == Some(Action::Rocket);
         assert!(PLAN.set(plan).is_ok());
+        if rocket {
+            app.add_systems(
+                Update,
+                launch
+                    .after(crate::client::kit::remotes)
+                    .before(crate::client::rocket_launcher::fly),
+            );
+        }
     }
 }
 
@@ -61,6 +84,16 @@ fn plan() -> Option<&'static Plan> {
 pub(super) struct Cue {
     index: u32,
     pub(super) shot: bool,
+    launch: Option<crate::net::GrenadeCue>,
+}
+
+// Feed the simulated launch to the same renderer as a remote network cue.
+fn launch(mut controls: ResMut<crate::client::Controls>) {
+    sample(|s| {
+        if let Some(cue) = s.cue.launch.take() {
+            controls.rocket_cues.push(cue);
+        }
+    });
 }
 
 fn angle(keys: &[(u32, f32)], i: u32) -> Option<f32> {
@@ -75,7 +108,11 @@ fn angle(keys: &[(u32, f32)], i: u32) -> Option<f32> {
 
 impl Plan {
     // Reconstruct from the start so querying a frame twice cannot fire twice.
-    fn apply(&self, i: u32, pose: &mut Pose, map: &Range) -> bool {
+    fn apply(&self, i: u32, pose: &mut Pose, map: &Range) -> Cue {
+        let mut cue = Cue {
+            index: i,
+            ..default()
+        };
         let aiming = |f| (self.aim[0]..self.aim[1]).contains(&f);
         pose.aiming = pose.alive() && aiming(i);
         if let Some(pitch) = angle(&self.pitch, i) {
@@ -83,7 +120,7 @@ impl Plan {
         }
         let [first, end] = self.fire;
         if self.action.is_none() && (first >= end || i < first) {
-            return false;
+            return cue;
         }
         let mut p = Player {
             feet: pose.feet,
@@ -93,14 +130,23 @@ impl Plan {
             ..default()
         };
         match self.action {
-            Some(Action::Bolt) => p.select_rifle(RifleVariant::SniperBolt),
+            Some(Action::Pistol) => {
+                p.switch_weapon(WeaponSlot::Pistol);
+                p.equip = 0.;
+            }
+            Some(Action::Rocket) => {
+                p.select_kit(crate::sim::UnitRole::Grenadier, RifleVariant::Carbine)
+                    .unwrap();
+                p.switch_weapon(WeaponSlot::Rocket);
+                p.equip = 0.;
+            }
+            Some(Action::Sopmod | Action::Bolt) => p.select_rifle(self.weapon().unwrap()),
             Some(Action::Magazine) => p.ammo = 1,
             Some(Action::Throw) => p.frags = 1, // Last frag returns to rifle on release.
             _ => {}
         }
         let start = if self.action.is_some() { 0 } else { first };
         let mut next = 0;
-        let mut fired = false;
         for frame in start..=i {
             // Assign every sim tick to exactly one recorded interval.
             let last = ((frame - start) as f32 / RECORDING_RATE / DT).round() as u32;
@@ -125,19 +171,30 @@ impl Plan {
                         p.throw_frag(map).expect("recorded throw");
                     }
                 }
-                let shot = p.tick(
-                    map,
-                    (first..end).contains(&frame),
-                    pose.alive() && self.reload == Some(frame),
-                    DT,
-                );
-                fired |= frame == i && shot.is_some();
+                // One recorded frame spans multiple sim ticks. Release
+                // after launch so a second press on the empty tube
+                // does not start a reload in the same frame.
+                let fire = (first..end).contains(&frame)
+                    && (p.slot != WeaponSlot::Rocket || p.rocket_loaded);
+                let shot = p.tick(map, fire, pose.alive() && self.reload == Some(frame), DT);
+                cue.shot |= frame == i && shot.is_some();
+                if fire
+                    && p.slot == WeaponSlot::Rocket
+                    && let Some(launch) = p.fire_rocket()
+                    && frame == i
+                {
+                    cue.shot = true;
+                    cue.launch = Some(crate::net::GrenadeCue::Rocket {
+                        owner: pose.id,
+                        launch,
+                    });
+                }
                 next += 1;
             }
         }
         if self.action.is_some() {
             *pose = Pose::of(pose.id, &p).as_sent();
-            return fired;
+            return cue;
         }
         pose.glasses = p.slot == WeaponSlot::Binoculars;
         pose.ammo = p.ammo;
@@ -145,7 +202,8 @@ impl Plan {
         pose.pitch = p.pitch;
         pose.yaw = p.yaw;
         pose.reload = if pose.alive() { p.reload.max(0.) } else { 0. };
-        pose.alive() && fired
+        cue.shot &= pose.alive();
+        cue
     }
 }
 
@@ -161,11 +219,11 @@ pub(in crate::client) fn parade(shots: &Shots, map: &Range) -> Option<Vec<Pose>>
         poses.len() == 1 || plan.fire[0] >= plan.fire[1],
         "FC_PARADE_SEQUENCE fire requires one soldier"
     );
-    let mut shot = false;
+    let mut cue = Cue { index, ..default() };
     for pose in &mut poses {
-        shot |= plan.apply(index, pose, map);
+        cue = plan.apply(index, pose, map);
     }
-    sample(|s| s.cue = Cue { index, shot });
+    sample(|s| s.cue = cue);
     Some(poses)
 }
 
@@ -190,8 +248,8 @@ pub(in crate::client) fn action(id: u64, figure: &mut Figure, flashes: &mut Muzz
                 let left = plan.head.last().unwrap().0 - i;
                 figure.glance = figure.glance.lerp(yaw, (left as f32 / 8.).min(1.));
             }
-            if s.cue.shot {
-                flashes.trigger_remote(id);
+            if s.cue.shot && plan.action != Some(Action::Rocket) {
+                flashes.trigger_remote(id, plan.weapon().unwrap_or_default());
             }
         });
     }
@@ -218,7 +276,7 @@ mod tests {
         let sample = |spec: &str, i| {
             let plan: Plan = serde_json::from_str(spec).unwrap();
             let mut pose = Pose::of(1, &Player::default());
-            let fired = plan.apply(i, &mut pose, &map);
+            let fired = plan.apply(i, &mut pose, &map).shot;
             (fired, pose)
         };
         let bolt = r#"{"action":"bolt","fire":[10,11]}"#;
@@ -231,6 +289,35 @@ mod tests {
         assert_eq!(sample(toss, 98).1.action, HandAction::Frag(1.));
         assert!(matches!(sample(toss, 99).1.action, HandAction::Throw(t) if t < 0.06));
         assert_eq!(sample(toss, 131).1.action, HandAction::None);
+    }
+
+    #[test]
+    fn new_weapons_fire_once_and_keep_their_slot_across_the_wire() {
+        let map = Range::default();
+        for (action, rounds) in [
+            (Action::Pistol, 17),
+            (Action::Rocket, 1),
+            (Action::Sopmod, 30),
+        ] {
+            let plan = Plan {
+                action: Some(action),
+                aim: [2, 20],
+                fire: [10, 11],
+                ..default()
+            };
+            for i in [0, 9, 10, 11] {
+                let mut pose = Pose::of(1, &Player::default());
+                let cue = plan.apply(i, &mut pose, &map);
+                assert_eq!(cue.shot, i == 10);
+                assert_eq!(cue.launch.is_some(), i == 10 && action == Action::Rocket);
+                assert_eq!(pose.aiming, i >= 2);
+                assert_eq!(pose.pistol, action == Action::Pistol);
+                assert_eq!(pose.rocket, action == Action::Rocket);
+                assert_eq!(pose.reload, 0.);
+                assert_eq!(pose.action, crate::net::HandAction::None);
+                assert_eq!(pose.ammo, rounds - u8::from(i >= 10));
+            }
+        }
     }
 
     #[test]
@@ -247,7 +334,7 @@ mod tests {
         for i in 0..80 {
             let mut pose = Pose::of(1, &Player::default());
             pose.hp = if i < 70 { 100 } else { 0 };
-            let fired = plan.apply(i, &mut pose, &map);
+            let fired = plan.apply(i, &mut pose, &map).shot;
             if i >= 70 {
                 assert!(!fired && pose.reload == 0.);
                 continue;

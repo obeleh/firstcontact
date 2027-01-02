@@ -554,6 +554,247 @@ pub(super) fn grenade_grip(d: &mut Drivers, draw: f32, through: f32) {
     super::actions::throw_fingers(through, d);
 }
 
+/// A live weapon and the progress of the drawn sight lift. Keep this out
+/// of the shared skeleton and rewind, which also solve falls and stowed kit.
+#[derive(Clone, Copy)]
+pub(in crate::client) enum Grip {
+    Rifle,
+    Pistol,
+    Launcher(f32),
+}
+
+impl Grip {
+    pub(super) fn live(pose: &crate::net::Pose, handling: super::Handling) -> Option<(Self, f32)> {
+        let gun = if pose.rocket {
+            Self::Launcher(pose.reload)
+        } else if pose.pistol {
+            Self::Pistol
+        } else if handling.at_rifle() && handling.item == super::Item::Rifle {
+            Self::Rifle
+        } else {
+            return None;
+        };
+        Some((gun, handling.sights))
+    }
+}
+
+/// Bend the three links towards a pad contact. Work backwards from the
+/// surface for the knuckle location, then forwards through the blend so
+/// even the moving finger has the original bone lengths.
+fn seat_digit(
+    b: &mut [Transform],
+    first: usize,
+    frame: Quat,
+    pad: Vec3,
+    directions: [Vec3; 3],
+    weight: f32,
+) {
+    let hand = b[BONES[first].parent.unwrap()].rotation;
+    let mut start = pad;
+    let links = std::array::from_fn::<_, 3, _>(|j| {
+        let bone = &BONES[first + j];
+        let rest = bone.tail - bone.head;
+        let dir = frame * directions[j].normalize();
+        start -= dir * rest.length();
+        let turn = Quat::from_rotation_arc(hand * rest.normalize(), dir) * hand;
+        (rest, turn)
+    });
+    let mut at = b[first].translation.lerp(start, weight);
+    for (j, (rest, turn)) in links.into_iter().enumerate() {
+        let link = &mut b[first + j];
+        link.translation = at;
+        link.rotation = link.rotation.slerp(turn, weight);
+        at += link.rotation * rest;
+    }
+}
+
+/// Grip centre to the palm pad. The upright weapons have no stock to
+/// clear, so the heel sits closer to the back strap than on the rifle.
+pub(in crate::client) const UPRIGHT_PALM: Vec3 = vec3(0.023, -0.026, 0.);
+
+pub(in crate::client) fn upright(side: f32) -> Quat {
+    hand_turn(
+        side,
+        vec3(-side * 0.76, -0.06, 0.65),
+        vec3(-side * 0.57, 0.55, -0.61),
+    )
+}
+
+pub(in crate::client) fn brace(f: &mut injury::Figure) {
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        let w = wrist(side, f.hands[i], f.hand_rotations()[i]);
+        let s = f.shoulders[i];
+        f.elbows[i] = elbow(s, w, s + vec3(side * 0.22, -0.20, 0.04));
+    }
+}
+
+// Cross the front strap with the middle links, then hook the pads onto
+// the opposite cheek. The little finger ends closer to the front edge.
+fn strap(b: &mut [Transform], frame: Quat, origin: Vec3, side: f32, top: f32, weight: f32) {
+    let bases = FIRST[usize::from(side > 0.)];
+    for (j, &first) in bases.iter().enumerate().skip(if side > 0. { 2 } else { 1 }) {
+        let height = top - 0.019 * (j - 1) as f32;
+        let rake = -0.16 * height;
+        let depth = [-0.010, -0.004, 0.001, -0.002, -0.012][j];
+        seat_digit(
+            b,
+            first,
+            frame,
+            origin + frame * vec3(-side * 0.024, height, depth + rake),
+            [
+                vec3(-side * 0.54, -0.12, -0.84),
+                vec3(-side, 0., 0.),
+                vec3(-side * 0.31, 0., 0.95),
+            ],
+            weight,
+        );
+    }
+    seat_digit(
+        b,
+        bases[0],
+        frame,
+        origin + frame * vec3(-side * 0.026, top + 0.014, -0.009),
+        [
+            vec3(-side * 0.8, 0.40, 0.45),
+            vec3(-side, 0.26, 0.),
+            vec3(-side * 0.22, 0., -1.),
+        ],
+        weight,
+    );
+}
+
+// Match the M18 view glove: the left thumb points forward below the
+// firing thumb. Four pads cross the *outside* of the right fist.
+fn pistol_wrap(b: &mut [Transform], frame: Quat, origin: Vec3, weight: f32) {
+    seat_digit(
+        b,
+        FINGER1_1_L,
+        frame,
+        origin + frame * vec3(-0.041, 0.001, -0.058),
+        [
+            vec3(0.55, 0.58, -0.6),
+            vec3(0.32, 0.25, -0.91),
+            vec3(0.08, 0., -1.),
+        ],
+        weight,
+    );
+    for (j, &first) in FIRST[0][1..].iter().enumerate() {
+        let pad = vec3(
+            [0.030, 0.039, 0.033, 0.016][j],
+            -0.021 - j as f32 * 0.019,
+            [-0.042, -0.041, -0.038, -0.036][j],
+        );
+        seat_digit(
+            b,
+            first,
+            frame,
+            origin + frame * pad,
+            [vec3(0.88, -0.18, -0.45), Vec3::X, vec3(0.90, 0., 0.44)],
+            weight,
+        );
+    }
+}
+
+pub(in crate::client) fn solve_live(
+    d: &mut Drivers,
+    grip: Option<(Grip, f32)>,
+) -> [Transform; BONES.len()] {
+    if matches!(grip, Some((Grip::Launcher(_), _))) {
+        // A launcher passes the hidden rifle magazine on the way back.
+        // Blend the vertical wrap into a shallow cup for the wider case,
+        // never into the proximity-driven rifle reload fingers.
+        d.fingers[0] = [0.42, 0.25, 0.30, 0.32, 0.27];
+    }
+    let mut b = solve_grip(d);
+    if let Some(grip) = grip {
+        weapon_fingers(d, &mut b, grip);
+    }
+    b
+}
+
+fn weapon_fingers(d: &Drivers, b: &mut [Transform], (gun, sights): (Grip, f32)) {
+    // All coordinates relative to the grip centre. The pad centre sits
+    // one glove thickness ahead of the curved trigger face.
+    let (frame, offset, trigger) = match gun {
+        Grip::Rifle => {
+            let Some(turn) = d.rifle else { return };
+            (
+                turn,
+                injury::PALM - injury::GRIP - Vec3::Z * 0.008,
+                vec3(-0.006, 0.011, -0.066),
+            )
+        }
+        Grip::Pistol => (
+            d.arms.rotation,
+            crate::client::pistol::FIRING_PAD,
+            vec3(-0.006, 0.012, -0.062),
+        ),
+        Grip::Launcher(left) => (
+            d.arms.rotation * crate::client::rocket_launcher::worn_pose(left).rotation,
+            UPRIGHT_PALM,
+            vec3(-0.006, 0.025, -0.062),
+        ),
+    };
+    let origin = d.held[1] - frame * offset;
+    if matches!(gun, Grip::Pistol) {
+        strap(b, frame, origin, 1., 0., 1.);
+        let rest = origin + frame * crate::client::pistol::WRAP_PAD;
+        let wrap = (1. - d.held[0].distance(rest) / 0.070).clamp(0., 1.);
+        pistol_wrap(b, frame, origin, wrap);
+    }
+    if let Grip::Launcher(left) = gun {
+        strap(b, frame, origin, 1., 0.014, 1.);
+        // Open in the palm frame so a departing hand cannot stretch
+        // back towards the handle as the tube turns across the chest.
+        let support = d.hands[0] * upright(-1.).inverse();
+        strap(
+            b,
+            support,
+            d.held[0] - support * UPRIGHT_PALM.with_x(-UPRIGHT_PALM.x),
+            -1.,
+            0.026,
+            1. - crate::client::rocket_launcher::off_grip(left),
+        );
+    }
+    let index = FIRST[1][1];
+    if !matches!(gun, Grip::Rifle) {
+        // Rest against the receiver, clear of the guard.
+        seat_digit(
+            b,
+            index,
+            frame,
+            origin + frame * vec3(0.032, trigger.y + 0.027, -0.100),
+            [
+                vec3(0.04, 0.33, -1.),
+                vec3(-0.10, 0.08, -1.),
+                vec3(-0.14, 0., -1.),
+            ],
+            1.,
+        );
+    }
+    // Start straightening the index as soon as the reload starts.
+    // Waiting for the sight lift to fade stacks the finger turn on
+    // the fastest part of the swing. Reverse the limit on return.
+    let (hook, curl) = if let Grip::Launcher(left) = gun {
+        let travel = left.min(crate::sim::rocket::RELOAD_SECONDS - left);
+        (-0.72, sights.min((1. - travel / 0.4).max(0.)))
+    } else {
+        (0.06, sights)
+    };
+    seat_digit(
+        b,
+        index,
+        frame,
+        origin + frame * trigger,
+        [
+            vec3(0.10, -0.33, -1.),
+            vec3(-0.76, -0.15, -0.65),
+            vec3(-1., 0., hook),
+        ],
+        curl,
+    );
+}
+
 // A small change of palm position can uncurl an entire finger. Budget
 // the solved phalanges, both relative to their parent and in the body.
 pub(super) fn finger_seconds(
@@ -639,6 +880,152 @@ mod tests {
         }
         println!("Seated glove worst gap {:.2} mm", worst * 1000.);
         assert!(worst < 0.003);
+    }
+
+    #[test]
+    fn launcher_support_pads_wrap_the_far_cheek_of_the_raked_handle() {
+        use crate::client::rocket_launcher;
+        for aim in [0., 0.5, 1.] {
+            let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., aim);
+            rocket_launcher::hold(&mut f, default());
+            super::super::collapse::tests::check_action(&f);
+            let d = Drivers {
+                rifle: None,
+                ..f.drivers()
+            };
+            let mut b = solve_grip(&d);
+            weapon_fingers(&d, &mut b, (Grip::Launcher(0.), aim));
+            let gun = f.arms * rocket_launcher::worn_pose(0.);
+            let grip = gun.transform_point(vec3(0., -0.115, -0.4));
+            for base in &FIRST[0][1..] {
+                let p = gun.rotation.inverse() * (tip(&b, *base) - grip);
+                // 15 mm half width, 9 mm of glove, 16% back rake.
+                assert!(
+                    (p.x - 0.024).abs() < 0.003 && (p.z + 0.16 * p.y).abs() < 0.016,
+                    "{p}"
+                );
+                assert!((-0.049..0.045).contains(&p.y));
+            }
+        }
+    }
+
+    #[test]
+    fn pistol_wrap_separates_the_gloves_through_the_lift() {
+        use avian3d::parry::{
+            math::Pose, query::details::closest_points_segment_segment_with_locations,
+            shape::Segment,
+        };
+        let mut closest = f32::INFINITY;
+        let mut deviation = 0f32;
+        for step in 0..=20 {
+            let aim = step as f32 / 20.;
+            let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., aim);
+            crate::client::pistol::hold(&mut f);
+            super::super::collapse::tests::check_action(&f);
+            let d = Drivers {
+                rifle: None,
+                ..f.drivers()
+            };
+            let mut b = solve_grip(&d);
+            weapon_fingers(&d, &mut b, (Grip::Pistol, aim));
+            for (i, (elbow, wrist)) in [(LOWERARM01_L, WRIST_L), (LOWERARM01_R, WRIST_R)]
+                .into_iter()
+                .enumerate()
+            {
+                let fore = (b[wrist].translation - b[elbow].translation).normalize();
+                let thumb = b[wrist].rotation * super::super::wrist_thumb(i);
+                deviation = deviation.max(fore.dot(thumb).asin().abs().to_degrees());
+            }
+            let local = |v| f.arms.rotation.inverse() * v;
+            let thumbs = local(tip(&b, FINGER1_1_L) - tip(&b, FINGER1_1_R));
+            assert!(thumbs.y < -0.010 && thumbs.z < -0.035);
+            for (left, right) in FIRST[0][1..].iter().zip(&FIRST[1][2..]) {
+                assert!(local(b[*left + 1].translation - b[*right + 1].translation).z < -0.015);
+            }
+            let link = |j: usize| {
+                Segment::new(
+                    b[j].translation.into(),
+                    b[j].transform_point(BONES[j].tail - BONES[j].head).into(),
+                )
+            };
+            for l in FINGER1_1_L..=FINGER5_3_L {
+                for r in FINGER1_1_R..=FINGER5_3_R {
+                    let (a, b) = (link(l), link(r));
+                    let (u, v) =
+                        closest_points_segment_segment_with_locations(&Pose::IDENTITY, &a, &b);
+                    let x: Vec3 = a.point_at(&u).into();
+                    let y: Vec3 = b.point_at(&v).into();
+                    closest = closest.min(x.distance(y));
+                }
+            }
+        }
+        println!("M18 closest digit centres {closest:.4} m, peak deviation {deviation:.2} deg");
+        // Allow room for the padded glove surface on both sides.
+        assert!(closest >= 0.022 && deviation < 25.);
+    }
+
+    #[test]
+    fn index_enters_the_guard_with_the_sights_and_returns_to_the_receiver() {
+        use crate::client::{pistol, rocket_launcher};
+        for gun in [Grip::Rifle, Grip::Pistol, Grip::Launcher(0.)] {
+            let mut last: Option<[Transform; BONES.len()]> = None;
+            let mut peak = 0f32;
+            for step in (0..=24).chain((0..24).rev()) {
+                let t = step as f32 / 24.;
+                let mut f = Figure::with_aim(&Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., t);
+                let (prop, trigger) = match gun {
+                    Grip::Rifle => {
+                        super::super::AimSpring::default().pose(&mut f, 0.);
+                        (
+                            ArmJoint::Rifle.pose(&f) * Transform::from_translation(injury::RIFLE),
+                            vec3(0., -0.123, -0.339),
+                        )
+                    }
+                    Grip::Pistol => {
+                        pistol::hold(&mut f);
+                        (
+                            Transform::from_translation(injury::RIFLE + f.raise),
+                            vec3(0., -0.062, -0.472),
+                        )
+                    }
+                    Grip::Launcher(_) => {
+                        rocket_launcher::hold(&mut f, default());
+                        (rocket_launcher::worn_pose(0.), vec3(0., -0.090, -0.250))
+                    }
+                };
+                let prop = f.arms * prop;
+                let mut d = f.drivers();
+                if !matches!(gun, Grip::Rifle) {
+                    d.rifle = None;
+                }
+                let mut b = solve_grip(&d);
+                let support = tip(&b, FINGER3_1_L);
+                weapon_fingers(&d, &mut b, (gun, t));
+                if matches!(gun, Grip::Rifle) {
+                    assert_eq!(tip(&b, FINGER3_1_L), support);
+                }
+                let pad = prop.rotation.inverse() * (tip(&b, FINGER2_1_R) - prop.translation);
+                let delta = pad - trigger;
+                if step == 0 {
+                    assert!(delta.x > 0.025 && delta.y > 0.017, "{delta}");
+                } else if step == 24 {
+                    assert!(
+                        delta.xy().length() < 0.010 && (-0.014..-0.007).contains(&delta.z),
+                        "{delta}"
+                    );
+                }
+                if let Some(prev) = last {
+                    for i in FINGER2_1_R..=FINGER2_3_R {
+                        peak = peak.max(
+                            prev[i].rotation.angle_between(b[i].rotation).to_degrees() * 24. * 2.8,
+                        );
+                    }
+                }
+                last = Some(b);
+            }
+            println!("Index peak {peak:.1} deg/s");
+            assert!(peak < 400.);
+        }
     }
 
     #[test]

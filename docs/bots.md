@@ -3,6 +3,14 @@
 Bots plan routes over the walkable ground of any map: the bundled native maps and maps converted
 from other formats. The code is in `src/nav.rs` and `src/bot.rs` (#177).
 
+## Weapons
+
+Bots always bring a mix. The server measures once per map how far a soldier sees around its spawns.
+Where that is short, as on Embassy, most carry the M4A1, its suppressed version or the M16A4.
+The more open the map, the more bring the MK12 and the sniper rifles, which they fire from farther
+away. A bot takes another weapon from the mix each time it spawns. With an empty rifle, or a bolt
+action at arm's length, it draws the pistol.
+
 ## Objectives and squad decisions
 
 During live team rounds the server assigns objective posts in living bot seat order.
@@ -35,6 +43,21 @@ destinations. Bots still fight visible threats and take cover.
 
 A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
 Cover and grenades are also not routed.
+
+### Pace
+
+A bot sprints only while it knows of no enemy within 30 m. Closer to a remembered
+enemy it walks with its rifle up, so it is quieter (heard from 12 m, not 25 m) and
+ready to fire when the enemy appears. Within 10 m, bots of skill 2 and up shuffle,
+which is heard from about a metre. Objective runners walk but never shuffle, and a
+dash into cover is still a sprint. A shuffling bot counts as stuck only below a
+quarter of its slower pace.
+
+### Looking round corners
+
+On a route, a bot with no known enemy looks where it walks. Within 6 m of a corner
+where the route turns more than about 45°, it looks 4 m along the next leg instead:
+the angle that opens first as it rounds the corner.
 
 ## Patrols, spacing and raised positions
 
@@ -125,7 +148,8 @@ a visual sighting or authorizes a shot.
 
 ## Cover
 
-A bot takes cover in three cases: it is hit, its magazine is empty, or it has finished a burst. It
+A bot takes cover in four cases: it is hit, it is pinned (see
+[Suppression](#suppression)), its magazine is empty, or it has finished a burst. It
 looks for cover from its target's eye (#178). The search samples the ground around the bot in rings
 0.75 m apart, out to 9 m. At 50 HP or less, or when the team is outnumbered,
 the bot searches only the first three rings (2.25 m) to avoid a long exposed run. A sample is cover when all of these hold:
@@ -153,6 +177,22 @@ out only until it has a clear shot. The original cover deadline still ends the p
 Outside the cover cycle, a bot facing a visible target beyond 7 m can kneel to reduce
 its silhouette. It first checks a lower line to the target’s chest so a low wall does
 not block the shot. Jogging bots and assigned objective runners skip this stance change.
+A pinned bot kneels at any range.
+
+### Suppression
+
+An enemy round that passes within 1.5 m of a bot's body, or stops within 3 m of it
+(for example in the bot's own cover), raises the bot's suppression. A close round
+adds more. Suppression fades to about a third 1.6 s after the fire stops. Skill
+scales how much a bot feels it: skill 1 feels 115%, skill 5 feels 55%.
+
+- **Aim:** the bot's aim error grows by a factor of 1 + 1.5 × felt suppression.
+- **Decisions:** the reaction time before a shot runs up to half as fast.
+- **Pinned:** above 0.45 felt suppression, the bot takes cover without being hit.
+  It stays down past the usual cover deadline and does not peek until the fire
+  slackens below that level.
+
+A near miss tells the bot nothing about the shooter. It hears the gunshot as usual.
 
 ## Team tactics
 

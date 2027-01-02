@@ -66,7 +66,11 @@ struct Wire {
     output: Vec<u8>,
     last_read: Instant,
     last_edit: Option<Instant>,
+    /// How long the peer may send nothing before it counts as stalled.
+    patience: Duration,
 }
+/// A peer that sends nothing for this long has stalled.
+const STALL: Duration = Duration::from_secs(8);
 impl Wire {
     fn new(socket: TcpStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
@@ -77,6 +81,7 @@ impl Wire {
             output: vec![],
             last_read: Instant::now(),
             last_edit: None,
+            patience: STALL,
         })
     }
     // A client rebuilding a large imported scene can miss several input
@@ -113,11 +118,12 @@ impl Wire {
                     self.input.extend_from_slice(&buf[..n]);
                     self.last_read = Instant::now();
                 }
-                // Stalled means the peer has sent nothing for 8 s. Data that
-                // waits in the socket while this side is busy (a client
-                // loading a map) is read above, not taken for a stall.
+                // Stalled means the peer has sent nothing for `patience`
+                // (8 s, longer while it loads a map). Data that waits in the
+                // socket while this side is busy is read above, not taken
+                // for a stall.
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.last_read.elapsed() > Duration::from_secs(8)
+                    if self.last_read.elapsed() > self.patience
                         && self
                             .last_edit
                             .is_none_or(|sent| sent.elapsed() > Duration::from_secs(30))
@@ -302,6 +308,7 @@ impl Input {
         p.rechamber &= self.aim;
         let raise = match p.slot {
             WeaponSlot::Rifle => !p.rechamber && p.reload <= 0.,
+            WeaponSlot::Pistol => p.ready() && p.reload <= 0.,
             // Binoculars come up to the eyes once they are in hand (#680).
             WeaponSlot::Binoculars => p.ready(),
             WeaponSlot::Rocket => p.ready() && p.rocket_reload <= 0.,
@@ -311,7 +318,7 @@ impl Input {
         let handling = if p.slot == WeaponSlot::Rocket {
             crate::sim::rocket::ADS_SPEED
         } else {
-            p.rifle.specs().ads_speed
+            p.arm().specs().ads_speed
         };
         let step = DT * 6. * p.health.steadiness() * handling;
         p.ads += (zoom - p.ads).clamp(-step, step);
@@ -475,6 +482,8 @@ pub struct Pose {
     /// The leg a wound makes the soldier favour, so everyone sees the limp.
     pub limp: injury::Limp,
     pub action: HandAction,
+    /// The pistol in hand instead of the rifle.
+    pub pistol: bool,
 }
 impl Pose {
     /// Seconds left on the rifle's own reload; `reload` times the rocket
@@ -515,6 +524,7 @@ impl Pose {
             rocket: p.slot == WeaponSlot::Rocket,
             limp: p.health.limp,
             action: HandAction::of(p),
+            pistol: p.slot == WeaponSlot::Pistol,
         }
     }
 }
@@ -548,15 +558,20 @@ struct WirePose {
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
-    /// Rounds in bits 0 to 4 (at most 30), action present in bit 5, flashlight
-    /// in bit 6, binoculars in hand in bit 7 (#723). Older senders leave both
-    /// flags clear. A light needs a rifle in hand, so both flags together
-    /// mean the rocket launcher.
+    /// Rounds in bits 0 to 4. In the high three bits, 001 is the pistol,
+    /// 010 the torch, 100 binoculars, 110 the rocket. Hand actions only
+    /// occur without a pistol, binoculars or rocket, so 101 and 111
+    /// signal a packed action with the torch off and on respectively.
     ammo: u8,
 }
 impl From<Pose> for WirePose {
     fn from(p: Pose) -> Self {
-        let (speed, active) = packed::speed::pack(p.speed, p.action);
+        let action = if p.pistol || p.glasses || p.rocket {
+            HandAction::None
+        } else {
+            p.action
+        };
+        let (speed, active) = packed::speed::pack(p.speed, action);
         WirePose {
             stride: p.stride,
             speed,
@@ -572,15 +587,15 @@ impl From<Pose> for WirePose {
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
             ammo: p.ammo.min(31)
-                | u8::from(active) << 5
+                | u8::from(p.pistol || active) << 5
                 | u8::from(p.torch || p.rocket) << 6
-                | u8::from(p.glasses || p.rocket) << 7,
+                | u8::from(p.glasses || p.rocket || active) << 7,
         }
     }
 }
 impl From<WirePose> for Pose {
     fn from(w: WirePose) -> Self {
-        let (speed, action) = packed::speed::unpack(w.speed, w.ammo & 32 != 0);
+        let (speed, action) = packed::speed::unpack(w.speed, w.ammo & 0xa0 == 0xa0);
         Pose {
             stride: w.stride,
             speed,
@@ -597,11 +612,12 @@ impl From<WirePose> for Pose {
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
             ammo: w.ammo & 31,
+            pistol: w.ammo >> 5 == 1,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
-            glasses: w.ammo & 192 == 128,
-            torch: w.ammo & 192 == 64,
-            rocket: w.ammo & 192 == 192,
+            glasses: w.ammo >> 5 == 4,
+            torch: matches!(w.ammo >> 5, 2 | 7),
+            rocket: w.ammo >> 5 == 6,
         }
     }
 }
@@ -3021,7 +3037,9 @@ impl Peer {
             };
             match request {
                 // Only the door asks for proof, before a player has a seat.
-                transport::Request::Unlock(_) | transport::Request::MapAck => {}
+                transport::Request::Unlock(_)
+                | transport::Request::MapAck
+                | transport::Request::Spawn => {}
                 transport::Request::Movement(clip) => self.clips.push(clip),
                 transport::Request::Inputs(batch) => {
                     if let Some(stats) = &mut self.stats {
@@ -3486,7 +3504,7 @@ fn stagger_reloads(bots: &[Computer], peers: &[Peer], actions: &mut [Input]) {
     for (i, b) in bots.iter().enumerate() {
         let Some(team) = b.team else { continue };
         if !actions[i].reload
-            || b.player.ammo < 5
+            || b.player.ammo < b.player.arm().specs().capacity / 4
             || b.player.health.hp == 0
             || b.player.reload > 0.
         {
@@ -3500,7 +3518,7 @@ fn stagger_reloads(bots: &[Computer], peers: &[Peer], actions: &mut [Input]) {
                 && close(&m.player)
                 && (m.player.reload > 0.
                     || (actions[j].reload
-                        && m.player.ammo < m.player.rifle.specs().capacity
+                        && m.player.ammo < m.player.arm().specs().capacity
                         && (m.player.ammo, j) < (b.player.ammo, i)))
         }) || peers.iter().any(|m| {
             m.team == Some(team) && !m.player.noclip && m.player.reload > 0. && close(&m.player)
@@ -3819,13 +3837,20 @@ impl Computer {
         ) else {
             return;
         };
-        self.place(map.3, tick, feet);
+        self.place(map, tick, feet);
         println!("bot {} respawned at {:?}", self.id, feet);
     }
-    fn place(&mut self, level: Level, tick: u64, feet: Vec3) {
+    /// Takes the weapons that suit the map for a new life.
+    fn outfit(&mut self, map: &Range, tick: u64) {
+        let (role, rifle) = crate::bot::kit::kit_for(map.sight_line(), self.index, tick);
+        let _ = self.player.select_kit(role, rifle);
+    }
+
+    fn place(&mut self, map: &Range, tick: u64, feet: Vec3) {
         let team = self.team;
-        *self = Self::new(level, self.index, self.skill, tick);
+        *self = Self::new(map.3, self.index, self.skill, tick);
         self.team = team;
+        self.outfit(map, tick);
         self.spawn_feet = feet;
         self.player.feet = feet;
         self.player.yaw = feet.x.atan2(feet.z);
@@ -3844,6 +3869,7 @@ fn spread_new_bot(map: &Range, peers: &[Peer], bots: &mut [Computer], tick: u64)
     let Some((bot, others)) = bots.split_last_mut() else {
         return;
     };
+    bot.outfit(map, tick);
     let occupied = alive_feet(peers, others);
     let exposed = occupied.iter().any(|&(feet, team)| {
         (bot.team.is_none() || bot.team != team) && spawn_danger(map, bot.player.feet, &[feet]).1
@@ -3858,7 +3884,7 @@ fn spread_new_bot(map: &Range, peers: &[Peer], bots: &mut [Computer], tick: u64)
             bot.team,
         )
     {
-        bot.place(map.3, tick, feet);
+        bot.place(map, tick, feet);
     }
 }
 
@@ -3918,7 +3944,7 @@ fn seat_bot(peers: &[Peer], bots: &mut [Computer], at: usize, map: &Range, tick:
         None,
         bot.team,
     ) {
-        bot.place(map.3, tick, feet);
+        bot.place(map, tick, feet);
     }
     println!("bot {} plays for {:?}", bot.id, bot.team);
 }
@@ -4026,7 +4052,7 @@ fn start_match(
         let feet = respawn_site(map, b.player.feet, b.player.feet, &occupied, None, b.team)
             .unwrap_or(b.spawn_feet);
         occupied.push((feet, b.team));
-        b.place(map.3, tick, feet);
+        b.place(map, tick, feet);
     }
 }
 
@@ -4585,7 +4611,7 @@ fn serve_hosted(
                             seq: peer.ack,
                             shot,
                             landed: false,
-                            rifle: peer.player.rifle,
+                            rifle: peer.player.arm(),
                             rewind: combat.history.clock(tick, peer.shown),
                         });
                     }
@@ -5362,7 +5388,7 @@ fn serve_hosted(
                         .any(|s| s.id != sender && s.name.eq_ignore_ascii_case(raw))
                         || joining
                             .iter()
-                            .filter_map(|j| j.returning.as_ref()?.name.as_ref())
+                            .filter_map(map_join::Joining::name)
                             .any(|name| name.eq_ignore_ascii_case(raw))
                 };
                 match (words.next(), words.next()) {
@@ -5580,6 +5606,7 @@ fn serve_hosted(
             for (i, b) in bots.iter_mut().enumerate() {
                 let skill = b.brain.skill();
                 *b = Computer::new(level, i, skill, tick);
+                b.outfit(&map, tick);
             }
             for peer in peers.drain(..) {
                 let mut pending = map_join::Joining::new(peer.wire, peer.slot);
@@ -5818,7 +5845,7 @@ fn serve_hosted(
                         seq: tick,
                         shot,
                         landed: false,
-                        rifle: b.player.rifle,
+                        rifle: b.player.arm(),
                         rewind: Default::default(),
                     });
                 }
@@ -5861,7 +5888,8 @@ fn serve_hosted(
             .chain(bots.iter().map(|b| (b.id, b.team)))
             .collect();
         if game.is_some() && !bots.is_empty() {
-            for event in &events {
+            // A suppressed shot does not give its place away on the map.
+            for event in events.iter().filter(|e| !e.rifle.suppressed()) {
                 combat.map_shots.insert(event.shooter, event.id as u32);
             }
         }
@@ -5877,7 +5905,10 @@ fn serve_hosted(
                 .iter()
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
             {
-                b.brain.hear(&map, &b.player, e.shooter, e.shot.muzzle);
+                let carries = e.rifle.heard_share();
+                b.brain
+                    .hear_shot(&map, &b.player, e.shooter, e.shot.muzzle, carries);
+                b.brain.near_miss(&b.player, e.shot.muzzle, e.shot.end);
             }
         }
         let messages: Vec<_> = peers
@@ -5923,11 +5954,10 @@ fn serve_hosted(
                         .filter(|b| b.id != event.shooter)
                         .map(|b| (b.id, &b.player)),
                 );
-            let power = event.rifle.specs().damage_scale;
             let flight = combat
                 .history
                 .launch(&map, tick, event.rewind, event.shot, others)
-                .with_power(power);
+                .with_rifle(event.rifle);
             event.shot = flight.shot;
             combat.flights.push((*event, flight));
         }
@@ -6122,6 +6152,7 @@ fn serve_hosted(
         combat.blasts.retain(|&(_, at, _)| tick - at < 32);
         combat.smokes.retain_mut(|cloud| {
             cloud.tune(&tuning);
+            cloud.settle(&map);
             !cloud.step(DT)
         });
         for p in &mut peers {
@@ -6148,7 +6179,10 @@ fn serve_hosted(
                 if combat.smokes.len() >= MAX_SMOKES {
                     combat.smokes.remove(0);
                 }
-                combat.smokes.push(Smoke::new(frag.pos));
+                let mut cloud = Smoke::new(frag.pos);
+                cloud.tune(&tuning);
+                cloud.settle(&map);
+                combat.smokes.push(cloud);
                 println!("smoke {owner} deployed at {}", frag.pos);
                 return false;
             }
@@ -6209,6 +6243,9 @@ fn serve_hosted(
             false
         });
         let landed: Vec<Shot> = events.iter().filter(|e| e.landed).map(|e| e.shot).collect();
+        for shot in &landed {
+            puncture(&mut combat.smokes, Puncture::shot(shot), 0.);
+        }
         for event in cues {
             let sound = transport::Reply::Grenade(event);
             for peer in &mut peers {
@@ -6221,6 +6258,9 @@ fn serve_hosted(
             .filter(|&&(_, at, _)| at == tick)
             .map(|&(_, _, pos)| pos)
             .collect();
+        for &at in &fresh {
+            puncture(&mut combat.smokes, Puncture::Blast(at), 0.);
+        }
         combat.sensors.retain_mut(|sensor| {
             sensor.age += DT;
             let struck = sensor.struck(&landed, &fresh);
@@ -6339,7 +6379,7 @@ fn serve_hosted(
                     .map(|p| (p.id, &p.player))
                     .chain(bots.iter().map(|b| (b.id, &b.player)))
                     .find(|(shooter, _)| *shooter == id)
-                    .map(|(_, player)| player.rifle.specs().label)
+                    .map(|(_, player)| player.arm().specs().label)
             };
             let feed: Vec<_> = ended
                 .into_iter()
@@ -6614,7 +6654,8 @@ fn serve_hosted(
             }
             let mut pending = joining.swap_remove(i);
             let peer_ip = pending.wire.socket.peer_addr().ok().map(|a| a.ip());
-            let session = pending.returning.take().unwrap_or_else(|| {
+            let proved = pending.identity.take();
+            let mut session = pending.returning.take().unwrap_or_else(|| {
                 id += 1;
                 Session {
                     id,
@@ -6626,6 +6667,13 @@ fn serve_hosted(
                     team: None,
                 }
             });
+            let lobby_admin = proved.as_ref().is_some_and(|(_, admin)| *admin);
+            if let Some((name, admin)) = proved
+                && session.name.is_none()
+            {
+                session.name = Some(name);
+                session.admin |= admin;
+            }
             if pending.previous.is_some() {
                 pending.returning = Some(session);
                 joining.extend(pending.switch(&current_slug, level));
@@ -6644,6 +6692,9 @@ fn serve_hosted(
             } = session;
             if let Some(ref name) = restored_name {
                 let _ = wire.send(&transport::Reply::Identity(name.clone()));
+            }
+            if lobby_admin {
+                let _ = wire.send(&transport::Reply::Notice(LOBBY_ADMIN.into()));
             }
             if let Some(hosting) = hosting
                 && peer_ip.is_some_and(|ip| ip.is_loopback())
@@ -6732,6 +6783,9 @@ fn serve_hosted(
     }
 }
 
+#[cfg(feature = "client")]
+#[path = "demo.rs"]
+pub mod demo;
 #[path = "net_trace.rs"]
 mod net_trace;
 #[cfg(feature = "client")]
@@ -6840,7 +6894,58 @@ mod prediction {
         recorder: Option<crate::replay::Recorder>,
         /// When the newest kill already recorded arrived.
         recorded_kill: Option<Instant>,
+        /// The demo being recorded, if any.
+        demo: Option<demo::Recorder>,
+        /// The demo this session plays instead of a connection.
+        play: Option<Play>,
+        /// Whether the server has been asked to put this player in the world.
+        spawned: bool,
+        /// Wait for [`Client::spawn`] instead of spawning on the first
+        /// update, so the game can build the map first (#183).
+        hold: bool,
     }
+
+    /// An encoded snapshot and messages that set up a session.
+    type Standing = (Option<Vec<u8>>, Vec<Vec<u8>>);
+
+    struct Play {
+        demo: demo::Demo,
+        /// Ticks played so far.
+        next: u64,
+        /// When the demo's first tick is taken to have been.
+        epoch: Instant,
+        /// A chunk's opening snapshot and messages, for its first tick.
+        opening: Option<Standing>,
+        error: Option<String>,
+    }
+
+    impl Play {
+        fn now(&self) -> Instant {
+            self.epoch + Duration::from_secs_f64(self.next as f64 * f64::from(DT))
+        }
+
+        /// The next tick, or `None` at the end or where the file is damaged.
+        fn step(&mut self) -> Option<demo::Tick> {
+            let mut tick = match self.demo.tick(self.next) {
+                Ok(tick) => tick?,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return None;
+                }
+            };
+            if let Some((frame, replies)) = self.opening.take() {
+                tick.frames.splice(0..0, frame);
+                tick.replies.splice(0..0, replies);
+            }
+            self.next += 1;
+            Some(tick)
+        }
+    }
+
+    /// Chunks played unseen before the moment skipped to, so that the
+    /// killcam and the kill feed know what just happened.
+    const LEAD_CHUNKS: usize = 2;
+
     impl Client {
         pub fn world(&self) -> (Range, Player) {
             let mut world = self
@@ -6869,15 +6974,36 @@ mod prediction {
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
             Self::join(address, latency_ms, None, |_| {})
         }
+        /// Joins and enters the world at once.
         pub fn join(
             address: &str,
             latency_ms: u64,
             secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            Self::join_at(address, latency_ms, secret, false, progress)
+        }
+        /// Joins, but stays out of the world until [`Client::spawn`], so
+        /// the game can build the map first. Reconnections and map switches
+        /// of this connection wait the same way (#183).
+        pub fn join_held(
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            progress: impl FnMut(Progress),
+        ) -> io::Result<Self> {
+            Self::join_at(address, latency_ms, secret, true, progress)
+        }
+        fn join_at(
+            address: &str,
+            latency_ms: u64,
+            secret: Option<String>,
+            hold: bool,
             mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             progress(Progress::default());
             let wire = Wire::new(TcpStream::connect(address)?)?;
-            Self::join_on(wire, address, latency_ms, secret, progress)
+            Self::join_on(wire, address, latency_ms, secret, hold, progress)
         }
 
         fn join_on(
@@ -6885,22 +7011,44 @@ mod prediction {
             address: &str,
             latency_ms: u64,
             secret: Option<String>,
+            hold: bool,
             progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             let mut channel = transport::Channel::open(wire.socket.peer_addr()?, latency_ms);
             let (level, slot, server_revision) = channel.welcome(&mut wire, secret.as_deref())?;
             let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
+            if !hold {
+                wire.send(&transport::Request::Spawn)?;
+            }
             Ok(Self {
-                file,
-                revision: server_revision,
-                level,
-                slot,
                 latency_ms,
                 secret,
-                channel,
-                authoritative_tick: 0,
                 wire: Some(wire),
                 address: address.into(),
+                trace: net_trace::Trace::open(level, latency_ms),
+                spawned: !hold,
+                hold,
+                ..Self::fresh(file, (level, slot, server_revision), channel)
+            })
+        }
+
+        /// A session on `file` that has heard nothing yet.
+        fn fresh(
+            file: maps::MapFile,
+            (level, slot, revision): (Level, usize, [u8; 32]),
+            channel: transport::Channel,
+        ) -> Self {
+            Self {
+                file,
+                revision,
+                level,
+                slot,
+                latency_ms: 0,
+                secret: None,
+                channel,
+                authoritative_tick: 0,
+                wire: None,
+                address: String::new(),
                 retry: None,
                 retry_progress: default(),
                 switch_failures: 0,
@@ -6911,7 +7059,7 @@ mod prediction {
                 others: vec![],
                 tick: 0,
                 last_event: 0,
-                trace: net_trace::Trace::open(level, latency_ms),
+                trace: None,
                 correction: 0.,
                 shift: Vec3::ZERO,
                 playback: default(),
@@ -6936,16 +7084,200 @@ mod prediction {
                 error: None,
                 recorder: None,
                 recorded_kill: None,
-            })
+                demo: None,
+                play: None,
+                spawned: true,
+                hold: false,
+            }
         }
-        /// Starts recording what this client sees to a new replay file in
-        /// `dir` (#255). Kills already in the feed are left out.
-        pub fn record_to(
+
+        /// Now, or the time in the demo being played: what the HUD ages by.
+        pub fn clock(&self) -> Instant {
+            self.channel.now()
+        }
+
+        /// Whether the map is loaded but the player is not in the world yet.
+        pub fn loading(&self) -> bool {
+            self.wire.is_some() && !self.spawned
+        }
+        /// The revision of the map this connection plays.
+        pub fn revision(&self) -> [u8; 32] {
+            self.revision
+        }
+        /// Asks the server to put this player in the world. The server has
+        /// waited without reading this connection, so restart its clock.
+        pub fn spawn(&mut self) -> io::Result<()> {
+            let Some(wire) = &mut self.wire else {
+                return Ok(());
+            };
+            if !self.spawned {
+                self.spawned = true;
+                wire.last_read = Instant::now();
+                wire.send(&transport::Request::Spawn)?;
+            }
+            Ok(())
+        }
+
+        /// Starts recording a demo of this player's own game to `dir`.
+        pub fn start_demo(
             &mut self,
             dir: &std::path::Path,
             game_version: &str,
         ) -> io::Result<std::path::PathBuf> {
-            let header = crate::replay::Header {
+            let header = demo::Header {
+                about: self.about(game_version),
+                level: self.level,
+                slot: self.slot as u8,
+                revision: self.revision,
+            };
+            let map = serde_json::to_vec(&self.file).map_err(io::Error::other)?;
+            let recorder = demo::Recorder::create(dir, header, map)?;
+            let path = recorder.path().to_path_buf();
+            self.demo = Some(recorder);
+            Ok(path)
+        }
+        /// Stops recording the demo and returns where it is.
+        pub fn stop_demo(&mut self) -> Option<io::Result<std::path::PathBuf>> {
+            self.channel.kept = None;
+            self.demo.take().map(demo::Recorder::finish)
+        }
+        pub fn recording_demo(&self) -> bool {
+            self.demo.is_some()
+        }
+        /// The player's own state for the coming tick of the demo.
+        pub fn sit(&mut self, seat: demo::Seat) {
+            if let Some(demo) = &mut self.demo {
+                demo.sit(seat);
+            }
+        }
+        /// The aim on this drawn frame, for the demo.
+        pub fn note_look(&mut self, overstep: f32, aim: Vec2) {
+            if let Some(demo) = &mut self.demo
+                && let Err(e) = demo.look(overstep, aim)
+            {
+                self.end_demo(&format!("Demo stopped: {e}"));
+            }
+        }
+        /// Closes the demo file early and says why.
+        fn end_demo(&mut self, why: &str) {
+            if let Some(result) = self.stop_demo() {
+                let why = match result {
+                    Ok(_) => why.to_owned(),
+                    Err(e) => format!("{why} The demo could not be saved: {e}"),
+                };
+                self.channel.log.notice(why);
+            }
+        }
+        /// Everything a new session needs to carry on from here.
+        fn opening(&self, p: &Player, map: &Range, seat: demo::Seat) -> demo::Opening {
+            demo::Opening {
+                player: p.clone(),
+                steps: p.steps,
+                seat,
+                seq: self.seq,
+                pending: self.pending.iter().map(|(input, _)| *input).collect(),
+                noclip: self.acked_noclip,
+                last_event: self.last_event,
+                last_blast: self.last_blast,
+                frame: self.channel.newest(),
+                replies: self.channel.standing(map),
+            }
+        }
+
+        /// Opens a demo at its start, with its map and the player.
+        pub fn play_demo(mut demo: demo::Demo) -> io::Result<(Self, Range, Player, demo::Seat)> {
+            let file = demo.map().map_err(io::Error::other)?;
+            let header = &demo.header;
+            let place = (header.level, header.slot as usize, header.revision);
+            let mut session = Self::fresh(file, place, Default::default());
+            session.play = Some(Play {
+                demo,
+                next: 0,
+                epoch: Instant::now(),
+                opening: None,
+                error: None,
+            });
+            if session.file.spawns.is_empty() {
+                return Err(io::Error::other("the demo's map has no spawns"));
+            }
+            let mut map = session
+                .file
+                .to_range(session.level)
+                .map_err(io::Error::other)?;
+            map.4 = Some(session.revision);
+            let mut p = Player::default();
+            let seat = session.seek_demo(0, &mut p, &mut map)?;
+            Ok((session, map, p, seat))
+        }
+        /// Carries on from `tick` of the demo. Starts from an earlier chunk
+        /// and plays the ticks between without showing them. Returns the
+        /// player's own state there.
+        pub fn seek_demo(
+            &mut self,
+            tick: u64,
+            p: &mut Player,
+            map: &mut Range,
+        ) -> io::Result<demo::Seat> {
+            let Some(mut play) = self.play.take() else {
+                return Err(io::Error::other("no demo is playing"));
+            };
+            let tick = tick.min(play.demo.len());
+            let index = play.demo.index(tick).saturating_sub(LEAD_CHUNKS);
+            let (first, chunk) = play.demo.chunk(index).map_err(io::Error::other)?;
+            let opening = chunk.opening.clone();
+            play.next = first;
+            play.error = None;
+            play.opening = Some((opening.frame, opening.replies));
+            let place = (self.level, self.slot, self.revision);
+            *self = Self::fresh(
+                std::mem::take(&mut self.file),
+                place,
+                transport::Channel::default(),
+            );
+            self.playback = crate::playback::Playback::since(play.epoch);
+            self.channel.set_clock(play.now());
+            let now = self.channel.now();
+            self.pending = opening.pending.into_iter().map(|i| (i, now)).collect();
+            self.seq = opening.seq;
+            self.acked_noclip = opening.noclip;
+            self.last_event = opening.last_event;
+            self.last_blast = opening.last_blast;
+            self.play = Some(play);
+            *p = opening.player;
+            p.steps = opening.steps;
+            let mut seat = opening.seat;
+            while self.demo_ticks().is_some_and(|(next, _)| next < tick) {
+                seat = self.demo_seat().unwrap_or(seat);
+                self.update(Input::default(), p, map)?;
+                if self.demo_error().is_some() {
+                    break;
+                }
+            }
+            Ok(seat)
+        }
+        /// Ticks played and ticks in all, while this session plays a demo.
+        pub fn demo_ticks(&self) -> Option<(u64, u64)> {
+            self.play.as_ref().map(|p| (p.next, p.demo.len()))
+        }
+        pub fn demo_about(&self) -> Option<&crate::replay::Header> {
+            self.play.as_ref().map(|p| &p.demo.header.about)
+        }
+        /// Why the demo cannot be played further.
+        pub fn demo_error(&self) -> Option<&str> {
+            self.play.as_ref()?.error.as_deref()
+        }
+        /// The player's own state for the coming tick, if it changes there.
+        pub fn demo_seat(&mut self) -> Option<demo::Seat> {
+            let play = self.play.as_mut()?;
+            play.demo.seat(play.next)
+        }
+        /// Where the player aimed, `overstep` of a tick past the last one.
+        pub fn demo_look(&mut self, overstep: f32) -> Option<Vec2> {
+            let play = self.play.as_mut()?;
+            play.demo.look(play.next as f64 + f64::from(overstep))
+        }
+        fn about(&self, game_version: &str) -> crate::replay::Header {
+            crate::replay::Header {
                 game_version: game_version.into(),
                 // The map's own name: a custom map shares Castle's slot (#746).
                 map: crate::replay::map_name(&self.file.id),
@@ -6954,7 +7286,16 @@ mod prediction {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
                 me: self.id,
-            };
+            }
+        }
+        /// Starts recording what this client sees to a new replay file in
+        /// `dir` (#255). Kills already in the feed are left out.
+        pub fn record_to(
+            &mut self,
+            dir: &std::path::Path,
+            game_version: &str,
+        ) -> io::Result<std::path::PathBuf> {
+            let header = self.about(game_version);
             let recorder = crate::replay::Recorder::create(dir, header)?;
             let path = recorder.path().to_path_buf();
             // Players never get Castle-slot maps with the game, and the map
@@ -7313,6 +7654,7 @@ mod prediction {
                 let address = self.address.clone();
                 let ms = self.latency_ms;
                 let secret = self.secret.clone();
+                let hold = self.hold;
                 let saved = self
                     .channel
                     .rejoin_name()
@@ -7321,7 +7663,7 @@ mod prediction {
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
-                    let mut client = Self::join(&address, ms, secret, |p| {
+                    let mut client = Self::join_at(&address, ms, secret, hold, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     if let Some(name) = saved {
@@ -7337,7 +7679,21 @@ mod prediction {
             p: &mut Player,
             map: &mut Range,
         ) -> io::Result<Vec<Event>> {
-            if self.wire.is_none() {
+            let mut played = None;
+            if let Some(play) = &mut self.play {
+                let Some(tick) = play.step() else {
+                    // Nothing more happens: the last shot must not repeat.
+                    self.predicted_fire = false;
+                    self.predicted_shot = None;
+                    self.blasts.clear();
+                    self.channel.cues.clear();
+                    self.shift = Vec3::ZERO;
+                    return Ok(vec![]);
+                };
+                self.channel.set_clock(play.now());
+                cmd = tick.input;
+                played = Some(tick);
+            } else if self.wire.is_none() {
                 self.reconnect(false);
                 if self.wire.is_none() {
                     return Ok(vec![]);
@@ -7352,15 +7708,61 @@ mod prediction {
                 (*map, *p) = self.world();
                 cmd.yaw = p.yaw;
             }
+            if !self.spawned {
+                // The server sends nothing until the spawn, and reads
+                // nothing but the spawn and a name.
+                return Ok(vec![]);
+            }
             let mut events = vec![];
+            // What tore into smoke, and when.
+            let mut torn = vec![];
             self.blasts.clear();
             self.shift = Vec3::ZERO;
             self.correction = 0.;
             let mut latest = None;
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
-            let wire = self.wire.as_mut().expect("active connection");
-            let frames = self.channel.frames(wire)?;
+            let given = cmd;
+            if let Some(seat) = (self.demo.as_ref())
+                .filter(|d| d.wants_opening())
+                .map(|d| d.seat())
+            {
+                let opening = self.opening(p, map, seat);
+                if let Some(Err(e)) = self.demo.as_mut().map(|d| d.open(opening)) {
+                    self.end_demo(&format!("Demo stopped: {e}"));
+                }
+            }
+            self.channel.kept = self.demo.is_some().then(Vec::new);
+            let mut frames = match played {
+                Some(tick) => self.channel.play(tick)?,
+                None => {
+                    let wire = self.wire.as_mut().expect("active connection");
+                    self.channel.frames(wire)?
+                }
+            };
+            if self.channel.map_switching.is_some() || !self.channel.edits.is_empty() {
+                self.end_demo("The map changed, so the demo ended and was saved.");
+            }
+            if let Some(demo) = &mut self.demo {
+                let mut kept = vec![];
+                for state in &mut frames {
+                    // The key belongs to the connection, not to the game.
+                    state.key = Default::default();
+                    if state.tick > self.authoritative_tick
+                        || !state.events.is_empty()
+                        || !state.blasts.is_empty()
+                    {
+                        kept.push(postcard::to_stdvec(state).map_err(io::Error::other)?);
+                    }
+                }
+                demo.tick(demo::Tick {
+                    input: given,
+                    seat: None,
+                    frames: kept,
+                    replies: self.channel.kept.take().unwrap_or_default(),
+                });
+            }
+            let mut wire = self.wire.as_mut();
             if self.channel.map_switching.is_some() {
                 let mut wire = self.wire.take().unwrap();
                 let address = self.address.clone();
@@ -7368,11 +7770,12 @@ mod prediction {
                 let secret = self.secret.clone();
                 let lobby = self.channel.lobby;
                 let lobby_name = self.channel.lobby_name.clone();
+                let hold = self.hold;
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
                     wire.send(&transport::Request::MapAck)?;
-                    let mut client = Self::join_on(wire, &address, ms, secret, |p| {
+                    let mut client = Self::join_on(wire, &address, ms, secret, hold, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     client.channel.lobby = lobby;
@@ -7399,6 +7802,7 @@ mod prediction {
                     .flatten()
                 {
                     h.name = map.surface_name(h.surface).unwrap_or("?");
+                    h.material = map.surface_material(h.surface).unwrap_or_default();
                 }
             }
             if let Some(t) = &mut self.trace {
@@ -7412,6 +7816,7 @@ mod prediction {
                     if id > self.last_blast {
                         self.last_blast = id;
                         self.blasts.push(pos);
+                        torn.push((state.tick, Puncture::Blast(pos)));
                     }
                 }
                 for mut event in state.events.drain(..) {
@@ -7427,16 +7832,22 @@ mod prediction {
                         h.name = map
                             .surface_name(h.surface)
                             .ok_or_else(|| io::Error::other("range version mismatch"))?;
+                        h.material = map.surface_material(h.surface).unwrap_or_default();
                     }
                     if event.shooter == self.id {
                         self.confirmation = self
                             .fire_times
                             .iter()
                             .find(|(seq, _)| *seq == event.seq)
-                            .map(|(_, sent)| (event.id, sent.elapsed().as_secs_f32() * 1000.));
+                            .map(|(_, sent)| {
+                                (event.id, self.channel.since(*sent).as_secs_f32() * 1000.)
+                            });
                         self.fire_times.retain(|(seq, _)| *seq > event.seq);
                     }
                     self.recording.event(event);
+                    if event.landed {
+                        torn.push((event.tick, Puncture::shot(&event.shot)));
+                    }
                     events.push(event);
                 }
                 if state.tick <= self.authoritative_tick {
@@ -7446,7 +7857,8 @@ mod prediction {
                     continue;
                 }
                 self.authoritative_tick = state.tick;
-                self.playback.push(state.tick, state.others.clone());
+                let now = self.channel.now();
+                self.playback.push_on(state.tick, state.others.clone(), now);
                 let mut everyone = state.others.clone();
                 everyone.push(Pose::of(state.id, &state.player));
                 self.recording.push(state.tick, everyone);
@@ -7463,9 +7875,15 @@ mod prediction {
                 }
                 self.others = state.others;
                 (self.grenades, self.smoking) = state.grenades.into_iter().unzip();
-                self.smokes = state.smokes;
+                let mut before = std::mem::replace(&mut self.smokes, state.smokes);
                 for cloud in &mut self.smokes {
                     cloud.tune(&self.channel.tuning);
+                    cloud.inherit(&mut before);
+                    cloud.follow(map);
+                }
+                for (tick, by) in torn {
+                    let ago = state.tick.saturating_sub(tick) as f32 * DT;
+                    puncture(&mut self.smokes, by, ago);
                 }
                 self.own_sensors = (state.sensors.iter().enumerate())
                     .filter(|(i, _)| state.ours & 1 << i != 0)
@@ -7479,7 +7897,7 @@ mod prediction {
                     .iter()
                     .rev()
                     .find(|(cmd, _)| cmd.seq == state.ack)
-                    .map(|(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
+                    .map(|(_, sent)| self.channel.since(*sent).as_secs_f32() * 1000.);
                 if let Some(ms) = ack_ms {
                     self.rtt.push(ms);
                 }
@@ -7490,6 +7908,7 @@ mod prediction {
                 }
                 // Report the ping the HUD shows to the scoreboard every two seconds.
                 if let Some(rtt) = self.rtt.mean()
+                    && let Some(wire) = wire.as_deref_mut()
                     && self
                         .ping_sent
                         .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
@@ -7547,7 +7966,7 @@ mod prediction {
             if cmd.fire && cmd.shown.is_none() {
                 cmd.shown = self.playback.view();
             }
-            let sent = Instant::now();
+            let sent = self.channel.now();
             if cmd.fire {
                 if self.fire_times.len() >= 256 {
                     self.fire_times.pop_front();
@@ -7555,7 +7974,9 @@ mod prediction {
                 self.fire_times.push_back((cmd.seq, sent));
             }
             self.pending.push_back((cmd, sent));
-            self.channel.send(wire, &self.pending)?;
+            if let Some(wire) = wire.as_deref_mut() {
+                self.channel.send(wire, &self.pending)?;
+            }
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
@@ -7566,7 +7987,9 @@ mod prediction {
             for (id, clip) in self.channel.movements.drain(..) {
                 self.recording.track.append(id, clip);
             }
-            if let Some(clip) = self.channel.recorder.next(self.authoritative_tick) {
+            if let Some(clip) = self.channel.recorder.next(self.authoritative_tick)
+                && let Some(wire) = wire
+            {
                 self.channel
                     .reliable(wire, transport::Request::Movement(clip))?;
             }
@@ -7679,7 +8102,15 @@ mod tests {
     }
 
     #[test]
-    fn movement_noise_follows_stride_and_jump_landing_once() {
+    fn server_movement_and_stance() {
+        let map = Range::layout();
+        movement_noise_follows_stride_and_jump_landing_once(&map);
+        prone_turn_stops_each_way_until_a_short_crawl(&map);
+        a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot(&map);
+        injuries_affect_control_and_death_blocks_input(&map);
+    }
+
+    fn movement_noise_follows_stride_and_jump_landing_once(map: &Range) {
         let mut p = Player {
             speed: Vec3::X * 3.,
             steps: 1.59,
@@ -7702,12 +8133,11 @@ mod tests {
         p.steps = 2.;
         assert_eq!(movement_sound(&mut p, false), None);
         let mut p = Player::default();
-        let map = Range::layout();
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         let mut sounds = vec![];
         for _ in 0..96 {
             let airborne = p.jumped;
-            p.walk(&map, Vec2::NEG_Y, false, DT);
+            p.walk(map, Vec2::NEG_Y, false, DT);
             let landed = airborne && p.recovery > 0.;
             if let Some(sound) = movement_sound(&mut p, landed) {
                 sounds.push(sound);
@@ -7844,9 +8274,7 @@ mod tests {
             ..default()
         }
     }
-    #[test]
-    fn prone_turn_stops_each_way_until_a_short_crawl() {
-        let map = Range::layout();
+    fn prone_turn_stops_each_way_until_a_short_crawl(map: &Range) {
         let body = 175_f32.to_radians();
         let mut p = Player {
             feet: Vec3::new(-5., 0., 0.),
@@ -7861,23 +8289,23 @@ mod tests {
         let check =
             |yaw: f32, degrees: f32| assert!(((yaw - body).to_degrees() - degrees).abs() < 0.001);
         for _ in 0..120 {
-            cmd.apply(&mut p, &map);
+            cmd.apply(&mut p, map);
             check(p.yaw, 65.);
         }
         p.turn_by(4.);
         check(p.yaw, 65.);
         p.turn_by(-1_f32.to_radians());
         cmd.yaw = p.yaw;
-        cmd.apply(&mut p, &map);
+        cmd.apply(&mut p, map);
         check(p.yaw, 64.);
         cmd.yaw = body - 2.;
-        cmd.apply(&mut p, &map);
+        cmd.apply(&mut p, map);
         check(p.yaw, -65.);
         cmd.yaw = p.yaw;
         cmd.movement = Vec2::X;
         let start = p.feet;
         for _ in 0..90 {
-            cmd.apply(&mut p, &map);
+            cmd.apply(&mut p, map);
             check(p.yaw, -65.);
             if p.feet.distance(start) >= 0.25 {
                 break;
@@ -7886,7 +8314,7 @@ mod tests {
         }
         check(p.prone_yaw, -65.);
         cmd.yaw -= 1.;
-        cmd.apply(&mut p, &map);
+        cmd.apply(&mut p, map);
         assert!((p.yaw - cmd.yaw).abs() < 1e-5);
         for duck in [true, false] {
             cmd = Input {
@@ -7894,7 +8322,7 @@ mod tests {
                 yaw: p.yaw + 2.5,
                 ..default()
             };
-            cmd.apply(&mut p, &map);
+            cmd.apply(&mut p, map);
             assert_eq!(p.yaw, cmd.yaw);
         }
     }
@@ -7987,9 +8415,7 @@ mod tests {
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
         assert!(p.speed.z < -4.5, "a sprint-jump gains");
     }
-    #[test]
-    fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
-        let map = Range::layout();
+    fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot(map: &Range) {
         let mut p = Player::default();
         let walk = |p: &mut Player, shuffle: bool| {
             for _ in 0..48 {
@@ -7998,7 +8424,7 @@ mod tests {
                     shuffle,
                     ..default()
                 }
-                .apply(p, &map);
+                .apply(p, map);
             }
             p.speed.length()
         };
@@ -8013,11 +8439,17 @@ mod tests {
         );
     }
     #[test]
-    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
+    fn scoped_aim_and_breath_control() {
         let map = Range::layout();
+        working_the_bolt_drops_the_scope_until_aim_is_pressed_again(&map);
+        every_rifle_optic_sways_and_a_held_breath_steadies_it(&map);
+        holding_breath_steadies_the_scope_for_four_seconds_then_recovers(&map);
+    }
+
+    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again(map: &Range) {
         let mut p = sniper();
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert!(p.scoped());
         let recoil = p.recoil;
@@ -8025,29 +8457,27 @@ mod tests {
             fire: true,
             ..aim_input(true, false)
         };
-        assert!(fire.apply(&mut p, &map).is_some());
+        assert!(fire.apply(&mut p, map).is_some());
         assert!(!p.scoped() && p.rechamber);
         assert!(p.recoil > recoil + 0.05, "a heavy kick throws the view up");
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert_eq!(p.ads, 0., "holding aim does not bring the scope back");
-        aim_input(false, false).apply(&mut p, &map);
+        aim_input(false, false).apply(&mut p, map);
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert!(p.scoped(), "a fresh press does");
     }
-    #[test]
-    fn every_rifle_optic_sways_and_a_held_breath_steadies_it() {
-        let map = Range::layout();
+    fn every_rifle_optic_sways_and_a_held_breath_steadies_it(map: &Range) {
         let drift = |rifle, jog| {
             let mut p = Player::default();
             p.select_rifle(rifle);
             for _ in 0..64 {
-                aim_input(true, false).apply(&mut p, &map);
+                aim_input(true, false).apply(&mut p, map);
             }
-            aim_input(true, jog).apply(&mut p, &map);
+            aim_input(true, jog).apply(&mut p, map);
             let peak = (0..400)
                 .map(|i| {
                     let mut q = p.clone();
@@ -8067,12 +8497,10 @@ mod tests {
         assert!(steady && !jog, "sprint holds breath through the Mk12 optic");
         assert!(held < mk12 * 0.1, "{held} vs {mk12}");
     }
-    #[test]
-    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
-        let map = Range::layout();
+    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers(map: &Range) {
         let mut p = sniper();
         for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         let drift = |p: &Player| {
             (0..400)
@@ -8084,12 +8512,12 @@ mod tests {
                 .fold(0f32, f32::max)
         };
         let loose = drift(&p);
-        aim_input(true, true).apply(&mut p, &map);
+        aim_input(true, true).apply(&mut p, map);
         assert!(p.steady && !p.jog, "sprint holds breath through a scope");
         assert!(drift(&p) < loose * 0.1, "{} vs {loose}", drift(&p));
         let mut held = 1;
         while p.steady {
-            aim_input(true, true).apply(&mut p, &map);
+            aim_input(true, true).apply(&mut p, map);
             held += 1;
         }
         let seconds = held as f32 / 64.;
@@ -8098,21 +8526,19 @@ mod tests {
             "{seconds} s"
         );
         for _ in 0..64 {
-            aim_input(true, true).apply(&mut p, &map);
+            aim_input(true, true).apply(&mut p, map);
         }
         assert!(!p.steady, "a spent breath must be released first");
         for _ in 0..(BREATH_RECOVERY_SECONDS * 64.) as usize + 1 {
-            aim_input(true, false).apply(&mut p, &map);
+            aim_input(true, false).apply(&mut p, map);
         }
         assert_eq!(p.breath, BREATH_SECONDS);
         for _ in 0..64 {
-            aim_input(false, true).apply(&mut p, &map);
+            aim_input(false, true).apply(&mut p, map);
         }
         assert!(!p.steady && p.jog, "outside the scope the key sprints");
     }
-    #[test]
-    fn injuries_affect_control_and_death_blocks_input() {
-        let map = Range::layout();
+    fn injuries_affect_control_and_death_blocks_input(map: &Range) {
         let mut p = Player::default();
         let mut healthy = p.clone();
         p.health.wound(injury::Region::UpperArm, false);
@@ -8123,8 +8549,8 @@ mod tests {
             ..default()
         };
         for _ in 0..12 {
-            input.apply(&mut p, &map);
-            input.apply(&mut healthy, &map);
+            input.apply(&mut p, map);
+            input.apply(&mut healthy, map);
         }
         assert!((p.speed.length() / healthy.speed.length() - 0.75).abs() < 0.01);
         assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
@@ -8135,7 +8561,7 @@ mod tests {
                 fire: true,
                 ..input
             }
-            .apply(&mut p, &map)
+            .apply(&mut p, map)
             .is_none()
         );
         assert_eq!(p.feet, feet);
@@ -8186,6 +8612,7 @@ mod tests {
         let wall = Hit {
             surface: 0,
             name: "wall",
+            material: crate::sim::material::Material::named("wall"),
             point: Vec3::ZERO,
             normal: Vec3::Z,
         };
@@ -9407,157 +9834,108 @@ mod tests {
         assert!(glasses_seen, "the other side sees the binoculars in hand");
     }
 
-    #[cfg(feature = "client")]
     #[test]
     fn a_motion_sensor_reports_an_enemy_sprinting_past_but_not_a_shuffle() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
-        });
-        let mut owner = Client::with_latency(&addr, 0).unwrap();
-        let mut enemy = Client::with_latency(&addr, 0).unwrap();
-        let (mut map, mut player) = owner.world();
-        let (mut other_map, mut other) = enemy.world();
-        let mut readings = vec![];
-        // The enemy closes in first; the owner sets the sensor down once
-        // they are near, then the enemy stands, shuffles, walks and sprints.
-        let mut deployed: Option<u32> = None;
-        let (mut toward, mut turned, mut side) = (true, 0, 1.);
-        for tick in 0..1400u32 {
-            let near = other.feet.distance(player.feet) < 12.;
-            let fire = near && deployed.is_none() && tick > 32;
-            if fire {
-                deployed = Some(tick);
-            }
+        let map = Range::layout();
+        // The owner sets the sensor down the way the server does it.
+        let mut owner = Player::default();
+        let mut at = None;
+        for tick in 0..64 {
             let cmd = Input {
-                switch: (tick == 16).then_some(WeaponSlot::Sensor),
-                fire,
-                yaw: player.yaw,
+                switch: (tick == 0).then_some(WeaponSlot::Sensor),
+                fire: tick > 0,
                 ..default()
             };
-            owner.update(cmd, &mut player, &mut map).unwrap();
-            let since = deployed.map_or(0, |at| tick - at);
-            let phase = match (deployed, since) {
-                (None, _) => 4,
-                (_, 0..80) => 0,
-                (_, 80..180) => 1,
-                (_, 180..260) => 2,
-                (_, 260..340) => 3,
-                _ => break,
-            };
-            let target = owner.sensors.first().copied().unwrap_or(player.feet);
-            // Round the range's platforms by a point to the side when the
-            // straight line is blocked.
-            let clear = |from: Vec3, to: Vec3| {
-                let d = (to - from).with_y(0.);
-                d.length() < 0.1
-                    || [0.15, 0.5, 1., 1.6].iter().all(|&h| {
-                        let side = Vec3::Y * h;
-                        other_map
-                            .ray(from + side, d.normalize(), d.length())
-                            .is_none()
-                    })
-            };
-            let target = if clear(other.feet, target) {
-                target
-            } else {
-                [-10., 10., -20., 20.]
-                    .map(|dx| other.feet + Vec3::X * dx)
-                    .into_iter()
-                    .find(|&side| clear(other.feet, side) && clear(side, target))
-                    .unwrap_or(target)
-            };
-            // Once the sensor is down the enemy paces to and fro in front
-            // of it, turning back every 50 ticks or when something stops
-            // it, so no obstacle on the range can hold it still.
-            let turn = tick - turned;
-            let stuck = turn > 12 && other.speed.xz().length() < 0.05;
-            if phase == 4 {
-                // On the way in, sidestep for a second when something
-                // stops it, alternating sides.
-                if stuck && tick > 32 {
-                    side = -side;
-                    turned = tick;
+            cmd.apply(&mut owner, &map);
+            if cmd.deploys(&owner) {
+                at = owner.deploy_sensor(&map);
+                if at.is_some() {
+                    break;
                 }
-                toward = true;
-            } else if turn >= 50 || stuck {
-                toward = !toward;
-                turned = tick;
             }
-            let sidestep = phase == 4 && tick - turned < 60 && turned > 0;
-            let to = (target - other.feet).with_y(0.);
-            let yaw = if to.length() > 0.5 {
-                (-to.x).atan2(-to.z)
-                    + if toward { 0. } else { std::f32::consts::PI }
-                    + if sidestep {
-                        side * std::f32::consts::FRAC_PI_2
-                    } else {
-                        0.
-                    }
-            } else {
-                other.yaw
-            };
-            let step = Input {
-                movement: if phase == 0 {
-                    Vec2::ZERO
-                } else {
-                    vec2(0., -1.)
-                },
-                shuffle: phase == 1,
-                jog: matches!(phase, 3 | 4),
-                yaw,
-                ..default()
-            };
-            enemy.update(step, &mut other, &mut other_map).unwrap();
-            assert!(
-                enemy.contacts.is_empty(),
-                "an enemy never sees the owner's contacts"
-            );
-            // Allow the round trip for the sensor to appear.
-            if since > 8 {
-                assert_eq!(owner.sensors.len(), 1, "tick {tick}");
-                assert_eq!(enemy.sensors, owner.sensors, "the enemy can find it");
-                assert_eq!(owner.own_sensors, owner.sensors, "the owner rings it");
-                assert!(enemy.own_sensors.is_empty(), "the enemy does not");
+        }
+        let sensor = Deployed {
+            owner: 1,
+            team: None,
+            pos: at.expect("the sensor goes down"),
+            age: 0.,
+        };
+        assert_eq!(owner.sensors, 0);
+        // In free-for-all both players find the sensor; only the owner rings it.
+        assert_eq!(
+            sent_sensors(&[sensor], 1, None, owner.feet),
+            (vec![sensor.pos], 1)
+        );
+        assert_eq!(
+            sent_sensors(&[sensor], 2, None, owner.feet),
+            (vec![sensor.pos], 0)
+        );
+        // The enemy stands, shuffles, walks and sprints away over open ground.
+        let mut enemy = Player {
+            feet: owner.feet + vec3(5., 0., 0.),
+            ..default()
+        };
+        let mut readings = vec![];
+        for (phase, (shuffle, walk, jog)) in [
+            (false, false, false),
+            (true, true, false),
+            (false, true, false),
+            (false, true, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for tick in 0..60 {
+                Input {
+                    movement: if walk { vec2(0., -1.) } else { Vec2::ZERO },
+                    shuffle,
+                    jog,
+                    yaw: -std::f32::consts::FRAC_PI_2,
+                    ..default()
+                }
+                .apply(&mut enemy, &map);
+                let soldiers = [(1, None, &owner), (2, None, &enemy)];
                 assert!(
-                    other.feet.distance(owner.sensors[0]) < SENSOR_RADIUS,
-                    "the enemy stays in range: {}",
-                    other.feet.distance(owner.sensors[0])
+                    sensor_contacts(&[sensor], 2, None, soldiers.into_iter()).is_empty(),
+                    "an enemy never sees the owner's contacts"
                 );
-                // Skip the first ticks of each phase while the pace changes,
-                // the approach sprint slowing to a stop among them.
-                let settled = !matches!(since, 0..30 | 80..100 | 180..200 | 260..280);
-                let reading = owner.contacts.first().map(|c| c.reading);
-                if settled {
+                let contacts = sensor_contacts(&[sensor], 1, None, soldiers.into_iter());
+                assert!(contacts.len() <= 1, "{contacts:?}");
+                let reading = contacts.first().map(|c| c.reading);
+                if let Some(contact) = contacts.first() {
+                    let pos = match contact.reading {
+                        Reading::Clear => enemy.feet,
+                        Reading::Faint => faint_position(enemy.feet),
+                    };
+                    assert_eq!(contact.pos, pos);
+                }
+                // Skip the first ticks of each phase while the pace changes.
+                if tick >= 20 {
                     readings.push((phase, reading));
                 }
-                if let Some(contact) = owner.contacts.first() {
-                    assert_eq!(owner.contacts.len(), 1);
-                    let off = contact.pos.xz().distance(other.feet.xz());
-                    match contact.reading {
-                        Reading::Clear => assert!(off < 0.5, "{off}"),
-                        Reading::Faint => assert!(
-                            contact.pos.x.rem_euclid(FAINT_CELL) == FAINT_CELL / 2.,
-                            "{contact:?}"
-                        ),
-                    }
-                }
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
         }
-        assert!(deployed.is_some(), "the enemy never came near");
-        assert_eq!(player.sensors, 0);
+        assert!(
+            enemy.feet.distance(sensor.pos) < SENSOR_RADIUS,
+            "the enemy stays in range"
+        );
         let seen = |phase| {
             readings
                 .iter()
-                .filter(|(p, r)| *p == phase && r.is_some())
-                .map(|(_, r)| r.unwrap())
+                .filter(|(p, _)| *p == phase)
+                .map(|(_, r)| *r)
                 .collect::<Vec<_>>()
         };
-        assert!(seen(0).is_empty() && seen(1).is_empty(), "{readings:?}");
-        assert!(seen(2).contains(&Reading::Faint), "{readings:?}");
-        assert!(seen(3).contains(&Reading::Clear), "{readings:?}");
+        assert!(seen(0).iter().all(Option::is_none), "{readings:?}");
+        assert!(seen(1).iter().all(Option::is_none), "{readings:?}");
+        assert!(
+            seen(2).iter().all(|r| *r == Some(Reading::Faint)),
+            "{readings:?}"
+        );
+        assert!(
+            seen(3).iter().all(|r| *r == Some(Reading::Clear)),
+            "{readings:?}"
+        );
     }
 
     /// #329: the match state names the team gaining on the zone, and
@@ -9857,6 +10235,47 @@ mod tests {
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());
         assert!(!bytes.is_empty());
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_held_client_stays_out_of_the_world_until_it_spawns() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || serve(listener, Level::Range, &[], GameMode::Deathmatch));
+        let mut seen = Client::with_latency(&addr, 0).unwrap();
+        let mut held = Client::join_held(&addr, 0, None, |_| {}).unwrap();
+        assert!(held.loading());
+        // A name given while loading arrives with the spawn.
+        held.identify("name:Finch".into()).unwrap();
+        let (mut seen_world, mut held_world) = (seen.world(), held.world());
+        let mut tick = |seen: &mut Client, held: &mut Client| {
+            seen.update(Input::default(), &mut seen_world.1, &mut seen_world.0)
+                .unwrap();
+            held.update(Input::default(), &mut held_world.1, &mut held_world.0)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            tick(&mut seen, &mut held);
+            assert!(
+                seen.others.is_empty(),
+                "a loading player is not in the world"
+            );
+            assert_eq!(held.id, 0);
+        }
+        held.spawn().unwrap();
+        assert!(!held.loading());
+        let start = Instant::now();
+        while seen.others.is_empty() || held.id == 0 || held.verified_name() != Some("Finch") {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the spawn never landed"
+            );
+            tick(&mut seen, &mut held);
+        }
+        assert!(held.error.is_none() && seen.error.is_none());
     }
 
     #[test]
@@ -10489,6 +10908,7 @@ mod tests {
         map_join::prepare(&mut slow, old, revision, |_| {}).unwrap();
         slow.send(&transport::Request::Identify("name:Finch".into()))
             .unwrap();
+        slow.send(&transport::Request::Spawn).unwrap();
         let start = Instant::now();
         while channel.map_switching.is_none() {
             assert!(channel.frames(&mut slow).unwrap().is_empty());
@@ -10499,6 +10919,7 @@ mod tests {
         let (level, slot, revision) = channel.welcome(&mut slow, None).unwrap();
         assert_eq!((level, slot), (Level::Range, seat));
         map_join::prepare(&mut slow, level, revision, |_| {}).unwrap();
+        slow.send(&transport::Request::Spawn).unwrap();
         let start = Instant::now();
         while channel.name.is_none() {
             channel.frames(&mut slow).unwrap();
@@ -10744,6 +11165,7 @@ mod tests {
             size: [20., 10., 20.],
             color: 0x808080,
             collision_only: false,
+            material: None,
         };
         let map = four_zone_map(vec![block]);
         let watcher = [(vec3(-240., 5., 0.), Some(Team::Blue))];
@@ -10925,7 +11347,10 @@ mod tests {
             ("temple", Level::Castle),
             ("waldau", Level::Castle),
         ] {
-            let path = format!("{}/assets/maps/{name}.map.json", env!("CARGO_MANIFEST_DIR"));
+            let path = format!(
+                "{}/../../assets/maps/{name}.map.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
             let file: maps::MapFile =
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             let map = file.to_range(level).unwrap();
@@ -10941,13 +11366,20 @@ mod tests {
         }
     }
     #[test]
-    fn teams_respawn_on_their_own_half() {
+    fn embassy_respawn_clearance_and_selection() {
         let map = Level::Embassy.build();
+        teams_respawn_on_their_own_half(&map);
+        new_embassy_bot_avoids_an_exposed_but_uncrowded_seat(&map);
+        embassy_respawn_sites_fit_a_standing_player(&map);
+        embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants(&map);
+    }
+
+    fn teams_respawn_on_their_own_half(map: &Range) {
         for _ in 0..16 {
             let red =
-                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
+                respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
             let blue =
-                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
+                respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
             // The halves of the Embassy meet at x 7, where the building stands.
             assert!(red.x < 7. && blue.x >= 7., "{red} {blue}");
         }
@@ -10985,9 +11417,7 @@ mod tests {
         assert!(board.iter().any(|r| r.id == 2 && r.name == "Viper"));
         assert!(board.iter().any(|r| r.id == 3 && r.name == "Guest P3"));
     }
-    #[test]
-    fn new_embassy_bot_avoids_an_exposed_but_uncrowded_seat() {
-        let map = Level::Embassy.build();
+    fn new_embassy_bot_avoids_an_exposed_but_uncrowded_seat(map: &Range) {
         let (_, mut watcher) = connected_peer();
         watcher.player.feet = vec3(26.64, 0., -35.57);
         let eyes = [watcher.player.feet];
@@ -10996,16 +11426,14 @@ mod tests {
             .iter()
             .map(|&(x, z)| vec3(x, 0., z))
             .find(|&site| {
-                site.distance(eyes[0]) > SPAWN_CLEARANCE && spawn_danger(&map, site, &eyes).1
+                site.distance(eyes[0]) > SPAWN_CLEARANCE && spawn_danger(map, site, &eyes).1
             })
             .expect("an exposed seat outside the crowd radius");
-        spread_new_bot(&map, &[watcher], std::slice::from_mut(&mut bot), 1);
-        assert!(!spawn_danger(&map, bot.player.feet, &eyes).1);
+        spread_new_bot(map, &[watcher], std::slice::from_mut(&mut bot), 1);
+        assert!(!spawn_danger(map, bot.player.feet, &eyes).1);
     }
 
-    #[test]
-    fn embassy_respawn_sites_fit_a_standing_player() {
-        let map = Level::Embassy.build();
+    fn embassy_respawn_sites_fit_a_standing_player(map: &Range) {
         for (x, z) in EMBASSY_STARTS {
             assert!(!map.overlaps(vec3(x, 0.015, z), 1.75), "blocked at {x},{z}");
         }
@@ -11048,6 +11476,7 @@ mod tests {
                 glasses: false,
                 torch: false,
                 rocket: false,
+                pistol: false,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
@@ -11120,8 +11549,20 @@ mod tests {
             bytes[..4].copy_from_slice(b"FC83");
             assert!(transport::decode::<Pose>(&bytes).is_err());
             assert_eq!(back.action, expected);
+            assert_eq!(
+                (back.pistol, back.torch, back.rocket, back.glasses),
+                (pose.pistol, pose.torch, pose.rocket, pose.glasses)
+            );
         };
         check(&p, HandAction::None);
+        p.slot = WeaponSlot::Pistol;
+        check(&p, HandAction::None);
+        p.slot = WeaponSlot::Rifle;
+        p.torch = true;
+        p.frag_cooldown = FRAG_COOLDOWN_SECONDS;
+        check(&p, HandAction::Throw(0.));
+        p.frag_cooldown = 0.;
+        p.torch = false;
         for speed in [vec3(-40.95, 40.95, -0.01), vec3(0., 0., 327.)] {
             let (bytes, active) = packed::speed::pack(speed, HandAction::Frag(1.));
             let (back, action) = packed::speed::unpack(bytes, active);
@@ -11233,6 +11674,7 @@ mod tests {
             rocket: false,
             limp: injury::Limp::Right,
             action: HandAction::Bolt(0.35),
+            pistol: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -11420,14 +11862,11 @@ mod tests {
         assert!(Pose::of(1, &p).recoil < kicked / 4., "the aim settles");
     }
 
-    #[test]
-    fn embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants() {
-        let map = Level::Embassy.build();
+    fn embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants(map: &Range) {
         for x in [-26., 26.] {
             let eye = vec3(x, 1.55, 6.8);
             for _ in 0..12 {
-                let site =
-                    respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye), None).unwrap();
+                let site = respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye), None).unwrap();
                 assert!(site.xz().distance(eye.xz()) >= 30.);
                 assert!((site.xz() - vec2(0., -14.)).dot(eye.xz() - vec2(0., -14.)) < 0.);
             }
@@ -11438,7 +11877,7 @@ mod tests {
             .collect();
         // With every start taken a site off the table still keeps clear.
         let spare = respawn_site(
-            &map,
+            map,
             Vec3::ZERO,
             Vec3::ZERO,
             &unteamed(&occupied),
@@ -11453,7 +11892,7 @@ mod tests {
             "{spare}"
         );
         let close = vec3(0., 1.55, -23.);
-        let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
+        let fallback = respawn_site(map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
         assert!(fallback.xz().distance(close.xz()) > 25.);
     }
 
@@ -11656,10 +12095,16 @@ mod tests {
     }
 
     #[test]
-    fn holding_the_trigger_throws_a_grenade_farther() {
-        // Due east of the range start is open, flat ground.
+    fn server_grenade_throw_inputs() {
         let map = Range::layout();
-        let land = |hold| first_landing(&map, 1.57, hold).expect("lands");
+        holding_the_trigger_throws_a_grenade_farther(&map);
+        a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade(&map);
+        the_server_builds_a_throw_through_missing_packets_and_throws_on_release(&map);
+    }
+
+    fn holding_the_trigger_throws_a_grenade_farther(map: &Range) {
+        // Due east of the range start is open, flat ground.
+        let land = |hold| first_landing(map, 1.57, hold).expect("lands");
         let full = (THROW_CHARGE_SECONDS / DT) as usize;
         let [tap, medium, held, beyond] = [1, full / 2, full, full * 2].map(land);
         println!("tap {tap:.1} m, half {medium:.1} m, full {held:.1} m, beyond {beyond:.1} m");
@@ -11674,25 +12119,23 @@ mod tests {
             yaw: 1.57,
             ..default()
         };
-        let quick = p.throw_frag(&map).unwrap();
+        let quick = p.throw_frag(map).unwrap();
         let mut charged = Player {
             yaw: 1.57,
             charge: THROW_CHARGE_SECONDS,
             ..default()
         };
-        assert_eq!(quick.vel, charged.throw_frag(&map).unwrap().vel);
+        assert_eq!(quick.vel, charged.throw_frag(map).unwrap().vel);
     }
 
-    #[test]
-    fn a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade() {
-        let map = Range::layout();
+    fn a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade(map: &Range) {
         let hold = |p: &mut Player, ticks| {
             for _ in 0..ticks {
                 Input {
                     fire: true,
                     ..default()
                 }
-                .apply(p, &map);
+                .apply(p, map);
             }
         };
         let mut p = Player::default();
@@ -11701,7 +12144,7 @@ mod tests {
         assert!(p.charge > 0., "the throw builds once the frag is in hand");
         p.switch_weapon(WeaponSlot::Rifle);
         let release = Input::default();
-        release.apply(&mut p, &map);
+        release.apply(&mut p, map);
         assert!(!release.throws(&p), "switching away cancels the throw");
         assert_eq!((p.charge, p.frags), (0., FRAG_COUNT));
 
@@ -11709,15 +12152,20 @@ mod tests {
         hold(&mut p, 64);
         assert!(p.charge > 0.);
         p.health.hp = 0;
-        release.apply(&mut p, &map);
+        release.apply(&mut p, map);
         assert!(!release.smokes(&p), "dying cancels the throw");
         assert_eq!((p.charge, p.smokes), (0., SMOKE_COUNT));
     }
 
     #[test]
-    fn only_an_admin_flies_and_then_unseen_unharmed_and_unarmed() {
-        let (_sender, mut peer) = connected_peer();
+    fn admin_movement_and_recoil_permissions() {
         let map = Range::layout();
+        only_an_admin_flies_and_then_unseen_unharmed_and_unarmed(&map);
+        the_server_lets_only_an_admin_fire_without_recoil(&map);
+    }
+
+    fn only_an_admin_flies_and_then_unseen_unharmed_and_unarmed(map: &Range) {
+        let (_sender, mut peer) = connected_peer();
         peer.player.feet = map.3.spawn(0).feet;
         let ground = peer.player.feet.y;
         let mut seq = 0;
@@ -11727,7 +12175,7 @@ mod tests {
             for _ in 0..ticks {
                 seq += 1;
                 peer.enqueue(vec![Input { seq, ..input }]).unwrap();
-                let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                let shot = peer.step(map, &mut default(), &mut vec![], 0).unwrap();
                 shots += usize::from(shot.is_some());
             }
             shots
@@ -11771,21 +12219,19 @@ mod tests {
         assert_eq!(poses(std::slice::from_ref(&peer), &[]).len(), 1);
     }
 
-    #[test]
-    fn the_server_lets_only_an_admin_fire_without_recoil() {
+    fn the_server_lets_only_an_admin_fire_without_recoil(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         let mut seq = 0;
         let mut fire = |peer: &mut Peer, admin: bool| {
             peer.admin = admin;
             // Release the trigger first, so each round starts a fresh burst.
             seq += 1;
             peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             while !peer.player.ready() {
                 seq += 1;
                 peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
-                peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             }
             peer.player.recoil = 0.;
             for _ in 0..4 {
@@ -11797,7 +12243,7 @@ mod tests {
                     ..default()
                 };
                 peer.enqueue(vec![shot]).unwrap();
-                peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             }
             (peer.player.calibration, peer.player.recoil)
         };
@@ -11808,10 +12254,8 @@ mod tests {
         assert!(!calibrated && recoil > 0., "signing out keeps it: {recoil}");
     }
 
-    #[test]
-    fn the_server_builds_a_throw_through_missing_packets_and_throws_on_release() {
+    fn the_server_builds_a_throw_through_missing_packets_and_throws_on_release(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         peer.player.switch_weapon(WeaponSlot::Frag);
         let mut seq = 0;
         let mut send = |peer: &mut Peer, fire| {
@@ -11822,7 +12266,7 @@ mod tests {
                 ..default()
             }])
             .unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         };
         while !peer.player.ready() {
             send(&mut peer, false);
@@ -11834,7 +12278,7 @@ mod tests {
         // input, then simulates the trigger still held. Nothing is thrown
         // and the throw keeps building.
         for _ in 0..8 {
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         }
         assert!(peer.frag.is_none(), "a missing packet released the throw");
         assert_eq!(peer.player.frags, FRAG_COUNT);
@@ -12077,9 +12521,18 @@ mod tests {
     }
 
     #[test]
-    fn split_delivery_recovers_waited_movement_without_losing_fire() {
-        let (_sender, mut peer) = connected_peer();
+    fn server_prediction_across_delayed_inputs() {
         let map = Range::layout();
+        split_delivery_recovers_waited_movement_without_losing_fire(&map);
+        expired_wait_does_not_accelerate_a_later_burst(&map);
+        rescheduled_walk_matches_prediction_without_a_single_tick_burst(&map);
+        burst_between_peers_survives_until_the_next_clock_sample(&map);
+        pause_without_contiguous_inputs_cannot_fund_a_later_burst(&map);
+        buffered_trigger_edges_are_single_use_and_replays_are_rejected(&map);
+    }
+
+    fn split_delivery_recovers_waited_movement_without_losing_fire(map: &Range) {
+        let (_sender, mut peer) = connected_peer();
         let mut predicted = peer.player.clone();
         let mut seq = 0;
         // Three waits, then two partial packets. Previously the first packet
@@ -12094,11 +12547,11 @@ mod tests {
                     fire: seq == 5,
                     ..default()
                 };
-                input.apply(&mut predicted, &map);
+                input.apply(&mut predicted, map);
                 peer.enqueue(vec![input]).unwrap();
             }
             let before = peer.ack;
-            let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            let shot = peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             assert_eq!(shot.is_some(), tick == 4);
             assert!(peer.ack - before <= 3);
             assert!(peer.ack <= tick as u64 + 1);
@@ -12108,14 +12561,12 @@ mod tests {
         assert_eq!(peer.player.ammo, 19);
     }
 
-    #[test]
-    fn expired_wait_does_not_accelerate_a_later_burst() {
+    fn expired_wait_does_not_accelerate_a_later_burst(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         for seq in 1..=u64::from(INPUT_GRACE) {
             peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         }
         assert_eq!(peer.credit, 0);
         let before = peer.ack;
@@ -12125,14 +12576,12 @@ mod tests {
                 .collect(),
         )
         .unwrap();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         assert_eq!(peer.ack, before + 1);
     }
 
-    #[test]
-    fn rescheduled_walk_matches_prediction_without_a_single_tick_burst() {
+    fn rescheduled_walk_matches_prediction_without_a_single_tick_burst(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         let mut predicted = peer.player.clone();
         // Twelve inputs arrived during a pause; one more arrives each tick.
         for i in 0..6 {
@@ -12147,8 +12596,7 @@ mod tests {
             }
             let before = peer.ack;
             let missed = if i == 0 { 11 } else { 0 };
-            peer.step(&map, &mut default(), &mut vec![], missed)
-                .unwrap();
+            peer.step(map, &mut default(), &mut vec![], missed).unwrap();
             assert!(peer.ack - before <= 3);
             for seq in before + 1..=peer.ack {
                 Input {
@@ -12156,7 +12604,7 @@ mod tests {
                     movement: Vec2::NEG_Y,
                     ..default()
                 }
-                .apply(&mut predicted, &map);
+                .apply(&mut predicted, map);
             }
             assert_eq!(peer.player.feet, predicted.feet);
         }
@@ -12235,9 +12683,14 @@ mod tests {
     }
 
     #[test]
-    fn chained_jump_landings_match_prediction() {
-        let (_sender, mut peer) = connected_peer();
+    fn jump_and_burst_prediction() {
         let map = Range::layout();
+        chained_jump_landings_match_prediction(&map);
+        a_held_burst_kicks_the_server_player_as_predicted(&map);
+    }
+
+    fn chained_jump_landings_match_prediction(map: &Range) {
+        let (_sender, mut peer) = connected_peer();
         peer.player.feet = Vec3::X * -5.;
         let mut predicted = peer.player.clone();
         let mut landings = 0;
@@ -12250,9 +12703,9 @@ mod tests {
                 ..default()
             };
             peer.enqueue(vec![cmd]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             let recovering = predicted.recovery;
-            cmd.apply(&mut predicted, &map);
+            cmd.apply(&mut predicted, map);
             landings += usize::from(predicted.recovery > recovering);
             assert_eq!(peer.player.feet, predicted.feet);
             assert_eq!(peer.player.recovery, predicted.recovery);
@@ -12260,10 +12713,8 @@ mod tests {
         assert!(landings >= 2, "{landings}");
     }
 
-    #[test]
-    fn a_held_burst_kicks_the_server_player_as_predicted() {
+    fn a_held_burst_kicks_the_server_player_as_predicted(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         let mut predicted = peer.player.clone();
         let mut rounds = 0;
         for seq in 1..=40 {
@@ -12276,8 +12727,8 @@ mod tests {
                 ..default()
             };
             peer.enqueue(vec![cmd]).unwrap();
-            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
-            rounds += usize::from(cmd.apply(&mut predicted, &map).is_some());
+            peer.step(map, &mut default(), &mut vec![], 0).unwrap();
+            rounds += usize::from(cmd.apply(&mut predicted, map).is_some());
             let state = |p: &Player| (p.pitch, p.yaw, p.recoil, p.kick, p.burst, p.ammo);
             assert_eq!(state(&peer.player), state(&predicted), "seq {seq}");
         }
@@ -12314,41 +12765,35 @@ mod tests {
         assert_eq!(notices, [LOBBY_ADMIN]);
     }
 
-    #[test]
-    fn burst_between_peers_survives_until_the_next_clock_sample() {
+    fn burst_between_peers_survives_until_the_next_clock_sample(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         peer.enqueue((1..=13).map(|seq| Input { seq, ..default() }).collect())
             .unwrap();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         assert_eq!(peer.ack, 1);
-        peer.step(&map, &mut default(), &mut vec![], 11).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 11).unwrap();
         assert_eq!(peer.ack, 4);
     }
 
-    #[test]
-    fn pause_without_contiguous_inputs_cannot_fund_a_later_burst() {
+    fn pause_without_contiguous_inputs_cannot_fund_a_later_burst(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         for seq in [1, 3, 4, 5] {
             peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
         }
-        peer.step(&map, &mut default(), &mut vec![], 11).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 11).unwrap();
         peer.enqueue(vec![Input {
             seq: 2,
             ..default()
         }])
         .unwrap();
-        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        peer.step(map, &mut default(), &mut vec![], 0).unwrap();
         assert_eq!(peer.ack, 2);
     }
 
-    #[test]
-    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
+    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected(map: &Range) {
         let (_sender, mut peer) = connected_peer();
-        let map = Range::layout();
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12360,13 +12805,13 @@ mod tests {
                 movement: Vec2::NEG_Y,
                 ..default()
             };
-            cmd.apply(&mut predicted, &map);
+            cmd.apply(&mut predicted, map);
             peer.enqueue(vec![cmd]).unwrap();
         }
         // One missed tick allows exactly one extra step, not the entire batch.
         for ack in 2..=6 {
             assert!(
-                peer.step(&map, &mut default(), &mut vec![], 0)
+                peer.step(map, &mut default(), &mut vec![], 0)
                     .unwrap()
                     .is_none()
             );
@@ -12374,7 +12819,7 @@ mod tests {
         }
         assert_eq!(peer.player.feet, predicted.feet);
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12387,7 +12832,7 @@ mod tests {
             .unwrap();
         }
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_some()
         );
@@ -12397,7 +12842,7 @@ mod tests {
         assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12409,7 +12854,7 @@ mod tests {
         }])
         .unwrap();
         assert!(
-            peer.step(&map, &mut default(), &mut vec![], 0)
+            peer.step(map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -12430,7 +12875,7 @@ mod tests {
                     .collect(),
             )
             .unwrap();
-            let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            let shot = peer.step(map, &mut default(), &mut vec![], 0).unwrap();
             assert_eq!(shot.is_some(), i == 7);
         }
         assert_eq!(peer.ack, 18);
@@ -12470,7 +12915,8 @@ mod tests {
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
             b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62", b"FC63", b"FC64",
-            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81",
+            b"FC74", b"FC75", b"FC76", b"FC77", b"FC78", b"FC79", b"FC80", b"FC81", b"FC82",
+            b"FC83", b"FC84", b"FC85", b"FC86",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -14258,6 +14704,156 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_demo_plays_back_exactly_what_the_player_had_on_every_tick() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 40).unwrap();
+        let mut other = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut other_map, mut other_p) = other.world();
+        let dir = std::env::temp_dir().join(format!("fc-demo-{}", getrandom::u64().unwrap()));
+
+        /// All that a tick leaves for the game to draw and sound.
+        #[derive(PartialEq, Debug)]
+        struct Seen {
+            player: Vec<u8>,
+            steps: f32,
+            others: Vec<u8>,
+            events: Vec<u8>,
+            fired: Option<u64>,
+            shift: Vec3,
+            kills: usize,
+            scores: Vec<u8>,
+            game: Vec<u8>,
+        }
+        fn seen(c: &Client, p: &Player, events: &[Event]) -> Seen {
+            Seen {
+                player: postcard::to_stdvec(p).unwrap(),
+                steps: p.steps,
+                others: postcard::to_stdvec(&c.others).unwrap(),
+                events: postcard::to_stdvec(events).unwrap(),
+                fired: c.predicted_shot.map(|(seq, _)| seq),
+                shift: c.shift,
+                kills: c.kills().len(),
+                scores: postcard::to_stdvec(c.scores()).unwrap(),
+                game: postcard::to_stdvec(&c.game()).unwrap(),
+            }
+        }
+        let seat = |tick: usize| demo::Seat {
+            active: true,
+            goggles: (300..420).contains(&tick),
+            ..default()
+        };
+        let mut live = vec![];
+        let mut looks = vec![];
+        for tick in 0..900_usize {
+            if tick == 40 {
+                client.start_demo(&dir, "9.9.9").unwrap();
+            }
+            if tick == 100 {
+                other.say("hello".into());
+            }
+            if tick == 500 {
+                client.say("/kill".into());
+            }
+            let cmd = Input {
+                yaw: player.yaw + 0.02,
+                pitch: (tick as f32 * 0.05).sin() * 0.3,
+                movement: vec2((tick as f32 * 0.03).sin(), -1.),
+                jump: tick % 90 == 0,
+                fire: tick % 60 < 12,
+                respawn: tick > 740,
+                ..default()
+            };
+            client.sit(seat(tick));
+            let events = client.update(cmd, &mut player, &mut map).unwrap();
+            if client.recording_demo() {
+                live.push(seen(&client, &player, &events));
+                // Three drawn frames a tick, turning on between ticks.
+                for part in 0..3 {
+                    let aim = vec2(tick as f32 * 0.02 + part as f32 * 0.005, 0.1);
+                    client.note_look(part as f32 / 3., aim);
+                    looks.push(aim);
+                }
+            }
+            let idle = Input {
+                yaw: other_p.yaw + 0.01,
+                movement: Vec2::NEG_Y,
+                ..default()
+            };
+            other.update(idle, &mut other_p, &mut other_map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT * 0.6));
+        }
+        let path = client.stop_demo().unwrap().unwrap();
+        assert!(
+            path.to_str()
+                .unwrap()
+                .ends_with("_9.9.9_Deathmatch_Range.demo")
+        );
+        assert!(live.iter().any(|s| s.fired.is_some()), "shots were fired");
+        assert!(live.iter().any(|s| s.kills > 0), "the player went down");
+
+        let summary = demo::summary(&path).unwrap();
+        assert!((summary.duration - live.len() as f32 * DT).abs() < 0.001);
+        assert_eq!(summary.scores.len(), 2);
+
+        let open = || Client::play_demo(demo::Demo::open(&path).unwrap()).unwrap();
+        let (mut played, mut map, mut p, _) = open();
+        assert_eq!(played.demo_ticks(), Some((0, live.len() as u64)));
+        for (i, want) in live.iter().enumerate() {
+            let now = played.demo_seat();
+            if i + 40 == 300 || i + 40 == 420 {
+                assert_eq!(now, Some(seat(i + 40)), "the goggles change on their tick");
+            }
+            let events = played.update(default(), &mut p, &mut map).unwrap();
+            assert_eq!(&seen(&played, &p, &events), want, "tick {i}");
+            for part in 0..3 {
+                let aim = played.demo_look(part as f32 / 3.).unwrap();
+                let want = looks[i * 3 + part];
+                assert!(aim.distance(want) < 1e-3, "tick {i}.{part}: {aim} {want}");
+            }
+        }
+        assert!(played.messages(true).any(|l| l.text == "hello"));
+        // Past the end nothing more happens, and no shot repeats.
+        assert!(
+            played
+                .update(default(), &mut p, &mut map)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(played.predicted_shot.is_none() && played.demo_error().is_none());
+
+        // Skipping back and forth lands on the same state.
+        for target in [700_usize, 333, 1, 321, 640] {
+            played.seek_demo(target as u64, &mut p, &mut map).unwrap();
+            assert_eq!(played.demo_ticks().unwrap().0, target as u64);
+            for (i, want) in live.iter().enumerate().skip(target).take(20) {
+                let events = played.update(default(), &mut p, &mut map).unwrap();
+                let got = seen(&played, &p, &events);
+                assert_eq!(got.player, want.player, "tick {i} after skipping");
+                assert_eq!(
+                    (got.others, got.events),
+                    (want.others.clone(), want.events.clone())
+                );
+            }
+        }
+
+        // A file cut off by a crash plays up to its last whole chunk.
+        let bytes = std::fs::read(&path).unwrap();
+        let cut = dir.join("cut.demo");
+        std::fs::write(&cut, &bytes[..bytes.len() - 20]).unwrap();
+        assert_eq!(demo::Demo::open(&cut).unwrap().len(), 640);
+        std::fs::write(&cut, b"FCRP and more").unwrap();
+        assert!(demo::Demo::open(&cut).is_err());
+        println!("{} ticks in {} bytes", live.len(), bytes.len());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_finish_change_leaves_every_gameplay_field_alone_even_mid_reload() {
         let (_socket, mut peer) = connected_peer();
@@ -14513,7 +15109,7 @@ mod tests {
                 slots.push(player.slot);
             }
             if let Some(cloud) = watcher.smokes.first() {
-                clouds.push(*cloud);
+                clouds.push(cloud.clone());
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
@@ -14536,10 +15132,33 @@ mod tests {
         assert_eq!(player.health.hp, 100, "smoke does not hurt");
         assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());
         let last = clouds.last().unwrap();
-        assert!(last.age > 2. && last.density() > 0.5, "{last:?}");
+        assert!(last.age > 2. && last.strength() > 0.5, "{last:?}");
         assert!(last.pos.distance(player.feet) < 15., "{last:?}");
         let at = |c: &Client| c.smokes.iter().map(|s| s.pos).collect::<Vec<_>>();
         assert_eq!(at(&client), vec![last.pos], "both clients see one cloud");
+        // A shot into it opens the same tunnel for both, without a word
+        // about it on the wire.
+        assert_eq!(last.openings().count(), 0);
+        let aim = (last.pos + Vec3::Y * 1.3 - player.eye()).normalize();
+        let (mut mine, mut theirs) = (0, 0);
+        for tick in 0..64 {
+            let cmd = Input {
+                fire: tick == 8,
+                yaw: f32::atan2(-aim.x, -aim.z),
+                pitch: aim.y.asin(),
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            let idle = Input {
+                yaw: other.yaw,
+                ..default()
+            };
+            watcher.update(idle, &mut other, &mut other_map).unwrap();
+            mine = mine.max(client.smokes[0].openings().count());
+            theirs = theirs.max(watcher.smokes[0].openings().count());
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!((mine, theirs), (1, 1));
     }
 
     #[cfg(feature = "client")]
@@ -15191,7 +15810,7 @@ mod tests {
         // The bullet is in the air for several ticks.
         let distance = landed.shot.muzzle.distance(landed.shot.end);
         assert!(distance > 30., "{distance}");
-        let flight = (distance / injury::MUZZLE_SPEED / DT) as u64;
+        let flight = (distance / fired.rifle.specs().muzzle_speed / DT) as u64;
         assert!(
             landed.tick >= fired.tick + flight,
             "{} {}",

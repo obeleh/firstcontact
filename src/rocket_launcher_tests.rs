@@ -124,6 +124,8 @@ fn the_status_line_explains_duds_and_held_reloads() {
     );
     p.rocket_reload = 0.;
     assert_eq!(status(&p, &map, Vec3::X).unwrap(), "STOP SPRINTING TO FIRE");
+    (p.sprinting, p.lean) = (false, -0.42);
+    assert_eq!(status(&p, &map, Vec3::X).unwrap(), "STOP PEEKING TO FIRE");
     p = rocketeer();
     p.slot = WeaponSlot::Rifle;
     assert_eq!(status(&p, &map, Vec3::X), None);
@@ -208,4 +210,155 @@ fn a_near_warhead_shakes_the_view_and_a_far_one_does_not() {
     assert!(turn(15.) > 0.008 && turn(15.) < 0.06, "{}", turn(15.));
     assert!(turn(15.) > turn(40.));
     assert_eq!(jolt(90.), 0.);
+}
+
+#[test]
+fn skinned_reload_stays_in_reach_and_below_the_joint_speed_limit() {
+    use crate::skeleton::*;
+    use kit::contact::{Grip, solve_live};
+    for fps in [30., 60.] {
+        let mut previous: Option<[Transform; BONES.len()]> = None;
+        let (mut peak, mut name, mut when) = (0f32, "", 0.);
+        let mut deviation = 0f32;
+        let mut gone = 0;
+        let mut visible = true;
+        for tick in 0..=(rocket::RELOAD_SECONDS * fps) as usize {
+            let t = tick as f32 / fps;
+            // The 30 Hz take requests reload at frame 36. Count the
+            // actual 64 Hz steps before rounding to wire fiftieths.
+            let elapsed = if fps == 30. {
+                let sim_tick = |i: usize| (i as f32 / fps / net::DT).round();
+                let steps = sim_tick(tick + 36) - sim_tick(35) - 1.;
+                (steps * net::DT * 50.).round() / 50.
+            } else {
+                t
+            };
+            let left = (rocket::RELOAD_SECONDS - elapsed).max(0.);
+            let aim = (1. - (t - 4. / 30.).max(0.) * 2.8).max(0.);
+            let mut f =
+                injury::Figure::with_aim(&injury::Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., aim);
+            hold(
+                &mut f,
+                Carry {
+                    left,
+                    loaded: false,
+                },
+            );
+            kit::collapse::tests::check_action(&f);
+            let mut d = f.drivers();
+            d.rifle = None;
+            // The hidden rifle magazine must have no influence even
+            // when the returning palm passes through its contact zone.
+            d.fingers[0] = [(tick % 2) as f32; 5];
+            let b = solve_live(&mut d, Some((Grip::Launcher(left), aim)));
+            for (i, (elbow, wrist_idx)) in [(LOWERARM01_L, WRIST_L), (LOWERARM01_R, WRIST_R)]
+                .into_iter()
+                .enumerate()
+            {
+                let side = [-1., 1.][i];
+                let w = b[wrist_idx];
+                assert!(w.translation.distance(wrist(side, d.held[i], d.hands[i])) < 0.001);
+                let fore = (w.translation - b[elbow].translation).normalize();
+                let thumb = w.rotation * kit::wrist_thumb(i);
+                deviation = deviation.max(fore.dot(thumb).asin().abs().to_degrees());
+            }
+            let case = exchange(left).1;
+            gone += usize::from(visible && case.is_none());
+            visible = case.is_some();
+            if let Some(case) = case
+                && (1.36..3.3).contains(&t)
+            {
+                let centre =
+                    worn_pose(left).transform_point(case.translation + Vec3::Z * (LATCH + 0.12));
+                assert!((0.05..0.06).contains(&f.hands[0].distance(centre)));
+            }
+            if let Some(prev) = previous {
+                for (j, bone) in BONES.iter().enumerate() {
+                    let relative = |v: &[Transform]| {
+                        bone.parent
+                            .map_or(Quat::IDENTITY, |p| v[p].rotation.inverse())
+                            * v[j].rotation
+                    };
+                    let rate = prev[j]
+                        .rotation
+                        .angle_between(b[j].rotation)
+                        .max(relative(&prev).angle_between(relative(&b)))
+                        .to_degrees()
+                        * fps;
+                    if rate > peak {
+                        (peak, name, when) = (rate, bone.name, t);
+                    }
+                }
+            }
+            previous = Some(b);
+        }
+        println!(
+            "Launcher peak {peak:.1} deg/s on {name} at {when:.3} s, wrist deviation {deviation:.2} deg"
+        );
+        assert_eq!(gone, 1);
+        assert_eq!(worn_pose(0.), worn_pose(rocket::RELOAD_SECONDS));
+        assert!(peak < 400. && deviation < 25.);
+    }
+}
+
+#[test]
+fn the_launcher_clears_the_helmet_chest_and_support_sleeve_during_both_turns() {
+    use avian3d::parry::{
+        math::Pose, query::details::closest_points_segment_segment_with_locations, shape::Segment,
+    };
+    for step in 0..=400 {
+        let left = step as f32 * 0.01;
+        if off_grip(left) == 1. {
+            continue;
+        }
+        let tube = worn_pose(left);
+        for aim in [0., 1.] {
+            let mut f =
+                injury::Figure::with_aim(&injury::Rig::new(1.75, 0., 0.), 0., Vec3::ZERO, 0., aim);
+            hold(
+                &mut f,
+                Carry {
+                    left,
+                    loaded: false,
+                },
+            );
+            // The encased round extends far beyond the latch. Include
+            // its 70 mm flared end, with the narrower 52 mm shell.
+            for (from, to, radius) in [(-0.56, 0.64, 0.052), (0.64, 0.70, 0.070)] {
+                let at = |z| f.arms.transform_point(tube.transform_point(Vec3::Z * z));
+                let bore = Segment::new(at(from).into(), at(to).into());
+                let clear = |a: Vec3, b: Vec3, r: f32, part| {
+                    let body = Segment::new(a.into(), b.into());
+                    let (u, v) = closest_points_segment_segment_with_locations(
+                        &Pose::IDENTITY,
+                        &bore,
+                        &body,
+                    );
+                    let x: Vec3 = bore.point_at(&u).into();
+                    let y: Vec3 = body.point_at(&v).into();
+                    let gap = x.distance(y) - radius - r;
+                    assert!(gap >= 0., "{part} gap {gap} at {left} s left, aim {aim}");
+                };
+                let head = f.head();
+                clear(
+                    head.transform_point(vec3(0., 0.622, -0.035)),
+                    head.transform_point(vec3(0., 0.719, -0.03)),
+                    0.133,
+                    "helmet",
+                );
+                clear(
+                    f.chest.transform_point(vec3(-0.066, 0.36, 0.)),
+                    f.chest.transform_point(vec3(0.066, 0.36, 0.)),
+                    0.138,
+                    "chest",
+                );
+                clear(
+                    f.arms.transform_point(f.shoulders[0]),
+                    f.arms.transform_point(f.elbows[0]),
+                    0.072,
+                    "sleeve",
+                );
+            }
+        }
+    }
 }

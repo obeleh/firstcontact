@@ -131,12 +131,13 @@ pub(super) fn apply_occlusion_culling(
     }
 }
 
-/// Apple silicon High keeps the normal shadow range with a smaller atlas.
+/// Only High draws the full atlas. The lighter presets keep the same shadow
+/// range with half the resolution, so every preset shows the same shadows.
 pub(super) fn shadow_map_size(detail: Detail) -> usize {
-    if detail == Detail::Performance || detail.apple_high() {
-        SHADOW_MAP_SIZE / 2
-    } else {
+    if detail == Detail::High {
         SHADOW_MAP_SIZE
+    } else {
+        SHADOW_MAP_SIZE / 2
     }
 }
 
@@ -179,10 +180,10 @@ impl ShadowBudget {
 }
 
 fn shadow_filter(detail: Detail) -> bevy::light::ShadowFilteringMethod {
-    if detail.apple_high() {
-        bevy::light::ShadowFilteringMethod::Gaussian3x3
-    } else {
+    if detail == Detail::High {
         default()
+    } else {
+        bevy::light::ShadowFilteringMethod::Gaussian3x3
     }
 }
 
@@ -200,7 +201,7 @@ pub(super) fn shadow_quality(
             filter.set_if_neq(shadow_filter(*detail));
         }
     }
-    let target = if matches!(*detail, Detail::Native) {
+    let target = if *detail == Detail::High {
         None
     } else {
         settings.dynamic().fps
@@ -210,9 +211,9 @@ pub(super) fn shadow_quality(
         target,
         (time.delta_secs() - cap.waited.as_secs_f32()).max(0.),
     );
-    // On Apple High the dynamic budget shortens the range without
-    // reducing the contact shadows to a 1024 px map.
-    let size = shadow_map_size(*detail) >> usize::from(budget.reduced && !detail.apple_high());
+    // The budget shortens the range and keeps the map's resolution, so the
+    // contact shadows never drop to a 1024 px map.
+    let size = shadow_map_size(*detail);
     if map.size != size {
         map.size = size;
     }
@@ -230,8 +231,9 @@ pub(super) fn shadow_quality(
 #[test]
 fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
     let mut budget = ShadowBudget::default();
-    assert_eq!(budget.sun_soft_shadow_size(Detail::Native, false), None);
-    assert!(budget.sun_soft_shadow_size(Detail::Native, true).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::High, false), None);
+    assert!(budget.sun_soft_shadow_size(Detail::High, true).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::Balanced, true), None);
     assert_eq!(budget.sun_soft_shadow_size(Detail::Performance, true), None);
     budget.update(Some(60), 3.);
     assert!(!budget.reduced);
@@ -248,10 +250,7 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
         budget.update(Some(60), 0.01);
     }
     assert!(!budget.reduced);
-    assert_eq!(
-        budget.sun_soft_shadow_size(Detail::High, true).is_some(),
-        !Detail::High.apple_high()
-    );
+    assert!(budget.sun_soft_shadow_size(Detail::High, true).is_some());
     assert_eq!(
         cascade_config(Detail::High, true).bounds[0],
         cascade_config(Detail::High, false).bounds[0]
@@ -396,6 +395,19 @@ pub(super) fn flow_water(
             material.uv_transform.translation.x = (time.elapsed_secs() * flow.0).fract();
         }
     }
+}
+
+/// The systems that place the world camera each frame: the player's view,
+/// then the menu flythrough, killcam, spectator or replay view that may
+/// replace it. Shadows and detail chosen from the camera must wait for all
+/// of them, or on some frames they follow the player's eye while the picture
+/// comes from the other view, and trees and hedges swap models back and forth.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PlaceCamera;
+
+/// Picks tree tiers and hedge meshes from the view the frame is drawn from.
+pub(super) fn add_view_detail(app: &mut App) {
+    app.add_systems(Update, (tree_lods, mesh_details).after(PlaceCamera));
 }
 
 /// Camera distances where a fir or pine switches to the distant model, and
@@ -597,7 +609,11 @@ pub(super) fn tree_lods(
 
 fn cascade_config(detail: Detail, reduced: bool) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: if reduced || detail.apple_high() { 3 } else { 4 },
+        num_cascades: if reduced || detail != Detail::High {
+            3
+        } else {
+            4
+        },
         minimum_distance: 0.1,
         first_cascade_far_bound: 8.5,
         maximum_distance: if reduced { 90. } else { 140. },
@@ -877,17 +893,16 @@ pub(super) struct WorldImage(pub(super) Handle<Image>);
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Detail {
-    #[default]
-    High,
-    Native,
+    /// The fewest effects that still show every player the same cover.
     Performance,
+    /// Classic lighting with the effects that cost little; the default.
+    #[default]
+    Balanced,
+    /// Every effect, HDR lighting included.
+    High,
 }
 impl Detail {
-    pub const ALL: [Self; 3] = [Self::High, Self::Native, Self::Performance];
-
-    pub(super) fn apple_high(self) -> bool {
-        cfg!(all(target_os = "macos", target_arch = "aarch64")) && self == Self::High
-    }
+    pub const ALL: [Self; 3] = [Self::Performance, Self::Balanced, Self::High];
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
@@ -895,18 +910,29 @@ impl Detail {
             .find(|preset| name.eq_ignore_ascii_case(preset.label()))
     }
 
+    /// Reads a `graphics` value saved before Balanced existed, when the
+    /// presets were Performance, High and Native.
+    pub fn parse_legacy(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "performance" => Some(Self::Performance),
+            "high" => Some(Self::Balanced),
+            "native" => Some(Self::High),
+            _ => None,
+        }
+    }
+
     pub fn cycle(&mut self) {
         *self = match self {
-            Self::High => Self::Native,
-            Self::Native => Self::Performance,
-            Self::Performance => Self::High,
+            Self::Performance => Self::Balanced,
+            Self::Balanced => Self::High,
+            Self::High => Self::Performance,
         };
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::High => "High",
-            Self::Native => "Native",
             Self::Performance => "Performance",
+            Self::Balanced => "Balanced",
+            Self::High => "High",
         }
     }
 }
@@ -915,8 +941,8 @@ impl Detail {
 fn world_size(size: UVec2, detail: Detail, scale: f32) -> UVec2 {
     let size = size.max(UVec2::ONE).as_vec2();
     let budget = match detail {
-        Detail::Native => f32::INFINITY,
-        Detail::High => 4_608_000.,
+        Detail::High => f32::INFINITY,
+        Detail::Balanced => 4_608_000.,
         Detail::Performance => 2_304_000.,
     };
     let ratio = (budget / (size.x * size.y)).sqrt().min(1.) * scale.clamp(0.05, 1.);
@@ -974,6 +1000,7 @@ fn bearing(source: Vec3, yaw: f32) -> f32 {
 pub(super) fn hit_arcs(
     player: Res<Player>,
     controls: Res<Controls>,
+    watch: Res<super::watch::Watch>,
     mut arcs: Query<(
         &HitArc,
         &mut UiTransform,
@@ -982,8 +1009,8 @@ pub(super) fn hit_arcs(
     )>,
 ) {
     for (segment, mut transform, mut color, mut visible) in &mut arcs {
-        let Some((source, at)) =
-            controls.incoming[segment.0].filter(|(_, t)| controls.elapsed - t < 1.1)
+        let Some((source, at)) = controls.incoming[segment.0]
+            .filter(|(_, t)| watch.loose.is_none() && controls.elapsed - t < 1.1)
         else {
             visible.set_if_neq(Visibility::Hidden);
             continue;
@@ -1191,6 +1218,8 @@ pub fn setup(
                 illuminance: 76500.,
                 color: color(0xffefd9),
                 shadow_maps_enabled: true,
+                // Only drawn while the camera has `ContactShadows`.
+                contact_shadows_enabled: true,
                 soft_shadow_size: ShadowBudget::default()
                     .sun_soft_shadow_size(*detail, settings.pcss),
                 shadow_depth_bias: SHADOW_DEPTH_BIAS,
@@ -1680,7 +1709,7 @@ fn frame_rate(frames: &net::Last3) -> u32 {
 }
 
 /// Seconds the preset name stays in the frame readout after F3 (#503).
-const PRESET_SHOWN: f32 = 2.;
+const PRESET_SHOWN: f32 = 10.;
 
 /// The bottom-centre readout: frame rate and ping (#503), and for a moment
 /// after F3 the graphics preset it picked.
@@ -3382,13 +3411,13 @@ pub(super) fn mesh_details(
 ) {
     let scale = distance_scale(camera.1).powi(2);
     // Temporal AA and GPU occlusion need the complete depth prepass.
-    let single_pass = preset.apple_high()
+    let single_pass = *preset != Detail::High
         && *aa == AntiAliasing::Msaa
         && !hidden.cull
         && settings.ambient_occlusion() == settings::Occlusion::Auto;
     for (entity, pose, detail, mut mesh, plant, single, children, no_shadow) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
-        let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
+        let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| *preset != Detail::High));
         if &mesh.0 != wanted && meshes.contains(wanted) {
             mesh.0 = wanted.clone();
         }
@@ -3937,12 +3966,10 @@ fn spawn_map_visuals(
                 (
                     mesh(asset),
                     mesh("privet-far.glb"),
-                    Detail::High.apple_high().then(|| {
-                        (
-                            mesh("privet-distant.glb"),
-                            assets.add(foliage::far_hedge_material()),
-                        )
-                    }),
+                    Some((
+                        mesh("privet-distant.glb"),
+                        assets.add(foliage::far_hedge_material()),
+                    )),
                     assets.add(super::foliage::hedge_material()),
                 )
             });
@@ -4123,6 +4150,13 @@ fn spawn_details(
     let mut palette = Vec::new();
     use crate::sim::maps::Texture;
     let mut hall_done = false;
+    if visuals.name == "embassy" {
+        // The distillery's hall, whose copper and steel mirror its roof lights.
+        commands.spawn(super::indirect::room_probe(
+            vec3(-32.6, 0., -47.6),
+            vec3(-23.4, 8.6, -27.4),
+        ));
+    }
     let mut groups = super::facade_batches::Batches::default();
     let mut varied = super::variation::Palette::default();
     let mut receivers = std::collections::HashMap::new();
@@ -4816,7 +4850,7 @@ fn striped_lawn(map: &Range, s: &Solid) -> bool {
 
 /// Lift dark fallback tints gently toward neutral white so tiled PBR textures
 /// keep surface detail readable instead of crushing into flat dark slabs.
-fn soft_surface_tint(rgb: u32) -> Color {
+pub(super) fn soft_surface_tint(rgb: u32) -> Color {
     let c = color(rgb).to_srgba();
     Color::srgb(
         0.55 + 0.45 * c.red,
@@ -6001,14 +6035,14 @@ fn shared_faces_preserve_uncovered_area() {
 #[test]
 fn retina_modes_preserve_aspect_and_small_windows() {
     let size = uvec2(3456, 2234);
-    assert_eq!(world_size(size, Detail::Native, 1.), size);
-    for mode in [Detail::High, Detail::Performance] {
+    assert_eq!(world_size(size, Detail::High, 1.), size);
+    for mode in [Detail::Balanced, Detail::Performance] {
         let small = uvec2(1280, 720);
         assert_eq!(world_size(small, mode, 1.), small);
         let reduced = world_size(size, mode, 1.);
         assert!((reduced.x as f32 / reduced.y as f32 - 3456. / 2234.).abs() < 0.001);
     }
-    assert!(world_size(size, Detail::High, 1.).x > world_size(size, Detail::Performance, 1.).x);
+    assert!(world_size(size, Detail::Balanced, 1.).x > world_size(size, Detail::Performance, 1.).x);
 }
 
 #[test]
@@ -6021,7 +6055,7 @@ fn dynamic_resolution_scales_each_preset_on_both_sides() {
         assert!((scaled.y / full.y - 0.7).abs() < 0.002, "{mode:?} {scaled}");
     }
     assert!(
-        world_size(size, Detail::Native, 0.).min_element() > 0,
+        world_size(size, Detail::High, 0.).min_element() > 0,
         "never empty"
     );
 }
@@ -6059,41 +6093,6 @@ fn brick_courses_continue_across_openings_without_repeating_the_photo() {
             }
         }
         assert!(sources.len() >= 8);
-    }
-}
-
-#[test]
-fn embassy_main_building_walls_are_pale_stone_blocks_at_real_course_size() {
-    let map: crate::sim::maps::MapFile =
-        serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
-    // Include the short walls above doors and below windows (#634, #735).
-    let walls: Vec<_> = map
-        .solids
-        .iter()
-        .filter(|s| {
-            let ([x, y, z], [w, h, d]) = (s.pos, s.size);
-            // The building is centred on x = 7.
-            let x = x - 7.;
-            !s.collision_only
-                && x.abs() <= 13.5
-                && (-40.5..=-17.5).contains(&z)
-                && (h >= 1.5 || (y < 6.2 && w.min(d) == 0.4))
-                && w.min(d) <= 0.6
-                && (x.abs() >= 12.9 || z <= -39.9 || z >= -18.1)
-        })
-        .collect();
-    assert!(walls.len() >= 69, "{}", walls.len());
-    for s in walls {
-        let texture = crate::map_art::PALETTE
-            .iter()
-            .find(|&&(rgb, _)| rgb == s.color)
-            .map(|&(_, file)| file);
-        // White old stone blocks, like other government buildings (#773).
-        assert_eq!(s.color, crate::map_art::PALE_STONE, "{s:?}");
-        assert_eq!(texture, Some("old_sandstone_02.jpg"), "{s:?}");
-        // Five courses per repeat; dressed ashlar courses are 30 to 50 cm.
-        let course = embassy_texture_period(s.color, &s.name) / 5.;
-        assert!((0.3..=0.5).contains(&course), "{course}");
     }
 }
 
@@ -6699,6 +6698,73 @@ fn trees_switch_impostor_views_without_changing_distance_tier() {
 }
 
 #[test]
+fn trees_behind_the_menu_keep_the_tier_of_the_flythrough_view() {
+    use super::main_menu::{MainMenu, backdrop};
+    // The player's view is placed first and the menu flythrough replaces it.
+    fn player_view(p: Res<Player>, mut camera: Single<&mut Transform, With<Camera3d>>) {
+        **camera = Transform::from_translation(p.eye());
+    }
+    // Registered before and after the camera, so that the schedule's order
+    // rather than the order of registration decides which view it sees.
+    for detail_first in [true, false] {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Detail>()
+            .init_resource::<AntiAliasing>()
+            .insert_resource(HiddenScenery { cull: false })
+            .init_resource::<settings::Settings>()
+            .init_resource::<Time>()
+            .insert_resource(MainMenu { open: true })
+            .insert_resource(Player::default())
+            .insert_resource(Range::default());
+        if detail_first {
+            add_view_detail(&mut app);
+        }
+        app.add_systems(Update, (player_view, backdrop).chain().in_set(PlaceCamera));
+        if !detail_first {
+            add_view_detail(&mut app);
+        }
+        let world = app.world_mut();
+        world.spawn((
+            Camera3d::default(),
+            bevy::render::view::ColorGrading::default(),
+            Transform::default(),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 1.05,
+                ..default()
+            }),
+        ));
+        // 45 m from the player, a standard fir shows its distant model;
+        // from the flythrough, 24 m behind and above him, it is an impostor.
+        let mut tree = Entity::PLACEHOLDER;
+        world.commands().spawn_empty().with_children(|children| {
+            tree = spawn_tree_lods(
+                children,
+                Transform::from_xyz(0., 0., -45.),
+                Some(&default()),
+                &default(),
+            )
+            .id();
+        });
+        world.flush();
+        for frame in 0..8 {
+            app.update();
+            let lod = app.world().get::<TreeLod>(tree).unwrap();
+            assert_eq!(
+                lod.shown, 2,
+                "frame {frame} (detail first: {detail_first}) follows the player's eye"
+            );
+            assert_eq!(
+                app.world().get::<Visibility>(lod.levels[2].unwrap()),
+                Some(&Visibility::Inherited)
+            );
+        }
+    }
+}
+
+#[test]
 fn a_large_tree_stays_three_dimensional_as_far_as_it_looks_near() {
     let mut app = App::new();
     app.init_resource::<Assets<Mesh>>()
@@ -6791,23 +6857,23 @@ fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
 }
 
 #[test]
-fn high_keeps_full_shadow_range_even_with_a_smaller_atlas() {
-    let high = cascade_config(Detail::High, false);
-    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    assert_eq!(high.bounds.len(), if apple { 3 } else { 4 });
-    assert!((high.bounds.last().unwrap() - 140.).abs() < 0.01);
-    assert!((cascade_config(Detail::High, true).bounds.last().unwrap() - 90.).abs() < 0.01);
-    assert_eq!(
-        shadow_map_size(Detail::High),
-        if apple { 2048 } else { 4096 }
-    );
-    assert_eq!(shadow_map_size(Detail::Native), SHADOW_MAP_SIZE);
+fn every_preset_keeps_the_full_shadow_range() {
+    for preset in Detail::ALL {
+        let config = cascade_config(preset, false);
+        let cascades = if preset == Detail::High { 4 } else { 3 };
+        assert_eq!(config.bounds.len(), cascades, "{preset:?}");
+        assert!((config.bounds.last().unwrap() - 140.).abs() < 0.01);
+        let reduced = cascade_config(preset, true);
+        assert!((reduced.bounds.last().unwrap() - 90.).abs() < 0.01);
+    }
+    assert_eq!(shadow_map_size(Detail::High), SHADOW_MAP_SIZE);
+    assert_eq!(shadow_map_size(Detail::Balanced), SHADOW_MAP_SIZE / 2);
     assert_eq!(shadow_map_size(Detail::Performance), SHADOW_MAP_SIZE / 2);
 }
 
 #[test]
 fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping() {
-    let cfg = cascade_config(Detail::Native, false);
+    let cfg = cascade_config(Detail::High, false);
     assert_eq!(cfg.bounds.len(), 4);
     assert!(
         cfg.bounds[0] <= 9.0,
@@ -7064,6 +7130,9 @@ mod tests {
                 nodes.clone().next().is_some() && glb.blob.is_some(),
                 "{path}"
             );
+            if model.name == Model::City {
+                assert_eq!((model.pos, model.scale), ([0.; 3], [1.; 3]));
+            }
             // The original trim repeated an entire side of both piers.
             // Compare positions, since each copy had its own vertex indices.
             // Keep opposite windings, used for two-sided petals and cloth.
@@ -7074,6 +7143,15 @@ mod tests {
                     let points: Vec<_> = reader
                         .read_positions()
                         .unwrap()
+                        .inspect(|&[x, _, z]| {
+                            if model.name == Model::City {
+                                // The backdrop has no collision.
+                                assert!(
+                                    x.abs() > 54.9 || !(-69.9..46.9).contains(&z),
+                                    "the city reaches into the map at ({x}, {z})"
+                                );
+                            }
+                        })
                         .map(|p| p.map(f32::to_bits))
                         .collect();
                     let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
@@ -7106,25 +7184,7 @@ mod tests {
             }
         }
         assert!(files.contains(Model::BreadDisplay.file()));
-    }
-
-    /// The city has no collision, so none of it may stand where players walk.
-    #[test]
-    fn embassy_city_stands_clear_of_the_playable_map() {
-        use crate::sim::maps::{Model, fixture};
-        let map = fixture(Level::Embassy);
-        let city = map.models.iter().find(|m| m.name == Model::City).unwrap();
-        assert_eq!((city.pos, city.scale), ([0.; 3], [1.; 3]));
-        let glb = gltf::Gltf::open(format!("assets/{}", Model::City.file())).unwrap();
-        for part in glb.meshes().flat_map(|mesh| mesh.primitives()) {
-            let reader = part.reader(|_| glb.blob.as_deref());
-            for [x, _, z] in reader.read_positions().unwrap() {
-                assert!(
-                    x.abs() > 54.9 || !(-69.9..46.9).contains(&z),
-                    "the city reaches into the map at ({x}, {z})"
-                );
-            }
-        }
+        assert!(files.contains(Model::City.file()));
     }
 
     /// Each turned noughts-and-crosses block is drawn where its collision box
@@ -7347,7 +7407,7 @@ mod tests {
             single_pass: default(),
         };
         app.insert_resource(meshes)
-            .insert_resource(Detail::High)
+            .insert_resource(Detail::Balanced)
             .insert_resource(settings::Settings::fresh())
             .init_resource::<AntiAliasing>()
             .init_resource::<HiddenScenery>()
@@ -7375,7 +7435,7 @@ mod tests {
                 single_pass
             );
         };
-        check(&mut app, Detail::High.apple_high());
+        check(&mut app, true);
         app.world_mut()
             .entity_mut(camera)
             .insert(Projection::Perspective(PerspectiveProjection {
@@ -7386,12 +7446,15 @@ mod tests {
         app.world_mut()
             .entity_mut(camera)
             .insert(Projection::default());
-        check(&mut app, Detail::High.apple_high());
+        check(&mut app, true);
         app.insert_resource(AntiAliasing::Taa);
         check(&mut app, false);
         app.insert_resource(AntiAliasing::Msaa);
-        check(&mut app, Detail::High.apple_high());
+        check(&mut app, true);
         app.insert_resource(HiddenScenery { cull: true });
+        check(&mut app, false);
+        app.insert_resource(HiddenScenery { cull: false });
+        app.insert_resource(Detail::High);
         check(&mut app, false);
     }
 

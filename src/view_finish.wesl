@@ -22,6 +22,7 @@ struct Treatment {
     hand_shadow: f32,
     wear: f32,
     paint: f32,
+    cover: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> treatment: Treatment;
 
@@ -67,6 +68,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let broad = mottle(uv * vec2<f32>(11.0, 15.0) + vec2<f32>(1.3, 0.2));
         let grain = mottle(uv * 65.0) - 0.5;
         let flecks = mottle(uv * 265.0) - 0.5;
+        if treatment.cover.a > 0.0 {
+            // The corners keep their dirt.
+            let shade = mix(0.45, 1.0, saturate(pbr.diffuse_occlusion.r));
+            let covered = mix(pbr.material.base_color.rgb, treatment.cover.rgb * shade, treatment.cover.a);
+            pbr.material.base_color = vec4<f32>(covered, pbr.material.base_color.a);
+            pbr.material.perceptual_roughness = max(pbr.material.perceptual_roughness, 0.65 * treatment.paint);
+        }
         let color = pbr.material.base_color;
         if treatment.paint > 0.0 {
             let mask = broad + grain * 0.32 + flecks * 0.10;

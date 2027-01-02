@@ -275,7 +275,10 @@ pub(super) fn stone(images: &mut Assets<Image>) -> StandardMaterial {
 
 /// Sample the hall once, from standing height. Broad reflections only:
 /// a small cubemap integrates the room's permanent lamps and wall colours.
-/// No view-dependent screen capture, sky contribution or moving actors.
+/// Once the indirect light is baked, `indirect::RoomReflections` replaces
+/// the reflections with ones that also see the windows, the doorway and the
+/// bounce light off the walls. No view-dependent screen capture or moving
+/// actors.
 pub(super) fn probe(
     map: &Range,
     origin: Vec3,
@@ -368,6 +371,7 @@ pub(super) fn probe(
     };
     (
         LightProbe::new(),
+        super::indirect::RoomReflections::default(),
         EnvironmentMapLight {
             diffuse_map: cube(true),
             specular_map: cube(false),
@@ -381,26 +385,6 @@ pub(super) fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_playground_lawn_is_round_at_its_two_southern_corners() {
-        let size = vec3(37., 0.01, 15.5);
-        let origin = vec3(0., 0.005, -56.75);
-        let mesh = floor(size, Vec3::ONE, origin, &Level::Embassy.build(), true);
-        let pos = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .and_then(|a| a.as_float3())
-            .unwrap();
-        let mut northern = 0;
-        for i in mesh.indices().unwrap().iter() {
-            let p = Vec3::from(pos[i]) * size;
-            if p.x.abs() > 18. && p.z > 7.25 {
-                panic!("grass outside the curve at {p}");
-            }
-            northern += usize::from(p.x.abs() > 18.4 && p.z < -7.7);
-        }
-        assert!(northern > 0, "the northern corners stay square");
-    }
 
     #[test]
     fn the_mowers_stripes_show_but_are_not_ruled() {

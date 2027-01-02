@@ -6,6 +6,7 @@
 //! so the switch is not visible. The sun's cascades draw the same level, so
 //! distant shadows get cheaper too. Results are cached per mesh asset and
 //! built on the async compute pool.
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues, morph::MeshMorphWeights};
 use bevy::prelude::*;
@@ -78,11 +79,11 @@ fn simplify(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Reduced {
 }
 
 fn source(mesh: &Mesh) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
-    // The soldiers' scanned faces blink and wince with morph targets. Their
-    // eyes are painted on the scan, so a reduction that weighs positions
-    // alone pulls lid skin across the iris in a jagged flap and smears the
-    // brows onto the lids.
-    if mesh.primitive_topology() != PrimitiveTopology::TriangleList
+    // GPU-only meshes lose their data before the levels are ready.
+    // Reducing a morphing face by position alone also pulls the lid
+    // across the iris and smears the brow when the soldier blinks.
+    if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)
+        || mesh.primitive_topology() != PrimitiveTopology::TriangleList
         || matches!(mesh.try_has_morph_targets(), Ok(true))
     {
         return None;
@@ -374,5 +375,51 @@ mod tests {
         assert_eq!(world.get::<Mesh3d>(boot).unwrap().0, base);
         assert!(world.get::<AutoLod>(boot).is_none());
         assert_eq!(world.get::<Mesh3d>(plain).unwrap().0, reduced);
+    }
+
+    /// Scenery tiles exist only on the GPU after their first frame. The
+    /// background task used to finish later and copy a mesh that was gone,
+    /// which ended the game on Temple.
+    #[test]
+    fn a_mesh_that_moves_to_the_gpu_is_left_alone() {
+        for (usage, simplified) in [
+            (RenderAssetUsages::RENDER_WORLD, false),
+            (RenderAssetUsages::default(), true),
+        ] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_resource::<LodCache>()
+                .add_systems(Update, build);
+            let mut mesh = Sphere::new(1.).mesh().ico(20).unwrap();
+            mesh.asset_usage = usage;
+            let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+            let entity = app.world_mut().spawn(Mesh3d(mesh.clone())).id();
+            app.update();
+            if usage == RenderAssetUsages::RENDER_WORLD {
+                let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+                meshes.get_mut(&mesh).unwrap().take_gpu_data().unwrap();
+            }
+            for _ in 0..500 {
+                if app
+                    .world()
+                    .resource::<LodCache>()
+                    .done
+                    .contains_key(&mesh.id())
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                app.update();
+            }
+            app.update();
+            assert!(
+                app.world()
+                    .resource::<LodCache>()
+                    .done
+                    .contains_key(&mesh.id())
+            );
+            assert_eq!(app.world().get::<AutoLod>(entity).is_some(), simplified);
+        }
     }
 }

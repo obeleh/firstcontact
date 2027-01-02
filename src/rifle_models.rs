@@ -32,13 +32,19 @@ pub enum Look {
     Bolt,
     /// The M82A1.
     Heavy,
+    /// The suppressed M4A1 with its SOPMOD kit.
+    Sopmod,
+    /// The M18 in green camouflage.
+    Pistol,
 }
 
 impl Look {
     pub const SNIPERS: [Look; 2] = [Look::Bolt, Look::Heavy];
 
     pub fn equipped(player: &Player) -> Self {
-        if player.role == UnitRole::Grenadier && !player.rocketeer() {
+        if player.slot == WeaponSlot::Pistol {
+            Self::Pistol
+        } else if player.role == UnitRole::Grenadier && !player.rocketeer() {
             Self::Carbon
         } else {
             Self::of(player.rifle)
@@ -52,6 +58,8 @@ impl Look {
             RifleVariant::Service => Self::Charcoal,
             RifleVariant::Carbine => Self::Coyote,
             RifleVariant::Marksman => Self::Midnight,
+            RifleVariant::Suppressed => Self::Sopmod,
+            RifleVariant::Pistol => Self::Pistol,
         }
     }
 
@@ -71,6 +79,8 @@ impl Look {
             Self::Midnight => RifleVariant::Marksman,
             Self::Bolt => RifleVariant::SniperBolt,
             Self::Heavy => RifleVariant::SniperHeavy,
+            Self::Sopmod => RifleVariant::Suppressed,
+            Self::Pistol => RifleVariant::Pistol,
         }
     }
 }
@@ -469,7 +479,7 @@ pub fn work_bolts(
 /// How far through its bolt cycle the player's rifle is, from 0 at the shot
 /// to 1, or `None` when no bolt is being worked.
 pub fn cycle(p: &Player, fraction: f32) -> Option<f32> {
-    let specs = p.rifle.specs();
+    let specs = p.arm().specs();
     (specs.bolt_action && p.cooldown > 0.)
         .then(|| (1. - (p.cooldown - fraction * crate::sim::DT) / specs.cooldown).clamp(0., 1.))
 }
@@ -555,7 +565,12 @@ fn magazine(look: Look) -> Vec<Part> {
 fn frame(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
-        Look::Charcoal | Look::Carbon | Look::Coyote | Look::Midnight => vec![],
+        Look::Charcoal
+        | Look::Carbon
+        | Look::Coyote
+        | Look::Midnight
+        | Look::Sopmod
+        | Look::Pistol => vec![],
         Look::Bolt => {
             let mut parts = vec![
                 Part {
@@ -1236,14 +1251,16 @@ pub fn attach(
 }
 
 /// Shows each soldier's rifle in the look of the weapon they carry.
+#[allow(clippy::type_complexity)]
 pub fn show(
     watch: Option<Res<watch::Watch>>,
     killcam: Option<Res<super::killcam::Killcam>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
-    (held, launchers): (
+    (held, launchers, pistols): (
         Option<Res<super::binoculars::Held>>,
         Option<Res<super::rocket_launcher::Held>>,
+        Option<Res<super::pistol::Held>>,
     ),
     mut looks: Query<(&RifleLook, &mut Visibility)>,
     mut lamps: Query<(&super::flashlight::Lamp, &mut Visibility), Without<RifleLook>>,
@@ -1292,12 +1309,16 @@ pub fn show(
             Visibility::Hidden
         }
     };
+    let look = |owner| match owner {
+        Owner::Remote(id) if pistols.as_ref().is_some_and(|h| h.0.contains(&id)) => Look::Pistol,
+        _ => wanted(owner, local, weapon),
+    };
     for (rifle, mut visibility) in &mut looks {
-        let visible = drawn(rifle.owner) && wanted(rifle.owner, local, weapon) == rifle.look;
+        let visible = drawn(rifle.owner) && look(rifle.owner) == rifle.look;
         visibility.set_if_neq(shown(visible));
     }
     for (lamp, mut visibility) in &mut lamps {
-        let fits = super::flashlight::fits(wanted(lamp.0, local, weapon));
+        let fits = super::flashlight::fits(look(lamp.0));
         visibility.set_if_neq(shown(fits && drawn(lamp.0)));
     }
 }
@@ -1486,7 +1507,14 @@ mod tests {
             app.world_mut()
                 .spawn(RifleSlot { owner, stretch })
                 .with_children(|slot| {
-                    for look in [Look::Charcoal, Look::Carbon, Look::Coyote, Look::Midnight] {
+                    for look in [
+                        Look::Charcoal,
+                        Look::Carbon,
+                        Look::Coyote,
+                        Look::Midnight,
+                        Look::Sopmod,
+                        Look::Pistol,
+                    ] {
                         slot.spawn(RifleLook { look, owner });
                     }
                 })
@@ -1510,6 +1538,7 @@ mod tests {
             (RifleVariant::SniperHeavy, Look::Heavy),
             (RifleVariant::Carbine, Look::Coyote),
             (RifleVariant::Marksman, Look::Midnight),
+            (RifleVariant::Suppressed, Look::Sopmod),
             (RifleVariant::Service, Look::Charcoal),
         ] {
             let mut player = app.world_mut().resource_mut::<Player>();
@@ -1517,6 +1546,9 @@ mod tests {
             player.slot = WeaponSlot::Rifle;
             app.update();
             assert_eq!(shown(&mut app, mine), [look], "{rifle:?}");
+            app.world_mut().resource_mut::<Player>().slot = WeaponSlot::Pistol;
+            app.update();
+            assert_eq!(shown(&mut app, mine), [Look::Pistol], "{rifle:?}");
             for slot in [
                 WeaponSlot::Frag,
                 WeaponSlot::Smoke,

@@ -687,6 +687,15 @@ impl Route {
     pub fn heading(&self) -> Option<Vec3> {
         self.waypoints.get(self.next).copied()
     }
+
+    /// The corner being walked to and the waypoint after it, when the
+    /// route turns there rather than ends.
+    pub fn corner_ahead(&self) -> Option<(Vec3, Vec3)> {
+        Some((
+            *self.waypoints.get(self.next)?,
+            *self.waypoints.get(self.next + 1)?,
+        ))
+    }
 }
 
 #[cfg(test)]

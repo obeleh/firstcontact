@@ -27,16 +27,18 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 
 The modular rifle, magazine, gloves, sleeves, uniform and equipment in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
 The rocket launcher, its round and the rocket in `kit/rocket-launcher.glb` are original models with baked textures, made by `scripts/make-rocket-launcher.py` without third-party source art.
+
+The suppressed M4A1 in `kit/rifle-sopmod.glb` and `kit/magazine-sopmod.glb` and the M18 pistol in `kit/pistol-m18.glb` and `kit/magazine-m18.glb` have baked textures made by `scripts/make-sopmod-rifle.py` and `scripts/make-m18-pistol.py` without third-party source art. The rifle's carry handle and front sight are the M16A4's from `kit/rifle-charcoal.glb`.
 The shared uniform texture `kit/field-ripstop.png` is the original ripstop weave embedded in `kit/sleeve-view.glb`.
 
-The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric.
+The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric. `scripts/make-pistol-hands.py` shapes the same gloves round the pistol in `kit/hands-pistol.glb`.
 
 ## Reload and crawl recordings
 
 Both recordings use [CC0](https://creativecommons.org/publicdomain/zero/1.0/), allowing modification and redistribution without attribution.
 
 - [Assault Rifle Reload](https://freesound.org/people/qubodup/sounds/815879/) by qubodup, split into magazine removal, insertion and bolt cues with reduced gain.
-- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping.
+- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping. The two short crawl cues are excerpts from the same recording for nearby listeners.
 
 ## Woodland and stance update
 
@@ -83,15 +85,19 @@ The parallax depth maps come from the 1K displacement maps of the same Poly Have
 
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
-The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the same credited CC BY 3.0 rifle recording, by `scripts/make-sniper-sounds.py`: slowed, given more low end and a longer echo tail. The M82A1's goes deepest. The M24's bolt is worked with the credited reload bolt cue.
+The M24 and M82A1 reports use the same credited CC BY 3.0 recording as `shot.ogg`. The script `scripts/make-sniper-sounds.py` slows the recording and adds bass and echoes.
+
+The M4 and MK12 reports, the hall and distance layers, both near-miss snaps, the dry trigger and weapon draw, and the pistol and sniper magazine and lock sounds were generated with OpenAI Sound for First Contact. Individual effects were isolated, filtered, levelled and converted to mono. No third-party recordings were used in these assets.
+
+The suppressed M4A1's and the M18's reports shot-sopmod.ogg and shot-m18.ogg are made from the same shot.ogg by `scripts/make-sopmod-and-pistol-sounds.py`: the first filtered to a short, dull thump with the credited reload bolt cue under it, the second higher and shorter.
 
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
 
-The three `hit-body*.ogg` confirmations combine a shortened, pitch-lowered and filtered `wound.ogg` with a soft layer from `stand.ogg` and short, accelerated excerpts of `crouch.ogg` from the clothing recordings credited above.
+The first hit confirmation combines filtered wound and clothing recordings credited above. The other two confirmations and the lighter limb wound use original padded impact effects generated with OpenAI Sound for First Contact. The countdown tick is synthesized. The two round results use original OpenAI Sound stingers mixed with a low pop for a win and a muted contact for a loss.
 
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
 
-The window shatter `glass.ogg` was synthesized for First Contact from a noise burst and hundreds of damped, inharmonic pings by `scripts/make-glass-sound.py`. It contains no third-party recordings.
+The glass chip, two glass shatters, door and gate sounds, and the rail, door, trunk and water impact variants are original OpenAI Sound effects edited, trimmed and levelled for First Contact. The water strike layers a short splash with a droplet.
 
 The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](https://opengameart.org/content/breathing-tired) on OpenGameArt, a person catching their breath after running. `scripts/make-breath-sound.py` trims two breaths, removes hiss and the voiced hum at the end of each exhale, and sets the level. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) permits modification and redistribution without attribution.
 
@@ -150,6 +156,8 @@ continuous curve.
 noughts-and-crosses axles and hubs, and `scripts/round-carousel-bars.py`
 bends the carousel's grab bars round. `scripts/remove-playground-wheels.py`
 takes the play steering wheels off the climbing frame.
+`scripts/move-embassy-gate-posts.py` stands the garden gate's posts at the
+gate.
 `scripts/smooth-fire-engine-collars.py` rounds the fire engine's pump
 outlet collars, and `scripts/neutralise-fire-engine-glass.py` gives its cab
 glass a neutral tint and silvers its mirrors. `scripts/close-bread-pinholes.py` irons out the crumpled
@@ -336,9 +344,13 @@ geometry generated by `scripts/make-pagoda-models.py`: granite podium,
 vermilion frame, plaster panels, brackets, tile roofs, bells and bronze
 spire, coloured per vertex.
 
+## Hard-floor footsteps
+
+The four takes each of `pavement*.ogg`, `tile*.ogg` and `steel*.ogg` are original Foley generated with OpenAI Sound for First Contact. Individual boot contacts were trimmed, filtered and levelled for mono playback. No third-party recordings were used.
+
 ## Creek and timber footsteps
 
-The four splash steps and the two `plunge*.ogg` jump landings use filtered noise and bubble sounds synthesized by `scripts/make-country-steps.py`. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
+The four splash steps and the two `plunge*.ogg` jump landings use individual splashes generated with OpenAI Sound and edited for mono playback. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
 
 ## Temple and Waldau footsteps
 
@@ -366,9 +378,9 @@ The Hershey Fonts were originally created by Dr. A. V. Hershey while working at 
 
 The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.
 
-The landing in `grenade-land.ogg` mixes two OpenAI Sound effects. The rebound in `grenade-rebound.ogg` uses [Rock falling on hard ground](https://freesound.org/people/DelonOW/sounds/491092/) by DelonOW under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The recordings were trimmed, pitch-shifted, filtered, faded and converted to mono Ogg Vorbis.
+The grenade contacts, pin, spoon, launcher report, rocket sounds, smoke ignition and hiss are original OpenAI Sound effects edited for First Contact. The 40 mm launcher uses a pitched and filtered tube report. The rocket pass blends air and motor noise. The original hard landing combines two Sound effects. The steel and wood contacts layer it with metal and timber impacts, and the soil contact uses a short filtered pop.
 
-The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback.
+The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback. The room variant adds short reflections to this recording.
 
 ## Embassy plaster and hall floor
 
@@ -412,3 +424,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Loading screen
+
+`loading/startup.png` is an original painting generated for First Contact with OpenAI ImageGen (through Codex), in the style of the lobby website header. The prompt is kept next to it in `loading/startup-prompt.txt`.

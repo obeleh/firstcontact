@@ -72,6 +72,7 @@ fn piece(name: &str, pos: Vec3, size: Vec3, color: u32) -> SolidData {
         rot: Quat::IDENTITY.to_array(),
         color,
         collision_only: false,
+        material: None,
     }
 }
 

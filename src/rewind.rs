@@ -427,6 +427,7 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            pistol: false,
             limp: injury::Limp::None,
             action: Default::default(),
         }

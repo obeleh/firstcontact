@@ -6,6 +6,13 @@
 //! point directly or off other surfaces. Until it is ready, and outside its
 //! bounds, the sky lights the scene. Values are relative to the ambient level,
 //! so lightning, night vision and eye adaptation still scale the result.
+//!
+//! Rooms with a reflection probe ([`RoomReflections`]) get their reflections
+//! from the same bake: once the grid is ready, rays from the probe's centre
+//! find the walls, lamps, sunlit doorways and sky that the room sees, and the
+//! grid adds the bounce light on each wall. Each new sun or weather bakes
+//! again, and the reflections follow. `FC_ROOM_REFLECTIONS=0` keeps the
+//! probe's lamp-only reflections for comparison.
 #[path = "baked_light.rs"]
 mod package;
 use super::*;
@@ -63,6 +70,8 @@ pub(super) struct SkyLight(pub bool);
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LocalLight>()
+        .init_resource::<Lit>()
+        .init_resource::<Relighting>()
         .init_resource::<package::Atlas>()
         .add_systems(Update, package::apply.after(relight));
     let bounce = std::env::var("FC_BOUNCE").as_deref() != Ok("0");
@@ -74,7 +83,8 @@ pub(super) fn plugin(app: &mut App) {
     )
     .add_systems(
         Update,
-        relight
+        (relight, reflect_rooms)
+            .chain()
             .before(follow_sky)
             .before(follow_ambient)
             .run_if(move |on: Res<Enhanced>, sky: Res<SkyLight>| on.0 || (bounce && sky.0)),
@@ -158,8 +168,8 @@ fn sky_share(nvg: &night_vision::NightVision) -> f32 {
     }
 }
 
-// On High, use one trilinear lookup at the eye for the existing ambient
-// term. Lightmapped surfaces still use their own texels. Native and Enhanced
+// On Balanced, use one trilinear lookup at the eye for the existing ambient
+// term. Lightmapped surfaces still use their own texels. High and Enhanced
 // sample the full directional volume per fragment.
 #[derive(Resource, Default)]
 struct LocalLight(Option<Baked>);
@@ -273,6 +283,24 @@ type Key = (crate::sim::Level, Option<[u8; 32]>, Sun, bool);
 struct Baking {
     key: Option<Key>,
     task: Option<Task<Baked>>,
+    /// The geometry and sun of the bake in progress, for room reflections.
+    scene: Option<Arc<Scene>>,
+}
+
+/// The finished bake that room reflections trace against.
+#[derive(Resource, Default)]
+struct Lit(Option<LitScene>);
+
+/// Whether a bake is under way, so the loading screen can wait for it.
+#[derive(Resource, Default)]
+pub(super) struct Relighting(pub bool);
+
+struct LitScene {
+    /// Counts bakes, so a room knows when its reflections are out of date.
+    generation: u32,
+    scene: Arc<Scene>,
+    grid: Grid,
+    cubes: Arc<Vec<Cube>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -287,12 +315,16 @@ fn relight(
     mut baking: Local<Baking>,
     mut atlas: ResMut<package::Atlas>,
     mut local: ResMut<LocalLight>,
+    mut lit: ResMut<Lit>,
     enhanced: Res<Enhanced>,
     detail: Res<scene::Detail>,
+    mut relighting: ResMut<Relighting>,
 ) {
     if !enhanced.0 && *detail == scene::Detail::Performance {
+        relighting.0 = false;
         if baking.key.take().is_some() {
             baking.task = None;
+            baking.scene = None;
             atlas.0 = None;
             local.0 = None;
             for volume in &volumes {
@@ -302,7 +334,7 @@ fn relight(
         return;
     }
     let sun = sun_now(&sky.now);
-    let per_pixel = enhanced.0 || *detail == scene::Detail::Native;
+    let per_pixel = enhanced.0 || *detail == scene::Detail::High;
     let key = (map.3, map.4, sun, per_pixel);
     if baking.key != Some(key) {
         atlas.0 = None;
@@ -312,6 +344,7 @@ fn relight(
         baking.key = Some(key);
         if new_map {
             local.0 = None;
+            lit.0 = None;
             // A different map revision or sampling mode invalidates the probe.
             // Weather alone can keep the old volume until the new one arrives.
             for volume in &volumes {
@@ -328,25 +361,29 @@ fn relight(
                 });
         }
         // Dropping an unfinished task cancels it.
+        baking.scene = None;
         baking.task =
             if !map.0.is_empty() || map.5.terrain.is_some() || map.5.collision_trimesh.is_some() {
                 let decode = package::decoder(&map, sun);
-                let scene = Scene::new(&map, sun);
+                let scene = Arc::new(Scene::new(&map, sun));
+                baking.scene = Some(scene.clone());
                 Some(AsyncComputeTaskPool::get().spawn(async move {
                     if let Some(baked) = decode.and_then(|decode| decode()) {
                         info!("using packaged indirect light");
                         return baked;
                     }
-                    scene.bake().await
+                    scene.bake_shared().await
                 }))
             } else {
                 None
             };
     }
+    relighting.0 = baking.task.is_some();
     if let Some(task) = &mut baking.task
         && let Some(mut baked) = block_on(poll_once(task))
     {
         baking.task = None;
+        relighting.0 = false;
         for volume in &volumes {
             commands.entity(volume).despawn();
         }
@@ -356,6 +393,14 @@ fn relight(
             baked.seconds
         );
         atlas.0 = baked.atlas.take().map(|image| images.add(image));
+        if let Some(scene) = baking.scene.take() {
+            lit.0 = Some(LitScene {
+                generation: lit.0.as_ref().map_or(0, |l| l.generation.wrapping_add(1)),
+                scene,
+                grid: baked.grid,
+                cubes: Arc::new(baked.cubes.clone()),
+            });
+        }
         if !per_pixel {
             local.0 = Some(baked);
             return;
@@ -659,6 +704,180 @@ impl SkyMaps {
     }
 }
 
+/// Width of a face of a room's reflections.
+const ROOM: usize = 64;
+/// Rays per texel along each side of the finest level.
+const ROOM_RAYS: usize = 2;
+/// Mip levels of a room's reflections, from mirror (`ROOM` texels) to 1.
+const ROOM_MIPS: usize = 7;
+
+/// Marks a reflection probe whose specular map the bake should fill in. Its
+/// transform's translation is where the rays start, and its scale is the box
+/// that parallax correction projects the reflections onto: the room's walls,
+/// floor and ceiling. The probe's own maps stay until the first trace lands,
+/// and on presets that do not bake. A probe without maps starts to work when
+/// its first trace lands. It adds no diffuse light: that comes from the grid,
+/// or in Classic from the flat ambient light indoors.
+#[derive(Component, Default)]
+pub(super) struct RoomReflections {
+    /// The bake that the specular map shows.
+    shown: Option<u32>,
+    task: Option<(u32, Task<Image>)>,
+}
+
+/// The reflection intensity of a probe that starts without maps.
+const ROOM_INTENSITY: f32 = 1650.;
+
+/// A reflection probe for a room that has no lamps to sample beforehand.
+/// `lo` and `hi` are the corners of the room.
+pub(super) fn room_probe(lo: Vec3, hi: Vec3) -> impl Bundle {
+    (
+        RoomReflections::default(),
+        Transform::from_translation((lo + hi) * 0.5).with_scale(hi - lo),
+    )
+}
+
+/// Traces each room's reflections once per bake, on a background thread.
+fn reflect_rooms(
+    mut commands: Commands,
+    lit: Res<Lit>,
+    mut rooms: Query<(
+        Entity,
+        &Transform,
+        &mut RoomReflections,
+        Option<&mut EnvironmentMapLight>,
+    )>,
+    mut images: ResMut<Assets<Image>>,
+    mut off: Local<Option<bool>>,
+) {
+    let off =
+        *off.get_or_insert_with(|| std::env::var("FC_ROOM_REFLECTIONS").as_deref() == Ok("0"));
+    let Some(lit) = lit.0.as_ref().filter(|_| !off) else {
+        return;
+    };
+    for (entity, transform, mut room, light) in &mut rooms {
+        if room.task.is_none() && room.shown != Some(lit.generation) {
+            let (scene, grid, cubes) = (lit.scene.clone(), lit.grid, lit.cubes.clone());
+            let (centre, scale) = (transform.translation, transform.scale);
+            let intensity = light.as_ref().map_or(ROOM_INTENSITY, |l| l.intensity);
+            room.task = Some((
+                lit.generation,
+                AsyncComputeTaskPool::get().spawn(async move {
+                    let start = std::time::Instant::now();
+                    let image = room_specular(&scene, grid, &cubes, centre, scale, intensity);
+                    info!(
+                        "room reflections at {centre}: {:.0} ms",
+                        start.elapsed().as_secs_f32() * 1e3
+                    );
+                    image
+                }),
+            ));
+        }
+        if let Some((generation, task)) = &mut room.task
+            && let Some(image) = block_on(poll_once(task))
+        {
+            room.shown = Some(*generation);
+            room.task = None;
+            let specular = images.add(image);
+            if let Some(mut light) = light {
+                light.specular_map = specular;
+            } else {
+                commands.entity(entity).insert((
+                    LightProbe::new(),
+                    EnvironmentMapLight {
+                        diffuse_map: images.add(cube_image(1, 1, vec![0; 6 * 8])),
+                        specular_map: specular,
+                        intensity: ROOM_INTENSITY,
+                        ..default()
+                    },
+                ));
+            }
+        }
+    }
+}
+
+/// What a room's reflection probe sees through each texel of its finest
+/// level, relative to the ambient level. A texel's direction points at the
+/// probe's box, so the ray leaves the centre towards that point on the box.
+fn room_radiance(
+    scene: &Scene,
+    grid: Grid,
+    cubes: &[Cube],
+    centre: Vec3,
+    scale: Vec3,
+) -> Vec<Vec3> {
+    let sky_scale = sky_scale(&scene.sun);
+    let fine = ROOM * ROOM_RAYS;
+    let traced: Vec<Vec3> = (0..6 * fine * fine)
+        .map(|i| {
+            let (d, _) = texel(i / (fine * fine), fine, i % fine, i / fine % fine);
+            let dir = (d * scale).normalize();
+            let Some(hit) = scene.map.ray(centre, dir, REACH) else {
+                let sky = sky_colour(dir, &scene.sun) * sky_scale;
+                return if dir.y > 0. { sky } else { sky * 0.25 };
+            };
+            let normal = hit.normal.normalize_or(-dir);
+            let bounce = grid
+                .containing(hit.point + normal * grid.cell * 0.5)
+                .map_or(Vec3::ZERO, |cell| sample(&cubes[cell], normal));
+            scene.reflected_albedo(hit.surface)
+                * (scene.direct(hit.point + normal * 0.03, normal) + bounce)
+        })
+        .collect();
+    let mut level = traced;
+    let mut size = fine;
+    while size > ROOM {
+        level = downsample(&level, size);
+        size /= 2;
+    }
+    level
+}
+
+/// A room's reflections filtered as [`sky_maps`] filters the sky, scaled so
+/// that the probe's fixed `intensity` shows them at the bake's ambient level.
+fn room_specular(
+    scene: &Scene,
+    grid: Grid,
+    cubes: &[Cube],
+    centre: Vec3,
+    scale: Vec3,
+    intensity: f32,
+) -> Image {
+    let mut levels = vec![room_radiance(scene, grid, cubes, centre, scale)];
+    for m in 1..ROOM_MIPS {
+        let next = downsample(&levels[m - 1], ROOM >> (m - 1));
+        levels.push(next);
+    }
+    let mut specular = vec![levels[0].clone()];
+    for m in 1..ROOM_MIPS {
+        let perceptual = m as f32 / (ROOM_MIPS - 1) as f32;
+        let a2 = perceptual.powi(4);
+        let reach = (2. * (10. * perceptual * perceptual).atan()).min(std::f32::consts::FRAC_PI_2);
+        let min_cos = reach.cos();
+        let from = m.min(3);
+        specular.push(convolve(&levels[from], ROOM >> from, ROOM >> m, |n, l| {
+            let nl = n.dot(l);
+            if nl <= min_cos.max(0.) {
+                return 0.;
+            }
+            let nh = (n + l).normalize().dot(n);
+            let d = nh * nh * (a2 - 1.) + 1.;
+            nl * a2 / (d * d)
+        }));
+    }
+    let gain = scene.sun.ambient / intensity.max(1e-3);
+    let mut data = Vec::new();
+    for face in 0..6 {
+        for (m, level) in specular.iter().enumerate() {
+            let n = (ROOM >> m) * (ROOM >> m);
+            for &rgb in &level[face * n..(face + 1) * n] {
+                push_half(&mut data, rgb * gain);
+            }
+        }
+    }
+    cube_image(ROOM, ROOM_MIPS, data)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Grid {
     min: Vec3,
@@ -794,10 +1013,14 @@ impl Scene {
     }
 
     async fn bake(self) -> Baked {
+        Arc::new(self).bake_shared().await
+    }
+
+    async fn bake_shared(self: Arc<Self>) -> Baked {
         let start = std::time::Instant::now();
         let grid = self.grid;
         let open = self.open_cells();
-        let scene = Arc::new(self);
+        let scene = self;
         let open = Arc::new(open);
         const CHUNK: usize = 1024;
         let tasks: Vec<_> = (0..grid.len())
@@ -897,13 +1120,7 @@ impl Scene {
                 gather(&mut cube, dir, light);
                 continue;
             };
-            let albedo = match self.map.0.get(hit.surface) {
-                // Textured surfaces carry a white tint, hidden ones no colour.
-                Some(s) if !s.collision_only && s.color != 0xffffff => {
-                    scene::surface_albedo(&self.map, s).clamp(Vec3::splat(0.03), Vec3::splat(0.6))
-                }
-                _ => vec3(0.30, 0.28, 0.24),
-            };
+            let albedo = self.albedo(hit.surface);
             let normal = hit.normal.normalize_or(-dir);
             let point = hit.point + normal * 0.03;
             gather(&mut cube, dir, albedo * self.direct(point, normal));
@@ -920,6 +1137,28 @@ impl Scene {
             }
         }
         (cube, seen)
+    }
+
+    fn albedo(&self, surface: usize) -> Vec3 {
+        match self.map.0.get(surface) {
+            // Textured surfaces carry a white tint, hidden ones no colour.
+            Some(s) if !s.collision_only && s.color != 0xffffff => {
+                scene::surface_albedo(&self.map, s).clamp(Vec3::splat(0.03), Vec3::splat(0.6))
+            }
+            _ => vec3(0.30, 0.28, 0.24),
+        }
+    }
+
+    /// A mirror shows a wall's colour plainly, so brick takes the average of
+    /// brick.jpg under its tint instead of the map's much redder marker.
+    fn reflected_albedo(&self, surface: usize) -> Vec3 {
+        match self.map.0.get(surface) {
+            Some(s) if !s.collision_only && s.name == "brick" => {
+                let tint = scene::soft_surface_tint(s.color).to_linear().to_vec3();
+                vec3(0.1518, 0.0965, 0.08) * tint
+            }
+            _ => self.albedo(surface),
+        }
     }
 
     /// Sunlight and lamplight on a surface over pi, relative to the ambient.
@@ -1043,6 +1282,52 @@ mod tests {
         }
     }
 
+    /// The Embassy hall's floor reflects its entrance. The doorway to the
+    /// sunlit portico is the brightest thing the hall sees, where the old
+    /// lamp-only probe found nothing there and left it black.
+    #[test]
+    fn the_embassy_hall_reflects_its_sunlit_entrance() {
+        let map = crate::sim::Level::Embassy.build();
+        let sun = Sun {
+            dir: vec3(0.3, 0.8, 0.5).normalize(),
+            ..noon()
+        };
+        let scene = Scene::new(&map, sun);
+        // No bounce light: the doorway must stand out on direct light alone.
+        let grid = Grid {
+            min: Vec3::splat(1e4),
+            cell: Vec3::ONE,
+            count: UVec3::ONE,
+        };
+        let (centre, scale) = (vec3(7., 1.605, -29.), vec3(25.6, 3.3, 21.6));
+        let seen = room_radiance(&scene, grid, &[Cube::default()], centre, scale);
+        assert_eq!(seen.len(), 6 * ROOM * ROOM);
+        let luma = |c: &Vec3| c.dot(LUMA);
+        let mut all: Vec<f32> = seen.iter().map(luma).collect();
+        all.sort_by(f32::total_cmp);
+        let median = all[all.len() / 2];
+        // Towards the portico, level with the eye, along the hall's axis.
+        let entrance = seen
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                let (d, _) = texel(i / (ROOM * ROOM), ROOM, i % ROOM, i / ROOM % ROOM);
+                let world = (d * scale).normalize();
+                world.z > 0.97 && world.y.abs() < 0.1
+            })
+            .map(|(_, c)| luma(c))
+            .fold(0f32, f32::max);
+        assert!(
+            entrance > 4. * median.max(1e-3),
+            "entrance {entrance}, median {median}"
+        );
+
+        let image = room_specular(&scene, grid, &[Cube::default()], centre, scale, 1650.);
+        let texels: usize = (0..ROOM_MIPS).map(|m| (ROOM >> m) * (ROOM >> m)).sum();
+        assert_eq!(image.data.as_ref().unwrap().len(), 6 * texels * 8);
+        assert_eq!(image.texture_descriptor.mip_level_count, ROOM_MIPS as u32);
+    }
+
     /// Outdoors the sky cube gives all of the ambient level. Indoors and
     /// through night vision the flat light takes it back, so a room never
     /// shows the open sky and the goggles keep their tuning.
@@ -1129,7 +1414,7 @@ mod tests {
         app.update();
         assert_eq!(lit(&mut app), (false, false), "Performance pays nothing");
 
-        *app.world_mut().resource_mut::<scene::Detail>() = scene::Detail::Native;
+        *app.world_mut().resource_mut::<scene::Detail>() = scene::Detail::Balanced;
         settle(&mut app);
         assert_eq!(lit(&mut app), (true, true));
     }

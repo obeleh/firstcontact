@@ -59,23 +59,29 @@ pub(super) fn segment(start: Vec3, end: Vec3) -> Transform {
         .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
         .with_scale(vec3(1., axis.length() / 0.34, 1.))
 }
+/// The wrist in a glove's own frame.
+fn wrist(side: f32) -> Vec3 {
+    vec3(side * 0.07, -0.04, 0.06)
+}
 fn forearm(hand: Transform, side: f32, elbow_shift: Vec3) -> Transform {
+    forearm_from(hand.transform_point(wrist(side)), side, elbow_shift)
+}
+fn forearm_from(wrist: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
     // Keep the support elbow low and tucked as the wrist comes back.
     let elbow = if side < 0. {
         vec3(-0.19, -0.285, -0.08)
     } else {
         vec3(0.215, -0.25, -0.1)
     };
-    segment(
-        elbow + elbow_shift,
-        hand.transform_point(vec3(side * 0.07, -0.04, 0.06)),
-    )
+    segment(elbow + elbow_shift, wrist)
 }
-const MODULAR_RIFLES: [(Look, &str, &str); 4] = [
+const MODULAR_RIFLES: [(Look, &str, &str); 6] = [
     (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
     (Look::Carbon, "rifle-carbon", "magazine-charcoal"),
     (Look::Coyote, "rifle-coyote", "magazine-coyote"),
     (Look::Midnight, "rifle-midnight", "magazine-midnight"),
+    (Look::Sopmod, "rifle-sopmod", "magazine-sopmod"),
+    (Look::Pistol, "pistol-m18", "magazine-m18"),
 ];
 const GLOVES: &str = "kit/hands-view.glb";
 /// Where the M4A1's reflex sight lights its dot: on the sight line, just
@@ -89,6 +95,11 @@ const REFLEX_DOT_RADIUS: f32 = 0.00045;
 #[derive(Component)]
 pub struct ReflexDot;
 const SUPPORT_SURFACES: usize = 3;
+/// A glove shaped for the pistol, or for everything else. Only one pair shows.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub struct Gloves {
+    pistol: bool,
+}
 
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
     for (look, rifle, magazine) in MODULAR_RIFLES {
@@ -146,7 +157,35 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
                         weights: finger_weights(Look::Charcoal, 0.).to_vec(),
                     },
                     ViewPart::Hand,
+                    Gloves { pistol: false },
                     support,
+                ));
+                // The pistol's pair has the same surfaces, without materials.
+                let shaped = |mesh| {
+                    let primitive = index;
+                    let surface = GltfAssetLabel::Primitive { mesh, primitive };
+                    Mesh3d(assets.load(surface.from_asset(super::pistol::GLOVES)))
+                };
+                gun.spawn((
+                    shaped(0),
+                    MeshMaterial3d::<StandardMaterial>(
+                        assets.load(super::scene::gltf_standard_material(GLOVES, index)),
+                    ),
+                    MeshMorphWeights::Value { weights: vec![0.] },
+                    ViewPart::Hand,
+                    Gloves { pistol: true },
+                    Transform::from_translation(super::pistol::GRIP),
+                    Visibility::Hidden,
+                ));
+                gun.spawn((
+                    shaped(1),
+                    MeshMaterial3d::<StandardMaterial>(
+                        assets.load(super::scene::gltf_standard_material(GLOVES, index)),
+                    ),
+                    ViewPart::Grip,
+                    Gloves { pistol: true },
+                    Transform::from_translation(super::pistol::GRIP),
+                    Visibility::Hidden,
                 ));
             }
             gun.spawn((
@@ -157,6 +196,7 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
             gun.spawn((
                 WorldAssetRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
                 ViewPart::Grip,
+                Gloves { pistol: false },
                 grip,
             ));
             gun.spawn((
@@ -179,6 +219,8 @@ fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
         Look::Midnight => (vec3(0.003, -0.084, -0.485), 0.),
         Look::Bolt => (vec3(0.013, -0.099, -0.455), -0.34),
         Look::Heavy => (vec3(0.012, -0.072, -0.475), -0.18),
+        Look::Sopmod => (vec3(0.003, -0.090, -0.47), 0.),
+        Look::Pistol => return super::pistol::support(progress),
     };
     let (mag, mag_tilt, hand, tilt) = injury::reload_pose_from(progress, rest);
     let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt / injury::SUPPORT_TILT).max(0.));
@@ -199,7 +241,8 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
     let [stock, rail, launcher] = match look {
         Look::Charcoal => [0., 0., 0.], // The base pose fits the round handguard.
         Look::Bolt | Look::Heavy => [resting, 0., 0.],
-        Look::Coyote | Look::Midnight => [0., resting, 0.],
+        Look::Coyote | Look::Midnight | Look::Sopmod => [0., resting, 0.],
+        Look::Pistol => return [0.; 6], // It has gloves of its own.
         Look::Carbon => [0., 0., resting],
     };
     [
@@ -236,13 +279,19 @@ fn bolt_hand(grip: Transform, t: f32) -> Transform {
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn animate(
     watch: Res<watch::Watch>,
     killcam: Res<super::killcam::Killcam>,
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
-    mut parts: Query<(&ViewPart, &mut Transform, Option<&mut MeshMorphWeights>)>,
+    mut parts: Query<(
+        &ViewPart,
+        &mut Transform,
+        Option<&mut MeshMorphWeights>,
+        Option<(&Gloves, &mut Visibility)>,
+    )>,
 ) {
     // The killcam holds the killer's rifle (#561), as the replay viewer
     // holds the watched soldier's.
@@ -258,6 +307,7 @@ pub fn animate(
     let grip = Transform::from_translation(match look {
         Look::Bolt => GRIP + vec3(0.026, -0.024, 0.),
         Look::Heavy => GRIP + vec3(0.021, -0.026, 0.),
+        Look::Pistol => super::pistol::GRIP,
         _ => GRIP,
     });
     // Between M24 shots the trigger hand works the bolt (#853).
@@ -295,15 +345,34 @@ pub fn animate(
         ads_tuck + (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
     };
     // Keep contact with the scaled receiver, but measure limb lengths in metres.
-    let length = p.rifle.specs().barrel_scale;
+    let length = p.arm().specs().barrel_scale;
     let reach = |mut pose: Transform| {
         pose.translation.z *= length;
         pose
     };
     let hand = reach(hand);
     let grip = reach(grip);
-    let weights = finger_weights(look, progress);
-    for (part, mut pose, glove) in &mut parts {
+    let pistol = look == Look::Pistol;
+    let (hand, support_wrist, weights) = if pistol {
+        let (hand, closed) = super::pistol::glove(progress);
+        let hand = reach(hand);
+        let wrist = hand.transform_point(super::pistol::WRIST);
+        (hand, wrist, vec![closed])
+    } else {
+        let weights = finger_weights(look, progress).to_vec();
+        (hand, hand.transform_point(wrist(-1.)), weights)
+    };
+    for (part, mut pose, glove, shown) in &mut parts {
+        if let Some((gloves, mut visible)) = shown {
+            visible.set_if_neq(if gloves.pistol == pistol {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+            if gloves.pistol != pistol {
+                continue;
+            }
+        }
         *pose = match part {
             ViewPart::Arms => Transform::from_scale(vec3(1., 1., length.recip())),
             ViewPart::Magazine => {
@@ -320,7 +389,7 @@ pub fn animate(
                 hand
             }
             ViewPart::Grip => grip,
-            ViewPart::Sleeve => forearm(hand, -1., elbow_shift(-1.)),
+            ViewPart::Sleeve => forearm_from(support_wrist, -1., elbow_shift(-1.)),
             ViewPart::GripSleeve => forearm(grip, 1., elbow_shift(1.)),
         };
     }
@@ -328,6 +397,7 @@ pub fn animate(
 
 #[derive(Component)]
 pub struct LocalShadowBody {
+    pub(super) grip: Option<(contact::Grip, f32)>,
     retained: Option<frag::Held>,
     dropped: Option<(frag::Held, Transform)>,
     handling: Handling,
@@ -343,6 +413,7 @@ pub struct LocalShadowBody {
 impl Default for LocalShadowBody {
     fn default() -> Self {
         Self {
+            grip: None,
             retained: None,
             dropped: None,
             handling: default(),
@@ -548,8 +619,17 @@ pub fn local_shadow(
         let pose = net::Pose::of(0, &p);
         let mut figure = if let Some(carry) = super::rocket_launcher::Carry::local(&p) {
             actor.handling.stow_grenade();
+            actor.handling.sights = actor.handling.aim(p.ads, dt);
             let mut f = injury::Body::player(&p).figure;
             super::rocket_launcher::hold(&mut f, carry);
+            f
+        } else if pose.pistol {
+            actor.handling = Handling {
+                sights: actor.handling.aim(p.ads, dt),
+                ..default()
+            };
+            let mut f = injury::Body::player(&p).figure;
+            super::pistol::hold(&mut f);
             f
         } else {
             let item = match p.slot {
@@ -584,6 +664,7 @@ pub fn local_shadow(
         };
         actor.retained = actor.handling.held(actor.retained, selected);
         actor.handling.finish();
+        actor.grip = contact::Grip::live(&pose, actor.handling);
         actor
             .breath
             .advance(dt, injury::IdleProfile::of(0.).breath_hz, p.speed.length());
@@ -685,6 +766,8 @@ pub fn local_shadow(
 pub struct Remote {
     pub(super) profile: usize,
     id: u64,
+    /// As last drawn, for the overlay of a demo.
+    pose: net::Pose,
     height: f32,
     stride: f32,
     speed: Vec3,
@@ -779,6 +862,13 @@ impl Remote {
         [h.reload, h.bolt, h.charge, h.through]
     }
 
+    pub(super) fn grip(&self) -> Option<(contact::Grip, f32)> {
+        contact::Grip::live(&self.pose, self.handling)
+    }
+
+    pub fn pose(&self) -> &net::Pose {
+        &self.pose
+    }
     pub fn height(&self) -> f32 {
         self.height
     }
@@ -1037,6 +1127,17 @@ pub fn soldier(
     });
 }
 
+// A yaw change (even a shot's small kick) asks lead_held to re-solve
+// rifle elbows. Apply the weapon's own poles and wrist turns afterwards.
+fn aim_separate(f: &mut Figure, pose: &net::Pose, spin: f32, held: f32) {
+    f.lead_held(spin, held);
+    if pose.pistol {
+        super::pistol::hold(f);
+    } else {
+        super::rocket_launcher::hold(f, super::rocket_launcher::Carry::of(pose));
+    }
+}
+
 /// Remote soldiers' body joints, kept apart from their arm joints.
 type BodyJoints<'w, 's> = Query<
     'w,
@@ -1072,10 +1173,11 @@ pub fn remotes(
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     (time, fixed, map): (Res<Time>, Res<Time<Fixed>>, Res<Range>),
-    (mut held, mut launchers, mut lit): (
+    (mut held, mut launchers, mut lit, mut pistols): (
         ResMut<super::binoculars::Held>,
         ResMut<super::rocket_launcher::Held>,
         ResMut<super::flashlight::Lit>,
+        ResMut<super::pistol::Held>,
     ),
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
@@ -1105,9 +1207,17 @@ pub fn remotes(
         // eyes the camera looks through.
         let (poses, hidden) = super::killcam::poses(link, &killcam, fixed.overstep_fraction())
             .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
-        // Nor the teammate being watched (#267).
-        let hidden = hidden.or_else(|| spectate.eyes(&poses));
-        (poses, hidden)
+        if let Some(own) = &watch.loose {
+            // A demo's free camera sees the recorded player too.
+            let mut poses = poses;
+            poses.retain(|p| p.id != own.id);
+            poses.push(*own);
+            (poses, None)
+        } else {
+            // Nor the teammate being watched (#267).
+            let hidden = hidden.or_else(|| spectate.eyes(&poses));
+            (poses, hidden)
+        }
     } else if let Some(parade) = parade {
         (parade, None)
     } else {
@@ -1122,6 +1232,11 @@ pub fn remotes(
     let tick = time.elapsed_secs_f64() / crate::sim::DT as f64;
     launchers.update(&poses);
     held.0.clear();
+    pistols.0 = poses
+        .iter()
+        .filter(|p| p.alive() && p.pistol)
+        .map(|p| p.id)
+        .collect();
     lit.0 = poses
         .iter()
         .filter(|p| p.alive() && p.torch)
@@ -1139,6 +1254,7 @@ pub fn remotes(
             commands.entity(entity).despawn();
             continue;
         };
+        actor.pose = *pose;
         if pose.alive() {
             let phase = (actor.id % 97) as f32 * 0.618;
             if !actor.alive || actor.collapse.is_some() {
@@ -1187,7 +1303,8 @@ pub fn remotes(
                 pitch: Pitch::new(pose.pitch, actor.lag.rate.y),
                 ..Request::remote(pose)
             };
-            let action = !pose.rocket
+            let separate = pose.rocket || pose.pistol;
+            let action = !separate
                 && (!actor.handling.at_rifle()
                     || request.item != Item::Rifle
                     || request.bolt > 0.
@@ -1196,15 +1313,14 @@ pub fn remotes(
             // change. Preserve the normal gait and planted turn order
             // for the final rifle pose. Steady carries need no previews.
             let mut lag = actor.lag;
-            let mut figure = if pose.rocket {
-                actor.handling.stow_grenade();
-                actor.handling.pitch = None;
-                actor.handling.sights = actor.handling.aim(request.aim, dt);
-                let mut f =
-                    fc_server::rewind::body_with_gait(pose, actor.handling.sights, profile.gait)
-                        .figure;
-                super::rocket_launcher::hold(&mut f, super::rocket_launcher::Carry::of(pose));
-                f
+            let mut figure = if separate {
+                // Both hands switch immediately. Discard any old rifle,
+                // optics or grenade stroke, keeping the eased sight lift.
+                actor.handling = Handling {
+                    sights: actor.handling.aim(request.aim, dt),
+                    ..default()
+                };
+                fc_server::rewind::body_with_gait(pose, actor.handling.sights, profile.gait).figure
             } else {
                 let habit = (phase, idle, profile.movement, actor.surge.pace());
                 let sample =
@@ -1273,7 +1389,7 @@ pub fn remotes(
                     idle,
                 );
             }
-            if !action && !pose.rocket {
+            if !action && !separate {
                 figure.tactical(velocity, actor.ads, profile.movement, actor.surge.pace());
             }
             let neutral = figure.chest.rotation;
@@ -1284,8 +1400,8 @@ pub fn remotes(
                 (1. - actor.ads) * (1. - actor.speed.length() / 3.) * (1. - figure.prone),
                 idle,
             );
-            if pose.rocket {
-                figure.lead_held(actor.lag.rate.x, actor.footing.turning());
+            if separate {
+                aim_separate(&mut figure, pose, actor.lag.rate.x, actor.footing.turning());
             } else if !action {
                 lag.pose_with_idle(
                     &mut figure,
@@ -1293,7 +1409,7 @@ pub fn remotes(
                     Some((idle, actor.speed.length())),
                 );
             }
-            if !action && !pose.rocket {
+            if !action && !separate {
                 let ads = actor.ads;
                 actor
                     .carry
@@ -1439,6 +1555,7 @@ pub fn remotes(
             .spawn((
                 Remote {
                     profile,
+                    pose: *pose,
                     id: pose.id,
                     height: pose.height,
                     stride: pose.stride,
@@ -2145,7 +2262,7 @@ impl AimSpring {
     }
 }
 
-fn wrist_thumb(i: usize) -> Vec3 {
+pub(super) fn wrist_thumb(i: usize) -> Vec3 {
     use crate::skeleton::{BONES, FINGER1_1_L, FINGER1_1_R, FINGER5_1_L, FINGER5_1_R, forearm};
     let (thumb, pinky) = [(FINGER1_1_L, FINGER5_1_L), (FINGER1_1_R, FINGER5_1_R)][i];
     (BONES[thumb].head - BONES[pinky].head)
@@ -2300,6 +2417,12 @@ impl ArmJoint {
                 figure.shoulders[side_index(side)],
                 figure.elbows[side_index(side)],
             ),
+            Self::Magazine if figure.pistol => {
+                let (mag, tilt, _) = super::pistol::support(figure.reload);
+                Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + figure.raise + mag)
+                    .with_rotation(Quat::from_rotation_x(tilt))
+            }
+            Self::Rifle if figure.pistol => Transform::from_translation(figure.raise),
             Self::Magazine => actions::magazine(figure),
             Self::Transfer(_) => Transform::IDENTITY,
             Self::SpentMagazine => actions::pulled(figure, actions::DROP),
@@ -2539,6 +2662,31 @@ mod tests {
             follow.fixate(target(0.3, 5.), false);
             follow.pose(&mut aimed, &root, dt, false);
             assert_eq!(aimed.head(), neutral.head());
+        }
+    }
+
+    #[test]
+    fn a_small_yaw_kick_does_not_flip_the_pistol_or_launcher_elbows() {
+        use crate::skeleton::{LOWERARM01_L, LOWERARM01_R, solve};
+        for slot in [WeaponSlot::Pistol, WeaponSlot::Rocket] {
+            let pose = net::Pose::of(1, &Player { slot, ..default() });
+            let posed = |spin| {
+                let mut f = fc_server::rewind::body_with_gait(
+                    &pose,
+                    1.,
+                    fc_sim::character_profile::standard().gait,
+                )
+                .figure;
+                aim_separate(&mut f, &pose, spin, 0.);
+                solve(&f.drivers())
+            };
+            let rest = posed(0.);
+            for spin in [-0.01, 0.01] {
+                let kick = posed(spin);
+                for i in [LOWERARM01_L, LOWERARM01_R] {
+                    assert!(kick[i].translation.distance(rest[i].translation) < 0.005);
+                }
+            }
         }
     }
 
@@ -4291,6 +4439,7 @@ mod tests {
         for look in MODULAR_RIFLES
             .map(|(look, _, _)| look)
             .into_iter()
+            .filter(|&look| look != Look::Pistol)
             .chain(Look::SNIPERS)
         {
             let rest = finger_weights(look, 0.);
@@ -4311,6 +4460,7 @@ mod tests {
         for look in MODULAR_RIFLES
             .map(|(look, _, _)| look)
             .into_iter()
+            .filter(|&look| look != Look::Pistol)
             .chain(Look::SNIPERS)
         {
             assert_eq!(support_pose(look, 0.), support_pose(look, 1.));

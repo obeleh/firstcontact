@@ -26,8 +26,13 @@
 //! degrees left of where they face, so a change to the walk can be compared.
 //! A fourth value, as in `0,1.75,0,50`, stands them that many metres away
 //! instead of 7, so haze and fog can be judged at a fighting distance.
-//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point
+//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point,
+//! or one as many seconds old as `FC_SHOT_SMOKE_AGE` says, and burning on and
+//! over again when that ends in `+`,
 //! offline, so a change to fog or light can be checked against smoke.
+//! `FC_SHOT_PUNCTURE` tears holes into it: `x,y,z` for a blast there or
+//! `x,y,z,x,y,z` for a bullet's path, separated by `;`, each torn
+//! `FC_SHOT_PUNCTURE_AGO` seconds before (0.2).
 //! `FC_SHOT_ROCKET` puts the rocket launcher in hand, and in the hands of the
 //! `FC_SHOT_GAIT` soldiers: 0 holds it ready, and a share such as `0.35`
 //! holds it that far through the reload, by pose. `FC_SHOT_LAUNCH` fires it
@@ -58,6 +63,10 @@
 //! spot, walk off at 1.4 m/s, stop), spin in degrees a second.
 //! `FC_PARADE_GROUND=1` stands them on the ground under each, as the game
 //! rests a player on a slope or stair, instead of level with the camera.
+//! `FC_SHOT_FIRE`, as in `0.6,1.35,-35;1.4,1.35,-35`, fires one round from
+//! the first pose's eye at each point before the first picture, so the
+//! marks a material leaves, including exits from pierced cover, can be
+//! seen from the poses.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -469,9 +478,12 @@ impl Shots {
                         Some("right") => crate::injury::Limp::Right,
                         _ => crate::injury::Limp::None,
                     };
+                    if let Some(&rifle) = self.rifles.get(self.shot % self.rifles.len().max(1)) {
+                        draw(&mut soldier, rifle);
+                    }
                     soldier.ads = env("FC_PARADE_ADS")
                         .and_then(|v| v.parse().ok())
-                        .unwrap_or(0.);
+                        .unwrap_or(f32::from(self.ads));
                     soldier.reload = env("FC_PARADE_RELOAD")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0.);
@@ -555,13 +567,24 @@ pub(super) fn flinch(shots: Option<Res<Shots>>, mut queue: ResMut<super::wounds:
     }
 }
 
+/// Puts `rifle`, or the pistol, in `p`'s hands.
+fn draw(p: &mut Player, rifle: RifleVariant) {
+    if rifle == RifleVariant::Pistol {
+        p.slot = crate::sim::WeaponSlot::Pistol;
+        p.equip = 0.;
+    } else {
+        p.rifle = rifle;
+        p.slot = crate::sim::WeaponSlot::Rifle;
+    }
+}
+
 /// Holds the player at the current pose after each simulation step.
 pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
     let Some(shots) = shots else {
         return;
     };
     if let Some(&rifle) = shots.rifles.get(shots.shot % shots.rifles.len().max(1)) {
-        p.rifle = rifle;
+        draw(&mut p, rifle);
     }
     if shots.binoculars {
         p.slot = crate::sim::WeaponSlot::Binoculars;
@@ -582,11 +605,41 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
 }
 
 /// Holds a smoke cloud where `FC_SHOT_SMOKE` puts it, after each step.
-pub(super) fn smoke(shots: Option<Res<Shots>>, mut grenades: ResMut<super::frag::Grenades>) {
+pub(super) fn smoke(
+    shots: Option<Res<Shots>>,
+    map: Res<crate::sim::Range>,
+    time: Res<Time<Real>>,
+    mut grenades: ResMut<super::frag::Grenades>,
+) {
     if let Some(pos) = shots.and_then(|s| s.smoke) {
         let mut cloud = crate::sim::Smoke::new(pos);
-        cloud.age = 8.;
+        let age = std::env::var("FC_SHOT_SMOKE_AGE").unwrap_or("8".into());
+        let (age, live) = match age.strip_suffix('+') {
+            Some(age) => (age, time.elapsed_secs()),
+            None => (&age[..], 0.),
+        };
+        let age: f32 = age.parse().expect("FC_SHOT_SMOKE_AGE: seconds");
+        cloud.age = (age + live) % crate::sim::SMOKE_SECONDS;
+        cloud.keep_fill(&grenades.smokes);
+        cloud.settle(&map);
         grenades.smokes = vec![cloud];
+        let ago = std::env::var("FC_SHOT_PUNCTURE_AGO")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.2);
+        let holes = std::env::var("FC_SHOT_PUNCTURE").unwrap_or_default();
+        for hole in holes.split(';').filter(|h| !h.is_empty()) {
+            let v: Vec<f32> = hole
+                .split(',')
+                .map(|n| n.trim().parse().expect("FC_SHOT_PUNCTURE: numbers"))
+                .collect();
+            let by = match v[..] {
+                [x, y, z] => crate::sim::Puncture::Blast(vec3(x, y, z)),
+                [x, y, z, i, j, k] => crate::sim::Puncture::Bullet(vec3(x, y, z), vec3(i, j, k)),
+                _ => panic!("FC_SHOT_PUNCTURE must hold 3 or 6 numbers, got {hole:?}"),
+            };
+            crate::sim::puncture(&mut grenades.smokes, by, ago);
+        }
     }
 }
 
@@ -619,6 +672,42 @@ pub(super) fn launch(
     }
 }
 
+/// Fires the rounds `FC_SHOT_FIRE` aims from the first pose, once, and marks
+/// where they land as a live game does.
+pub(super) fn fire(
+    shots: Option<Res<Shots>>,
+    player: Res<Player>,
+    mut controls: ResMut<super::Controls>,
+    mut map: ResMut<crate::sim::Range>,
+    mut fired: Local<bool>,
+) {
+    if *fired || shots.is_none_or(|s| s.shot > 0 || s.frame < 2) {
+        return;
+    }
+    *fired = true;
+    let Ok(spec) = std::env::var("FC_SHOT_FIRE") else {
+        return;
+    };
+    let eye = player.eye();
+    for point in spec.split(';') {
+        let v: Vec<f32> = point
+            .split(',')
+            .map(|n| n.trim().parse().expect("FC_SHOT_FIRE: x,y,z points"))
+            .collect();
+        let [x, y, z] = v[..] else {
+            panic!("FC_SHOT_FIRE must be x,y,z points separated by ';', got {spec:?}")
+        };
+        let aim = (vec3(x, y, z) - eye).normalize();
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, aim);
+        let shot = map.shoot(eye, rot, crate::sim::MUZZLE);
+        let mut flight = crate::injury::launch(&map, shot, std::iter::empty());
+        while crate::injury::fly(&mut map, &mut flight, std::iter::empty(), crate::sim::DT)
+            .is_none()
+        {}
+        super::mark_shot(&mut controls, &map, &flight.shot, 0., None);
+    }
+}
+
 /// Passes a round 80 m along the view before the picture, as
 /// `FC_SHOT_RUSTLE` asks.
 pub(super) fn rustle(
@@ -639,7 +728,7 @@ pub(super) fn rustle(
         let stop = eye + look * Vec3::NEG_Z * 80.;
         controls
             .passes
-            .push(super::rustle::Pass::new(key, eye, stop));
+            .push(super::rustle::Pass::new(key, eye, stop, 850.));
     }
 }
 

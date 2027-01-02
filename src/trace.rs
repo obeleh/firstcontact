@@ -139,7 +139,7 @@ pub(super) fn install(app: &mut App) {
     std::fs::create_dir_all(&dir).expect("create animation trace directory");
     let file = File::create(dir.join("trace.jsonl")).expect("create animation trace");
     assert!(SAMPLE.set(Mutex::default()).is_ok());
-    sequence::install();
+    sequence::install(app);
     app.insert_resource(Output {
         file: BufWriter::new(file),
         frames,
@@ -407,7 +407,7 @@ fn write_frame(
             "intent":out.intent,"root":point(*root),"alive":actor.alive(),"ads":actor.ads(),
             "input":{"feet":p.feet,"yaw":p.yaw,"pitch":p.pitch,"speed":p.speed,"stride":p.stride,
                      "limp":p.limp.bits(),"flinch":wounds.flinches.get(&id).map(|f| f.elapsed),
-                     "ammo":p.ammo,"recoil":p.recoil,"shot":s.cue.shot,
+                     "pistol":p.pistol,"rocket":p.rocket,"ammo":p.ammo,"recoil":p.recoil,"shot":s.cue.shot,
                      "height":p.height,"aim":p.aiming,"glasses":p.glasses,"reload":p.reload},
             "handling":{"reload":reload,"bolt":bolt,"charge":charge,"through":through,
                         "held":actor.grenade_smoke.is_some()},

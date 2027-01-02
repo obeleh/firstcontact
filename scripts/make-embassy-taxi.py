@@ -75,6 +75,49 @@ def cabin():
     return s
 
 
+def breadth(y, z):
+    """Half the cabin's width at a height."""
+    t = np.clip((z - 0.38) / 1.36, -1, 1)
+    w = 0.735 * (1 - np.abs(t) ** np.where(t < 0, 3.6, 8.0)) ** (1 / 2.4)
+    sine = np.clip((y - 0.86) / np.maximum(roof(z) - 0.86, 1e-3), 0, 1) ** 1.45
+    return w * np.sqrt(1 - sine**2) ** (2 / 3.3) * (1 - 0.20 * np.clip((y - 0.95) / 0.55, 0, 1) ** 1.2)
+
+
+POST = 0.095  # between the windscreen and the door's window, with their frames
+
+
+def side_of_screen(y):
+    return 0.580 - 0.47 * (y - 1.0)
+
+
+def behind_screen():
+    """Where the door's window starts at each height: the post before it is as
+    wide at the roof as at its foot."""
+    q = np.linspace(-0.97, 0.5, 3000)
+    heights, starts = np.linspace(0.95, 1.42, 48), []
+    for y in heights:
+        x = np.where(roof(q) > y, breadth(np.full_like(q, y), q), 0)
+        i = int(np.argmax(x > side_of_screen(y)))
+        far = np.concatenate([[0], np.cumsum(np.hypot(np.diff(q[i:]), np.diff(x[i:])))])
+        starts.append(q[i:][int(np.argmax(far > POST))])
+    return heights, np.array(starts)
+
+
+def even(f):
+    """The region `f` measured in metres along the cabin, so a frame round it
+    is as wide where the glass lies flat as where it stands."""
+    def g(x, y, q):
+        e, v = 1e-4, f(x, y, q)
+        n = np.stack([np.ones_like(y), -(breadth(y + e, q) - breadth(y - e, q)) / (2 * e), -(breadth(y, q + e) - breadth(y, q - e)) / (2 * e)])
+        n = np.nan_to_num(n, posinf=1e6, neginf=-1e6)
+        n /= np.linalg.norm(n, axis=0)
+        d = np.stack([f(x + e, y, q) - f(x - e, y, q), f(x, y + e, q) - f(x, y - e, q), f(x, y, q + e) - f(x, y, q - e)]) / (2 * e)
+        d = np.where(np.abs(d).max(0) > 5, 0, d)  # the edge of where f is defined
+        along = np.linalg.norm(d - n * (d * n).sum(0), axis=0)
+        return np.where(v < 0.99, v / np.clip(along, 0.25, 1.2), v)
+    return g
+
+
 def wheel(z, x, zz):
     s = 1 if x > 0 else -1
     c, R = V(x, TYRE, zz), rot(s * math.pi / 2)
@@ -111,12 +154,6 @@ def main():
         x, h = body(np.full(400, q), a)
         k = np.argsort(h)
         return float(np.interp(y, h[k], x[k]))
-
-    def lid(x, q):
-        a = np.radians(np.linspace(10, 90, 200))
-        u, h = body(np.full(200, q), a)
-        k = np.argsort(u)
-        return float(np.interp(abs(x), u[k], h[k]))
 
     z = kit.Zone("city car body")
     arch = lambda zz, r: lambda x, y, q: np.where(x > 0.30, np.hypot(q - zz, y - TYRE) - r, 1.0)  # noqa: E731
@@ -207,24 +244,25 @@ def main():
     for s in (-1, 1):
         q, n = along((s * 0.60, 0.42), 1, back)
         z.box("lens", q + n * 0.003, (0.10, 0.022, 0.010), (0.5, 0.03, 0.03), rot(math.atan2(n[0], n[2])))
-    # Flanks: doors and the bright line under the windows.
+    # Flanks: doors and the bright line under the windows, which stays below the
+    # cabin's foot at 0.86 and meets the seam of the bonnet.
+    trim = lambda q: 0.846 + (seam(-1.02) - 0.846) * np.clip((-0.55 - q) / 0.47, 0, 1) ** 2  # noqa: E731
     edge = lambda q0, lean: [side(lambda x, y, q: 0.265 - y), lambda x, y, q: y - 0.955, *band(lambda x, y, q: q - q0 - lean * np.clip(0.55 - y, 0, 1) ** 2, 0.0032)]  # noqa: E731
     patch(edge(-0.70, 0.9), "dark", DARK, 0.0010)
     patch(edge(0.535, -0.5), "dark", DARK, 0.0010)
     patch([side(lambda x, y, q: -0.63 - q), lambda x, y, q: q - 0.495, *band(lambda x, y, q: y - 0.265, 0.0032)], "dark", DARK, 0.0010)
-    patch([side(lambda x, y, q: -1.02 - q), lambda x, y, q: q - 1.50, *band(lambda x, y, q: y - 0.868, 0.0058)], "chrome", CHROME, 0.004)
+    patch([side(lambda x, y, q: -1.02 - q), lambda x, y, q: q - 1.50, *band(lambda x, y, q: y - trim(q), 0.0058)], "chrome", CHROME, 0.004)
     for s in (-1, 1):
         at = lambda y, q, d=0.0: V(s * (flank(y, q) + d), y, q)  # noqa: E731
-        patch_box = at(0.822, 0.415, 0.002)
+        patch_box = at(0.806, 0.415, 0.002)
         z.soft("dark", patch_box, (0.012, 0.030, 0.120), 0.005, DARK, n=3)
-        z.tube("chrome", [at(0.826, 0.365, 0.004), at(0.826, 0.380, 0.015), at(0.826, 0.450, 0.015), at(0.826, 0.465, 0.004)], 0.0055, CHROME, 6)
+        z.tube("chrome", [at(0.810, 0.365, 0.004), at(0.810, 0.380, 0.015), at(0.810, 0.450, 0.015), at(0.810, 0.465, 0.004)], 0.0055, CHROME, 6)
         # Mirrors on the corners of the doors.
         c = V(s * 0.835, 1.005, -0.565)
         z.soft("paint", c, (0.155, 0.120, 0.105), 0.050, YELLOW, rot(-s * 0.16), 7)
         z.soft("lens", c + V(0, 0, 0.049), (0.120, 0.088, 0.012), 0.005, (0.42, 0.47, 0.52), rot(-s * 0.16), 3)
         z.tube("dark", [V(s * 0.70, 0.940, -0.585), V(s * 0.79, 0.965, -0.570)], [0.020, 0.024], DARK, 10)
-        # Creases over the bonnet, wipers at the foot of the screen.
-        z.tube("paint", [V(s * (0.30 + 0.12 * t), lid(0.30 + 0.12 * t, q) - 0.004, q) for t, q in zip(np.linspace(0, 1, 18), np.linspace(-1.60, -1.0, 18))], 0.007, YELLOW, 6)
+    # Wipers at the foot of the screen.
     for s, x in ((1, -0.05), (1, -0.56)):
         z.tube("dark", [V(x, 1.000, -0.915), V(x + 0.12, 1.040, -0.860), V(x + 0.46, 1.055, -0.800 - 0.05 * abs(x))], [0.009, 0.006, 0.005], DARK, 6)
     patch([side(lambda x, y, q: np.hypot(q - 1.12, y - 0.762) - 0.066), lambda x, y, q: 0.062 - np.hypot(q - 1.12, y - 0.762)], "dark", DARK, 0.0010)  # the fuel flap
@@ -233,13 +271,15 @@ def main():
     # The cabin: windows cut from the dome, black frames, a yellow roof.
     g = kit.Zone("city car cabin")
     dome = cabin()
-    screen = lambda x, y, q: np.where(q < 0.25, meet(x - (0.565 - 0.30 * (y - 1.0)), 0.985 - y, y - 1.405), 1.0)  # noqa: E731
+    screen = lambda x, y, q: np.where(q < 0.25, meet(x - side_of_screen(y), 0.985 - y, y - 1.405), 1.0)  # noqa: E731
     line = lambda q: 1.400 - 0.16 * np.clip(q - 0.55, 0, 2) ** 1.5 - 0.02 * np.clip(-q, 0, 1)  # noqa: E731
-    slant = lambda y: -0.590 + 1.18 * (y - 0.97) + 0.55 * np.clip(y - 1.12, 0, 1) ** 2  # noqa: E731
+    post = behind_screen()
+    slant = lambda y: np.interp(y, *post)  # noqa: E731
     door = lambda x, y, q: np.where(x > 0.40, meet((slant(y) - q) * 0.67, q - 0.505, 0.972 - y, y - line(q)), 1.0)  # noqa: E731
     quarter = lambda x, y, q: np.where(x > 0.40, meet(0.575 - q, (q - 1.16 + 0.55 * (y - 0.97)) * 0.88, 0.972 - y, y - line(q)), 1.0)  # noqa: E731
     rear = lambda x, y, q: np.where(q > 1.15, meet(x - (0.575 - 0.22 * (y - 1.0)), 1.005 - y, y - 1.345), 1.0)  # noqa: E731
     paint = dome
+    screen, door, quarter, rear = (even(f) for f in (screen, door, quarter, rear))
     for i, (f, rim) in enumerate(((screen, "dark"), (door, "chrome"), (quarter, "chrome"), (rear, "dark"))):
         paint.cut(lambda x, y, q, f=f: -f(x, y, q)).shift(-0.004).both(g, "window", (1, 1, 1))
         piece(dome, band(f, 0.017 if rim == "dark" else 0.0075), 1).shift(0.0025 + 0.0004 * i).both(g, rim, DARK if rim == "dark" else CHROME)
@@ -255,9 +295,11 @@ def main():
     g.tube("dark", [V(0, 1.480, 1.12), V(0, 1.60, 1.24)], [0.006, 0.003], DARK, 6)
 
     # Inside.
-    g.box("dark", (0, 0.40, 0.30), (1.24, 0.02, 2.0), DARK)
+    g.box("dark", (0, 0.40, 0.395), (1.24, 0.02, 2.38), DARK)
+    for at in (-0.79, 1.58):  # the cabin is closed under the dashboard and behind the seats
+        g.box("dark", (0, 0.64, at), (1.24, 0.48, 0.02), DARK)
     for s in (-1, 1):
-        g.box("seat", (s * 0.615, 0.66, 0.30), (0.03, 0.44, 1.60), (0.10, 0.10, 0.11))
+        g.box("seat", (s * 0.615, 0.64, 0.395), (0.03, 0.48, 2.38), (0.10, 0.10, 0.11))
         for c, tall in ((V(s * 0.33, 0.62, 0.02), 0.56), (V(s * 0.30, 0.64, 0.86), 0.44)):
             g.soft("seat", c, (0.46, 0.16, 0.48), 0.055, (0.17, 0.17, 0.185), n=5)
             g.soft("seat", c + V(0, tall / 2 + 0.02, 0.27), (0.45, tall, 0.13), 0.06, (0.17, 0.17, 0.185), rot(0, -0.24), 6)
@@ -280,7 +322,7 @@ def main():
         for s in (-1, 1):
             wheel(w, s * TRACK, zz)
     buffer = io.BytesIO()
-    Image.new("RGBA", (8, 8), (70, 84, 86, 108)).save(buffer, "PNG")
+    Image.new("RGBA", (8, 8), (38, 47, 49, 140)).save(buffer, "PNG")
     kit.write({"window": buffer.getvalue()}, "scripts/make-embassy-taxi.py")
 
 

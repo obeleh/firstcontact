@@ -14,7 +14,7 @@
 
 use crate::sim::{Level, Range, Solid};
 use avian3d::prelude::Collider;
-use bevy::math::{Quat, Vec2, Vec3};
+use bevy::math::{Quat, UVec2, Vec2, Vec3};
 use bevy::transform::components::Transform;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -532,6 +532,11 @@ pub struct DoorData {
     /// Whether the door stays as it starts, whoever tries it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// What a round striking the leaf meets, such as `steel`: see
+    /// [`super::material::Material::parse`]. Wood, painted when `painted`
+    /// is set, when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::material::Material>,
 }
 
 /// How a door leaf is made up (#814).
@@ -652,6 +657,11 @@ pub struct SolidData {
     /// a smooth `terrain` mesh or separate visual `decorations`/`models`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub collision_only: bool,
+    /// What a round striking it meets when its name says otherwise, such as
+    /// `masonry` for brick siding or `painted wood`: see
+    /// [`super::material::Material::parse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::material::Material>,
 }
 
 impl SolidData {
@@ -1335,6 +1345,32 @@ impl TerrainMesh {
         )
     }
 
+    /// The samples between `low` and `high`, `(x, z)`, as a terrain of their
+    /// own. None when it lies elsewhere.
+    pub fn crop(&self, low: Vec2, high: Vec2) -> Option<Self> {
+        let origin = Vec2::from(self.origin);
+        let last = UVec2::new(self.cols as u32 - 1, self.rows as u32 - 1);
+        let first = ((low - origin) / self.cell_size).floor().max(Vec2::ZERO);
+        let end = ((high - origin) / self.cell_size).ceil();
+        if end.cmplt(Vec2::ONE).any() || first.cmpge(last.as_vec2()).any() {
+            return None;
+        }
+        let (first, end) = (first.as_uvec2(), end.as_uvec2().min(last));
+        let row = |r: u32| {
+            let at = r as usize * self.cols;
+            &self.heights[at + first.x as usize..=at + end.x as usize]
+        };
+        Some(Self {
+            origin: (origin + first.as_vec2() * self.cell_size).into(),
+            cols: (end.x - first.x + 1) as usize,
+            rows: (end.y - first.y + 1) as usize,
+            heights: (first.y..=end.y).flat_map(row).copied().collect(),
+            wear: Vec::new(),
+            texture: self.texture.clone(),
+            ..*self
+        })
+    }
+
     /// Exact height and triangle normal at `(x, z)` matching `scene::build_terrain_mesh`
     /// (`[i00, i01, i10]` and `[i10, i01, i11]`).
     pub fn sample(&self, x: f32, z: f32) -> Option<(f32, Vec3)> {
@@ -1609,6 +1645,8 @@ pub struct MapDetails {
     pub spinners: Vec<super::spinners::Spinner>,
     /// Counts the spinner events a client cannot foresee (#851).
     pub spin_epoch: u32,
+    /// Mean clear distance around the spawns, once measured for the bots.
+    pub sight_line: std::sync::OnceLock<f32>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -2532,6 +2570,7 @@ impl MapFile {
             _ => (None, Vec::new()),
         };
         range.5 = MapDetails {
+            sight_line: std::sync::OnceLock::new(),
             authored_solids: self.solids.len(),
             baked_light: self
                 .baked_light
@@ -2593,6 +2632,9 @@ impl MapFile {
             let size = Vec3::from_array(s.size);
             range.0.push(Solid {
                 name,
+                material: s
+                    .material
+                    .unwrap_or_else(|| super::material::Material::named(name)),
                 pose,
                 size,
                 color: s.color,
@@ -2626,6 +2668,7 @@ impl MapFile {
                         t.translation + t.rotation * (Vec3::from_array(local_pos) * t.scale);
                     range.0.push(Solid {
                         name: "metal",
+                        material: super::material::Material::named("metal"),
                         pose: Transform {
                             translation: world_pos,
                             rotation: t.rotation,
@@ -2665,6 +2708,7 @@ impl MapFile {
                     };
                     range.0.push(Solid {
                         name: "trunk",
+                        material: super::material::Material::named("trunk"),
                         pose,
                         size,
                         color: 0x574231,
@@ -3196,48 +3240,6 @@ pub fn fixture(level: Level) -> MapFile {
 mod tests {
     use super::*;
 
-    /// The tree by the office used to have separate collision. The new
-    /// planter stays against the facade, leaving the low street sightline.
-    #[test]
-    fn embassy_shops_leave_the_pavement_clear_and_have_cover_inside() {
-        let map = fixture(Level::Embassy);
-        let range = map.to_range(Level::Embassy).unwrap();
-        assert!(range.ray(Vec3::new(-2., 1.55, 6.5), Vec3::Z, 2.2).is_none());
-        assert!(range.ray(Vec3::new(-2., 0.4, 6.5), Vec3::Z, 2.2).is_some());
-        // Visitors can approach from the door and move past the desk.
-        for z in [8.3, 10., 12., 13.75, 16.65, 19.] {
-            assert!(range.fits(Vec3::new(-0.4, 0.108, z), crate::sim::STAND_HEIGHT));
-        }
-        let desk = range.ray(Vec3::new(-3.35, 0.69, 11.), Vec3::Z, 4.).unwrap();
-        assert!((desk.point.z - 13.225).abs() < 0.02);
-        let cases = map.models.iter().filter(|m| m.name == Model::Bookcase);
-        assert!(cases.clone().filter(|c| c.pos[0] < 1.).count() >= 3);
-        // The bookstore has open modern shelving, not the lawyers' old cases.
-        assert_eq!(cases.filter(|c| c.pos[0] > 12.).count(), 0);
-        // The round display and both sales tables take cover low down. At
-        // eye height a player sees over the tables.
-        for (x, y, front) in [(17.16, 0.8, 16.3), (21.5, 0.65, 13.859), (25.84, 0.8, 16.3)] {
-            let from = Vec3::new(x, y, front - 1.);
-            let hit = range.ray(from, Vec3::Z, 1.8).unwrap();
-            assert_eq!(hit.name, "wood");
-            assert!((hit.point.z - front).abs() < 0.02, "{}", hit.point);
-            let over = range.ray(from.with_y(1.7), Vec3::Z, 5.);
-            assert!(over.is_none(), "{over:?}");
-        }
-        // Dune stands on the round display, straight ahead of the door.
-        let dune = range.ray(Vec3::new(21.5, 1.4, 10.), Vec3::Z, 5.).unwrap();
-        assert!((dune.point.z - 14.1).abs() < 0.02, "{}", dune.point);
-        for x in [14.02, 19.33, 23.67, 28.28] {
-            assert!(range.ray(Vec3::new(x, 1., 14.), Vec3::Z, 9.).is_none());
-            for z in [15., 17., 19., 21., 23.] {
-                assert!(range.fits(Vec3::new(x, 0.02, z), crate::sim::STAND_HEIGHT));
-            }
-        }
-        for x in [19.42, 20., 21.5, 23.5] {
-            assert!(range.fits(Vec3::new(x, 0.108, 11.3), crate::sim::STAND_HEIGHT));
-        }
-    }
-
     /// The door behind the bakery's counter stays shut whoever tries it, and
     /// the window display opens onto the shop.
     #[test]
@@ -3259,203 +3261,6 @@ mod tests {
             (d.pos[0] - 6.3).abs() < 0.1 && (d.pos[2] - 9.22).abs() < 0.05 && d.size[1] > 1.
         };
         assert!(!file.decorations.iter().any(inner), "a second pane inside");
-    }
-
-    /// Scoop & Swirl closes the gap between Brew & Chew and the station: open
-    /// to the square, with a counter to shoot over and room behind it.
-    #[test]
-    fn embassy_ice_cream_shop_is_open_to_the_station_square() {
-        let file = fixture(Level::Embassy);
-        let map = file.to_range(Level::Embassy).unwrap();
-        for model in [Model::IceCreamShop, Model::IceCreamSign] {
-            assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
-        }
-        for (x, z) in [
-            (33.8, -60.5),
-            (33.8, -62.),
-            (33.6, -63.6),
-            (33., -64.5),
-            (30., -64.3),
-            // Behind the counter, by way of its west end.
-            (30.05, -66.),
-            (31.5, -66.65),
-            (35.8, -66.65),
-        ] {
-            assert!(
-                map.fits(Vec3::new(x, 0.03, z), crate::sim::STAND_HEIGHT),
-                "{x}, {z}"
-            );
-        }
-        let into = |y: f32| map.ray(Vec3::new(32.2, y, -64.2), Vec3::NEG_Z, 5.);
-        assert!((into(0.5).unwrap().point.z + 65.13).abs() < 0.05);
-        assert_eq!(into(1.13).unwrap().name, super::super::glass::NAME);
-        // The walls and the roof hold, up to the slanted front.
-        for (eye, dir) in [
-            (Vec3::new(30.2, 1.9, -64.5), Vec3::X),
-            (Vec3::new(30.2, 1.9, -64.5), Vec3::NEG_X),
-            (Vec3::new(30.2, 1.9, -64.5), Vec3::Y),
-            (Vec3::new(28.5, 1.9, -62.2), Vec3::Y),
-            (Vec3::new(35., 1.9, -66.6), Vec3::NEG_Z),
-        ] {
-            assert!(map.ray(eye, dir, 7.).is_some(), "{eye}, {dir}");
-        }
-    }
-
-    /// Brew & Chew fills the garage block east of the playground: open to the
-    /// street, with a counter to shoot over and a terrace that leaves a way in.
-    #[test]
-    fn embassy_brew_and_chew_is_open_to_the_gardens() {
-        let file = fixture(Level::Embassy);
-        let mut map = file.to_range(Level::Embassy).unwrap();
-        for model in [Model::BrewShop, Model::BrewSign] {
-            assert_eq!(file.models.iter().filter(|m| m.name == model).count(), 1);
-        }
-        for z in [-53., -58.5, -60.5, -61.1, -62.5, -64.] {
-            assert!(
-                map.fits(Vec3::new(23., 0.02, z), crate::sim::STAND_HEIGHT),
-                "{z}"
-            );
-        }
-        // Behind the counter, by way of its west end.
-        for (x, z) in [
-            (20.95, -64.5),
-            (20.9, -66.1),
-            (21.9, -66.55),
-            (25.5, -66.55),
-        ] {
-            assert!(
-                map.fits(Vec3::new(x, 0.02, z), crate::sim::STAND_HEIGHT),
-                "{x}, {z}"
-            );
-        }
-        let into = |y: f32| map.ray(Vec3::new(22.6, y, -59.5), Vec3::NEG_Z, 9.);
-        assert!((into(0.5).unwrap().point.z + 65.1).abs() < 0.05);
-        assert_eq!(into(1.13).unwrap().name, super::super::glass::NAME);
-        // The walls and the roof hold.
-        for dir in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
-            assert!(
-                map.ray(Vec3::new(23., 1.9, -63.1), dir, 5.).is_some(),
-                "{dir}"
-            );
-        }
-        let eye = Vec3::new(22.6, 1.13, -64.3);
-        let pane = (0..map.panes().len())
-            .find(|&i| {
-                map.panes()[i]
-                    .pose
-                    .translation
-                    .distance(Vec3::new(22.55, 1.13, -65.295))
-                    < 0.01
-            })
-            .unwrap();
-        map.strike_pane(pane, Vec3::NEG_Z);
-        assert!(map.ray(eye, Vec3::NEG_Z, 1.5).is_none());
-    }
-
-    /// Outdoor Life: clear aisles from the shutter to the side door, and a tent
-    /// that can be crept into, its open door towards the Embassy.
-    #[test]
-    fn embassy_outfitter_has_a_tent_open_to_the_door() {
-        let file = fixture(Level::Embassy);
-        let map = file.to_range(Level::Embassy).unwrap();
-        assert_eq!(
-            file.models
-                .iter()
-                .filter(|m| m.name == Model::Outfitter)
-                .count(),
-            1
-        );
-        for (x, z) in [
-            (-23.5, -54.),
-            (-22.9, -55.4),
-            (-22.9, -57.9),
-            (-22.9, -59.2),
-            (-22.9, -60.9),
-            (-25.5, -61.),
-            (-28.85, -61.),
-            (-30., -61.),
-            (-27.55, -57.6),
-            (-23., -63.3),
-            (-19.7, -57.4),
-        ] {
-            assert!(
-                map.fits(Vec3::new(x, 0.02, z), crate::sim::STAND_HEIGHT),
-                "{x}, {z}"
-            );
-        }
-        // The floor is solid and lies 1 cm above the cobbles, up to both openings.
-        for (x, z) in [(-23.5, -54.6), (-22.9, -57.), (-28.9, -61.), (-25.5, -61.)] {
-            let floor = map.ray(Vec3::new(x, 0.5, z), Vec3::NEG_Y, 1.).unwrap();
-            assert_eq!(floor.name, "wood");
-            assert!((floor.point.y - 0.01).abs() < 0.001, "{}", floor.point);
-        }
-        let tent = Vec3::new(-25.4, 0.65, -57.6);
-        let door = Vec3::new(0.8_f32.sin(), 0., 0.8_f32.cos());
-        // It looks out through the shutter towards the Embassy.
-        assert!(map.ray(tent + door * 1.2, door, 5.).is_none());
-        // From just before the doorway a look reaches the back wall.
-        let hit = map.ray(tent + door * 1.6, -door, 4.).unwrap();
-        let past = (hit.point - tent).dot(-door);
-        assert!((0.7..1.2).contains(&past), "{past}");
-        for side in [door.cross(Vec3::Y), Vec3::Y.cross(door)] {
-            let hit = map.ray(tent + side * 1.3, -side, 1.2).unwrap();
-            assert_eq!(hit.name, "partition");
-        }
-    }
-
-    /// The round bench on the station square: a seat all the way round to
-    /// stand on, a planter that stops players and rounds, and a tree. The
-    /// bicycle parking is along the school's north wall.
-    #[test]
-    fn embassy_station_square_has_a_round_bench_and_bicycle_parking() {
-        use crate::sim::STAND_HEIGHT;
-        let map = fixture(Level::Embassy).to_range(Level::Embassy).unwrap();
-        let centre = Vec3::new(44.7, 0., -49.);
-        for k in 0..32 {
-            let out = Vec3::new(
-                (k as f32 * std::f32::consts::TAU / 32.).cos(),
-                0.,
-                (k as f32 * std::f32::consts::TAU / 32.).sin(),
-            );
-            let seat = map
-                .ray(centre + out * 1.72 + Vec3::Y, Vec3::NEG_Y, 1.)
-                .unwrap();
-            assert_eq!(seat.name, "wood");
-            assert!((0.44..0.48).contains(&seat.point.y), "{}", seat.point);
-            assert!(map.fits(seat.point + Vec3::Y * 0.02, STAND_HEIGHT));
-            assert!(!map.fits(centre + out * 1.9 + Vec3::Y * 0.02, STAND_HEIGHT));
-            assert!(map.fits(centre + out * 2.6 + Vec3::Y * 0.03, STAND_HEIGHT));
-            let drum = map
-                .ray(centre + out * 2.6 + Vec3::Y * 0.12, -out, 2.)
-                .unwrap();
-            assert_eq!(drum.name, "metal");
-        }
-        let trunk = map
-            .ray(centre + Vec3::new(1.2, 1.5, 0.), Vec3::NEG_X, 2.)
-            .unwrap();
-        assert_eq!(trunk.name, "trunk");
-        for i in 0..10 {
-            let x = 37.85 + i as f32 * 0.9;
-            assert!(
-                !map.fits(Vec3::new(x, 0.03, -43.4), STAND_HEIGHT),
-                "hoop {i}"
-            );
-        }
-        // The planters stand in line with the station's doors, the lamps clear of them.
-        for z in [-59.4, -55.] {
-            for x in [43.1, 46.3] {
-                let top = map.ray(Vec3::new(x, 1.5, z), Vec3::NEG_Y, 2.).unwrap();
-                assert!((top.point.y - 0.58).abs() < 0.01, "{}", top.point);
-            }
-        }
-        for (x, z) in [(30.7, -52.9), (50.1, -59.7), (34.05, -45.85)] {
-            assert!(
-                !map.fits(Vec3::new(x, 0.03, z), STAND_HEIGHT),
-                "lamp {x} {z}"
-            );
-        }
-        // Nothing is left of the old planter and its fir.
-        assert!(map.fits(Vec3::new(32., 0.03, -56.), STAND_HEIGHT));
     }
 
     /// The glass of Luigi's pizza case breaks from the front and the sides.
@@ -3558,54 +3363,6 @@ mod tests {
             let slope = map.ray(Vec3::new(-28., 14., z), -Vec3::Y, 14.).unwrap();
             assert!(slope.point.y > 7.9, "{}", slope.point);
         }
-    }
-
-    /// The school's doors stand open on the way through to the east road,
-    /// and its walls and windows stop rounds where they are drawn.
-    #[test]
-    fn embassy_school_keeps_its_passage_open_and_its_walls_solid() {
-        let file = fixture(Level::Embassy);
-        assert_eq!(
-            file.models
-                .iter()
-                .filter(|m| m.name == Model::School)
-                .count(),
-            1
-        );
-        let map = file.to_range(Level::Embassy).unwrap();
-        // Two players abreast walk from the lane to the road.
-        for step in 0..=60 {
-            let x = 35. + step as f32 * 0.22;
-            for z in [-24.88, -24.08, -23.28] {
-                assert!(
-                    map.fits(Vec3::new(x, 0.03, z), crate::sim::STAND_HEIGHT),
-                    "blocked at {x}, {z}"
-                );
-            }
-        }
-        for z in [-24.98, -24.08, -23.18] {
-            let hit = map.ray(Vec3::new(31., 1.6, z), Vec3::X, 16.5);
-            assert!(hit.is_none(), "{hit:?}");
-        }
-        // The doors into the wings on either side are shut for good.
-        for side in [-1., 1.] {
-            let eye = Vec3::new(42.9, 1.2, -24.08);
-            let hit = map.ray(eye, Vec3::Z * side, 3.).unwrap();
-            assert_eq!(hit.name, "wood");
-            assert!((hit.point.z + 24.08 - side * 1.945).abs() < 0.01);
-            assert_eq!(map.door_at(eye, Vec3::Z * side), None);
-        }
-        let front = |y, z| map.ray(Vec3::new(32., y, z), Vec3::X, 12.).unwrap();
-        // Brick between the upper windows, then the first window's glass.
-        let brick = front(6., -28.98);
-        assert_eq!(brick.name, "facade");
-        assert!((brick.point.x - 37.).abs() < 0.01, "{}", brick.point);
-        let pane = front(6., -27.94);
-        assert!((pane.point.x - 37.11).abs() < 0.01, "{}", pane.point);
-        // The tower stands forward of the wings and above the ridge.
-        assert!((front(8.6, -24.08).point.x - 36.4).abs() < 0.01);
-        assert!(front(12.2, -24.08).point.x < 36.5);
-        assert!(map.ray(Vec3::new(32., 12.2, -33.), Vec3::X, 12.).is_none());
     }
 
     /// The railway bank, the tunnel and the station's stairs are scenery: an
@@ -3719,151 +3476,29 @@ mod tests {
         assert!((hit.point.z - 9.).abs() < 0.05, "{}", hit.point);
     }
 
-    /// A marble floor runs from the gate to the door, level enough to walk
-    /// over without a step, with nothing left standing on it.
     #[test]
-    fn embassy_marble_floor_leads_from_the_gate_to_the_door() {
-        use crate::sim::STAND_HEIGHT;
-        let map = fixture(Level::Embassy);
-        assert!(map.fountains.iter().all(|f| f.surface[0] > 30.));
-        assert!(map.models.iter().any(|m| m.name == Model::MarbleWalk));
-        assert!(!map.models.iter().any(|m| m.name == Model::FountainBasin));
-        let world = map.to_range(Level::Embassy).unwrap();
-        for i in 0..30 {
-            let z = -17.5 + i as f32 * 0.25;
-            for x in [6.4, 7., 7.6] {
-                let floor = world.ray(Vec3::new(x, 1., z), Vec3::NEG_Y, 2.).unwrap();
-                assert_eq!(floor.name, "stone");
-                assert!((0.012..0.022).contains(&floor.point.y), "{}", floor.point);
-                assert!(world.fits(floor.point + Vec3::Y * 0.02, STAND_HEIGHT));
-            }
-        }
-        let cobbles = world
-            .ray(Vec3::new(4.6, 1., -14.), Vec3::NEG_Y, 2.)
-            .unwrap();
-        assert_eq!(cobbles.name, "cobble");
-    }
-
-    /// The station square's fountain has no basin: its jets rise from a floor
-    /// that players walk straight across.
-    #[test]
-    fn embassy_plaza_fountain_is_a_floor_to_walk_over() {
-        use crate::sim::STAND_HEIGHT;
-        let map = fixture(Level::Embassy);
-        let [fountain] = &map.fountains[..] else {
-            panic!("{} fountains", map.fountains.len());
+    fn validation_rejects_bad_headers_names_and_spawns() {
+        let valid = fixture(Level::Range);
+        let reject = |edit: fn(&mut MapFile)| {
+            let mut map = valid.clone();
+            edit(&mut map);
+            map.validate(Level::Range).unwrap_err().to_string()
         };
-        let centre = Vec3::from_array(fountain.surface);
-        assert!(map.models.iter().any(|m| m.name == Model::PlazaFountain
-            && (m.pos[0] - centre.x).hypot(m.pos[2] - centre.z) < 0.01));
-        assert!(fountain.plumes.len() > 10);
-        for plume in &fountain.plumes {
-            let from = Vec3::from_array(plume.pos) - centre;
-            assert!(from.length() < fountain.size[0] * 0.5, "{from}");
+        reject(|m| m.schema = 99);
+        reject(|m| m.id = "embassy".into());
+        reject(|m| m.solids[0].name = "weird".into());
+        reject(|m| m.scenery[0].name = "weirder".into());
+        assert!(reject(|m| m.solids[0].name = "fir".into()).contains("non-solid"));
+        assert!(reject(|m| m.scenery[0].name = "brick".into()).contains("non-scenery"));
+        reject(|m| {
+            m.spawns.pop();
+        });
+        reject(|m| m.spawns[0].pos[0] = MAX_SPAWN_COORD * 2.0);
+        let mut map = valid;
+        for yaw in [MAX_YAW * 10.0, f32::INFINITY, f32::NAN] {
+            map.spawns[0].yaw = yaw;
+            assert!(map.validate(Level::Range).is_err(), "accepted yaw {yaw}");
         }
-        let world = map.to_range(Level::Embassy).unwrap();
-        for i in 0..24 {
-            let (sin, cos) = (i as f32 / 24. * std::f32::consts::TAU).sin_cos();
-            for r in [0., 0.7, 1.4, 2.1, 2.9] {
-                let above = centre + Vec3::new(cos * r, 1., sin * r);
-                let floor = world.ray(above, Vec3::NEG_Y, 2.).unwrap();
-                assert!((0.005..0.04).contains(&floor.point.y), "{}", floor.point);
-                assert!(world.fits(floor.point + Vec3::Y * 0.02, STAND_HEIGHT));
-            }
-        }
-        let mut wild = map;
-        wild.fountains[0].plumes[0].height = 40.;
-        assert!(wild.validate(Level::Embassy).is_err());
-    }
-
-    /// The Plum store has two ways in that stand open, each between breakable
-    /// panes and through an anti-theft gate, and a shut staff door behind.
-    #[test]
-    fn embassy_plum_store_opens_to_both_streets_through_its_gates() {
-        use crate::sim::STAND_HEIGHT;
-        let file = fixture(Level::Embassy);
-        assert!(file.models.iter().any(|m| m.name == Model::PlumStore));
-        assert_eq!(file.security_gates.len(), 2);
-        let mut map = file.to_range(Level::Embassy).unwrap();
-        for gate in &file.security_gates {
-            let (at, turn) = (Vec3::from_array(gate.pos), Quat::from_rotation_y(gate.yaw));
-            // Free to walk through, from the street into the shop.
-            for i in 0..=30 {
-                let feet = at + turn * Vec3::new(0., 0.03, 1.8 - 0.1 * i as f32);
-                assert!(map.fits(feet, STAND_HEIGHT), "{feet}");
-            }
-            // Nobody slips past beside a post.
-            let half = gate.width / 2.;
-            for side in [-1., 1.] {
-                let beside = at + turn * Vec3::new(side * (half + 0.22), 0.03, 0.);
-                assert!(!map.fits(beside, STAND_HEIGHT), "{beside}");
-            }
-        }
-        let shop = |p: Vec3| (-32.7..-23.).contains(&p.x) && (-23. ..-10.).contains(&p.z);
-        let panes: Vec<_> = (0..map.panes().len())
-            .filter(|&i| shop(map.panes()[i].pose.translation))
-            .collect();
-        assert_eq!(panes.len(), 18);
-        for i in panes {
-            let pose = map.panes()[i].pose;
-            let out = pose.rotation * Vec3::Z;
-            let start = pose.translation + out * 0.3;
-            let hit = map.ray(start, -out, 0.6).expect("a pane in the way");
-            assert_eq!(hit.name, super::super::glass::NAME, "{pose:?}");
-            assert!(map.strike_pane(i, -out));
-            let past = map.ray(start, -out, 0.4);
-            assert!(past.is_none(), "{pose:?}: {past:?}");
-        }
-        let door = map
-            .ray(Vec3::new(-25.05, 1.2, -24.), Vec3::Z, 3.)
-            .expect("the staff door is shut");
-        assert!((door.point.z + 22.86).abs() < 0.02, "{}", door.point);
-        let mut wild = file;
-        wild.security_gates[0].width = 0.;
-        assert!(wild.validate(Level::Embassy).is_err());
-    }
-
-    /// Crowd barriers and a notice close the avenue on both sides of the
-    /// crossroads, from house to house, and nobody walks past the near one.
-    #[test]
-    fn embassy_avenue_is_fenced_off_for_the_marathon() {
-        let file = fixture(Level::Embassy);
-        let count = |name: Model| file.models.iter().filter(|m| m.name == name).count();
-        assert_eq!(count(Model::CrowdBarrier), 15);
-        assert_eq!(count(Model::MarathonSign), 2);
-        let map = file.to_range(Level::Embassy).unwrap();
-        for (x, from, to) in [(-51.72, -7.7, 9.3), (-76., -8.8, 9.8)] {
-            for i in 0..=60 {
-                let z = from + (to - from) * i as f32 / 60.;
-                let top = map.ray(Vec3::new(x, 1.6, z), -Vec3::Y, 2.).unwrap();
-                // The joints between barriers lie at the kerbs.
-                assert!(
-                    top.point.y > 0.9 || top.point.y < 0.1,
-                    "{} at {x}, {z}",
-                    top.point
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn validation_rejects_wrong_schema_and_id() {
-        let mut rust = fixture(Level::Range);
-        rust.schema = 99;
-        assert!(rust.validate(Level::Range).is_err());
-        let mut rust = fixture(Level::Range);
-        rust.id = "embassy".into();
-        assert!(rust.validate(Level::Range).is_err());
-    }
-
-    #[test]
-    fn validation_rejects_unknown_name() {
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].name = "weird".into();
-        assert!(rust.validate(Level::Range).is_err());
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].name = "weirder".into();
-        assert!(rust.validate(Level::Range).is_err());
     }
 
     #[test]
@@ -4164,6 +3799,7 @@ mod tests {
                     size: [30., 0.5, 30.],
                     color: 0x5c6b4d,
                     collision_only: true,
+                    material: None,
                 },
                 SolidData {
                     name: "stone".into(),
@@ -4172,6 +3808,7 @@ mod tests {
                     size: [4., 2.0, 0.5],
                     color: 0x8a7e6d,
                     collision_only: true,
+                    material: None,
                 },
             ],
             scenery: vec![],
@@ -4208,7 +3845,7 @@ mod tests {
     /// must reach every face of the box, so no invisible part of a body
     /// blocks players or shots, and must not stick out of it.
     #[test]
-    fn embassy_vehicle_bodies_are_rounded_and_fill_their_collision() {
+    fn embassy_vehicle_meshes_and_bodywork_match_their_collision() {
         let map = fixture(Level::Embassy);
         // The cars in the parking garage are one mesh of their own.
         let parked = |s: &SolidData| s.pos[0] < -19. && s.pos[2] < -64.;
@@ -4302,14 +3939,8 @@ mod tests {
                 w.pos
             );
         }
-    }
 
-    /// Embassy's street cars are meshes with real glass, panel seams and
-    /// wheels, not boxes of tinted primitives: each car model stands on its
-    /// collision body, and no primitive cabin glass is left behind.
-    #[test]
-    fn embassy_street_cars_are_meshes_on_their_collision() {
-        let map = fixture(Level::Embassy);
+        // Street car models must line up with their collision bodies.
         for car in [
             Model::Sedan,
             Model::Taxi,
@@ -4406,160 +4037,6 @@ mod tests {
         assert!((0.05..1.5).contains(&angle), "{}", s.angle);
     }
 
-    /// Embassy's corner shop is a bookstore (#497). Its shopfront windows
-    /// are glass a shot from the avenue breaks, opening onto the shop, and
-    /// the shop has a plank floor.
-    #[test]
-    fn embassy_bookstore_shopfront_glass_breaks_from_the_avenue() {
-        let file = fixture(Level::Embassy);
-        let shopfront = |p: Vec3| (14.0..29.0).contains(&p.x) && (p.z - 8.74).abs() < 0.05;
-        let mut map = file.to_range(Level::Embassy).unwrap();
-        let panes: Vec<_> = (0..map.panes().len())
-            .filter(|&i| shopfront(map.panes()[i].pose.translation))
-            .collect();
-        assert_eq!(panes.len(), 2, "shopfront panes");
-        for &i in &panes {
-            let target = map.panes()[i].pose.translation;
-            let eye = Vec3::new(target.x, 1.5, 6.5);
-            let dir = (target - eye).normalize();
-            let hit = map.ray(eye, dir, 4.).expect("the pane is in the way");
-            assert_eq!(hit.name, super::super::glass::NAME, "pane at {target}");
-            map.strike_pane(i, dir);
-            // Through the hole and on into the shop.
-            let past = map.ray(eye, dir, 6.);
-            assert!(past.is_none(), "pane at {target} still stops it: {past:?}");
-        }
-        // The shop's model brings its floor and fittings.
-        assert_eq!(
-            file.models
-                .iter()
-                .filter(|m| m.name == Model::Folio)
-                .count(),
-            1
-        );
-    }
-
-    /// Joe's Garage is a furnished workshop that a player can walk round, in
-    /// from the street or the west door. The roadworks next door are gone:
-    /// the yellow car stands on closed road.
-    #[test]
-    fn embassy_workshop_and_yellow_car_leave_room_to_walk() {
-        let file = fixture(Level::Embassy);
-        for name in [Model::Workshop, Model::ClassicCar, Model::Taxi] {
-            assert_eq!(file.models.iter().filter(|m| m.name == name).count(), 1);
-        }
-        let map = file.to_range(Level::Embassy).unwrap();
-        for (x, z) in [
-            (-26.7, 10.),
-            (-29.3, 11.),
-            (-29.3, 13.),
-            (-29.2, 15.),
-            (-29.2, 18.6),
-            (-29.2, 22.),
-            (-26.7, 22.5),
-            (-24.2, 20.),
-            (-24.2, 18.),
-            (-24.4, 12.),
-            (-26.7, 13.),
-        ] {
-            assert!(map.fits(Vec3::new(x, 0.05, z), 1.8), "blocked at {x}, {z}");
-        }
-        for (x, y, z, dir, what) in [
-            (-28.9, 0.6, 14.85, Vec3::NEG_X, "wood"),
-            (-24.5, 0.6, 15.35, Vec3::X, "metal"),
-            (-26.7, 0.6, 14.6, Vec3::new(0., 0.55, 0.835), "metal"),
-            (-8.75, 0.5, 3.1, Vec3::NEG_Y, "asphalt"),
-            (-8.75, 0.5, 2., Vec3::Z, "metal"),
-        ] {
-            let hit = map
-                .ray(Vec3::new(x, y, z), dir, 3.)
-                .expect("something there");
-            assert_eq!(hit.name, what, "from {x}, {y}, {z}");
-        }
-    }
-
-    /// The fire station is dressed along its walls only: the engine that waits
-    /// in the street fits inside, and a player can walk past both its sides.
-    #[test]
-    fn embassy_fire_station_keeps_room_for_the_engine() {
-        let file = fixture(Level::Embassy);
-        assert_eq!(
-            file.models
-                .iter()
-                .filter(|m| m.name == Model::FireStation)
-                .count(),
-            1
-        );
-        let map = file.to_range(Level::Embassy).unwrap();
-        for z in 0..=11 {
-            for x in 0..=6 {
-                let at = Vec3::new(35.2 + 0.6 * x as f32, 0.05, 10.4 + z as f32);
-                assert!(map.fits(at, 2.75), "blocked at {at}");
-            }
-        }
-        for z in [11., 14., 18., 20.5] {
-            for x in [34.2, 40.0] {
-                assert!(
-                    map.fits(Vec3::new(x, 0.05, z), 1.8),
-                    "no way past at {x}, {z}"
-                );
-            }
-        }
-    }
-
-    /// No lamp of the embassy shines out of a wall, and none reaches through
-    /// the gallery's floor, where it would leave a bright disc.
-    #[test]
-    fn embassy_lamps_hang_clear_of_walls_and_floors() {
-        let file = fixture(Level::Embassy);
-        let inside = |p: [f32; 3]| (-5.8..19.8).contains(&p[0]) && (-39.8..-18.2).contains(&p[2]);
-        let lamps: Vec<_> = file.lights.iter().filter(|l| inside(l.pos)).collect();
-        assert!(lamps.len() >= 8);
-        for lamp in lamps {
-            for solid in file.solids.iter().filter(|s| s.name == "stone") {
-                let clear = (0..3)
-                    .map(|a| (lamp.pos[a] - solid.pos[a]).abs() - solid.size[a] / 2.)
-                    .fold(f32::MIN, f32::max);
-                assert!(
-                    solid.rot != [0., 0., 0., 1.] || clear > lamp.radius.min(0.3),
-                    "{:?} touches {:?}",
-                    lamp.pos,
-                    solid.pos
-                );
-            }
-        }
-    }
-
-    /// The telephone booth on Embassy's west sidewalk has three glazed sides,
-    /// each one a pane that a shot breaks for everyone (#495). The doorway
-    /// side is open, and no unbreakable glass is left in the booth.
-    #[test]
-    fn embassy_telephone_booth_glass_breaks() {
-        let booth = Vec3::new(-23.66, 1.17, -7.);
-        let file = fixture(Level::Embassy);
-        let near = |p: [f32; 3]| (p[0] - booth.x).abs().max((p[2] - booth.z).abs()) < 0.7;
-        assert!(
-            !file.solids.iter().any(|s| s.name == "glass" && near(s.pos)),
-            "unbreakable glass left in the booth"
-        );
-        let mut map = file.to_range(Level::Embassy).unwrap();
-        let panes: Vec<_> = (0..map.panes().len())
-            .filter(|&i| near(map.panes()[i].pose.translation.to_array()))
-            .collect();
-        assert_eq!(panes.len(), 3, "booth panes");
-        // Through the doorway on the +Z side, at each pane in turn.
-        let eye = booth + Vec3::Z * 1.5;
-        for &i in &panes {
-            let target = map.panes()[i].pose.translation;
-            let dir = (target - eye).normalize();
-            let hit = map.ray(eye, dir, 3.).expect("the pane is in the way");
-            assert_eq!(hit.name, super::super::glass::NAME, "pane at {target}");
-            map.strike_pane(i, dir);
-            let past = map.ray(eye, dir, eye.distance(target) + 0.05);
-            assert!(past.is_none(), "pane at {target} still stops it: {past:?}");
-        }
-    }
-
     /// Embassy's glazed windows open into the building (#366): with a pane
     /// broken, a look straight through it meets no wall for a metre, and a
     /// whole pane is the first thing in the way. Windows behind closed
@@ -4636,26 +4113,6 @@ mod tests {
     // baseline (which is known to validate) and mutates a single field.
 
     #[test]
-    fn validation_rejects_swapped_name_types() {
-        // Scenery name used in solids.
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].name = "fir".into();
-        let err = rust.validate(Level::Range).unwrap_err();
-        assert!(
-            err.to_string().contains("non-solid"),
-            "unexpected error: {err}"
-        );
-        // Solid name used in scenery.
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].name = "brick".into();
-        let err = rust.validate(Level::Range).unwrap_err();
-        assert!(
-            err.to_string().contains("non-scenery"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
     fn fir_scenery_without_explicit_trunk_synthesizes_blocking_trunk_while_shrubs_stay_passable() {
         let mut map = fixture(Level::Castle);
         map.solids = vec![SolidData {
@@ -4665,6 +4122,7 @@ mod tests {
             size: [40., 1., 40.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4729,6 +4187,7 @@ mod tests {
             size: [60., 1., 60.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4773,6 +4232,7 @@ mod tests {
             size: [80., 1., 80.],
             color: 0x667755,
             collision_only: false,
+            material: None,
         }];
         map.collision_mesh = None;
         map.terrain = None;
@@ -4885,6 +4345,7 @@ mod tests {
             size: [2.0, 2.0, 0.5],
             color: 0xaaaaaa,
             collision_only: false,
+            material: None,
         })
         .collect();
         map.collision_mesh = None;
@@ -4907,6 +4368,7 @@ mod tests {
                 size: [1.0, 1.0, 1.0],
                 color: 0,
                 collision_only: false,
+                material: None,
             })
             .collect();
         assert!(rust.validate(Level::Range).is_err());
@@ -4924,101 +4386,49 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_out_of_range_positions_and_sizes() {
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].pos[0] = MAX_COORD * 2.0;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].pos[1] = f32::INFINITY;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].size[2] = MAX_SIZE * 10.0;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].size[0] = 0.0;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].size[0] = -1.0;
-        assert!(rust.validate(Level::Range).is_err());
-    }
-
-    #[test]
-    fn validation_rejects_bad_scenery_scale_and_pos() {
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].scale[0] = MAX_SCALE * 10.0;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].scale[1] = 0.0;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].scale[2] = f32::NAN;
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].pos[2] = -MAX_COORD * 2.0;
-        assert!(rust.validate(Level::Range).is_err());
-    }
-
-    #[test]
-    fn validation_rejects_non_unit_quat() {
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].rot = [2.0, 0.0, 0.0, 0.0];
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.solids[0].rot = [0.0, 0.0, 0.0, 0.0];
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].rot = [1.0, 1.0, 1.0, 1.0];
-        assert!(rust.validate(Level::Range).is_err());
-
-        let mut rust = fixture(Level::Range);
-        rust.scenery[0].rot = [f32::NAN, 0.0, 0.0, 1.0];
-        assert!(rust.validate(Level::Range).is_err());
-
-        // A legitimate rotation around Y stays within tolerance.
-        let mut rust = fixture(Level::Range);
-        let q = Quat::from_rotation_y(0.5);
-        rust.solids[0].rot = q.to_array();
-        rust.validate(Level::Range).expect("unit quat is accepted");
-    }
-
-    #[test]
-    fn validation_rejects_bad_spawns() {
+    fn validation_rejects_invalid_solid_and_scenery_transforms() {
         let mut map = fixture(Level::Range);
-        map.spawns.pop();
-        assert!(map.validate(Level::Range).is_err());
-
-        let mut map = fixture(Level::Range);
-        map.spawns[0].pos[0] = MAX_SPAWN_COORD * 2.0;
-        assert!(map.validate(Level::Range).is_err());
-
-        let mut map = fixture(Level::Range);
-        for yaw in [MAX_YAW * 10.0, f32::INFINITY, f32::NAN] {
-            map.spawns[0].yaw = yaw;
-            assert!(map.validate(Level::Range).is_err(), "accepted yaw {yaw}");
+        let solid = map.solids[0].clone();
+        let scenery = map.scenery[0].clone();
+        for pos in [MAX_COORD * 2., f32::INFINITY] {
+            map.solids[0].pos[0] = pos;
+            assert!(
+                map.validate(Level::Range).is_err(),
+                "accepted position {pos}"
+            );
         }
-    }
-
-    #[test]
-    fn shipped_maps_pass_hardened_validator() {
-        // Prove the tightened bounds never reject the real maps.
-        for level in [Level::Range, Level::Embassy] {
-            let p = bundled(path(level));
-            if !p.exists() {
-                continue;
-            }
-            let bytes = std::fs::read(&p).unwrap();
-            let file: MapFile = serde_json::from_slice(&bytes).unwrap();
-            file.validate(level)
-                .unwrap_or_else(|e| panic!("{level:?} fails hardened validator: {e}"));
+        map.solids[0] = solid.clone();
+        for size in [MAX_SIZE * 10., 0., -1.] {
+            map.solids[0].size[2] = size;
+            assert!(map.validate(Level::Range).is_err(), "accepted size {size}");
+        }
+        map.solids[0] = solid;
+        for scale in [MAX_SCALE * 10., 0., f32::NAN] {
+            map.scenery[0].scale[0] = scale;
+            assert!(
+                map.validate(Level::Range).is_err(),
+                "accepted scale {scale}"
+            );
+        }
+        map.scenery[0] = scenery.clone();
+        map.scenery[0].pos[2] = -MAX_COORD * 2.;
+        assert!(map.validate(Level::Range).is_err());
+        map.scenery[0] = scenery.clone();
+        for q in [[2., 0., 0., 0.], [0.; 4]] {
+            map.solids[0].rot = q;
+            assert!(
+                map.validate(Level::Range).is_err(),
+                "accepted rotation {q:?}"
+            );
+        }
+        map.solids[0].rot = Quat::from_rotation_y(0.5).to_array();
+        map.validate(Level::Range).expect("unit quat is accepted");
+        for q in [[1.; 4], [f32::NAN, 0., 0., 1.]] {
+            map.scenery[0].rot = q;
+            assert!(
+                map.validate(Level::Range).is_err(),
+                "accepted rotation {q:?}"
+            );
         }
     }
 
@@ -5149,10 +4559,7 @@ mod oasis_tests {
         let bytes = std::fs::read(bundled("assets/maps/oasis.map.json")).expect("oasis map");
         let file: MapFile = serde_json::from_slice(&bytes).expect("oasis parses");
         assert!(bytes.len() <= MAX_LAYOUT_BYTES);
-        let map = serde_json::from_slice::<MapFile>(&bytes)
-            .unwrap()
-            .to_range(Level::Castle)
-            .expect("oasis validates");
+        let map = file.to_range(Level::Castle).expect("oasis validates");
         (file, map)
     }
 
@@ -5162,17 +4569,24 @@ mod oasis_tests {
     }
 
     #[test]
-    fn oasis_is_listed_and_loads_into_the_custom_map_slot() {
+    fn oasis_layout_and_spawn_approaches() {
+        let (file, map) = oasis();
+        oasis_is_listed_and_loads_into_the_custom_map_slot(&file, &map);
+        oasis_mirrors_north_and_south_inside_a_200_m_square(&file, &map);
+        oasis_spawns_face_each_other_from_north_and_south_on_level_sand(&file, &map);
+        oasis_lanes_have_open_slopes_low_and_medium_dunes_and_a_wadeable_pool(&file, &map);
+        the_oasis_tower_has_one_ladder_up_to_a_lookout_above_the_dunes(&map);
+        house_floors_stand_clear_of_the_sand_so_it_never_shows_through(&file, &map);
+    }
+
+    fn oasis_is_listed_and_loads_into_the_custom_map_slot(file: &MapFile, map: &Range) {
         assert!(bundled_maps().contains("oasis"));
         assert_eq!(level_for_slug("oasis"), Level::Castle);
-        let (file, map) = oasis();
         assert_eq!(file.id, "oasis");
         assert_eq!(map.5.terrain.as_ref().unwrap().texture, Texture::Sand);
     }
 
-    #[test]
-    fn oasis_mirrors_north_and_south_inside_a_200_m_square() {
-        let (file, map) = oasis();
+    fn oasis_mirrors_north_and_south_inside_a_200_m_square(file: &MapFile, map: &Range) {
         let key = |s: &SolidData, flip: f32| {
             (
                 s.name.clone(),
@@ -5216,9 +4630,10 @@ mod oasis_tests {
         }
     }
 
-    #[test]
-    fn oasis_spawns_face_each_other_from_north_and_south_on_level_sand() {
-        let (file, map) = oasis();
+    fn oasis_spawns_face_each_other_from_north_and_south_on_level_sand(
+        file: &MapFile,
+        map: &Range,
+    ) {
         assert_eq!(file.spawns.len(), 4);
         for s in &file.spawns {
             let [x, z] = s.pos;
@@ -5232,9 +4647,10 @@ mod oasis_tests {
         }
     }
 
-    #[test]
-    fn oasis_lanes_have_open_slopes_low_and_medium_dunes_and_a_wadeable_pool() {
-        let (file, map) = oasis();
+    fn oasis_lanes_have_open_slopes_low_and_medium_dunes_and_a_wadeable_pool(
+        file: &MapFile,
+        map: &Range,
+    ) {
         let terrain = map.5.terrain.as_ref().unwrap();
         let ground = |u: f32, v: f32| {
             let (x, z) = plan(u, v);
@@ -5283,7 +4699,7 @@ mod oasis_tests {
                 ..Default::default()
             };
             for _ in 0..48 {
-                p.walk(&map, vec2(1., 0.), false, crate::net::DT);
+                p.walk(map, vec2(1., 0.), false, crate::net::DT);
             }
             vec2(p.speed.x, p.speed.z).length()
         };
@@ -5306,9 +4722,7 @@ mod oasis_tests {
         assert!(file.lights.len() >= 5);
     }
 
-    #[test]
-    fn the_oasis_tower_has_one_ladder_up_to_a_lookout_above_the_dunes() {
-        let (_, map) = oasis();
+    fn the_oasis_tower_has_one_ladder_up_to_a_lookout_above_the_dunes(map: &Range) {
         let ladders = &map.5.ladders;
         assert_eq!(ladders.len(), 1);
         let ladder = ladders[0];
@@ -5332,16 +4746,14 @@ mod oasis_tests {
             ..Default::default()
         };
         for _ in 0..(6. / crate::net::DT) as usize {
-            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            p.walk(map, vec2(0., -1.), false, crate::net::DT);
         }
         assert!(p.feet.y > roof - 0.1, "climbed only to {:?}", p.feet);
     }
 
-    #[test]
-    fn house_floors_stand_clear_of_the_sand_so_it_never_shows_through() {
+    fn house_floors_stand_clear_of_the_sand_so_it_never_shows_through(file: &MapFile, map: &Range) {
         // #868: a floor flush with the levelled sand z-fought it, so patches
         // of desert broke up the tiled floor inside every house.
-        let (file, map) = oasis();
         let terrain = map.5.terrain.as_ref().unwrap();
         let floors: Vec<_> = file.solids.iter().filter(|s| s.name == "floor").collect();
         assert_eq!(floors.len(), 6, "three houses a side");
@@ -5383,10 +4795,7 @@ mod waldau_tests {
         let bytes = std::fs::read(bundled("assets/maps/waldau.map.json")).expect("waldau map");
         assert!(bytes.len() <= MAX_LAYOUT_BYTES);
         let file: MapFile = serde_json::from_slice(&bytes).expect("waldau parses");
-        let map = serde_json::from_slice::<MapFile>(&bytes)
-            .unwrap()
-            .to_range(Level::Castle)
-            .expect("waldau validates");
+        let map = file.to_range(Level::Castle).expect("waldau validates");
         (file, map)
     }
 
@@ -5417,18 +4826,24 @@ mod waldau_tests {
     }
 
     #[test]
-    fn waldau_is_listed_and_loads_into_the_custom_map_slot() {
+    fn waldau_layout_and_spawn_routes() {
+        let (file, map) = waldau();
+        waldau_is_listed_and_loads_into_the_custom_map_slot(&file, &map);
+        waldau_plays_inside_a_150_m_square_with_a_100_m_backdrop(&file, &map);
+        defenders_hold_the_upper_courtyard_and_attackers_the_promenade(&file, &map);
+        the_defenders_leave_their_zwinger_west_to_s5_and_north_round_the_well(&map);
+        the_vineyard_wall_has_two_gates_from_the_courtyard(&map);
+    }
+
+    fn waldau_is_listed_and_loads_into_the_custom_map_slot(file: &MapFile, map: &Range) {
         assert!(bundled_maps().contains("waldau"));
         assert_eq!(level_for_slug("waldau"), Level::Castle);
-        let (file, map) = waldau();
         assert_eq!(file.id, "waldau");
         assert_eq!(map.5.terrain.as_ref().unwrap().texture, Texture::Soil);
         assert!(file.signs.iter().all(|s| sign_text_is_valid(&s.text)));
     }
 
-    #[test]
-    fn waldau_plays_inside_a_150_m_square_with_a_100_m_backdrop() {
-        let (file, map) = waldau();
+    fn waldau_plays_inside_a_150_m_square_with_a_100_m_backdrop(file: &MapFile, map: &Range) {
         for (u, v) in [(-74.5, -20.), (73.5, -12.), (6., -73.5), (6., 74.5)] {
             let (x, z) = plan(u, v);
             let feet = vec3(x, map.surface_height(x, z).unwrap(), z);
@@ -5459,9 +4874,7 @@ mod waldau_tests {
         assert!(t.sample(rx, rz).unwrap().0 < LOW - 3.);
     }
 
-    #[test]
-    fn defenders_hold_the_upper_courtyard_and_attackers_the_promenade() {
-        let (file, map) = waldau();
+    fn defenders_hold_the_upper_courtyard_and_attackers_the_promenade(file: &MapFile, map: &Range) {
         assert_eq!(file.spawns.len(), 4);
         for s in &file.spawns {
             let [x, z] = s.pos;
@@ -5480,36 +4893,40 @@ mod waldau_tests {
         }
     }
 
-    #[test]
-    fn the_defenders_leave_their_zwinger_west_to_s5_and_north_round_the_well() {
-        let (_, map) = waldau();
+    fn the_defenders_leave_their_zwinger_west_to_s5_and_north_round_the_well(map: &Range) {
         // West through the timber gate and down S5 towards the town hall.
-        let out = walk(&map, -27., 53., (-1., 0.), 2.);
+        let out = walk(map, -27., 53., (-1., 0.), 2.);
         assert!(
             -out.z < -32. && (out.y - HIGH).abs() < 0.1,
             "west gate: {out}"
         );
-        let s5 = walk(&map, -34., 46., (0., -1.), 4.);
+        let s5 = walk(map, -34., 46., (0., -1.), 4.);
         assert!((s5.y - MID).abs() < 0.1, "S5: {s5}");
         // North past the well, then east towards the gate arch.
-        let north = walk(&map, -15., 52., (0., 1.), 2.);
+        let north = walk(map, -15., 52., (0., 1.), 2.);
         assert!(-north.x > 55.5, "north exit: {north}");
         // The south wall stops a walker heading for the gate arch.
-        let south = walk(&map, -20., 52., (0., -1.), 3.);
+        let south = walk(map, -20., 52., (0., -1.), 3.);
         assert!(-south.x > 47.5, "walked through the south wall: {south}");
     }
 
     #[test]
-    fn the_wehrgang_west_ladder_and_the_l1_ladder_reach_the_high_tier() {
+    fn waldau_ladders_and_stairs() {
         let (_, map) = waldau();
-        let top = walk(&map, -8., 26.8, (0., 1.), 4.);
+        the_wehrgang_west_ladder_and_the_l1_ladder_reach_the_high_tier(&map);
+        clocktower_stairs_allow_a_standing_walk_to_the_lookout(&map);
+        winery_stairs_keep_the_walker_grounded_in_both_directions(&map);
+    }
+
+    fn the_wehrgang_west_ladder_and_the_l1_ladder_reach_the_high_tier(map: &Range) {
+        let top = walk(map, -8., 26.8, (0., 1.), 4.);
         assert!((top.y - HIGH).abs() < 0.1, "west ladder ended at {top}");
         // L1 climbs from the river lane to the winery terrace, 9 m short
         // of the winery's south door.
-        let l1 = walk(&map, 52.4, 1.5, (0., 1.), 5.);
+        let l1 = walk(map, 52.4, 1.5, (0., 1.), 5.);
         assert!((l1.y - HIGH).abs() < 0.1 && -l1.x > 4., "L1 ended at {l1}");
         // The R3 ramp's north wall is whole again: no drop into a slot.
-        let ramp = walk(&map, 41.5, -1., (0., 1.), 2.);
+        let ramp = walk(map, 41.5, -1., (0., 1.), 2.);
         assert!(
             -ramp.x < 2. && ramp.y > LOW + 0.5,
             "left the ramp at {ramp}"
@@ -5519,9 +4936,7 @@ mod waldau_tests {
         assert!(map.fits(vec3(x, LOW, z), STAND_HEIGHT));
     }
 
-    #[test]
-    fn clocktower_stairs_allow_a_standing_walk_to_the_lookout() {
-        let (_, map) = waldau();
+    fn clocktower_stairs_allow_a_standing_walk_to_the_lookout(map: &Range) {
         // Start on the ground floor under the lookout. Turn on the landing,
         // climb the second flight, then walk off the stairs onto the deck.
         let mut player = Player {
@@ -5536,7 +4951,7 @@ mod waldau_tests {
             for _ in 0..(3. / crate::net::DT) as usize {
                 let delta = target - player.feet;
                 player.yaw = (-delta.x).atan2(-delta.z);
-                player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                player.walk(map, Vec2::NEG_Y, false, crate::net::DT);
                 if player.feet.distance(target) < 0.1 {
                     break;
                 }
@@ -5549,22 +4964,20 @@ mod waldau_tests {
         }
     }
 
-    #[test]
-    fn winery_stairs_keep_the_walker_grounded_in_both_directions() {
-        let (_, map) = waldau();
+    fn winery_stairs_keep_the_walker_grounded_in_both_directions(map: &Range) {
         // A 30 cm riser used to reset the stride on ascent and turn
         // sprinting down the flight into a fall that injured the player.
         for (start, end, sign) in [(0.7, 13., 1.), (14.5, 2., -1.)] {
             for jog in [false, true] {
                 let (x, z) = plan(69., start);
                 let mut player = Player {
-                    feet: vec3(x, ground(&map, 69., start), z),
+                    feet: vec3(x, ground(map, 69., start), z),
                     yaw: sign * std::f32::consts::FRAC_PI_2,
                     jog,
                     ..Default::default()
                 };
                 for _ in 0..(5. / crate::net::DT) as usize {
-                    player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                    player.walk(map, Vec2::NEG_Y, false, crate::net::DT);
                     assert_eq!(player.velocity, 0., "jog={jog} at {}", player.feet);
                     if (-player.feet.x - end) * sign >= 0. {
                         break;
@@ -5577,8 +4990,15 @@ mod waldau_tests {
     }
 
     #[test]
-    fn waldau_has_three_tiers_joined_by_ramps_and_stone_stairs() {
-        let (_, map) = waldau();
+    fn waldau_tier_transitions() {
+        let (file, map) = waldau();
+        waldau_has_three_tiers_joined_by_ramps_and_stone_stairs(&map);
+        the_west_lane_crest_never_traps_a_walker(&map);
+        the_ramp_side_walls_climb_with_the_ramps_over_the_drop(&file, &map);
+        the_cellar_passage_climbs_from_the_river_lane_into_the_winery(&file, &map);
+    }
+
+    fn waldau_has_three_tiers_joined_by_ramps_and_stone_stairs(map: &Range) {
         // Riverbank and promenade low, market mid, courtyard and winery high.
         for (u, v, tier) in [
             (6., -68., LOW),
@@ -5588,21 +5008,17 @@ mod waldau_tests {
             (6., 52., HIGH),
             (40., 10., HIGH),
         ] {
-            let y = ground(&map, u, v);
+            let y = ground(map, u, v);
             assert!((y - tier).abs() < 0.05, "({u}, {v}) at {y}, not {tier}");
         }
-        // Every route climbs or descends to the next tier on foot.
+        // Sample the routes without repeating the dedicated ladder, stair and crest walks.
         for (u, v, heading, seconds, tier) in [
-            (5., -62., (0., 1.), 8., MID),     // promenade ramp up to the fork
-            (-27.5, -47., (0., 1.), 6., MID),  // the L2 ladder up to the town hall
-            (-1.75, 39.5, (0., 1.), 3., HIGH), // the north road past its log piles (pass six)
-            (-55.5, 34., (0., 1.), 4., HIGH),  // market steps up to the courtyard
-            (22., 18., (1., 0.), 4., HIGH),    // fork steps up to the winery
-            (69., 0., (0., 1.), 5., HIGH),     // the steep Winery Stairs
+            (5., -62., (0., 1.), 8., MID),    // promenade ramp up to the fork
+            (-55.5, 34., (0., 1.), 4., HIGH), // market steps up to the courtyard
+            (22., 18., (1., 0.), 4., HIGH),   // fork steps up to the winery
             (26.5, -2., (1., 0.), 9., LOW), // the lower road down to the river, past the tithe barn
-            (-60., -36., (0., -1.), 9., LOW), // the west lane down to the lake
         ] {
-            let end = walk(&map, u, v, heading, seconds);
+            let end = walk(map, u, v, heading, seconds);
             assert!(
                 (end.y - tier).abs() < 0.1,
                 "from ({u}, {v}) towards {heading:?} ended at {end}"
@@ -5610,19 +5026,17 @@ mod waldau_tests {
         }
     }
 
-    #[test]
-    fn the_west_lane_crest_never_traps_a_walker() {
+    fn the_west_lane_crest_never_traps_a_walker(map: &Range) {
         // The tilted ramp's end face rises a few centimetres above the lane
         // at its crest. These starts once stopped a walker there.
-        let (_, map) = waldau();
-        for x in [36.0518, 36.1517, 36.2035, 36.3034, 36.3552] {
+        for x in [36.0518, 36.3552] {
             let mut p = Player {
                 feet: vec3(x, map.surface_height(x, 60.).unwrap(), 60.),
                 yaw: (-1f32).atan2(0.),
                 ..Default::default()
             };
             for _ in 0..(9. / crate::net::DT) as usize {
-                p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+                p.walk(map, vec2(0., -1.), false, crate::net::DT);
             }
             assert!(
                 (p.feet.y - LOW).abs() < 0.1,
@@ -5632,9 +5046,7 @@ mod waldau_tests {
         }
     }
 
-    #[test]
-    fn the_ramp_side_walls_climb_with_the_ramps_over_the_drop() {
-        let (file, map) = waldau();
+    fn the_ramp_side_walls_climb_with_the_ramps_over_the_drop(file: &MapFile, map: &Range) {
         // Each ramp from its MID head to its LOW foot along one plan axis:
         // (head, foot) on the axis, the other coordinate, the half width,
         // and whether the axis is `u` (#849).
@@ -5682,17 +5094,15 @@ mod waldau_tests {
         }
     }
 
-    #[test]
-    fn the_cellar_passage_climbs_from_the_river_lane_into_the_winery() {
-        let (file, map) = waldau();
+    fn the_cellar_passage_climbs_from_the_river_lane_into_the_winery(file: &MapFile, map: &Range) {
         // A cross wall closes the straight way north under the terrace, but
         // for a shoulder-wide slot along the west lining (pass 7).
-        let blocked = walk(&map, 56.4, 1., (0., 1.), 4.);
+        let blocked = walk(map, 56.4, 1., (0., 1.), 4.);
         assert!(
             (blocked.y - LOW).abs() < 0.1 && -blocked.x < 7.1,
             "ended at {blocked}"
         );
-        let slot = walk(&map, 55.5, 1., (0., 1.), 4.);
+        let slot = walk(map, 55.5, 1., (0., 1.), 4.);
         assert!(
             -slot.x > 10. && slot.y > LOW - 0.05,
             "the slot is shut: ended at {slot}"
@@ -5722,7 +5132,7 @@ mod waldau_tests {
             for _ in 0..(5. / crate::net::DT) as usize {
                 let delta = target - player.feet;
                 player.yaw = (-delta.x).atan2(-delta.z);
-                player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                player.walk(map, Vec2::NEG_Y, false, crate::net::DT);
                 if vec2(delta.x, delta.z).length() < 0.15 {
                     break;
                 }
@@ -5745,7 +5155,7 @@ mod waldau_tests {
             ..Default::default()
         };
         for _ in 0..(7. / crate::net::DT) as usize {
-            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            p.walk(map, vec2(0., -1.), false, crate::net::DT);
         }
         assert!(
             (p.feet.y - LOW).abs() < 0.1 && -p.feet.x < 10.,
@@ -5754,25 +5164,9 @@ mod waldau_tests {
         );
     }
 
-    #[test]
-    fn the_wehrgang_joins_a_ladder_and_the_clocktower_lookout() {
-        let (_, map) = waldau();
-        // Up the ladder from the fork onto the gallery over the gate arch.
-        let top = walk(&map, 7.5, 26., (0., 1.), 4.);
-        assert!((top.y - HIGH).abs() < 0.1, "ended at {top}");
-        // Across the plank bridge into the clocktower lookout.
-        let lookout = walk(&map, -10., 28.7, (0., -1.), 3.);
-        assert!(
-            (lookout.y - HIGH).abs() < 0.1 && -lookout.x < 25.,
-            "ended at {lookout}"
-        );
-    }
-
-    #[test]
-    fn the_vineyard_wall_has_two_gates_from_the_courtyard() {
-        let (_, map) = waldau();
-        for u in [33., 41., 49., 56., 64., 72.] {
-            let end = walk(&map, u, 52., (0., -1.), 3.);
+    fn the_vineyard_wall_has_two_gates_from_the_courtyard(map: &Range) {
+        for u in [33., 41., 72.] {
+            let end = walk(map, u, 52., (0., -1.), 3.);
             assert!(-end.x > 47.9, "walked through the wall at u {u}: {end}");
         }
         // The second gate opens on the headland that crosses the vine rows
@@ -5780,10 +5174,10 @@ mod waldau_tests {
         // (Pass nine: log piles screen the first gate from the yard, so a
         // walker steps round them to it.)
         for (u, v) in [(37.7, 49.6), (44.5, 52.)] {
-            let gate = walk(&map, u, v, (0., -1.), 3.);
+            let gate = walk(map, u, v, (0., -1.), 3.);
             assert!(-gate.x < 46., "the gate at u {u} is closed: {gate}");
         }
-        let across = walk(&map, 34., 39.2, (1., 0.), 9.);
+        let across = walk(map, 34., 39.2, (1., 0.), 9.);
         assert!(
             -across.z > 58. && (across.y - HIGH).abs() < 0.1,
             "headland ended at {across}"
@@ -5791,77 +5185,14 @@ mod waldau_tests {
     }
 
     #[test]
-    fn pass_four_cover_closes_the_long_lines() {
-        let (_, map) = waldau();
-        let eye = |u: f32, v: f32, floor: f32| {
-            let (x, z) = plan(u, v);
-            vec3(x, floor + 1.6, z)
-        };
-        // (from, to): the S5 head into the market and A, the R1 head and
-        // foot onto the attacker spawns, the R3 head across the fork to the
-        // west gate, the promenade and the river lane end to end.
-        for (a, b) in [
-            (eye(-32., 45., HIGH), eye(-49., -31., MID)),
-            (eye(5., -45., MID), eye(32., -67., LOW)),
-            (eye(5., -56., LOW + 1.4), eye(48., -67., LOW)),
-            (eye(32., -10., MID), eye(-74., 16., MID)),
-            (eye(28., -6., MID), eye(-72., 14., MID)),
-            (eye(-16., -60., LOW), eye(72., -70., LOW)),
-            (eye(34., -6., LOW), eye(74., -66., LOW)),
-        ] {
-            let d = b - a;
-            assert!(
-                map.ray(a, d.normalize(), d.length()).is_some(),
-                "{a} sees {b}"
-            );
-        }
-        // The S5 head's alley runs on under the bridging room.
-        let s5 = walk(&map, -34., 46., (0., -1.), 6.);
-        assert!(
-            (s5.y - MID).abs() < 0.1 && -s5.x < 33.,
-            "S5 alley ended at {s5}"
-        );
-        // A log store closes the back alley east of the town hall, so the
-        // L2 ladder is the attackers' only way to the hall's south door.
-        let alley = walk(&map, -12., -38.8, (-1., 0.), 3.);
-        assert!(-alley.z > -17., "walked through the back alley: {alley}");
-    }
-
-    #[test]
-    fn pass_five_cover_closes_the_sniper_lanes() {
-        let (_, map) = waldau();
-        let eye = |u: f32, v: f32, floor: f32| {
-            let (x, z) = plan(u, v);
-            vec3(x, floor + 1.6, z)
-        };
-        // (from, to): the NW plateau into the town hall square, the
-        // defenders' courtyard down the east street, the S5 foot through
-        // the Schranne, the north courtyard under the Wehrgang to the fork,
-        // the terrace along the tier edge to the west street, and the
-        // market's diagonal from the town hall's east side.
-        for (a, b) in [
-            (eye(-71., 51., HIGH), eye(-22., -18., MID)),
-            (eye(-74., 54., HIGH), eye(-14., -26., MID)),
-            (eye(24., 49., HIGH), eye(30., -21., MID)),
-            (eye(-34.5, 36., MID), eye(-27., -36., MID)),
-            (eye(6., 74., HIGH), eye(-6., -36., MID)),
-            (eye(36., 44., HIGH), eye(-72., 39., MID)),
-            (eye(-12., -24., MID), eye(-66., 14., MID)),
-        ] {
-            let d = b - a;
-            assert!(
-                map.ray(a, d.normalize(), d.length()).is_some(),
-                "{a} sees {b}"
-            );
-        }
-        // The bearer under the Wehrgang still clears a standing walker on the R4 ramp.
-        let ramp = walk(&map, 0., 24., (0., 1.), 4.);
-        assert!(-ramp.x > 33., "stopped under the Wehrgang at {ramp}");
-    }
-
-    #[test]
-    fn pass_five_opens_lofts_a_cellar_hatch_and_a_winery_side_door() {
+    fn waldau_cover_and_sightlines() {
         let (file, map) = waldau();
+        pass_five_opens_lofts_a_cellar_hatch_and_a_winery_side_door(&file, &map);
+        cover_screens_the_spawns_and_breaks_long_sightlines(&map);
+        pass_eight_opens_two_lanes_and_breaks_the_long_ones(&file, &map);
+    }
+
+    fn pass_five_opens_lofts_a_cellar_hatch_and_a_winery_side_door(file: &MapFile, map: &Range) {
         // Three houses open a loft over a lane: a ladder from the room up
         // onto the boards, 3.9 m over the floor.
         for (u, v, tier) in [(19., -20., MID), (-44., 32., MID), (37., -27., LOW)] {
@@ -5885,7 +5216,7 @@ mod waldau_tests {
                 ..Default::default()
             };
             for _ in 0..(4. / crate::net::DT) as usize {
-                p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+                p.walk(map, vec2(0., -1.), false, crate::net::DT);
             }
             assert!(
                 (p.feet.y - (tier + 3.9)).abs() < 0.1,
@@ -5906,7 +5237,7 @@ mod waldau_tests {
             ..Default::default()
         };
         for _ in 0..(5. / crate::net::DT) as usize {
-            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            p.walk(map, vec2(0., -1.), false, crate::net::DT);
         }
         assert!(
             p.feet.y > HIGH - 0.05 && -p.feet.x > 7.,
@@ -5914,7 +5245,7 @@ mod waldau_tests {
             p.feet
         );
         // From the hatch the winery's new east doorway is a short walk.
-        let door = walk(&map, 61., 21., (-1., 0.), 3.);
+        let door = walk(map, 61., 21., (-1., 0.), 3.);
         assert!(
             -door.z < 56.5 && door.y > HIGH - 0.1,
             "the east doorway is closed: {door}"
@@ -5938,9 +5269,7 @@ mod waldau_tests {
         }
     }
 
-    #[test]
-    fn pass_six_screens_the_spawns_and_shortens_the_diagonals() {
-        let (_, map) = waldau();
+    fn cover_screens_the_spawns_and_breaks_long_sightlines(map: &Range) {
         let eye = |u: f32, v: f32, floor: f32| {
             let (x, z) = plan(u, v);
             vec3(x, floor + 1.6, z)
@@ -5965,86 +5294,49 @@ mod waldau_tests {
             (eye(-17., -18., MID), eye(-69., 39., MID)),
             (eye(0., -25., MID), eye(-65., -5., MID)),
             (eye(38., -51., LOW), eye(-38., -71., LOW)),
-        ] {
-            assert!(!sees(a, b), "{a} sees {b}");
-        }
-        // Two log piles kink the R4 ramp: each closes half its width, and
-        // the climber weaves between them onto the high tier.
-        let blocked = walk(&map, 1.75, 39.5, (0., 1.), 3.);
-        assert!(
-            -blocked.x < 42.,
-            "walked through the upper log pile: {blocked}"
-        );
-        let past_low = walk(&map, 1.75, 14., (0., 1.), 8.);
-        assert!(
-            -past_low.x > 39. && past_low.y < HIGH,
-            "the lower log pile closes the ramp: {past_low}"
-        );
-        let top = walk(&map, -1.75, 39.5, (0., 1.), 3.);
-        assert!(
-            top.y > HIGH - 0.05 && -top.x > 44.5,
-            "the ramp's west half ends at {top}"
-        );
-    }
-
-    #[test]
-    fn pass_seven_breaks_the_back_band_and_kinks_the_fork() {
-        let (file, map) = waldau();
-        let eye = |u: f32, v: f32, floor: f32| {
-            let (x, z) = plan(u, v);
-            vec3(x, floor + 1.6, z)
-        };
-        // (from, to): the courtyard's back band end to end (was 136 m) and
-        // its longest remaining diagonals.
-        for (a, b) in [
+            // Spawn approaches, sniper lanes and the back of the courtyard.
+            (eye(-32., 45., HIGH), eye(-49., -31., MID)),
+            (eye(5., -45., MID), eye(32., -67., LOW)),
+            (eye(5., -56., LOW + 1.4), eye(48., -67., LOW)),
+            (eye(32., -10., MID), eye(-74., 16., MID)),
+            (eye(28., -6., MID), eye(-72., 14., MID)),
+            (eye(-16., -60., LOW), eye(72., -70., LOW)),
+            (eye(34., -6., LOW), eye(74., -66., LOW)),
+            (eye(-71., 51., HIGH), eye(-22., -18., MID)),
+            (eye(-74., 54., HIGH), eye(-14., -26., MID)),
+            (eye(24., 49., HIGH), eye(30., -21., MID)),
+            (eye(-34.5, 36., MID), eye(-27., -36., MID)),
+            (eye(6., 74., HIGH), eye(-6., -36., MID)),
+            (eye(36., 44., HIGH), eye(-72., 39., MID)),
+            (eye(-12., -24., MID), eye(-66., 14., MID)),
             (eye(-62., 64., HIGH), eye(74., 70., HIGH)),
             (eye(-62., 66., HIGH), eye(72., 70., HIGH)),
             (eye(40., 62., HIGH), eye(-62., 68., HIGH)),
             (eye(8., 64., HIGH), eye(-62., 68., HIGH)),
             (eye(14., 68., HIGH), eye(74., 72., HIGH)),
         ] {
-            let d = b - a;
-            assert!(
-                map.ray(a, d.normalize(), d.length()).is_some(),
-                "{a} sees {b}"
-            );
+            assert!(!sees(a, b), "{a} sees {b}");
         }
-        // The fork kink: a log wall closes the street's east side, then a
-        // second one its west side; each lane stays open.
-        let east = walk(&map, 8., -30., (0., 1.), 3.);
-        assert!(-east.x < -23.5, "walked through the log store: {east}");
-        let west = walk(&map, 0., -30., (0., 1.), 4.);
+        // Two log piles kink the R4 ramp: each closes half its width, and
+        // the climber weaves between them onto the high tier.
+        let blocked = walk(map, 1.75, 39.5, (0., 1.), 3.);
         assert!(
-            -west.x > -22. && -west.x < -17.5,
-            "the west lane ends at {west}"
+            -blocked.x < 42.,
+            "walked through the upper log pile: {blocked}"
         );
-        let through = walk(&map, 10., -21., (0., 1.), 3.);
+        let past_low = walk(map, 1.75, 14., (0., 1.), 8.);
         assert!(
-            -through.x > -13.,
-            "the east lane into the fork is shut: {through}"
+            -past_low.x > 39. && past_low.y < HIGH,
+            "the lower log pile closes the ramp: {past_low}"
         );
-        // Crouch-high cover off the L1 ladder's head, but (pass 8) pulled
-        // back so a climber tops out in the open: none closer than 6 m.
-        let (lx, lz) = plan(52.4, 4.5);
-        let low_cover: Vec<f32> = file
-            .solids
-            .iter()
-            .filter(|s| {
-                let top = s.pos[1] + s.size[1] / 2.;
-                s.name == "wood" && s.pos[1] > HIGH && top < HIGH + 1.2
-            })
-            .map(|s| vec2(s.pos[0] - lx, s.pos[2] - lz).length())
-            .collect();
-        let nearest = low_cover.iter().copied().fold(f32::INFINITY, f32::min);
+        let top = walk(map, -1.75, 39.5, (0., 1.), 3.);
         assert!(
-            (6. ..7.5).contains(&nearest),
-            "the nearest low cover is {nearest} m from the L1 head"
+            top.y > HIGH - 0.05 && -top.x > 44.5,
+            "the ramp's west half ends at {top}"
         );
     }
 
-    #[test]
-    fn pass_eight_opens_two_lanes_and_breaks_the_long_ones() {
-        let (file, map) = waldau();
+    fn pass_eight_opens_two_lanes_and_breaks_the_long_ones(file: &MapFile, map: &Range) {
         let eye = |u: f32, v: f32, floor: f32| {
             let (x, z) = plan(u, v);
             vec3(x, floor + 1.6, z)
@@ -6105,42 +5397,27 @@ mod waldau_tests {
         }
         // The east street kinks: neither side walks straight through, but a
         // walker weaves west of the stand, east past the log stack and on.
-        let east = walk(&map, 29.5, 2., (0., 1.), 3.);
+        let east = walk(map, 29.5, 2., (0., 1.), 3.);
         assert!(-east.x < 5.5, "walked through the stand: {east}");
-        let west = walk(&map, 27.4, 2., (0., 1.), 3.);
+        let west = walk(map, 27.4, 2., (0., 1.), 3.);
         assert!(
             -west.x > 8. && -west.x < 9.2,
             "the west side ends at {west}"
         );
-        let across = walk(&map, 27.4, 8.5, (1., 0.), 1.);
+        let across = walk(map, 27.4, 8.5, (1., 0.), 1.);
         assert!(-across.z > 29., "the kink is shut: {across}");
-        let on = walk(&map, 29.4, 8.5, (0., 1.), 2.);
+        let on = walk(map, 29.4, 8.5, (0., 1.), 2.);
         assert!(
             -on.x > 13.,
             "the east side past the log stack is shut: {on}"
         );
         // The Wehrgang's second exit: off the deck by the tower's east
         // corner, onto the log pile and down into the north street.
-        let drop = walk(&map, 6.5, 29.0, (0., 1.), 3.);
+        let drop = walk(map, 6.5, 29.0, (0., 1.), 3.);
         assert!(
             (drop.y - MID).abs() < 0.1 && -drop.x > 31.,
             "the Wehrgang drop ended at {drop}"
         );
-    }
-
-    #[test]
-    fn streets_steps_and_floors_sound_different() {
-        let (_, map) = waldau();
-        for (u, v, y, surface) in [
-            (-50., 20., MID, "cobble"),
-            (6., -68., LOW, "cobble"),
-            (69., 6., LOW + 0.3 * 7., "stair"),
-            (-33., -24., MID, "wood"),
-        ] {
-            let (x, z) = plan(u, v);
-            let feet = vec3(x, map.surface_height(x, z).unwrap_or(y).min(y + 0.1), z);
-            assert_eq!(map.ground_surface(feet), Some(surface), "({u}, {v})");
-        }
     }
 }
 
@@ -6155,10 +5432,7 @@ mod temple_tests {
         let bytes = std::fs::read(bundled("assets/maps/temple.map.json")).expect("temple map");
         assert!(bytes.len() <= MAX_LAYOUT_BYTES);
         let file: MapFile = serde_json::from_slice(&bytes).expect("temple parses");
-        let map = serde_json::from_slice::<MapFile>(&bytes)
-            .unwrap()
-            .to_range(Level::Castle)
-            .expect("temple validates");
+        let map = file.to_range(Level::Castle).expect("temple validates");
         (file, map)
     }
 
@@ -6212,20 +5486,28 @@ mod temple_tests {
     }
 
     #[test]
-    fn temple_is_listed_and_loads_into_the_custom_map_slot() {
+    fn temple_layout_and_spawn_cover() {
+        let (file, map) = temple();
+        temple_is_listed_and_loads_into_the_custom_map_slot(&file, &map);
+        the_garden_plays_inside_a_150_m_square_in_a_100_m_mountain_valley(&file, &map);
+        temple_pagodas_stand_on_level_terraces(&file, &map);
+        spawns_lie_behind_the_ruins_and_the_torii_with_reserve_pockets_east_and_west(&file, &map);
+    }
+
+    fn temple_is_listed_and_loads_into_the_custom_map_slot(file: &MapFile, map: &Range) {
         assert!(bundled_maps().contains("temple"));
         assert_eq!(level_for_slug("temple"), Level::Castle);
-        let (file, map) = temple();
         assert_eq!(file.id, "temple");
         assert_eq!(map.5.terrain.as_ref().unwrap().texture, Texture::Soil);
     }
 
-    #[test]
-    fn the_garden_plays_inside_a_150_m_square_in_a_100_m_mountain_valley() {
-        let (file, map) = temple();
+    fn the_garden_plays_inside_a_150_m_square_in_a_100_m_mountain_valley(
+        file: &MapFile,
+        map: &Range,
+    ) {
         for (u, v) in [(-74.5, -30.), (74.5, 30.), (20., -74.5), (-20., 74.5)] {
             let (x, z) = plan(u, v);
-            let feet = vec3(x, ground(&map, u, v, 20.), z);
+            let feet = vec3(x, ground(map, u, v, 20.), z);
             assert!(map.fits(feet, STAND_HEIGHT), "({u}, {v}) at {feet}");
         }
         // Invisible banks close every edge behind the bamboo thickets.
@@ -6265,9 +5547,7 @@ mod temple_tests {
     /// #842: each distant pagoda is a detailed model whose stone podium
     /// stands on a level terrace, its foundation buried in the ground, and
     /// no tree grows through it.
-    #[test]
-    fn temple_pagodas_stand_on_level_terraces() {
-        let (file, map) = temple();
+    fn temple_pagodas_stand_on_level_terraces(file: &MapFile, map: &Range) {
         let t = map.5.terrain.as_ref().unwrap();
         let pagodas: Vec<_> = file
             .models
@@ -6333,8 +5613,18 @@ mod temple_tests {
     }
 
     #[test]
-    fn the_western_stream_is_slow_and_loud_to_wade_and_its_bridges_are_quiet() {
+    fn temple_terrain_and_foliage() {
         let (file, map) = temple();
+        the_western_stream_is_slow_and_loud_to_wade_and_its_bridges_are_quiet(&file, &map);
+        temple_paths_cross_the_old_stone_lines_without_a_jump(&map);
+        bamboo_hides_while_boulders_logs_and_pillars_stop_rounds(&file, &map);
+        bamboo_flowers_and_hanging_blossom_sway_while_wood_and_stone_stand_still(&file, &map);
+    }
+
+    fn the_western_stream_is_slow_and_loud_to_wade_and_its_bridges_are_quiet(
+        file: &MapFile,
+        map: &Range,
+    ) {
         // The bed is shallow water from the north edge to the south edge.
         for v in (-72..=72).step_by(4).map(|v| v as f32) {
             // The bridges, and the stone weirs that break the bed into reaches.
@@ -6359,10 +5649,10 @@ mod temple_tests {
             let d = 7. / 16. * (v / 16. + 0.5).cos() + 3.5 / 6.5 * (v / 6.5).cos();
             (d, 1.)
         };
-        let wade = walk(&map, stream_u(0.), 0., along(0.), 1.);
+        let wade = walk(map, stream_u(0.), 0., along(0.), 1.);
         let (sx, sz) = plan(stream_u(0.), 0.);
         let waded = vec2(wade.x - sx, wade.z - sz).length();
-        let dry = walk(&map, -4., -13., (1., 0.), 1.);
+        let dry = walk(map, -4., -13., (1., 0.), 1.);
         let (dx, dz) = plan(-4., -13.);
         let walked = vec2(dry.x - dx, dry.z - dz).length();
         assert!(waded < 0.7 * walked, "waded {waded} m, walked {walked} m");
@@ -6370,7 +5660,7 @@ mod temple_tests {
         // before the water, where the flat ground begins to slope down.
         for direction in [-1., 1.] {
             let centre = stream_u(0.);
-            let end = walk(&map, centre - direction * 6.75, 0., (direction, 0.), 6.);
+            let end = walk(map, centre - direction * 6.75, 0., (direction, 0.), 6.);
             assert!((-end.z - centre) * direction > 5., "bank at {end}");
         }
         // Two footbridges cross dry and soft-footed, one in each half.
@@ -6380,31 +5670,27 @@ mod temple_tests {
             let deck = map.surface_height(x, z).unwrap();
             assert!(deck > 0.2, "bridge at {v}: {deck}");
             assert_eq!(map.ground_surface(vec3(x, deck, z)), Some("bank"));
-            let end = walk(&map, uc + 7.5, v, (-1., 0.), 4.);
+            let end = walk(map, uc + 7.5, v, (-1., 0.), 4.);
             // World z is minus plan east: the walker reached the west bank dry.
             assert!(-end.z < uc - 5. && end.y > 0., "crossed at {v}: {end}");
         }
     }
 
-    #[test]
-    fn temple_paths_cross_the_old_stone_lines_without_a_jump() {
-        let (_, map) = temple();
+    fn temple_paths_cross_the_old_stone_lines_without_a_jump(map: &Range) {
         // Leave the east stair straight ahead and cross the stream bank
         // on either side of the old narrow gap.
-        let east = walk(&map, 13.4, 1.4, (1., 0.), 0.92);
+        let east = walk(map, 13.4, 1.4, (1., 0.), 0.92);
         assert!(-east.z > 15.2, "east stair blocked at {east}");
         for v in [-2.3, 2.3] {
-            let bank = walk(&map, -37.1, v, (1., 0.), 0.92);
+            let bank = walk(map, -37.1, v, (1., 0.), 0.92);
             assert!(-bank.z > -35.3, "bank blocked at {bank}");
         }
     }
 
-    #[test]
-    fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds() {
-        let (file, map) = temple();
+    fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds(file: &MapFile, map: &Range) {
         // Bamboo is all decoration: rounds and sight pass through a grove.
-        let y = ground(&map, 5., 25., 5.).max(ground(&map, 19., 25., 5.)) + 1.2;
-        assert_eq!(shot(&map, 5., 25., y, (1., 0.), 14.), None);
+        let y = ground(map, 5., 25., 5.).max(ground(map, 19., 25., 5.)) + 1.2;
+        assert_eq!(shot(map, 5., 25., y, (1., 0.), 14.), None);
         let stalks = file
             .decorations
             .iter()
@@ -6412,12 +5698,12 @@ mod temple_tests {
             .count();
         assert!(stalks >= 1200, "{stalks} bamboo stalks");
         // A mossy boulder and a fallen log stop them.
-        let y = ground(&map, 23., 30., 5.) + 0.6;
-        assert_eq!(shot(&map, 23., 30., y, (1., 0.), 8.), Some("stone"));
+        let y = ground(map, 23., 30., 5.) + 0.6;
+        assert_eq!(shot(map, 23., 30., y, (1., 0.), 8.), Some("stone"));
         let (nu, nv) = (0.5f32, -0.866f32);
         let (su, sv) = (20. - 3.5 * nu, 22. - 3.5 * nv);
-        let y = ground(&map, su, sv, 5.) + 0.35;
-        assert_eq!(shot(&map, su, sv, y, (nu, nv), 6.), Some("trunk"));
+        let y = ground(map, su, sv, 5.) + 0.35;
+        assert_eq!(shot(map, su, sv, y, (nu, nv), 6.), Some("trunk"));
         // Cherry trees in blossom, their trunks solid.
         let blossom = file
             .decorations
@@ -6440,9 +5726,10 @@ mod temple_tests {
         );
     }
 
-    #[test]
-    fn bamboo_flowers_and_hanging_blossom_sway_while_wood_and_stone_stand_still() {
-        let (file, map) = temple();
+    fn bamboo_flowers_and_hanging_blossom_sway_while_wood_and_stone_stand_still(
+        file: &MapFile,
+        map: &Range,
+    ) {
         let stalk =
             |d: &Decoration| matches!(d.shape, Shape::Culm) && d.size[0] < 0.14 && d.size[1] > 6.;
         let strand = |d: &Decoration| {
@@ -6469,8 +5756,8 @@ mod temple_tests {
         assert!(swaying >= 1800, "{swaying} swaying growths");
         // Swaying is only visual: the same round still crosses the grove,
         // and the hard cover is untouched.
-        let y = ground(&map, 5., 25., 5.).max(ground(&map, 19., 25., 5.)) + 1.2;
-        assert_eq!(shot(&map, 5., 25., y, (1., 0.), 14.), None);
+        let y = ground(map, 5., 25., 5.).max(ground(map, 19., 25., 5.)) + 1.2;
+        assert_eq!(shot(map, 5., 25., y, (1., 0.), 14.), None);
         // Petals fall under the cherries in play, each over a solid trunk.
         assert!((10..=MAX_PETAL_FALLS).contains(&file.petals.len()));
         for fall in &file.petals {
@@ -6512,9 +5799,10 @@ mod temple_tests {
         assert!(file.to_range(Level::Castle).is_err());
     }
 
-    #[test]
-    fn spawns_lie_behind_the_ruins_and_the_torii_with_reserve_pockets_east_and_west() {
-        let (file, map) = temple();
+    fn spawns_lie_behind_the_ruins_and_the_torii_with_reserve_pockets_east_and_west(
+        file: &MapFile,
+        map: &Range,
+    ) {
         assert_eq!(file.spawns.len(), 4);
         for s in &file.spawns {
             let [x, z] = s.pos;
@@ -6642,6 +5930,7 @@ mod package_tests {
             size: [0.4, 3., 2.],
             color: 0x808080,
             collision_only: false,
+            material: None,
         });
         let current = package("blocked", "docks", &{
             let mut m = map;

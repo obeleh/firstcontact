@@ -50,6 +50,8 @@ mod iff;
 mod kill_feed;
 #[path = "lettering.rs"]
 mod lettering;
+#[path = "loading_screen.rs"]
+mod loading_screen;
 #[path = "minimap.rs"]
 mod minimap;
 #[path = "mural.rs"]
@@ -60,6 +62,8 @@ mod muzzle_flash;
 mod night_vision;
 #[path = "pale_stone.rs"]
 mod pale_stone;
+#[path = "pistol.rs"]
+mod pistol;
 #[path = "plume.rs"]
 mod plume;
 #[path = "rocket_launcher.rs"]
@@ -193,6 +197,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use sim::*;
+#[path = "demo_view.rs"]
+mod demo_view;
 #[path = "escape_menu.rs"]
 mod escape_menu;
 #[path = "frame_log.rs"]
@@ -246,20 +252,23 @@ struct Tracer {
     start: Vec3,
     end: Vec3,
     created: f32,
+    /// The bullet's speed in metres per second.
+    speed: f32,
 }
 
 impl Tracer {
-    fn new(key: (u64, u64), start: Vec3, end: Vec3, now: f32) -> Option<Self> {
+    fn new(key: (u64, u64), start: Vec3, end: Vec3, now: f32, speed: f32) -> Option<Self> {
         (start.distance_squared(end) > 0.01).then_some(Self {
             key,
             start,
             end,
             created: now,
+            speed,
         })
     }
 
     fn point(&self, t: f32) -> Vec3 {
-        let drop = injury::bullet_drop(self.start.distance(self.end));
+        let drop = injury::bullet_drop(self.start.distance(self.end), self.speed);
         self.start.lerp(self.end, t) + Vec3::Y * drop * t * (1. - t)
     }
 
@@ -268,7 +277,7 @@ impl Tracer {
     /// muzzle; then it runs on at the bullet's speed.
     fn span(&self, now: f32) -> Option<(f32, f32)> {
         let length = self.start.distance(self.end);
-        let speed = injury::MUZZLE_SPEED.min(length / TRACER_MIN_LIFE);
+        let speed = self.speed.min(length / TRACER_MIN_LIFE);
         let tail = speed * (now - self.created).max(0.);
         (tail < length).then(|| (tail / length, (tail + TRACER_STREAK).min(length) / length))
     }
@@ -309,6 +318,7 @@ struct Controls {
     rounds: Vec<(sim::rocket::Launch, sim::rocket::Rocket)>,
     /// Launches and impacts of rockets still to draw.
     rocket_cues: Vec<net::GrenadeCue>,
+    unmatched_blasts: Vec<(Vec3, f32, BlastEvent)>,
     /// The stage of the rocket reload last heard.
     rocket_stage: Option<sim::rocket::Stage>,
     /// How hard a warhead is still shaking the view, 0 to 1.
@@ -337,6 +347,8 @@ struct Controls {
     sink: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
+    /// A grenade's pin was pulled since the last tick, for a demo.
+    pin: bool,
     last_grenade_contact: Option<(f32, Vec3)>,
     /// Who hears positioned sounds instead of the player: the killer while
     /// the killcam replays (#252), or the teammate being watched (#267).
@@ -346,8 +358,10 @@ struct Controls {
     /// Watching a teammate, whose eyes a click cycles (#267).
     spectating: bool,
     step_index: u32,
+    movement_audio: std::collections::HashMap<u64, MovementAudio>,
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
+    zing_index: usize,
     /// Offline bullets still in the air.
     flights: Vec<(u64, injury::Flight)>,
     /// Offline shots fired, numbering them like a server's shot sequence.
@@ -391,7 +405,7 @@ impl Controls {
 
     /// Starts the tracer of a shot as it is fired, toward where it would
     /// strike the map. Each shot, by shooter and sequence, starts once.
-    fn fire_tracer(&mut self, key: (u64, u64), shot: Shot) {
+    fn fire_tracer(&mut self, key: (u64, u64), shot: Shot, rifle: RifleVariant) {
         if self.fired.contains(&key) {
             return;
         }
@@ -400,18 +414,20 @@ impl Controls {
         }
         self.fired.push_back(key);
         let end = shot.hit.map_or(shot.end, |h| h.point);
-        self.passes.push(rustle::Pass::new(key, shot.muzzle, end));
+        let speed = rifle.specs().muzzle_speed;
+        self.passes
+            .push(rustle::Pass::new(key, shot.muzzle, end, speed));
         if shot.tracer {
             self.tracers
-                .extend(Tracer::new(key, shot.muzzle, end, self.elapsed));
+                .extend(Tracer::new(key, shot.muzzle, end, self.elapsed, speed));
         }
     }
 
     /// Moves a flying tracer's impact to where the server says the shot
     /// landed. A shot whose firing was never seen starts its tracer now.
-    fn land_tracer(&mut self, key: (u64, u64), shot: Shot) {
+    fn land_tracer(&mut self, key: (u64, u64), shot: Shot, rifle: RifleVariant) {
         if !self.fired.contains(&key) {
-            self.fire_tracer(key, Shot { hit: None, ..shot });
+            self.fire_tracer(key, Shot { hit: None, ..shot }, rifle);
         } else {
             if let Some(tracer) = self.tracers.iter_mut().find(|t| t.key == key) {
                 tracer.end = shot.end;
@@ -428,6 +444,14 @@ impl Controls {
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
+const PAVEMENT: [&str; 4] = [
+    "pavement0.ogg",
+    "pavement1.ogg",
+    "pavement2.ogg",
+    "pavement3.ogg",
+];
+const TILE: [&str; 4] = ["tile0.ogg", "tile1.ogg", "tile2.ogg", "tile3.ogg"];
+const STEEL: [&str; 4] = ["steel0.ogg", "steel1.ogg", "steel2.ogg", "steel3.ogg"];
 const SPLASH: [&str; 4] = ["splash0.ogg", "splash1.ogg", "splash2.ogg", "splash3.ogg"];
 /// A jump landing in water: one whole plunge, not a footstep (#844).
 const PLUNGE: [&str; 2] = ["plunge0.ogg", "plunge1.ogg"];
@@ -553,7 +577,10 @@ fn breath_audio(
 /// under the rifle, so holding it keeps the rifle up (#210); a grenade puts
 /// the rifle away.
 fn rifle_in_hand(slot: WeaponSlot) -> bool {
-    matches!(slot, WeaponSlot::Rifle | WeaponSlot::Launcher)
+    matches!(
+        slot,
+        WeaponSlot::Rifle | WeaponSlot::Launcher | WeaponSlot::Pistol
+    )
 }
 
 fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
@@ -570,6 +597,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
 
     let paths = [
         "stand.ogg",
+        "crawl-0.ogg",
+        "crawl-1.ogg",
         "crouch.ogg",
         "prone.ogg",
         "rise.ogg",
@@ -577,12 +606,29 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-in.ogg",
         "reload-bolt.ogg",
         "shot.ogg",
+        "blast-far.ogg",
+        "blast-room.ogg",
         "frag-blast.ogg",
         "grenade-land.ogg",
         "grenade-rebound.ogg",
         "shot-embassy.ogg",
+        "shot-m4.ogg",
+        "shot-mk12.ogg",
+        "shot-hall.ogg",
+        "shot-far.ogg",
+        "dry-fire.ogg",
+        "weapon-draw.ogg",
+        "bolt-out.ogg",
+        "bolt-in.ogg",
+        "bolt-lock.ogg",
+        "pistol-out.ogg",
+        "pistol-in.ogg",
+        "pistol-lock.ogg",
+        "zing-alt.ogg",
         "shot-m24.ogg",
         "shot-m82.ogg",
+        "shot-sopmod.ogg",
+        "shot-m18.ogg",
         "metal.ogg",
         "dirt.ogg",
         "wood.ogg",
@@ -591,6 +637,10 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "grit.ogg",
         "body.ogg",
         "zing.ogg",
+        "round-tick.ogg",
+        "round-win.ogg",
+        "round-loss.ogg",
+        "wound-limb.ogg",
         "wound.ogg",
         "hit-body.ogg",
         "hit-body-2.ogg",
@@ -598,14 +648,40 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit.ogg",
         "hit-kill.ogg", // Round-start signal in freeze::sounds.
         "amb-tree-creak.ogg",
-        "amb-range-wind.ogg",
+        "grenade-pin.ogg",
+        "grenade-soil.ogg",
+        "grenade-spoon.ogg",
+        "grenade-steel.ogg",
+        "grenade-wood.ogg",
+        "launcher-fire.ogg",
+        "rocket-impact.ogg",
+        "rocket-latch.ogg",
+        "rocket-launch.ogg",
+        "rocket-load.ogg",
+        "rocket-lock.ogg",
+        "rocket-pass.ogg",
+        "smoke-hiss.ogg",
+        "smoke-pop.ogg",
         "glass.ogg",
+        "glass-alt.ogg",
+        "glass-chip.ogg",
+        "door-open.ogg",
+        "door-close.ogg",
+        "gate-open.ogg",
+        "gate-close.ogg",
+        "impact-rail.ogg",
+        "impact-door.ogg",
+        "impact-trunk.ogg",
+        "impact-water.ogg",
         security_gate::BEEP,
     ];
     commands.insert_resource(RangeAudio(
         paths
             .into_iter()
             .chain(GRAVEL)
+            .chain(PAVEMENT)
+            .chain(TILE)
+            .chain(STEEL)
             .chain(GRASS)
             .chain(SPLASH)
             .chain(PLUNGE)
@@ -677,8 +753,12 @@ struct Sound {
 /// switching kits is heard by the shooter and everyone nearby (#240).
 fn rifle_report(rifle: RifleVariant, level: Level) -> &'static str {
     match rifle {
+        RifleVariant::Carbine => "shot-m4.ogg",
+        RifleVariant::Marksman => "shot-mk12.ogg",
         RifleVariant::SniperBolt => "shot-m24.ogg",
         RifleVariant::SniperHeavy => "shot-m82.ogg",
+        RifleVariant::Suppressed => "shot-sopmod.ogg",
+        RifleVariant::Pistol => "shot-m18.ogg",
         _ if level == Level::Embassy => "shot-embassy.ogg",
         _ => "shot.ogg",
     }
@@ -733,12 +813,32 @@ fn shot_sounds(
     let report = Sound {
         source,
         speed,
-        ..Sound::distant(rifle_report(rifle, level), now, distance, volume)
+        ..Sound::report(rifle, level, now, distance, volume)
     };
-    std::iter::once(report).chain(bolt_cycle(rifle, now, distance, source))
+    // Keep the weapon-specific crack. Let the low tail emerge over distance.
+    let tail = (distance > 35. && !rifle.suppressed()).then(|| Sound {
+        path: "shot-far.ogg",
+        source,
+        speed: 0.87,
+        damp_metal: false,
+        at: report.at + 0.035,
+        volume: report.volume * 0.55 * ((distance - 35.) / 65.).min(1.),
+    });
+    std::iter::once(report)
+        .chain(tail)
+        .chain(bolt_cycle(rifle, now, distance, source))
 }
 
 impl Sound {
+    /// The report of a round fired `distance` away. A suppressed rifle's is
+    /// softer and fades over a much shorter way.
+    fn report(rifle: RifleVariant, level: Level, now: f32, distance: f32, volume: f32) -> Self {
+        let loudness = rifle.specs().loudness;
+        let fade = (1. + distance / 22.) / (1. + distance / (22. * loudness));
+        let volume = volume * rifle.report_volume() * fade;
+        Self::distant(rifle_report(rifle, level), now, distance, volume)
+    }
+
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
             damp_metal: false,
@@ -835,13 +935,24 @@ impl Hitmarker {
     }
 }
 
-fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator<Item = Sound> {
-    (previous..health.hits)
+fn wound_sounds(
+    previous: injury::Health,
+    health: injury::Health,
+    now: f32,
+) -> impl Iterator<Item = Sound> {
+    // Blasts preserve the last bullet region. Only new limb injuries get a limb cue.
+    let limbs =
+        health.arms.saturating_sub(previous.arms) + health.legs.saturating_sub(previous.legs);
+    (previous.hits..health.hits)
         .enumerate()
         .map(move |(i, hit)| Sound {
             damp_metal: false,
             source: None,
-            path: "wound.ogg",
+            path: if i < usize::from(limbs) {
+                "wound-limb.ogg"
+            } else {
+                "wound.ogg"
+            },
             at: now + i as f32 * 0.035,
             speed: if health.hp == 0 && hit + 1 == health.hits {
                 0.83
@@ -884,16 +995,28 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
 /// Sample the surface under the walker, even over water. None silences
 /// the whole footfall, including the impact layer of a jump landing.
 fn footstep_bank(map: &Range, feet: Vec3) -> Option<[&'static str; 4]> {
-    surface_steps(map, feet, map.ground_surface(feet))
+    surface_steps(map, feet, map.ground_hit(feet))
 }
 
-fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'static str; 4]> {
-    Some(match surface {
+fn surface_steps(map: &Range, feet: Vec3, hit: Option<Hit>) -> Option<[&'static str; 4]> {
+    use sim::material::Base;
+    Some(match hit.map(|h| h.name) {
         // Temple's only walkable "bank" solids are the two timber footbridges;
         // they creak underfoot like any boardwalk (#843).
         Some("bank") if map.5.name == "temple" => BOARDS,
         Some("ground") if map.5.name == "temple" => LEAVES,
         Some("stair") if map.5.name == "waldau" => STAIRS,
+        // Embassy shares the ground label between paved streets and bare soil.
+        Some("ground")
+            if map.3 == Level::Embassy
+                && hit
+                    .and_then(|h| map.0.get(h.surface))
+                    .is_some_and(|s| s.color == crate::map_art::COBBLESTONE) =>
+        {
+            PAVEMENT
+        }
+        Some("asphalt") => PAVEMENT,
+        Some("stone" | "floor" | "roof") => TILE,
         Some("water") => SPLASH,
         Some("wood" | "timber" | "beam") => BOARDS,
         Some("cobble" | "stair") => STONE,
@@ -916,7 +1039,12 @@ fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'st
             GRAVEL
         }
         Some("ground") | None => GRASS,
-        _ => GRAVEL,
+        _ => match hit.map(|h| h.material.face()) {
+            Some(Base::Steel) => STEEL,
+            Some(Base::Masonry) => PAVEMENT,
+            Some(Base::Wood) => BOARDS,
+            _ => GRAVEL,
+        },
     })
 }
 
@@ -965,6 +1093,9 @@ fn hop_sounds(
         let (path, gain) = if h.name == "bank" && steps == BOARDS {
             // A Temple footbridge deck: land on timber, not earth.
             ("wood.ogg", 0.64)
+        } else if steps == PAVEMENT || steps == TILE {
+            // Asphalt is classified as gravel for bullet strikes.
+            ("stone.ogg", 0.68)
         } else {
             surface_cue(&h)
         };
@@ -1014,7 +1145,7 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     Some(Sound {
         damp_metal: false,
         source: Some(closest),
-        path: "zing.ogg",
+        path: ["zing.ogg", "zing-alt.ogg"][index % 2],
         at: now,
         speed: pitch,
         volume,
@@ -1048,10 +1179,16 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     }
     let h = shot.hit?;
     let (path, gain) = surface_cue(&h);
-    let path = if path == "stone.ogg" {
-        MASONRY_IMPACT
-    } else {
-        path
+    // Only projectile contacts use these variants. A hop on a wooden
+    // platform, for example, still gets the original low landing thud.
+    let path = match (path, h.name) {
+        ("glass.ogg", _) => "glass-chip.ogg",
+        ("stone.ogg", _) => MASONRY_IMPACT,
+        ("metal.ogg", "rail" | "rail support" | "shutter") => "impact-rail.ogg",
+        ("wood.ogg", "trunk" | "post") => "impact-trunk.ogg",
+        ("wood.ogg", "door") => "impact-door.ogg",
+        (_, "water") => "impact-water.ogg",
+        _ => path,
     };
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
@@ -1069,6 +1206,9 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
 
 struct Impact {
     hit: Hit,
+    /// For the mark where a round came out of the cover it pierced: the
+    /// round's direction.
+    exit: Option<Vec3>,
     confirmed: f32,
     /// The predicted shot this mark shows until the server confirms it (#207).
     provisional: Option<impact_prediction::Key>,
@@ -1081,9 +1221,29 @@ impl Impact {
         }
         Self {
             hit,
+            exit: None,
             confirmed,
             provisional: None,
         }
+    }
+    /// The exit mark of a round that pierced the cover it entered at
+    /// `entry` and flew on to `next`, on the far face of that cover.
+    fn exit(map: &Range, entry: Hit, next: Vec3, confirmed: f32) -> Option<Self> {
+        if entry.name == "moving plate" {
+            return None;
+        }
+        let path = (next - entry.point).try_normalize()?;
+        let (point, normal) = injury::exit_wound(map, &entry, path)?;
+        Some(Self {
+            hit: Hit {
+                point,
+                normal,
+                ..entry
+            },
+            exit: Some(path),
+            confirmed,
+            provisional: None,
+        })
     }
     fn position(&self, map: &Range) -> Vec3 {
         let mut point = self.hit.point;
@@ -1091,6 +1251,28 @@ impl Impact {
             point.x += map.0[self.hit.surface].pose.translation.x;
         }
         point
+    }
+}
+/// Marks where a landed shot entered the cover it pierced, where it came
+/// out of that cover and where it stopped.
+fn mark_shot(
+    c: &mut Controls,
+    map: &Range,
+    shot: &Shot,
+    plate_x: f32,
+    provisional: Option<impact_prediction::Key>,
+) {
+    let next = shot.hit.map_or(shot.end, |h| h.point);
+    let exit = (shot.entry).and_then(|h| Impact::exit(map, h, next, c.elapsed));
+    let marks = (shot.entry.into_iter().chain(shot.hit))
+        .map(|h| Impact::new(h, plate_x, c.elapsed))
+        .collect::<Vec<_>>();
+    for mut mark in marks.into_iter().chain(exit) {
+        if c.marks.len() >= 100 {
+            c.marks.pop_front();
+        }
+        mark.provisional = provisional;
+        c.marks.push_back(mark);
     }
 }
 #[path = "browser.rs"]
@@ -1101,11 +1283,18 @@ mod host;
 mod pick_list;
 /// `menu` opens the main menu over the offline range (#339).
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, menu: bool) {
-    launch(link, lobby, latency, level, menu, false);
+    launch(link, lobby, latency, level, menu, false, None);
+}
+
+/// Plays the demo at `path`, then opens the main menu.
+pub fn play_demo(path: &std::path::Path) -> std::io::Result<()> {
+    let demo = demo_view::load(path).map_err(std::io::Error::other)?;
+    launch(None, false, 0, Level::Range, true, false, Some(demo));
+    Ok(())
 }
 
 pub fn practice(link: net::Client, level: Level) {
-    launch(Some(link), false, 0, level, false, true);
+    launch(Some(link), false, 0, level, false, true, None);
 }
 
 fn launch(
@@ -1115,6 +1304,7 @@ fn launch(
     level: Level,
     menu: bool,
     practice: bool,
+    demo: Option<demo_view::Loaded>,
 ) {
     let mut app = App::new();
     let plugins = DefaultPlugins;
@@ -1124,6 +1314,8 @@ fn launch(
         ..default()
     });
     let shots = dev_shot::Shots::from_env();
+    // Scripted shots keep their own warm-up and see the world at once.
+    let loader = shots.is_none();
     let fixed_view =
         practice && shots.is_some() && std::env::var("FC_SHOT_FIXED_VIEW").is_ok_and(|v| v == "1");
     if fixed_view {
@@ -1133,7 +1325,8 @@ fn launch(
                 .after(killcam::camera)
                 .after(spectate::update)
                 .after(watch::update)
-                .before(dev_shot::update),
+                .before(dev_shot::update)
+                .in_set(scene::PlaceCamera),
         );
     }
     let menu = menu && shots.is_none() && link.is_none() && !lobby;
@@ -1179,6 +1372,7 @@ fn launch(
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);
+    scene::add_view_detail(&mut app);
     settings::install(&mut app);
     volume::install(&mut app);
     ambience::install(&mut app);
@@ -1197,7 +1391,7 @@ fn launch(
     app.insert_resource(main_menu::MainMenu { open: menu });
     app.add_systems(
         PostUpdate,
-        main_menu::hide_hud
+        (main_menu::hide_hud, watch::veil)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
     app.add_systems(
@@ -1220,9 +1414,17 @@ fn launch(
         .init_resource::<escape_menu::EscapeMenu>()
         .init_resource::<skin::Speech>()
         .add_observer(kit_morphs::preserve)
+        .init_resource::<watch::Veiled>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
-        .add_systems(First, level_editor::design::release_capture)
+        .add_systems(
+            First,
+            (
+                level_editor::design::release_capture,
+                demo_view::give_back,
+                watch::unveil,
+            ),
+        )
         .add_systems(
             PostUpdate,
             level_editor::design::hold_capture.before(bevy::transform::TransformSystems::Propagate),
@@ -1256,6 +1458,7 @@ fn launch(
         cull: prefs.occlusion_culling(),
     };
     let window_mode = fullscreen::mode(!reference_size && prefs.fullscreen());
+    let hidden_start = loader && !offscreen && cfg!(target_os = "macos");
     // Request physical pixels at creation, independent of the monitor's DPI.
     let resolution = if reference_size {
         bevy::window::WindowResolution::new(2560, 1440).with_scale_factor_override(2.)
@@ -1286,6 +1489,7 @@ fn launch(
         .init_resource::<binoculars::Binoculars>()
         .init_resource::<binoculars::Held>()
         .init_resource::<rocket_launcher::Held>()
+        .init_resource::<pistol::Held>()
         .init_resource::<rocket_launcher::Flying>()
         .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
@@ -1317,6 +1521,7 @@ fn launch(
         .init_resource::<kit_menu::KitMenu>()
         .init_resource::<theater::Theater>()
         .init_resource::<watch::Watch>()
+        .insert_resource(demo_view::DemoView::starting(demo))
         .init_resource::<level_editor::LevelEditor>()
         .insert_resource(hud_style::picking_settings())
         .add_plugins(
@@ -1343,13 +1548,19 @@ fn launch(
                     primary_window: Some(Window {
                         // Offscreen shots still use the window for sizing. Keep it
                         // hidden from creation so winit never requests focus.
-                        visible: !offscreen,
-                        focused: !offscreen,
+                        // A macOS window opens hidden and windowed: the
+                        // loading screen paints and shows it.
+                        visible: !offscreen && !hidden_start,
+                        focused: !offscreen && !hidden_start,
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
-                        mode: window_mode,
+                        mode: if hidden_start {
+                            bevy::window::WindowMode::Windowed
+                        } else {
+                            window_mode
+                        },
                         resolution,
-                        decorations: !reference_size,
+                        decorations: !reference_size && !hidden_start,
                         position: if reference_size {
                             bevy::window::WindowPosition::Centered(
                                 bevy::window::MonitorSelection::Primary,
@@ -1363,6 +1574,7 @@ fn launch(
                 }),
         )
         .add_audio_source::<directional::Voice>()
+        .init_resource::<directional::Routes>()
         .add_plugins(kit::shadow_only_plugin)
         .add_plugins((
             view_finish::plugin,
@@ -1395,7 +1607,7 @@ fn launch(
                 server_controls::setup,
                 kit_menu::setup,
                 theater::setup,
-                watch::setup,
+                (watch::setup, demo_view::setup),
                 frag::setup,
                 (level_editor::setup, level_editor::design::setup),
                 kit::setup_bands,
@@ -1409,6 +1621,7 @@ fn launch(
         .add_systems(
             PreUpdate,
             (
+                (demo_view::listen, demo_view::control).chain(),
                 level_editor::design::update,
                 level_editor::design::capture_keyboard,
                 escape_menu::update,
@@ -1417,7 +1630,7 @@ fn launch(
                 main_menu::update,
                 host::update,
                 input,
-                scene::scenery,
+                scene::scenery.run_if(loading_screen::may_build),
             )
                 .chain()
                 .after(bevy::input::InputSystems)
@@ -1429,6 +1642,7 @@ fn launch(
         .add_systems(
             FixedUpdate,
             (
+                demo_view::sit,
                 simulate,
                 dev_shot::pin,
                 dev_shot::smoke,
@@ -1444,6 +1658,7 @@ fn launch(
                 (dev_shot::open_f5, dev_shot::open_menu),
                 dev_shot::goggles.before(dev_shot::update),
                 dev_shot::rustle.before(dev_shot::update),
+                dev_shot::fire.before(dev_shot::update),
                 dev_shot::launch.before(dev_shot::update),
                 dev_shot::flinch.before(kit::remotes),
                 fullscreen::toggle,
@@ -1452,7 +1667,7 @@ fn launch(
         .add_systems(
             Update,
             (
-                display,
+                display.in_set(scene::PlaceCamera),
                 kit::animate.after(watch::update),
                 kit::local_shadow,
                 kit::shadow_casters,
@@ -1473,9 +1688,7 @@ fn launch(
                         flashlight::mount,
                         flashlight::light_body,
                         dev_shot::torch,
-                        flashlight::update
-                            .after(killcam::camera)
-                            .after(watch::update),
+                        flashlight::update.after(scene::PlaceCamera),
                     )
                         .chain()
                         .after(rifle_models::show),
@@ -1509,16 +1722,31 @@ fn launch(
                     doors,
                     spinners,
                     (panes, shards::update).chain(),
-                    (record_matches, show_recording_indicator).chain(),
+                    (
+                        (record_matches, demo_view::record, show_recording_indicator).chain(),
+                        (
+                            demo_view::look.before(display),
+                            demo_view::fly
+                                .after(killcam::camera)
+                                .after(spectate::update)
+                                .in_set(scene::PlaceCamera),
+                            demo_view::hud,
+                        ),
+                    ),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
-                    killcam::camera.after(display),
-                    main_menu::backdrop.after(display),
-                    spectate::update.after(display).after(kit::remotes),
+                    killcam::camera.after(display).in_set(scene::PlaceCamera),
+                    main_menu::backdrop
+                        .after(display)
+                        .in_set(scene::PlaceCamera),
+                    spectate::update
+                        .after(display)
+                        .after(kit::remotes)
+                        .in_set(scene::PlaceCamera),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 (scene::fps, callout::update, scene::diagnostics),
-                scene::reticle.after(killcam::camera).after(watch::update),
+                scene::reticle.after(scene::PlaceCamera),
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,
@@ -1549,10 +1777,13 @@ fn launch(
                     kit_menu::update,
                     theater::update,
                     (
-                        watch::update.after(display).before(kit::remotes),
+                        watch::update
+                            .after(display)
+                            .before(kit::remotes)
+                            .in_set(scene::PlaceCamera),
                         watch::effects,
                         watch::hud,
-                        watch::overlay,
+                        watch::overlay.after(kit::remotes),
                     )
                         .chain(),
                     level_editor::update,
@@ -1566,8 +1797,8 @@ fn launch(
                         (rocket_launcher::fly.after(watch::effects), frag::update).chain(),
                         impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
-                        frag::smoke.after(display),
-                        frag::zone_haze.after(display),
+                        frag::smoke.after(scene::PlaceCamera),
+                        frag::zone_haze.after(scene::PlaceCamera),
                         frag::sensors,
                     ),
                     iff::update.after(kit::remotes),
@@ -1581,12 +1812,12 @@ fn launch(
                 pale_stone::apply.before(foliage::enhance_foliage),
                 foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::find_oats,
-                foliage::sway.after(display),
-                (rustle::rustle, rustle::drift, flag::wave).after(display),
-                (fountain::animate, plume::animate).after(display),
-                security_gate::watch.after(kit::remotes).after(display),
-                scene::tree_lods.after(display),
-                scene::mesh_details.after(display),
+                foliage::sway.after(scene::PlaceCamera),
+                (rustle::rustle, rustle::drift, flag::wave).after(scene::PlaceCamera),
+                (fountain::animate, plume::animate).after(scene::PlaceCamera),
+                security_gate::watch
+                    .after(kit::remotes)
+                    .after(scene::PlaceCamera),
                 (
                     (
                         far_shadow::fit,
@@ -1595,10 +1826,12 @@ fn launch(
                     ),
                     (auto_lod::build, auto_lod::select)
                         .chain()
-                        .after(display)
+                        .after(scene::PlaceCamera)
                         .run_if(auto_lod::enabled),
                 ),
-                meadow::stream.after(scene::scenery).after(display),
+                meadow::stream
+                    .after(scene::scenery)
+                    .after(scene::PlaceCamera),
                 scene::mark_scenery_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
@@ -1614,9 +1847,11 @@ fn launch(
             ),
         );
     debug_geometry::configure(&mut app);
-    watch::configure(&mut app);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     scene::configure_draws(&mut app, hidden_scenery);
+    if loader {
+        loading_screen::install(&mut app, hidden_start.then_some(window_mode));
+    }
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);
@@ -1767,6 +2002,7 @@ type Overlays<'w> = (
     Res<'w, watch::Watch>,
     Res<'w, main_menu::MainMenu>,
     Res<'w, escape_menu::EscapeMenu>,
+    Res<'w, demo_view::DemoView>,
 );
 
 // Pixel scrolling includes touch and momentum events. Treat a burst as
@@ -1815,6 +2051,16 @@ fn release_cursor(cursor: &mut Mut<CursorOptions>) {
     }
 }
 
+/// Gives the mouse to a free camera, or the pointer back.
+fn capture_cursor(cursor: &mut Mut<CursorOptions>, capture: bool) {
+    if !capture {
+        release_cursor(cursor);
+    } else if cursor.visible || cursor.grab_mode != CursorGrabMode::Locked {
+        cursor.visible = false;
+        cursor.grab_mode = CursorGrabMode::Locked;
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn input(
     mut detail: ResMut<scene::Detail>,
@@ -1845,6 +2091,11 @@ fn input(
     overlays: Overlays,
 ) {
     use KeyCode::*;
+    // A demo brings its own input.
+    if overlays.8.open {
+        keyboard.clear();
+        return;
+    }
     // Track bursts even in menus so their momentum cannot select a weapon.
     let wheel_step = wheel.step(&scroll, std::time::Instant::now());
     let look = look_motion(
@@ -2046,7 +2297,7 @@ fn input(
         || overlays.5.just_closed
         || overlays.7.open
     {
-        release_cursor(&mut cursor);
+        capture_cursor(&mut cursor, window.focused && overlays.5.steering());
         c.active = false;
         c.fire = false;
         c.held = false;
@@ -2074,7 +2325,7 @@ fn input(
     if p.health.hp == 0 {
         c.aim.block();
         if mouse.just_pressed(MouseButton::Left)
-            && respawn_wait(c.down_since) == 0
+            && respawn_wait(c.down_since, clock(link.as_deref())) == 0
             && !c.killcam
             && !c.spectating
         {
@@ -2143,7 +2394,7 @@ fn input(
         // Turn as slowly as the view is narrow, so a mark lands where aimed.
         (binoculars::fov(1.05, glasses.magnification(), 1.) / (1.05 - 0.51)).clamp(0.05, 1.15)
     } else if c.aim.active {
-        ((1.05 - p.rifle.specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
+        ((1.05 - p.arm().specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
     } else {
         1.0
     };
@@ -2174,6 +2425,8 @@ fn input(
         Some(WeaponSlot::Smoke)
     } else if prefs.just_pressed(&keys, Digit5) {
         Some(WeaponSlot::Sensor)
+    } else if prefs.just_pressed(&keys, Digit6) {
+        Some(WeaponSlot::Pistol)
     } else if prefs.just_pressed(&keys, KeyB) {
         // B raises the binoculars and puts them away again (#680).
         Some(if p.slot == WeaponSlot::Binoculars {
@@ -2216,6 +2469,8 @@ fn input(
             Some(RifleVariant::SniperBolt)
         } else if keys.just_pressed(Digit5) {
             Some(RifleVariant::SniperHeavy)
+        } else if keys.just_pressed(Digit9) {
+            Some(RifleVariant::Suppressed)
         } else {
             None
         };
@@ -2243,9 +2498,12 @@ fn input(
         && prefs.just_pressed(&keys, KeyX)
         && let Some(blast) = p.fire_grenade(&map)
     {
+        let now = c.elapsed;
+        c.sounds
+            .push(Sound::distant("launcher-fire.ogg", now, 0., 0.9));
         c.hits += launch_offline(&mut map, blast, &mut c.launched);
     }
-    if prefs.just_pressed(&keys, KeyF) {
+    if prefs.just_pressed(&keys, KeyF) && p.slot != WeaponSlot::Pistol {
         if p.rifle.specs().auto_capable {
             c.semi = !c.semi;
         } else {
@@ -2261,13 +2519,19 @@ fn input(
     let single = match p.slot {
         WeaponSlot::Rifle => c.semi,
         WeaponSlot::Frag | WeaponSlot::Smoke => false,
-        WeaponSlot::Launcher | WeaponSlot::Rocket | WeaponSlot::Sensor | WeaponSlot::Binoculars => {
-            true
-        }
+        WeaponSlot::Pistol
+        | WeaponSlot::Launcher
+        | WeaponSlot::Rocket
+        | WeaponSlot::Sensor
+        | WeaponSlot::Binoculars => true,
     };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
         // A fixed step may run several display frames after this press.
+        if p.holds_firearm() && p.health.hp > 0 && p.ready() && p.ammo == 0 && p.reload <= 0. {
+            let now = c.elapsed;
+            c.sounds.push(Sound::distant("dry-fire.ogg", now, 0., 0.58));
+        }
         if p.can_throw_in_hand() {
             grenade_audio::pin(&mut c);
         }
@@ -2307,6 +2571,58 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast, blasts: &mut Vec<Ve
     }
     hits.len() as u32
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlastEvent {
+    Snapshot,
+    Rocket,
+}
+
+/// The server sends the same impact point in the rocket cue and blast
+/// snapshot. They can arrive in either order across several render frames.
+/// Consume each match once, even for successive hits on the same spot.
+fn first_blast_event(c: &mut Controls, at: Vec3, event: BlastEvent) -> bool {
+    c.unmatched_blasts
+        .retain(|&(_, time, _)| (0.0..=0.35).contains(&(c.elapsed - time)));
+    if let Some(i) = c
+        .unmatched_blasts
+        .iter()
+        .position(|&(point, _, kind)| point == at && kind != event)
+    {
+        c.unmatched_blasts.swap_remove(i);
+        // Prefer the rocket report if the sound is still travelling.
+        if event == BlastEvent::Rocket
+            && let Some(pending) = c.sounds.iter_mut().find(|sound| {
+                sound.source == Some(at)
+                    && matches!(
+                        sound.path,
+                        "frag-blast.ogg" | "blast-room.ogg" | "blast-far.ogg"
+                    )
+            })
+        {
+            pending.path = "rocket-impact.ogg";
+            pending.volume /= 1.35;
+        }
+        return false;
+    }
+    c.unmatched_blasts.push((at, c.elapsed, event));
+    true
+}
+
+fn queue_blast(c: &mut Controls, map: &Range, blast: Vec3, eye: Vec3) {
+    if first_blast_event(c, blast, BlastEvent::Snapshot) {
+        let mut boom = blast_sound(blast, eye, c.elapsed);
+        if eye.distance_squared(blast) > 60. * 60. {
+            boom.path = "blast-far.ogg";
+        } else if map
+            .ray(blast, Vec3::Y, 8.)
+            .is_some_and(|h| h.normal.y < -0.5)
+        {
+            boom.path = "blast-room.ogg";
+        }
+        c.sounds.push(boom);
+    }
+}
+
 /// A grenade going off at `blast`, heard at `eye`.
 fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
     let mut boom = Sound::distant("frag-blast.ogg", now, eye.distance(blast), 1.35);
@@ -2314,9 +2630,88 @@ fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
     boom
 }
 
+struct MovementAudio {
+    last: net::Pose,
+    crawl: f32,
+    alternate: bool,
+}
+
+/// Only transitions between consecutive poses are audible. A new soldier,
+/// a seek or a teleport establishes a baseline without playing old actions.
+fn nearby_actions(c: &mut Controls, others: &[net::Pose], eye: Vec3) {
+    c.movement_audio
+        .retain(|id, _| others.iter().any(|o| o.id == *id && o.alive()));
+    for o in others.iter().filter(|o| o.alive()) {
+        let state = c.movement_audio.entry(o.id).or_insert(MovementAudio {
+            last: *o,
+            crawl: 0.,
+            alternate: false,
+        });
+        let previous = std::mem::replace(&mut state.last, *o);
+        let travel = previous.feet.xz().distance(o.feet.xz());
+        let source = o.feet + Vec3::Y * (0.62 * o.height);
+        let distance = eye.distance(source);
+        if travel > 2. || distance >= 18. {
+            state.crawl = 0.;
+            continue;
+        }
+        let mut play_at_speed = |path, volume, speed| {
+            let gain = volume * (1. - distance / 18.).powi(2);
+            let mut cue = Sound::distant(path, c.elapsed, distance, gain);
+            cue.source = Some(source);
+            cue.speed = speed;
+            c.sounds.push(cue);
+        };
+        if o.rocket && previous.rocket {
+            let stage = |left: f32| (left > 0.).then(|| sim::rocket::Stage::at(left).0);
+            if let Some((path, speed)) =
+                rocket_launcher::reload_clip(stage(previous.reload), stage(o.reload), o.ammo > 0)
+            {
+                play_at_speed(path, 0.6, speed);
+            }
+        }
+        let mut play = |path, volume| play_at_speed(path, volume, 1.);
+        if !o.rocket && !previous.rocket && o.reload > 0. {
+            if (previous.reload <= 0. || previous.reload > 1.22) && o.reload <= 1.22 {
+                play("reload-out.ogg", 0.48);
+            } else if previous.reload > 0.56 && o.reload <= 0.56 {
+                play("reload-in.ogg", 0.48);
+            } else if previous.reload > 0.37 && o.reload <= 0.37 && o.ammo == 0 {
+                play("reload-bolt.ogg", 0.42);
+            }
+        }
+        for (height, lower, raise, gain) in [
+            (1.50, "crouch.ogg", "stand.ogg", 0.39),
+            (0.97, "prone.ogg", "rise.ogg", 0.56),
+        ] {
+            if (previous.height < height) != (o.height < height) {
+                play(if o.height < height { lower } else { raise }, gain);
+            }
+        }
+        if o.height < 1. && !o.jumped && o.speed.length() > 0.1 {
+            state.crawl += travel;
+            if state.crawl >= 0.55 {
+                state.crawl %= 0.55;
+                play(
+                    if state.alternate {
+                        "crawl-1.ogg"
+                    } else {
+                        "crawl-0.ogg"
+                    },
+                    0.58,
+                );
+                state.alternate = !state.alternate;
+            }
+        } else {
+            state.crawl = 0.;
+        }
+    }
+}
+
 /// Metres at which another soldier's footsteps fade out.
 const STEP_REACH: f32 = 32.;
 fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
+    nearby_actions(c, others, eye);
     c.walkers.retain(|id, _| {
         others
             .iter()
@@ -2387,7 +2782,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         {
             continue;
         }
-        let Some(surface) = surface_steps(map, o.feet, Some(hit.name)) else {
+        let Some(surface) = surface_steps(map, o.feet, Some(hit)) else {
             continue;
         };
         let mut sound = Sound::distant(
@@ -2417,10 +2812,11 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
-    (mut glasses, torch, sky): (
+    (mut glasses, torch, sky, mut routes): (
         ResMut<binoculars::Binoculars>,
         Res<flashlight::Flashlight>,
         Res<atmosphere::Sky>,
+        ResMut<directional::Routes>,
     ),
 ) {
     c.previous_ads = p.ads;
@@ -2433,8 +2829,9 @@ fn simulate(
     let before = p.eye();
     let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
-    let previous_hits = p.health.hits;
+    let previous_health = p.health;
     let previous_height = p.height;
+    let previous_slot = p.slot;
     let previous_hop = (p.jumped, p.recovery);
     let first_blast = grenades.blasts.len();
     let input = net::Input {
@@ -2471,9 +2868,11 @@ fn simulate(
         if link.error.is_some() {
             return;
         }
+        let launcher_ready = p.grenade_reload <= 0.;
         match link.update(input, &mut p, &mut map) {
-            Ok(_) if link.map_switching().is_some() => {
-                // Freeze the old world while the network worker loads the new one.
+            Ok(_) if link.map_switching().is_some() || link.loading() => {
+                // Freeze the old world while the network worker loads the new one,
+                // and the new one while it is built behind the loading screen.
                 // Replaying the last predicted shot here would fire every tick.
                 c.marks.clear();
                 c.predictions.clear();
@@ -2484,11 +2883,16 @@ fn simulate(
                 return;
             }
             Ok(events) => {
+                if launcher_ready && p.grenade_reload > 0. && was_alive {
+                    let now = c.elapsed;
+                    c.sounds
+                        .push(Sound::distant("launcher-fire.ogg", now, 0., 0.9));
+                }
                 remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
                 c.flights.clear();
                 if let Some((seq, shot)) = link.predicted_shot {
-                    c.fire_tracer((link.id, seq), shot);
+                    c.fire_tracer((link.id, seq), shot, p.arm());
                     let occupants: Vec<Vec3> = link
                         .others
                         .iter()
@@ -2502,9 +2906,9 @@ fn simulate(
                 for e in events {
                     let key = (e.shooter, e.seq);
                     if e.landed {
-                        c.land_tracer(key, e.shot);
+                        c.land_tracer(key, e.shot, e.rifle);
                     } else {
-                        c.fire_tracer(key, e.shot);
+                        c.fire_tracer(key, e.shot, e.rifle);
                     }
                     if !e.landed {
                         if e.shooter == link.id {
@@ -2513,7 +2917,7 @@ fn simulate(
                                 reports += 1;
                             }
                         } else {
-                            flashes.trigger_remote(e.shooter);
+                            flashes.trigger_remote(e.shooter, e.rifle);
                             remote_reports.push((e.shot.eye, e.rifle));
                         }
                         continue;
@@ -2562,7 +2966,7 @@ fn simulate(
                     c.retract(key);
                 }
                 for &cue in link.grenade_cues() {
-                    grenade_audio::play(&mut c, p.eye(), cue);
+                    grenade_audio::play(&mut c, &map, p.eye(), cue);
                 }
                 if !c.killcam {
                     grenades.live.clone_from(&link.grenades);
@@ -2600,9 +3004,8 @@ fn simulate(
             reports += 1;
             c.shots_fired += 1;
             let seq = c.shots_fired;
-            c.fire_tracer((0, seq), shot);
-            let flight = injury::launch(&map, shot, std::iter::empty())
-                .with_power(p.rifle.specs().damage_scale);
+            c.fire_tracer((0, seq), shot, p.arm());
+            let flight = injury::launch(&map, shot, std::iter::empty()).with_rifle(p.arm());
             c.flights.push((seq, flight));
         }
         let mut flights = std::mem::take(&mut c.flights);
@@ -2622,7 +3025,8 @@ fn simulate(
         });
         c.flights = flights;
         for (key, shot) in landed {
-            c.land_tracer(key, shot);
+            c.land_tracer(key, shot, p.arm());
+            sim::puncture(&mut c.smokes, sim::Puncture::shot(&shot), 0.);
         }
         if let Some(door) = door {
             map.use_door(door);
@@ -2635,6 +3039,9 @@ fn simulate(
         if input.launches(&p)
             && let Some(blast) = p.fire_grenade(&map)
         {
+            let now = c.elapsed;
+            c.sounds
+                .push(Sound::distant("launcher-fire.ogg", now, 0., 0.9));
             c.hits += launch_offline(&mut map, blast, &mut c.launched);
         }
         grenades.blasts.append(&mut c.launched);
@@ -2651,7 +3058,7 @@ fn simulate(
             None
         };
         if let Some(frag) = thrown {
-            grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Throw(frag.pos));
+            grenade_audio::play(&mut c, &map, p.eye(), net::GrenadeCue::Throw(frag.pos));
             c.frags.push(frag);
         }
         if input.marks(&p)
@@ -2670,17 +3077,18 @@ fn simulate(
             .retain(|&(_, set)| elapsed - set < sim::SENSOR_SECONDS);
         c.smokes.retain_mut(|cloud| {
             cloud.tune(&p.tuning);
+            cloud.settle(&map);
             !cloud.step(net::DT)
         });
         let mut frags = std::mem::take(&mut c.frags);
         frags.retain_mut(|frag| {
             if !frag.step_with_bounce(&map, net::DT, |pos| {
-                grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Bounce(pos));
+                grenade_audio::play(&mut c, &map, p.eye(), net::GrenadeCue::Bounce(pos));
             }) {
                 return true;
             }
             if frag.smoke {
-                grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Ignite(frag.pos));
+                grenade_audio::play(&mut c, &map, p.eye(), net::GrenadeCue::Ignite(frag.pos));
                 c.smokes.push(sim::Smoke::new(frag.pos));
                 return false;
             }
@@ -2719,6 +3127,9 @@ fn simulate(
             false
         });
         c.frags = frags;
+        for &blast in &grenades.blasts[first_blast..] {
+            sim::puncture(&mut c.smokes, sim::Puncture::Blast(blast), 0.);
+        }
         grenades.live = c.frags.iter().map(|f| f.pos).collect();
         grenades.smoking = c.frags.iter().map(|f| f.smoke).collect();
         grenades.smokes.clone_from(&c.smokes);
@@ -2731,7 +3142,8 @@ fn simulate(
         t.finish(&c.view, old_offset, shift, was_alive != (p.health.hp > 0));
     }
     if p.health.hp == 0 {
-        c.down_since.get_or_insert_with(std::time::Instant::now);
+        let now = clock(link.as_deref());
+        c.down_since.get_or_insert(now);
     } else {
         c.down_since = None;
     }
@@ -2750,15 +3162,20 @@ fn simulate(
         c.held = false;
         c.aim.block();
         if was_alive {
-            c.sounds.clear();
+            c.sounds.retain(|sound| sound.path == "rocket-impact.ogg");
         }
         flashes.clear_local();
         p.flash = 0.;
     }
     let now = c.elapsed;
-    c.sounds.extend(wound_sounds(previous_hits, p.health, now));
+    c.sounds
+        .extend(wound_sounds(previous_health, p.health, now));
     for &blast in &grenades.blasts[first_blast..] {
-        c.sounds.push(blast_sound(blast, p.eye(), now));
+        queue_blast(&mut c, &map, blast, p.eye());
+    }
+    if was_alive && p.health.hp > 0 && p.slot != previous_slot {
+        c.sounds
+            .push(Sound::distant("weapon-draw.ogg", now, 0., 0.46));
     }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
@@ -2784,7 +3201,7 @@ fn simulate(
     }
     c.reload_view.step(
         p.reload,
-        p.rifle,
+        p.arm(),
         p.cooldown,
         p.health.hp == 0 || (reports > 0 && p.reload <= 0.),
     );
@@ -2794,11 +3211,14 @@ fn simulate(
     }
     if let Some(elapsed) = c.reload_view.elapsed {
         // Match the hand reaching, seating the magazine and returning to the grip.
-        let cues = [
-            (1.22, "reload-out.ogg"),
-            (0.56, "reload-in.ogg"),
-            (0.37, "reload-bolt.ogg"),
-        ];
+        let clips = match p.arm() {
+            RifleVariant::Pistol => ["pistol-out.ogg", "pistol-in.ogg", "pistol-lock.ogg"],
+            RifleVariant::SniperBolt | RifleVariant::SniperHeavy => {
+                ["bolt-out.ogg", "bolt-in.ogg", "bolt-lock.ogg"]
+            }
+            _ => ["reload-out.ogg", "reload-in.ogg", "reload-bolt.ogg"],
+        };
+        let cues = [(1.22, clips[0]), (0.56, clips[1]), (0.37, clips[2])];
         while let Some(&(remaining, path)) = cues.get(c.reload_stage) {
             if 1. - c.reload_view.magazine(elapsed) > remaining / RELOAD_SECONDS {
                 break;
@@ -2812,10 +3232,10 @@ fn simulate(
         c.reload_stage = 0;
     }
     for _ in 0..reports {
-        flashes.trigger_local();
+        flashes.trigger_local(p.arm());
         let speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
         c.sounds
-            .extend(shot_sounds(p.rifle, map.3, now, None, speed));
+            .extend(shot_sounds(p.arm(), map.3, now, None, speed));
     }
     for (eye, rifle) in remote_reports {
         let heard = Some((eye, p.eye().distance(eye)));
@@ -2881,9 +3301,9 @@ fn simulate(
         if !local
             && !incoming
             && p.health.hp > 0
-            && let Some(zing) = near_miss_zing_sound(&shot, p.eye(), now, c.impact_index)
+            && let Some(zing) = near_miss_zing_sound(&shot, p.eye(), now, c.zing_index)
         {
-            c.impact_index = c.impact_index.wrapping_add(1);
+            c.zing_index = c.zing_index.wrapping_add(1);
             c.sounds.push(zing);
         }
         if !close_strike && let Some(mut sound) = impact_sound(&shot, p.eye(), now, c.impact_index)
@@ -2913,14 +3333,7 @@ fn simulate(
                 c.sounds.push(sound);
             }
         }
-        for h in shot.entry.into_iter().chain(shot.hit) {
-            if c.marks.len() >= 100 {
-                c.marks.pop_front();
-            }
-            let mut mark = Impact::new(h, plate_x, c.elapsed);
-            mark.provisional = provisional;
-            c.marks.push_back(mark);
-        }
+        mark_shot(&mut c, &map, &shot, plate_x, provisional);
     }
     play_sounds(
         &mut c,
@@ -2930,6 +3343,7 @@ fn simulate(
         &audio,
         &clips,
         &mut voices,
+        &mut routes,
         &mut commands,
     );
     c.fire = false;
@@ -2947,6 +3361,7 @@ fn play_sounds(
     audio: &RangeAudio,
     clips: &Assets<AudioSource>,
     voices: &mut Assets<directional::Voice>,
+    routes: &mut directional::Routes,
     commands: &mut Commands,
 ) {
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
@@ -2957,15 +3372,49 @@ fn play_sounds(
         let settings = PlaybackSettings::DESPAWN
             .with_volume(bevy::audio::Volume::Linear(sound.volume))
             .with_speed(sound.speed);
+        // A short reflected tail follows the direct report in covered rooms.
+        let origin = sound.source.unwrap_or_else(|| listener.eye());
+        if matches!(
+            sound.path,
+            "shot.ogg"
+                | "shot-embassy.ogg"
+                | "shot-m4.ogg"
+                | "shot-mk12.ogg"
+                | "shot-m24.ogg"
+                | "shot-m82.ogg"
+                | "shot-m18.ogg"
+        ) && listener.eye().distance_squared(origin) < 35. * 35.
+            && map
+                .ray(origin, Vec3::Y, 8.)
+                .is_some_and(|h| h.normal.y < -0.5)
+            && (sound.source.is_none() || clips.get(&audio.0[sound.path]).is_some())
+        {
+            let reflected = PlaybackSettings::DESPAWN
+                .with_volume(bevy::audio::Volume::Linear(sound.volume * 0.32));
+            if let Some(pos) = sound.source {
+                if let Some(clip) = clips.get(&audio.0["shot-hall.ogg"]) {
+                    let route = routes.get(map, listener.eye(), pos);
+                    let (voice, emitter) =
+                        directional::Voice::routed(clip.clone(), pos, &listener, route);
+                    commands.spawn((AudioPlayer(voices.add(voice)), reflected, emitter));
+                }
+            } else {
+                commands.spawn((
+                    AudioPlayer::new(audio.0["shot-hall.ogg"].clone()),
+                    reflected,
+                ));
+            }
+        }
         let clip = &audio.0[sound.path];
         if let Some(source) = sound.source {
             let Some(data) = clips.get(clip) else {
                 return now - sound.at < 0.25;
             };
-            // Walls between you and the sound muffle it (#176).
-            let occlusion = directional::occlusion(map, listener.eye(), source);
+            // Walls between you and the sound muffle it (#176), and the
+            // sharper part arrives through the nearest opening.
+            let route = routes.get(map, listener.eye(), source);
             let (mut voice, emitter) =
-                directional::Voice::new(data.clone(), source, &listener, occlusion);
+                directional::Voice::routed(data.clone(), source, &listener, route);
             voice.damp_metal = sound.damp_metal;
             if sound.path == MASONRY_IMPACT {
                 voice.masonry_distance = listener.eye().distance(source);
@@ -3012,10 +3461,15 @@ impl DeathView {
     }
 }
 
-fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
+/// Now, or the time in the demo being played.
+fn clock(link: Option<&net::Client>) -> std::time::Instant {
+    link.map_or_else(std::time::Instant::now, net::Client::clock)
+}
+
+fn respawn_wait(start: Option<std::time::Instant>, now: std::time::Instant) -> u64 {
     net::RESPAWN_DELAY
         .as_secs()
-        .saturating_sub(start.map_or(0, |t| t.elapsed().as_secs()))
+        .saturating_sub(start.map_or(0, |t| now.saturating_duration_since(t).as_secs()))
 }
 #[derive(Component)]
 struct DownPrompt;
@@ -3122,16 +3576,26 @@ fn setup_recording_indicator(mut commands: Commands) {
 
 fn show_recording_indicator(
     link: Option<Res<net::Client>>,
-    mut indicator: Single<&mut Visibility, With<RecordingIndicator>>,
+    mut indicator: Single<(&mut Visibility, &mut Text), With<RecordingIndicator>>,
 ) {
-    let recording = link.is_some_and(|link| {
-        link.id != 0 && link.error.is_none() && !link.retrying() && link.recording().is_some()
-    });
-    indicator.set_if_neq(if recording {
+    let label = link
+        .filter(|link| link.id != 0 && link.error.is_none() && !link.retrying())
+        .and_then(
+            |link| match (link.recording().is_some(), link.recording_demo()) {
+                (true, true) => Some("Recording replay and demo"),
+                (true, false) => Some("Recording replay"),
+                (false, true) => Some("Recording demo"),
+                (false, false) => None,
+            },
+        );
+    indicator.0.set_if_neq(if label.is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
+    if let Some(label) = label.filter(|label| indicator.1.0 != *label) {
+        indicator.1.0 = label.into();
+    }
 }
 
 /// Records online matches to `replays/` beside the game (#255): each one
@@ -3150,7 +3614,7 @@ fn record_matches(
     if keys.just_pressed(KeyCode::F9) {
         *by_hand = Some(link.recording().is_none());
     }
-    if link.id == 0 || link.error.is_some() {
+    if link.id == 0 || link.error.is_some() || link.demo_ticks().is_some() {
         return;
     }
     let wanted = by_hand.unwrap_or(prefs.record_matches());
@@ -3268,10 +3732,28 @@ fn doors(
         let (was, open) = (*before, door.open);
         *before = open;
         let centre = map.0[door.solid].pose.translation;
-        let sound = if was != open && (was == 0. || was == 1.) {
-            Some(("amb-tree-creak.ogg", 0.5, 1.1))
+        let large =
+            matches!(door.style, Some(sim::maps::DoorStyle::Firehouse)) || door.size.x >= 1.55;
+        let sound = if was == 0. && open > 0. {
+            Some((
+                if large {
+                    "gate-open.ogg"
+                } else {
+                    "door-open.ogg"
+                },
+                0.55,
+                1.,
+            ))
         } else if was != open && open == 0. {
-            Some(("wood.ogg", 0.7, 0.7))
+            Some((
+                if large {
+                    "gate-close.ogg"
+                } else {
+                    "door-close.ogg"
+                },
+                0.7,
+                1.,
+            ))
         } else {
             None
         };
@@ -3306,6 +3788,7 @@ fn panes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut glass: Query<(&scene::WindowPane, &mut Visibility, &mut glazing::Glazing)>,
     mut last: Local<Vec<sim::glass::State>>,
+    mut alternate: Local<bool>,
     mut looks: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
 ) {
     use sim::glass::State;
@@ -3354,7 +3837,9 @@ fn panes(
         );
         // The marks left on the glass go with it.
         c.marks.retain(|m| m.hit.surface != pane.solid);
-        let mut sound = Sound::distant("glass.ogg", elapsed, p.eye().distance(centre), 1.);
+        let path = ["glass.ogg", "glass-alt.ogg"][usize::from(*alternate)];
+        *alternate = !*alternate;
+        let mut sound = Sound::distant(path, elapsed, p.eye().distance(centre), 1.);
         sound.source = Some(centre);
         c.sounds.push(sound);
     }
@@ -3367,8 +3852,9 @@ fn respawn_message(
     range: Res<server_controls::Offline>,
     mut panel: Single<&mut Node, With<DownPromptPanel>>,
     mut prompt: Single<&mut Text, With<DownPrompt>>,
+    watch: Res<watch::Watch>,
 ) {
-    if p.health.hp > 0 {
+    if p.health.hp > 0 || watch.loose.is_some() {
         panel.display = Display::None;
         return;
     }
@@ -3381,7 +3867,11 @@ fn respawn_message(
         .as_ref()
         .map_or_else(|| range.left(), |l| l.respawns_left());
     let mode = link.as_ref().and_then(|l| l.game()).map(|g| g.mode);
-    prompt.0 = down_prompt(respawn_wait(c.down_since), left, mode);
+    prompt.0 = down_prompt(
+        respawn_wait(c.down_since, clock(link.as_deref())),
+        left,
+        mode,
+    );
 }
 
 /// What a downed player reads: `left` respawns remain, `None` for no limit.
@@ -3449,7 +3939,7 @@ fn position_rifle(
         // Clockwise in first person brings the well towards the support hand.
         -0.46 * reload + 0.38 * work,
     );
-    rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
+    rifle.scale = vec3(1.0, 1.0, p.arm().specs().barrel_scale);
 }
 
 /// Whether the player looks through the M4A1's reflex sight, so its red dot
@@ -3514,7 +4004,7 @@ fn display(
         } else if p.slot == WeaponSlot::Rocket {
             binoculars::fov(1.05, sim::rocket::SIGHT_POWER, raised)
         } else {
-            1.05 - p.rifle.specs().ads_zoom * raised
+            1.05 - p.arm().specs().ads_zoom * raised
         };
         lens.near = 0.025;
     }
@@ -3839,6 +4329,8 @@ mod tests {
             RifleVariant::Marksman,
             RifleVariant::SniperBolt,
             RifleVariant::SniperHeavy,
+            RifleVariant::Suppressed,
+            RifleVariant::Pistol,
         ] {
             let duration = rifle.specs().reload_seconds;
             for fps in [60, 120, 144, 240] {
@@ -3884,9 +4376,64 @@ mod tests {
             hits: 3,
             ..default()
         };
-        assert_eq!(wound_sounds(1, health, 1.).count(), 2);
-        assert_eq!(wound_sounds(3, health, 1.).count(), 0);
-        assert_eq!(wound_sounds(3, default(), 1.).count(), 0);
+        assert_eq!(
+            wound_sounds(
+                injury::Health {
+                    hits: 1,
+                    ..default()
+                },
+                health,
+                1.
+            )
+            .count(),
+            2
+        );
+        assert_eq!(wound_sounds(health, health, 1.).count(), 0);
+        assert_eq!(wound_sounds(health, default(), 1.).count(), 0);
+    }
+
+    #[test]
+    fn blast_after_a_limb_wound_has_no_limb_cue() {
+        let mut hurt = injury::Health::default();
+        hurt.wound(injury::Region::Shin, false);
+        assert_eq!(
+            wound_sounds(default(), hurt, 1.).next().unwrap().path,
+            "wound-limb.ogg"
+        );
+        let before = hurt;
+        assert!(hurt.blast(100));
+        assert_eq!(
+            wound_sounds(before, hurt, 2.).next().unwrap().path,
+            "wound.ogg"
+        );
+    }
+
+    #[test]
+    fn embassy_footsteps_and_landings_keep_gravel_on_the_ballasted_roof() {
+        let map = Level::Embassy.build();
+        for (feet, name, bank, impact) in [
+            (
+                vec3(-63.95, -0.03, -24.55),
+                "asphalt",
+                PAVEMENT,
+                "stone.ogg",
+            ),
+            (vec3(45., 0., -25.4), "ground", PAVEMENT, "stone.ogg"),
+            (vec3(7., 6.4, -29.), "stone", TILE, "stone.ogg"),
+            (vec3(33.75, 2.45, -13.75), "metal", STEEL, "metal.ogg"),
+            (vec3(-28., 8.2, -18.35), "gravel", GRAVEL, "grit.ogg"),
+        ] {
+            assert_eq!(map.ground_surface(feet), Some(name), "{feet}");
+            assert_eq!(footstep_bank(&map, feet), Some(bank), "{name}");
+            for distance in [0., 6.] {
+                let landing = hop_sounds(&map, feet, true, 0., distance, 0);
+                assert_eq!(
+                    landing.iter().map(|s| s.path).collect::<Vec<_>>(),
+                    [bank[0], bank[1], impact],
+                    "{name}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3966,6 +4513,7 @@ mod tests {
                 size: [40., 1., 40.],
                 color: 0x556644,
                 collision_only: true,
+                material: None,
             }],
             collision_mesh: Some(crate::sim::maps::CollisionMesh {
                 vertices: vec![
@@ -3997,7 +4545,7 @@ mod tests {
 
         // Landing on metal plate at (2, 0, 0) plays hard steps + metal thud.
         let metal_land = hop_sounds(&map, vec3(2., 0., 0.), true, 1.0, 0., 0);
-        assert!(metal_land.iter().any(|s| s.path.starts_with("gravel")));
+        assert!(metal_land.iter().any(|s| STEEL.contains(&s.path)));
         assert!(metal_land.iter().any(|s| s.path == "metal.ogg"));
     }
 
@@ -4007,22 +4555,35 @@ mod tests {
         let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
         let hit = shot.hit.unwrap();
         for (name, x, path) in [
-            ("glass", 2., "glass.ogg"),
-            (sim::glass::NAME, 2., "glass.ogg"),
+            ("glass", 2., "glass-chip.ogg"),
+            (sim::glass::NAME, 2., "glass-chip.ogg"),
             ("metal", 2., "metal.ogg"),
             ("wood", 2., "wood.ogg"),
             ("stone", 2., MASONRY_IMPACT),
             ("grass", 2., "dirt.ogg"),
             ("dirt", 2., "dirt.ogg"),
             ("board", 0., "metal.ogg"),
-            ("rail", 4., "metal.ogg"),
+            ("rail", 4., "impact-rail.ogg"),
+            ("door", 4., "impact-door.ogg"),
+            ("trunk", 4., "impact-trunk.ogg"),
+            ("water", 4., "impact-water.ogg"),
             ("siding", -12., "wood.ogg"),
             ("siding", 11., MASONRY_IMPACT),
             ("ground", 0., "grit.ogg"),
             ("ground", -12., "dirt.ogg"),
         ] {
+            // The brick-faced siding east of the track is masonry on the map.
+            let material = match map
+                .0
+                .iter()
+                .find(|s| s.name == name && s.pose.translation.x * x > 0.)
+            {
+                Some(s) if name == "siding" => s.material,
+                _ => sim::material::Material::named(name),
+            };
             shot.hit = Some(Hit {
                 name,
+                material,
                 point: vec3(x, 0., -10.),
                 ..hit
             });
@@ -4099,7 +4660,8 @@ mod tests {
             let hit = Hit {
                 surface: 0,
                 name,
-                // West of the Range's gravel and its stone-faced siding.
+                material: sim::material::Material::named(name),
+                // West of the Range's gravel.
                 point: vec3(-12., 0., -10.),
                 normal: Vec3::Y,
             };
@@ -4227,15 +4789,23 @@ mod tests {
             let m24 = rifle_report(SniperBolt, level);
             let m82 = rifle_report(SniperHeavy, level);
             assert!(service != m24 && service != m82 && m24 != m82);
-            assert_eq!(rifle_report(Carbine, level), service);
+            assert_ne!(rifle_report(Carbine, level), service);
+            assert_ne!(rifle_report(Marksman, level), service);
+            assert!(![service, m24, m82].contains(&rifle_report(Suppressed, level)));
+            assert!(![service, m24, m82].contains(&rifle_report(Pistol, level)));
         }
+        // The suppressor softens the shot, more so the farther off it is.
+        let heard = |rifle, away| Sound::report(rifle, Level::Range, 0., away, 1.).volume;
+        assert_eq!(heard(Suppressed, 0.), heard(Carbine, 0.) * 0.85);
+        assert!(heard(Suppressed, 20.) < heard(Carbine, 20.) * 0.6);
+        assert!(heard(Suppressed, 150.) < heard(Carbine, 150.) * 0.4);
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<AudioSource>()
             .add_systems(Startup, preload_audio);
         app.update();
         let audio = app.world().resource::<RangeAudio>();
-        for rifle in [Service, SniperBolt, SniperHeavy] {
+        for rifle in [Service, SniperBolt, SniperHeavy, Suppressed, Pistol] {
             let path = rifle_report(rifle, Level::Range);
             assert!(audio.0.contains_key(path), "{path} is preloaded");
             let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4422,7 +4992,7 @@ mod tests {
 
     #[test]
     fn a_short_tracer_still_shows_for_a_few_ticks() {
-        let tracer = Tracer::new((1, 1), Vec3::ZERO, Vec3::NEG_Z * 5., 0.).unwrap();
+        let tracer = Tracer::new((1, 1), Vec3::ZERO, Vec3::NEG_Z * 5., 0., 850.).unwrap();
         let shown = (0..8)
             .filter(|&tick| tracer.span(tick as f32 * net::DT).is_some())
             .count();
@@ -4440,24 +5010,24 @@ mod tests {
         let mut c = Controls::default();
         // Fired locally, then the server's fired and landed events: one
         // tracer, starting when fired and ending at the confirmed impact.
-        c.fire_tracer((7, 1), shot);
+        c.fire_tracer((7, 1), shot, default());
         assert_eq!(c.tracers.len(), 1);
         let predicted_end = c.tracers[0].end;
         assert_eq!(Some(predicted_end), shot.hit.map(|h| h.point));
-        c.fire_tracer((7, 1), shot);
-        c.land_tracer((7, 1), confirmed);
-        c.land_tracer((7, 1), confirmed);
+        c.fire_tracer((7, 1), shot, default());
+        c.land_tracer((7, 1), confirmed, default());
+        c.land_tracer((7, 1), confirmed, default());
         assert_eq!(c.tracers.len(), 1);
         assert_eq!(c.tracers[0].end, confirmed.end);
         assert_eq!(c.tracers[0].start, shot.muzzle);
         // A late confirmation after the tracer finished adds nothing.
         c.tracers.clear();
-        c.land_tracer((7, 1), confirmed);
+        c.land_tracer((7, 1), confirmed, default());
         assert!(c.tracers.is_empty());
         // A rejected shot never confirms; its tracer just runs out.
         // A landing whose firing was never seen still shows its tracer once.
-        c.land_tracer((8, 4), confirmed);
-        c.land_tracer((8, 4), confirmed);
+        c.land_tracer((8, 4), confirmed, default());
+        c.land_tracer((8, 4), confirmed, default());
         assert_eq!(c.tracers.len(), 1);
         assert_eq!(c.tracers[0].end, confirmed.end);
         // Rounds without a tracer draw none, even if the confirmation has one.
@@ -4467,8 +5037,9 @@ mod tests {
                 tracer: false,
                 ..shot
             },
+            default(),
         );
-        c.land_tracer((7, 2), confirmed);
+        c.land_tracer((7, 2), confirmed, default());
         assert_eq!(c.tracers.len(), 1);
     }
 
@@ -4564,6 +5135,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         rocket: false,
         limp: crate::injury::Limp::None,
         action: Default::default(),
+        pistol: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -4572,9 +5144,46 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     }
     assert_eq!(c.sounds.len(), 1);
     assert_eq!(c.sounds[0].source, Some(Vec3::X * 4.7));
+    c.sounds.clear();
+    o.feet = Vec3::X * 4.;
+    remote_steps(&mut c, &[o], &map, eye);
+    o.reload = 1.5;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert!(c.sounds.is_empty());
+    o.reload = 1.21;
+    for _ in 0..3 {
+        remote_steps(&mut c, &[o], &map, eye);
+    }
+    o.height = 0.7;
+    remote_steps(&mut c, &[o], &map, eye);
+    o.feet.x += 0.6;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert_eq!(
+        c.sounds.iter().map(|s| s.path).collect::<Vec<_>>(),
+        ["reload-out.ogg", "crouch.ogg", "prone.ogg", "crawl-0.ogg"]
+    );
+    assert!(c.sounds.iter().all(|s| s.source.is_some()));
     o.hp = 0;
     remote_steps(&mut c, &[o], &map, eye);
-    assert!(c.walkers.is_empty());
+    assert!(c.walkers.is_empty() && c.movement_audio.is_empty());
+    c.sounds.clear();
+    o.hp = 100;
+    o.rocket = true;
+    o.speed = Vec3::ZERO;
+    for left in [0., 4., 3.9, 2.8, 1., 0.5, 0.] {
+        o.reload = left;
+        o.ammo = u8::from(left == 0.);
+        nearby_actions(&mut c, &[o], eye);
+    }
+    assert_eq!(
+        c.sounds.iter().map(|s| s.path).collect::<Vec<_>>(),
+        [
+            "rocket-latch.ogg",
+            "rocket-load.ogg",
+            "rocket-lock.ogg",
+            "rocket-latch.ogg"
+        ]
+    );
 }
 
 #[test]
@@ -4605,6 +5214,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             rocket: false,
             limp: crate::injury::Limp::None,
             action: Default::default(),
+            pistol: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -4647,6 +5257,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         rocket: false,
         limp: crate::injury::Limp::None,
         action: Default::default(),
+        pistol: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);
@@ -4671,4 +5282,31 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         remote_steps(&mut c, &[o], &map, eye);
     }
     assert!(c.sounds.is_empty());
+}
+
+#[test]
+fn separate_rocket_and_blast_frames_play_one_report_in_either_order() {
+    let map = Range::default();
+    let at = Vec3::X * 50.;
+    let rocket = net::GrenadeCue::RocketHit {
+        owner: 7,
+        at,
+        armed: true,
+    };
+    for rocket_first in [true, false] {
+        let mut c = Controls::default();
+        for is_rocket in [rocket_first, !rocket_first] {
+            if is_rocket {
+                grenade_audio::play(&mut c, &map, Vec3::ZERO, rocket);
+            } else {
+                queue_blast(&mut c, &map, at, Vec3::ZERO);
+            }
+            c.rocket_cues.clear();
+            c.elapsed += 0.04;
+        }
+        assert_eq!(c.sounds.len(), 1);
+        assert_eq!(c.sounds[0].path, "rocket-impact.ogg");
+        queue_blast(&mut c, &map, at, Vec3::ZERO);
+        assert_eq!(c.sounds.len(), 2);
+    }
 }

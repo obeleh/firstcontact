@@ -8,18 +8,17 @@ use bevy::{
 };
 
 pub(super) fn pin(c: &mut Controls) {
-    let mut click = Sound::distant("reload-out.ogg", c.elapsed, 0., 0.42);
-    click.speed = 2.4;
+    let click = Sound::distant("grenade-pin.ogg", c.elapsed, 0., 0.55);
     c.sounds.push(click);
+    c.pin = true;
 }
 
-pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {
+pub(super) fn play(c: &mut Controls, map: &Range, eye: Vec3, cue: GrenadeCue) {
     let (source, path, volume, speed) = match cue {
         GrenadeCue::Rocket { .. } | GrenadeCue::RocketHit { .. } => {
             return super::rocket_launcher::sounds(c, eye, cue);
         }
-        // Shorten the cloth movement to a sleeve swish at release.
-        GrenadeCue::Throw(pos) => (pos, "stand.ogg", 0.19, 1.85),
+        GrenadeCue::Throw(pos) => (pos, "grenade-spoon.ogg", 0.55, 1.0),
         GrenadeCue::Bounce(pos) => {
             // Cues carry positions only. Match nearby contacts in flight time
             // so the physics, rather than a recorded delay, drives the rebound.
@@ -33,9 +32,32 @@ pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {
             } else {
                 "grenade-land.ogg"
             };
-            (pos, clip, 0.32, 1.0)
+            use crate::sim::material::Base;
+            // Bounce sends the point of contact, including vertical faces.
+            let contact = [Vec3::X, Vec3::Y, Vec3::Z]
+                .into_iter()
+                .flat_map(|axis| [axis, -axis])
+                .filter_map(|dir| map.ray(pos - dir * 0.08, dir, 0.09))
+                .min_by(|a, b| {
+                    a.point
+                        .distance_squared(pos)
+                        .total_cmp(&b.point.distance_squared(pos))
+                });
+            let clip = match contact.map(|h| h.material.face()) {
+                Some(Base::Steel) => "grenade-steel.ogg",
+                Some(Base::Wood) => "grenade-wood.ogg",
+                Some(Base::Turf | Base::Earth) => "grenade-soil.ogg",
+                _ => clip,
+            };
+            if rebound {
+                (pos, clip, 0.48, 1.08)
+            } else if clip == "grenade-land.ogg" {
+                (pos, clip, 0.32, 1.)
+            } else {
+                (pos, clip, 0.68, 1.)
+            }
         }
-        GrenadeCue::Ignite(pos) => (pos, "grit.ogg", 0.85, 1.45),
+        GrenadeCue::Ignite(pos) => (pos, "smoke-pop.ogg", 0.85, 1.),
     };
     let distance = source.distance(eye);
     let mut sound = Sound::distant(path, c.elapsed, distance, volume / (1. + distance / 9.));
@@ -63,12 +85,19 @@ pub(super) fn sync(
     mut loops: Query<(Entity, &Hiss, Option<&mut AudioSink>)>,
 ) {
     let listener = c.listener.as_ref().unwrap_or(&player);
-    let gain = |pos: Vec3| Volume::Linear(0.65 / (1. + listener.eye().distance(pos) / 5.));
+    let gain = |cloud: &crate::sim::Smoke| {
+        Volume::Linear(
+            0.65 * cloud.strength()
+                / ((1. + cloud.age * 0.09) * (1. + listener.eye().distance(cloud.pos) / 5.)),
+        )
+    };
     for (entity, hiss, sink) in &mut loops {
-        if !grenades.smokes.iter().any(|cloud| cloud.pos == hiss.0) {
+        let Some(cloud) = grenades.smokes.iter().find(|cloud| cloud.pos == hiss.0) else {
             commands.entity(entity).despawn();
-        } else if let Some(mut sink) = sink {
-            sink.set_volume(Volume::Linear(master.audible() * gain(hiss.0).to_linear()));
+            continue;
+        };
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(master.audible() * gain(cloud).to_linear()));
         }
     }
     for (i, cloud) in grenades.smokes.iter().enumerate() {
@@ -78,22 +107,21 @@ pub(super) fn sync(
         {
             continue;
         }
-        let Some(clip) = clips.get(&audio.0["amb-range-wind.ogg"]) else {
+        let Some(clip) = clips.get(&audio.0["smoke-hiss.ogg"]) else {
             continue;
         };
-        let (voice, emitter) = directional::Voice::new(
+        let (mut voice, emitter) = directional::Voice::routed(
             clip.clone(),
             pos,
             listener,
-            directional::occlusion(&map, listener.eye(), pos),
+            directional::route(&map, listener.eye(), pos),
         );
+        voice.looped = true;
         commands.spawn((
             Hiss(pos),
             emitter,
             AudioPlayer(voices.add(voice)),
-            PlaybackSettings::LOOP
-                .with_volume(gain(pos))
-                .with_speed(3.5),
+            PlaybackSettings::ONCE.with_volume(gain(cloud)),
         ));
     }
 }
@@ -104,9 +132,9 @@ fn smoke_voices_follow_cloud_lifetimes_without_stacking() {
     let mut app = App::new();
     let mut clips = Assets::<AudioSource>::default();
     let wind = clips.add(AudioSource {
-        bytes: std::sync::Arc::from(&include_bytes!("../assets/amb-range-wind.ogg")[..]),
+        bytes: std::sync::Arc::from(&include_bytes!("../assets/smoke-hiss.ogg")[..]),
     });
-    app.insert_resource(RangeAudio([("amb-range-wind.ogg", wind)].into()))
+    app.insert_resource(RangeAudio([("smoke-hiss.ogg", wind)].into()))
         .insert_resource(clips)
         .init_resource::<Assets<directional::Voice>>()
         .init_resource::<Controls>()
@@ -127,16 +155,16 @@ fn smoke_voices_follow_cloud_lifetimes_without_stacking() {
 }
 
 #[test]
-fn thrower_and_nearby_listener_hear_one_sleeve_swish_from_the_hand() {
+fn thrower_and_nearby_listener_hear_one_spoon_release_from_the_hand() {
     let hand = Vec3::new(4., 1.4, 6.);
     let hear = |eye| {
         let mut c = Controls::default();
-        play(&mut c, eye, GrenadeCue::Throw(hand));
+        play(&mut c, &Range::default(), eye, GrenadeCue::Throw(hand));
         assert_eq!(c.sounds.len(), 1);
         let cue = c.sounds.pop().unwrap();
         assert_eq!(cue.source, Some(hand));
-        assert_eq!(cue.path, "stand.ogg");
-        assert_eq!(cue.speed, 1.85);
+        assert_eq!(cue.path, "grenade-spoon.ogg");
+        assert_eq!(cue.speed, 1.0);
         cue
     };
     let local = hear(hand + Vec3::Y * 0.2);
@@ -155,8 +183,22 @@ fn separate_contacts_drive_the_rebound() {
         (1.5, 8., "grenade-land.ogg"),
     ] {
         c.elapsed = time;
-        play(&mut c, Vec3::ZERO, GrenadeCue::Bounce(Vec3::X * x));
+        play(
+            &mut c,
+            &Range::default(),
+            Vec3::ZERO,
+            GrenadeCue::Bounce(Vec3::X * x),
+        );
         assert_eq!(c.sounds.pop().unwrap().path, expected);
         assert!(c.sounds.is_empty());
     }
+}
+
+#[test]
+fn bounce_on_a_steel_wall_uses_the_contact_face() {
+    let mut map = Range::default();
+    map.block("metal", vec3(0.5, 2., 0.), vec3(1., 4., 5.), 0);
+    let mut c = Controls::default();
+    play(&mut c, &map, Vec3::NEG_X, GrenadeCue::Bounce(Vec3::Y * 2.));
+    assert_eq!(c.sounds[0].path, "grenade-steel.ogg");
 }

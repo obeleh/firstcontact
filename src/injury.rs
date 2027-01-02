@@ -1,4 +1,5 @@
 use crate::character_profile::{Gait, Idle, Movement, Turn, standard};
+use crate::sim::material::Base;
 use crate::sim::{Hit, Player, Range, Shot};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
@@ -2420,6 +2421,8 @@ pub struct Figure {
     /// How far each closed hand has rolled round what it holds, so its
     /// forearm meets the wrist without an impossible bend.
     pub rolls: [Quat; 2],
+    /// Both hands hold the pistol instead of the rifle.
+    pub pistol: bool,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -2974,6 +2977,7 @@ impl Figure {
             foot_yaw: [0.; 2],
             hold: None,
             rolls: [Quat::IDENTITY; 2],
+            pistol: false,
         };
         let cant = reload_cant(reload);
         figure.hands[0] = RIFLE + GRIP + cant * (figure.hands[0] - RIFLE - GRIP);
@@ -3947,69 +3951,65 @@ impl Body {
     }
 }
 
-/// Bullet speed. Flight time and the arrival of distant impact sounds use it.
+/// A rifle bullet's speed.
+#[cfg(test)]
 pub const MUZZLE_SPEED: f32 = 850.;
-/// The sights are zeroed at this range. Closer shots strike the aim point;
-/// farther shots fall below it.
+/// Where the rifles' sights are zeroed.
+#[cfg(test)]
 pub const ZERO_RANGE: f32 = 100.;
 const FLIGHT_RANGE: f32 = 250.;
 const GRAVITY: f32 = 9.81;
 /// A bullet with less of its muzzle energy than this is spent.
 const SPENT: f32 = 0.03;
 
-/// Depth of a material a bullet can pass through at full muzzle energy. The
-/// depth falls in proportion to the energy left. Ground and berms stop it.
-/// None for a surface nobody has classified (#167).
-fn penetration_class(surface: &str) -> Option<f32> {
-    Some(match surface {
-        "glass" => 0.6,
-        "wood" | "post" | "timber" | "beam" | "gable" | "ridge" | "threshold" | "step"
-        | "crawlspace" | "siding" | "trunk" | "counter" | "door" => 0.35,
-        "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
-        | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
-        | "partition" | "stair" | "platform" => 0.08,
-        "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => 0.012,
-        "ground" | "water" | "grass" | "lawn" | "dirt" | "asphalt" | "gravel" | "backstop"
-        | "bank" => 0.,
-        _ => return None,
-    })
-}
-
-/// [`penetration_class`], with a thin default for an unclassified surface.
-fn penetration(surface: &str) -> f32 {
-    penetration_class(surface).unwrap_or(0.05)
-}
-
-/// Where a bullet with `energy` leaves the solid it entered at `h`, and the
-/// share of that energy it keeps. None if it stops inside.
-fn pierce(map: &Range, h: &Hit, ray: Vec3, energy: f32) -> Option<(Vec3, f32)> {
-    let depth = penetration(h.name) * energy;
+/// The far face of the solid a bullet entered at `h` along `ray`, within
+/// `depth` of the entry: where it comes out and the face's outward normal.
+/// None when no far face lies within `depth`, as inside thick cover.
+pub fn far_face(map: &Range, h: &Hit, ray: Vec3, depth: f32) -> Option<(Vec3, Vec3)> {
     if depth <= 0. {
         return None;
     }
-    let exit = match map.0.get(h.surface) {
+    match map.0.get(h.surface) {
         Some(s) => {
             // Look back from the deepest reachable point for the far face.
             let far = h.point + ray * depth;
-            let (back, _) =
+            let (back, normal) =
                 s.collider
                     .cast_ray(s.pose.translation, s.pose.rotation, far, -ray, depth, true)?;
-            if back <= 0. {
-                return None;
-            }
-            far - ray * back
+            (back > 0.).then(|| (far - ray * back, normal))
         }
         // A converted map's collision mesh has no inside to look back
         // from, so look ahead from the entry for the far face (#167).
-        None => map.collision_mesh_exit(h.point, ray, depth)?,
-    };
+        None => map
+            .collision_mesh_exit(h.point, ray, depth)
+            .map(|exit| (exit, ray)),
+    }
+}
+
+/// Where a bullet with `energy` leaves the solid it entered at `h`, and the
+/// share of that energy it keeps. None if it stops inside. The struck
+/// material's base decides how deep it can go; its finish does not.
+fn pierce(map: &Range, h: &Hit, ray: Vec3, energy: f32) -> Option<(Vec3, f32)> {
+    let depth = h.material.penetration() * energy;
+    let (exit, _) = far_face(map, h, ray, depth)?;
     let kept = 1. - exit.distance(h.point) / depth;
     (kept * energy > SPENT).then_some((exit, kept))
 }
 
-/// Fall below the bore line after flying `distance` metres.
-pub fn bullet_drop(distance: f32) -> f32 {
-    let t = distance / MUZZLE_SPEED;
+/// The exit of a round that pierced the cover it entered at `entry` and
+/// flew on along `ray`: the point and outward normal of the far face, for
+/// the exit mark. Glass and spent rounds leave none.
+pub fn exit_wound(map: &Range, entry: &Hit, ray: Vec3) -> Option<(Vec3, Vec3)> {
+    let ray = ray.try_normalize()?;
+    if map.pane_of(entry.surface).is_some() || entry.material.face() == Base::Glass {
+        return None;
+    }
+    far_face(map, entry, ray, entry.material.penetration())
+}
+
+/// Fall below the bore line after flying `distance` metres at `speed`.
+pub fn bullet_drop(distance: f32, speed: f32) -> f32 {
+    let t = distance / speed;
     0.5 * GRAVITY * t * t
 }
 
@@ -4024,14 +4024,59 @@ pub struct Flight {
     in_barrel: bool,
     /// Share of the muzzle energy left after the surfaces passed so far.
     energy: f32,
-    /// The rifle's wound multiplier.
-    power: f32,
+    /// The rifle that fired it, which scales the wound by distance.
+    rifle: crate::sim::RifleVariant,
+    /// A wound multiplier set by a test in place of the rifle's.
+    #[cfg(test)]
+    power: Option<f32>,
 }
 impl Flight {
     /// Scales the wound this bullet deals by the rifle's damage scale.
+    #[cfg(test)]
     pub fn with_power(mut self, power: f32) -> Self {
-        self.power = power;
+        self.power = Some(power);
         self
+    }
+
+    /// Fires it from `rifle`: at its speed, over its sights and with its
+    /// damage. Only before the flight moves.
+    pub fn with_rifle(mut self, rifle: crate::sim::RifleVariant) -> Self {
+        self.rifle = rifle;
+        let specs = rifle.specs();
+        let shot = &mut self.shot;
+        let to = shot.aim - shot.eye;
+        let sight = to.normalize_or_zero();
+        // Raise the bore by the drop at the aim point, up to the zero range.
+        let lift = Vec3::Y * bullet_drop(to.length().min(specs.zero), specs.muzzle_speed);
+        let mut direction = (shot.aim + lift - shot.muzzle).normalize_or_zero();
+        if direction.dot(sight) <= 0. {
+            direction = sight;
+        }
+        shot.end = shot.muzzle + direction * FLIGHT_RANGE;
+        self.velocity = direction * specs.muzzle_speed;
+        self
+    }
+
+    /// The wound multiplier on a soldier's `region` at `point`.
+    fn power_on(&self, region: Region, point: Vec3) -> f32 {
+        let power = self.power(point);
+        let reach = self.rifle.specs().lethal_head;
+        if region == Region::Head && self.shot.muzzle.distance(point) <= reach {
+            power.max(1.)
+        } else {
+            power
+        }
+    }
+
+    /// The wound multiplier where the bullet strikes `point`.
+    fn power(&self, point: Vec3) -> f32 {
+        #[cfg(test)]
+        if let Some(power) = self.power {
+            return power;
+        }
+        self.rifle
+            .specs()
+            .power_at(self.shot.muzzle.distance(point))
     }
 
     /// Where the bullet will be after `dt`, ignoring what it strikes.
@@ -4083,23 +4128,19 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
         }
     }
     shot.aim = shot.eye + sight * range;
-    // Raise the bore by the drop at the aim point, up to the zero range.
-    let lift = Vec3::Y * bullet_drop(range.min(ZERO_RANGE));
-    let mut direction = (shot.aim + lift - shot.muzzle).normalize_or_zero();
-    if direction.dot(sight) <= 0. {
-        direction = sight;
-    }
     shot.hit = None;
-    shot.end = shot.muzzle + direction * FLIGHT_RANGE;
     Flight {
         shot,
         position: shot.muzzle,
-        velocity: direction * MUZZLE_SPEED,
+        velocity: Vec3::ZERO,
         travelled: 0.,
         in_barrel: true,
         energy: 1.,
-        power: 1.,
+        rifle: default(),
+        #[cfg(test)]
+        power: None,
     }
+    .with_rifle(default())
 }
 
 /// Advances a bullet by `dt`. The first call also checks the barrel, from the
@@ -4177,7 +4218,7 @@ pub fn fly_moving<'a>(
             None => (None, &mut map.2[stations[i - players.len()].0]),
         };
         let previous = health.hp;
-        health.wound_with(region, right, energy * flight.power);
+        health.wound_with(region, right, energy * flight.power_on(region, point));
         flight.shot.hit = None;
         flight.shot.end = point;
         flight.shot.strike = Some(Strike {
@@ -4199,7 +4240,7 @@ pub fn fly_moving<'a>(
     // Spinners it met before any body turn (#851).
     for &(spinner, before, point, ray, energy) in &path.spins {
         if before <= reached {
-            map.strike_spinner(spinner, point, ray, energy * flight.power);
+            map.strike_spinner(spinner, point, ray, energy * flight.power(point));
         }
     }
     if victim.is_some() {
@@ -5411,6 +5452,7 @@ mod tests {
     }
 
     use crate::sim::MUZZLE;
+    use crate::sim::material::Material;
 
     fn shoot(map: &mut Range, origin: Vec3, point: Vec3) -> Shot {
         let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (point - origin).normalize());
@@ -5437,6 +5479,94 @@ mod tests {
         assert!(time > 8. / 64.);
     }
     #[test]
+    fn the_range_cover_line_teaches_wood_steel_and_masonry_apart() {
+        // Painted wood, steel and masonry panels stand side by side 35 m
+        // downrange. From the firing line a round passes the wood and leaves
+        // an exit mark on its far face; steel and masonry stop it on the
+        // near face. The prediction and the server agree on every one.
+        use crate::sim::material::Finish;
+        let mut map = Range::layout();
+        let panel = |map: &Range, name: &str| {
+            map.0
+                .iter()
+                .find(|s| s.name == name && (s.pose.translation.z + 35.).abs() < 0.01)
+                .map(|s| (s.pose.translation, s.size.z, s.material))
+                .unwrap_or_else(|| panic!("no {name} panel on the cover line"))
+        };
+        for (name, base, passes) in [
+            ("wood", Base::Wood, true),
+            ("metal", Base::Steel, false),
+            ("concrete", Base::Masonry, false),
+        ] {
+            let (centre, thickness, material) = panel(&map, name);
+            assert_eq!(material.base, base, "{name}");
+            assert_eq!(
+                material.finish == Finish::Paint,
+                name == "wood",
+                "only the wooden panel is painted"
+            );
+            for (yaw, range) in [(0_f32, 35.), (-0.5, 10.)] {
+                // From the firing line, then from the track's west side at
+                // 0.5 rad, where the round flies on away from the dummies.
+                let eye = centre + Quat::from_rotation_y(yaw) * Vec3::Z * range + Vec3::Y * 0.45;
+                let aim = centre + Vec3::Y * 0.45;
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (aim - eye).normalize());
+                let shot = map.shoot(eye, rot, MUZZLE);
+                let (predicted, _) = predict_static(&map, shot, &[], 1. / 64.).unwrap();
+                let mut landed = shot;
+                resolve(&mut map, &mut landed, std::iter::empty());
+                let near = centre.z + thickness * 0.5;
+                let same = |a: Option<Hit>, b: Option<Hit>| {
+                    a.map(|h| (h.surface, h.point)) == b.map(|h| (h.surface, h.point))
+                };
+                assert!(same(predicted.entry, landed.entry), "{name} {yaw}");
+                assert!(same(predicted.hit, landed.hit), "{name} {yaw}");
+                if passes {
+                    let entry = landed.entry.expect("the round passes the wood");
+                    assert_eq!(entry.material, material);
+                    assert!((entry.point.z - near).abs() < 0.005);
+                    let next = landed.hit.map_or(landed.end, |h| h.point);
+                    let (exit, normal) = exit_wound(&map, &entry, next - entry.point)
+                        .expect("an exit mark on the far face");
+                    assert!(
+                        (exit.z - (near - thickness)).abs() < 0.005,
+                        "{name} {yaw}: {exit}"
+                    );
+                    assert!(normal.dot(Vec3::NEG_Z) > 0.99, "faces downrange: {normal}");
+                    // Along its path: an angled shot comes out further across.
+                    let across = (exit - entry.point).x;
+                    assert!(
+                        if yaw == 0. {
+                            across.abs() < 0.01
+                        } else {
+                            across > 0.02
+                        },
+                        "{yaw}: {across}"
+                    );
+                } else {
+                    let hit = landed.hit.expect("the panel stops the round");
+                    assert_eq!((hit.name, hit.material), (name, material));
+                    assert!((hit.point.z - near).abs() < 0.005, "{name} {yaw}: {hit:?}");
+                    assert!(landed.entry.is_none(), "{name} {yaw}");
+                }
+            }
+        }
+        // The brick-faced building east of the track is masonry, as it looks
+        // and sounds, so its 30 cm side walls stop rounds. The timber shed
+        // across the track lets them through.
+        for (x, stops) in [(7.9_f32, true), (-10.9, false)] {
+            let siding = (map.0.iter())
+                .position(|s| s.name == "siding" && (s.pose.translation.x - x).abs() < 0.01)
+                .unwrap();
+            let wall = map.0[siding].pose.translation;
+            let eye = wall + vec3(if x > 0. { -6. } else { 6. }, 0., 0.);
+            let shot = shoot(&mut map, eye, wall);
+            let first = shot.entry.or(shot.hit).unwrap();
+            assert_eq!(first.surface, siding);
+            assert_eq!(shot.entry.is_none(), stops, "siding at x = {x}");
+        }
+    }
+    #[test]
     fn a_body_near_the_path_or_the_moving_plate_defers_the_prediction() {
         let eye = vec3(0., 1.6, 0.);
         let mut map = Range::default();
@@ -5460,14 +5590,15 @@ mod tests {
             map.block("wall", vec3(0., 0., -distance), vec3(60., 60., 0.2), 0);
             let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
             resolve(&mut map, &mut shot, std::iter::empty());
-            let below = bullet_drop(distance) - bullet_drop(distance.min(ZERO_RANGE));
+            let below = bullet_drop(distance, MUZZLE_SPEED)
+                - bullet_drop(distance.min(ZERO_RANGE), MUZZLE_SPEED);
             let point = shot.hit.unwrap().point;
             assert!(
                 (point.y - (eye.y - below)).abs() < 0.003 && point.x.abs() < 0.003,
                 "{distance} m: {point}"
             );
         }
-        assert!(bullet_drop(249.) - bullet_drop(ZERO_RANGE) > 0.3);
+        assert!(bullet_drop(249., MUZZLE_SPEED) - bullet_drop(ZERO_RANGE, MUZZLE_SPEED) > 0.3);
     }
     #[test]
     fn bullets_take_time_so_crossing_targets_need_lead() {
@@ -5815,21 +5946,20 @@ mod tests {
         }
     }
     #[test]
-    fn every_surface_has_a_penetration_class() {
-        // A new solid or converted-map material must say how deep a round
-        // passes through it rather than fall back to a guess (#167).
+    fn every_surface_has_a_material() {
+        // A new solid or converted-map material must say what a round meets
+        // rather than fall back to a guess (#167).
         let names = crate::sim::maps::SOLID_NAMES
             .iter()
             .chain(&crate::sim::maps::PHYSICAL_SURFACES)
-            // Synthesized cover: vehicles, tree trunks and terrain.
-            .chain(&["metal", "trunk", "ground"]);
+            // Synthesized cover: vehicles, tree trunks and terrain, and
+            // the door leaves and windows maps add.
+            .chain(&["metal", "trunk", "ground"])
+            .chain(&[crate::sim::doors::NAME, crate::sim::glass::NAME]);
         for name in names {
-            assert!(
-                penetration_class(name).is_some(),
-                "{name} has no penetration class"
-            );
+            assert!(Material::of_name(name).is_some(), "{name} has no material");
         }
-        assert_eq!(penetration_class("unknown"), None);
+        assert_eq!(Material::of_name("unknown"), None);
     }
     #[test]
     fn thin_plates_stop_bullets_and_pierced_panels_record_entry_at_any_tick_rate() {
@@ -5944,6 +6074,83 @@ mod tests {
         }
         for region in [Region::Chest, Region::Abdomen, Region::Pelvis] {
             assert!(torso.contains(&region), "covered {torso:?}");
+        }
+    }
+    #[test]
+    fn the_suppressed_carbine_kills_with_one_headshot_far_away_and_one_chest_hit_to_sixty_metres() {
+        use crate::sim::RifleVariant::Suppressed;
+        for distance in [20., 59., 120.] {
+            assert_eq!(hit_with(Suppressed, distance, 1.66), (Region::Head, 0));
+        }
+        for (distance, dead) in [(20., true), (59., true), (75., false)] {
+            let (region, left) = hit_with(Suppressed, distance, 1.3);
+            assert_eq!((region, left == 0), (Region::Chest, dead), "{distance} m");
+        }
+    }
+    #[test]
+    fn pistol_bullets_are_slower_and_fall_sooner() {
+        use crate::sim::RifleVariant;
+        let land = |rifle: RifleVariant| {
+            let mut map = Range::default();
+            let shot = map.shoot(vec3(0., 30., 0.), Quat::IDENTITY, MUZZLE);
+            let mut flight = launch(&map, shot, std::iter::empty()).with_rifle(rifle);
+            let mut ticks = 0;
+            while flight.position.z > -100. {
+                fly(&mut map, &mut flight, std::iter::empty(), 1. / 64.);
+                ticks += 1;
+            }
+            (ticks, flight.position.y)
+        };
+        let (rifle, pistol) = (land(RifleVariant::Service), land(RifleVariant::Pistol));
+        assert!(pistol.0 > rifle.0 * 2, "{rifle:?} {pistol:?}");
+        assert!(
+            (0.2..0.5).contains(&(rifle.1 - pistol.1)),
+            "{rifle:?} {pistol:?}"
+        );
+    }
+    /// What one shot of `rifle` at `height` does to a soldier `distance` off.
+    fn hit_with(rifle: crate::sim::RifleVariant, distance: f32, height: f32) -> (Region, u8) {
+        let mut map = Range::default();
+        let target = Player::default();
+        let shot = map.shoot(vec3(0., height, distance), Quat::IDENTITY, MUZZLE);
+        // The server converges the bore on the soldier in the sights.
+        let body = std::iter::once(Body::player(&target));
+        let mut flight = launch(&map, shot, body).with_rifle(rifle);
+        let mut health = target.health;
+        while fly(
+            &mut map,
+            &mut flight,
+            [(7, Body::player(&target), &mut health)].into_iter(),
+            1. / 64.,
+        )
+        .is_none()
+        {}
+        let strike = flight.shot.strike.expect("the round strikes the target");
+        (strike.region, health.hp)
+    }
+    #[test]
+    fn a_pistol_shot_to_the_head_kills_within_fifty_metres() {
+        use crate::sim::RifleVariant::Pistol;
+        for distance in [5., 20., 45.] {
+            assert_eq!(hit_with(Pistol, distance, 1.66), (Region::Head, 0));
+        }
+        assert!(
+            hit_with(Pistol, 65., 1.75).1 > 0,
+            "farther off it only wounds"
+        );
+        let chest = hit_with(Pistol, 20., 1.3);
+        assert_eq!(chest, (Region::Chest, 8), "the chest still takes two");
+    }
+    #[test]
+    fn any_two_pistol_hits_to_the_torso_kill_within_thirty_metres() {
+        let pistol = crate::sim::RifleVariant::Pistol.specs();
+        let torso = [Region::Chest, Region::Abdomen, Region::Pelvis];
+        for (first, second) in torso.iter().flat_map(|a| torso.map(|b| (*a, b))) {
+            let mut health = Health::default();
+            health.wound_with(first, false, pistol.power_at(30.));
+            assert!(health.hp > 0, "one hit to the {first:?} is survivable");
+            health.wound_with(second, false, pistol.power_at(30.));
+            assert_eq!(health.hp, 0, "{first:?} then {second:?}");
         }
     }
     #[test]

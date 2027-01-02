@@ -146,7 +146,8 @@ fn fragments_reach_past_the_blast_and_thin_out() {
         near > middle && middle > far && far > 0.,
         "{near} {middle} {far}"
     );
-    assert_eq!(blast(&map, burst, vec3(0., 0., 8.), 1.75), 0);
+    assert_eq!(blast(&map, burst, vec3(0., 0., BLAST_RADIUS + 1.), 1.75), 0);
+    assert!(blast(&map, burst, vec3(0., 0., BLAST_RADIUS - 1.), 1.75) > 0);
     assert_eq!(mean(FRAGMENT_RADIUS + 1.), 0.);
 }
 
@@ -168,8 +169,16 @@ fn stages_run_in_order_and_fill_the_reload() {
 }
 
 #[test]
-fn two_spares_reload_while_still_and_then_the_launcher_is_empty() {
+fn launcher_handling_and_reload() {
     let map = Range::layout();
+    two_spares_reload_while_still_and_then_the_launcher_is_empty(&map);
+    a_reload_carries_on_at_a_walk_and_waits_out_a_sprint(&map);
+    the_launcher_is_slow_to_raise_carry_and_aim(&map);
+    a_sprint_cannot_launch_and_a_walk_can(&map);
+    a_peek_cannot_launch_until_the_soldier_is_upright_again(&map);
+}
+
+fn two_spares_reload_while_still_and_then_the_launcher_is_empty(map: &Range) {
     let mut p = shouldered();
     for left in [2, 1, 0] {
         assert!(p.fire_rocket().is_some());
@@ -179,9 +188,9 @@ fn two_spares_reload_while_still_and_then_the_launcher_is_empty() {
             break;
         }
         let mut ticks = 0;
-        p.tick(&map, false, true, DT);
+        p.tick(map, false, true, DT);
         while !p.rocket_loaded {
-            p.tick(&map, false, false, DT);
+            p.tick(map, false, false, DT);
             assert!(p.rocket_loaded || p.fire_rocket().is_none());
             ticks += 1;
             assert!(ticks < 1000);
@@ -193,43 +202,40 @@ fn two_spares_reload_while_still_and_then_the_launcher_is_empty() {
     assert!(!p.carries(WeaponSlot::Rocket));
 }
 
-#[test]
-fn a_reload_carries_on_at_a_walk_and_waits_out_a_sprint() {
-    let map = Range::layout();
+fn a_reload_carries_on_at_a_walk_and_waits_out_a_sprint(map: &Range) {
     let mut p = shouldered();
     p.rocket_loaded = false;
-    p.tick(&map, false, true, DT);
+    p.tick(map, false, true, DT);
     // Halfway through seating the new round.
     while Stage::at(p.rocket_reload) < (Stage::Load, 0.5) {
-        p.tick(&map, false, false, DT);
+        p.tick(map, false, false, DT);
     }
     let left = p.rocket_reload;
     let ahead = vec2(0., -1.);
-    p.walk(&map, ahead, false, DT);
-    p.tick(&map, false, false, DT);
+    p.walk(map, ahead, false, DT);
+    p.tick(map, false, false, DT);
     assert!(p.rocket_reload < left, "a walk carries on");
     p.jog = true;
-    p.walk(&map, ahead, false, DT);
-    p.tick(&map, false, false, DT);
+    p.walk(map, ahead, false, DT);
+    p.tick(map, false, false, DT);
     assert!(p.rocket_reload > left, "the stage starts over");
     assert_eq!(Stage::at(p.rocket_reload), (Stage::Load, 0.));
     let held = p.rocket_reload;
     for _ in 0..64 {
-        p.tick(&map, false, false, DT);
+        p.tick(map, false, false, DT);
     }
     assert_eq!(p.rocket_reload, held, "and waits");
     p.jog = false;
-    p.walk(&map, ahead, false, DT);
-    p.tick(&map, false, false, DT);
+    p.walk(map, ahead, false, DT);
+    p.tick(map, false, false, DT);
     assert!(p.rocket_reload < held, "and goes on at a walk");
     // Putting the launcher away abandons the change of round.
     p.switch_weapon(WeaponSlot::Rifle);
-    p.tick(&map, false, false, DT);
+    p.tick(map, false, false, DT);
     assert_eq!((p.rocket_reload, p.rockets), (0., 2));
 }
 
-#[test]
-fn the_launcher_is_slow_to_raise_carry_and_aim() {
+fn the_launcher_is_slow_to_raise_carry_and_aim(map: &Range) {
     let mut p = rocketeer();
     assert!(p.switch_weapon(WeaponSlot::Rocket));
     assert_eq!(p.equip, RAISE_SECONDS);
@@ -238,13 +244,12 @@ fn the_launcher_is_slow_to_raise_carry_and_aim() {
     assert_eq!(p.equip, STOW_SECONDS);
     const { assert!(STOW_SECONDS > EQUIP_SECONDS && RAISE_SECONDS > STOW_SECONDS) };
 
-    let map = Range::layout();
     let pace = |slot| {
         let mut p = rocketeer();
         p.slot = slot;
         p.jog = true;
         for _ in 0..64 {
-            p.walk(&map, vec2(0., -1.), false, DT);
+            p.walk(map, vec2(0., -1.), false, DT);
         }
         p.speed.xz().length()
     };
@@ -252,21 +257,31 @@ fn the_launcher_is_slow_to_raise_carry_and_aim() {
     assert!((heavy / light - PACE).abs() < 0.02, "{heavy} of {light}");
 }
 
-#[test]
-fn a_sprint_cannot_launch_and_a_walk_can() {
-    let map = Range::layout();
+fn a_sprint_cannot_launch_and_a_walk_can(map: &Range) {
     let ahead = vec2(0., -1.);
     let mut p = shouldered();
     p.jog = true;
-    p.walk(&map, ahead, false, DT);
+    p.walk(map, ahead, false, DT);
     assert!(p.sprinting && p.fire_rocket().is_none());
     assert!(p.rocket_loaded, "the round is kept");
     // The key without a forward step is no sprint.
-    p.walk(&map, vec2(1., 0.), false, DT);
+    p.walk(map, vec2(1., 0.), false, DT);
     assert!(!p.sprinting);
     p.jog = false;
-    p.walk(&map, ahead, false, DT);
+    p.walk(map, ahead, false, DT);
     assert!(p.fire_rocket().is_some());
+}
+
+fn a_peek_cannot_launch_until_the_soldier_is_upright_again(map: &Range) {
+    for side in [-1, 1] {
+        let mut p = shouldered();
+        let lean = |p: &mut Player, side| (0..64).for_each(|_| p.peek(map, side, DT));
+        lean(&mut p, side);
+        assert!(p.peeking() && p.fire_rocket().is_none(), "side {side}");
+        assert!(p.rocket_loaded, "the round is kept");
+        lean(&mut p, 0);
+        assert!(p.fire_rocket().is_some(), "side {side}");
+    }
 }
 
 #[test]

@@ -324,7 +324,7 @@ fn chart(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<Grid> {
 
 /// Rasterise the map into RGBA texels. Returns the texture size and the
 /// world rectangle it covers.
-fn draw(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
+pub(super) fn draw(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
     let grid = chart(map, res)?;
     let size = grid.size;
     let mut pixels = vec![0; grid.cells.len() * 4];
@@ -1004,7 +1004,11 @@ pub(super) fn contacts(
                     feet: pose.feet,
                     speed: pose.speed.xz().length(),
                     alive: pose.alive(),
-                    shots: flashes.remotes.get(&pose.id).map(|f| f.shots()),
+                    shots: flashes
+                        .remotes
+                        .get(&pose.id)
+                        .filter(|f| !f.suppressed())
+                        .map(|f| f.shots()),
                 });
             }
             contacts.observe(now, &listeners, &enemies, |e| {
@@ -1279,6 +1283,7 @@ mod tests {
             rocket: false,
             limp: crate::injury::Limp::None,
             action: Default::default(),
+            pistol: false,
         };
         let red = scene::color(hud_style::ALERT_RED);
         for (mine, opponent) in [

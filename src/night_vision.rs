@@ -534,7 +534,7 @@ mod tests {
         for frame in 0..(seconds / dt) as usize {
             let now = frame as f32 * dt;
             if now >= next {
-                flash.trigger();
+                flash.trigger(crate::sim::RifleVariant::default());
                 next += interval;
             }
             nvg.step(dt, 0.18, flash.intensity() * 0.8);

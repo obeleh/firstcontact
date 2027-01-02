@@ -5,13 +5,15 @@ use std::path::Path;
 #[cfg(feature = "client")]
 pub const PALE_STONE: u32 = 0xd6d0c2;
 #[cfg(feature = "client")]
+pub const COBBLESTONE: u32 = 0x999890;
+#[cfg(feature = "client")]
 pub const PALETTE: &[(u32, &str)] = &[
     (0xd6b997, "clay_plaster.jpg"),
     (0xc39f7c, "clay_plaster.jpg"),
     (0xffffff, "marble_tiles.jpg"),
     (0x8f4a35, "red_brick_03.jpg"),
     (0x5e3523, "large_red_bricks.jpg"),
-    (0x999890, "cobblestone_square.jpg"),
+    (COBBLESTONE, "cobblestone_square.jpg"),
     (0x909090, "cracked_concrete_wall.jpg"),
     (0x42484a, "painted_metal_shutter.jpg"),
     (0x3d4248, "grey_roof_tiles.jpg"),
@@ -417,7 +419,7 @@ fn scene_hash_and_resource_boundaries() {
 }
 
 #[test]
-fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
+fn fir_lods_keep_needle_geometry_within_mesh_and_texture_budgets() {
     let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
     assert_eq!(&raw[0..4], b"glTF");
     let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
@@ -452,15 +454,8 @@ fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
             "fir.glb mesh {mi} must contain needle-card vertices in green sprig UV region (u > 0.15), got {needle_verts}"
         );
     }
-}
 
-/// Three bark textures once shipped in the file without any use (2.3 MB).
-#[test]
-fn fir_glb_only_carries_textures_its_materials_use() {
-    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
-    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
-    let gltf: serde_json::Value =
-        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
+    // Three unused bark textures once added 2.3 MB to the file.
     let used: std::collections::HashSet<_> = gltf["materials"]
         .as_array()
         .unwrap()
@@ -477,16 +472,7 @@ fn fir_glb_only_carries_textures_its_materials_use() {
         .map(|t| gltf["textures"][t as usize]["source"].as_u64().unwrap())
         .collect();
     assert_eq!(used.len(), gltf["images"].as_array().unwrap().len());
-}
 
-#[test]
-fn fir_glb_stays_within_triangle_budget_for_both_lods() {
-    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
-    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
-    let gltf: serde_json::Value =
-        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
-    let accs = gltf["accessors"].as_array().unwrap();
-    let meshes = gltf["meshes"].as_array().unwrap();
     let tri_count = |mi: usize| -> usize {
         meshes[mi]["primitives"]
             .as_array()

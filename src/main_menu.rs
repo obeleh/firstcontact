@@ -11,7 +11,8 @@ use bevy::render::view::ColorGrading;
 
 /// A preview must not make a missing optional map prevent startup.
 pub(super) fn preview(seed: u64) -> (Range, Player) {
-    let levels = [Level::Range, Level::Embassy, Level::Castle];
+    // The converted Castle does not hold up as a backdrop.
+    let levels = [Level::Range, Level::Embassy];
     let level = levels[seed as usize % levels.len()];
     if let Ok(world) = maps::load(level) {
         return (world, level.spawn(0));
@@ -31,11 +32,12 @@ pub(super) fn hide_hud(
             Without<ChildOf>,
             Without<night_vision::WorldViewport>,
             Without<MenuPanel>,
-            Without<NotesPanel>,
             Without<browser::ServerPanel>,
             Without<settings::Root>,
             Without<theater::Root>,
             Without<host::Root>,
+            Without<super::loading_screen::Root>,
+            Without<super::loading_screen::Veil>,
         ),
     >,
     mut hidden: Local<Vec<Entity>>,
@@ -74,18 +76,16 @@ pub(super) enum Choice {
     Range,
     Replays,
     Settings,
-    Changelog,
     Quit,
 }
 
 impl Choice {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::Join,
         Self::Host,
         Self::Range,
         Self::Replays,
         Self::Settings,
-        Self::Changelog,
         Self::Quit,
     ];
 
@@ -96,7 +96,6 @@ impl Choice {
             Self::Range => "SHOOTING RANGE",
             Self::Replays => "REPLAYS",
             Self::Settings => "SETTINGS",
-            Self::Changelog => "CHANGELOG",
             Self::Quit => "QUIT",
         }
     }
@@ -107,73 +106,14 @@ const BUTTON: Color = Color::srgba(0.10, 0.14, 0.13, 0.92);
 const HOVERED: Color = Color::srgba(0.20, 0.27, 0.24, 0.96);
 const PRESSED: Color = Color::srgb(1., 0.68, 0.33);
 
-#[derive(Component)]
-pub(super) struct NotesPanel;
-
-#[derive(Component, Clone, Copy)]
-pub(super) enum Page {
-    Newer,
-    Older,
-    Back,
-}
-
-#[derive(Component, Default)]
-pub(super) struct Notes {
-    pages: Vec<String>,
-    current: Option<usize>,
-}
-
-impl Notes {
-    fn open(&mut self) {
-        if self.pages.is_empty() {
-            let history = settings::game_root()
-                .and_then(|root| std::fs::read_to_string(root.join("assets/changelog.txt")).ok())
-                .unwrap_or_default();
-            let lines: Vec<_> = history.lines().filter(|s| !s.trim().is_empty()).collect();
-            self.pages = lines
-                .chunks(4)
-                .enumerate()
-                .map(|(i, group)| {
-                    format!(
-                        "CHANGELOG   /   {} of {}\n\n{}",
-                        i + 1,
-                        lines.len().div_ceil(4),
-                        group.join("\n\n")
-                    )
-                })
-                .collect();
-            if self.pages.is_empty() {
-                self.pages
-                    .push("CHANGELOG\n\nThis build has no bundled release notes.".into());
-            }
-        }
-        self.current = Some(0);
-    }
-}
-
 pub(super) fn setup(mut commands: Commands) {
-    card(
-        &mut commands,
-        (NotesPanel, GlobalZIndex(26)),
-        Some(Subtitle::History),
-        &[
-            (Page::Older, "OLDER"),
-            (Page::Newer, "NEWER"),
-            (Page::Back, "BACK   /   ESC"),
-        ],
-    );
     let buttons = Choice::ALL.map(|choice| (choice, choice.label()));
     card(
         &mut commands,
         (MenuPanel, GlobalZIndex(25)),
-        Some(Subtitle::Version),
+        Some(format!("v{}", crate::version())),
         &buttons,
     );
-}
-
-pub(super) enum Subtitle {
-    Version,
-    History,
 }
 
 /// A hidden full-window panel tagged with `panel`, with a card in the
@@ -182,7 +122,7 @@ pub(super) enum Subtitle {
 pub(super) fn card<C: Component + Copy>(
     commands: &mut Commands,
     panel: impl Bundle,
-    subtitle: Option<Subtitle>,
+    subtitle: Option<String>,
     buttons: &[(C, &'static str)],
 ) {
     commands
@@ -202,11 +142,7 @@ pub(super) fn card<C: Component + Copy>(
         .with_children(|root| {
             root.spawn((
                 Node {
-                    width: px(if matches!(subtitle, Some(Subtitle::History)) {
-                        680
-                    } else {
-                        380
-                    }),
+                    width: px(380),
                     max_width: percent(90),
                     padding: UiRect::all(px(28)),
                     flex_direction: FlexDirection::Column,
@@ -226,13 +162,8 @@ pub(super) fn card<C: Component + Copy>(
                     TextColor(ACCENT),
                 ));
                 if let Some(subtitle) = subtitle {
-                    let notes = matches!(subtitle, Subtitle::History);
-                    let mut line = card.spawn((
-                        Text::new(if notes {
-                            String::new()
-                        } else {
-                            format!("v{}", crate::version())
-                        }),
+                    card.spawn((
+                        Text::new(subtitle),
                         TextFont {
                             font_size: FontSize::Px(13.),
                             ..default()
@@ -243,9 +174,6 @@ pub(super) fn card<C: Component + Copy>(
                             ..default()
                         },
                     ));
-                    if notes {
-                        line.insert(Notes::default());
-                    }
                 }
                 for &(tag, label) in buttons {
                     card.spawn((
@@ -323,10 +251,6 @@ pub(super) fn update(
     ),
     link: Option<Res<net::Client>>,
     mut panel: Single<&mut Node, With<MenuPanel>>,
-    mut notes_panel: Single<&mut Node, (With<NotesPanel>, Without<MenuPanel>)>,
-    mut notes_line: Single<(&mut Notes, &mut Text)>,
-    mut pages: Query<(Entity, &Page, PointerState, &mut BackgroundColor), Without<Choice>>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
     mut buttons: Buttons<Choice>,
     mut c: ResMut<Controls>,
     mut cursor: Single<&mut CursorOptions>,
@@ -337,48 +261,11 @@ pub(super) fn update(
         menu.open = false;
     }
     let available = menu.open && !browser.open && !prefs.open && !theater.open && !hosting.open;
-    let (notes, text) = &mut *notes_line;
-    if !available {
-        notes.current = None;
-    }
-
-    if let Some(page) = notes.current {
-        for (_, action, state, mut color) in &mut pages {
-            color.set_if_neq(BackgroundColor(shade(state.pressed(), state.hovered())));
-            if state.just_pressed() {
-                notes.current = match action {
-                    Page::Older => Some((page + 1).min(notes.pages.len() - 1)),
-                    Page::Newer => Some(page.saturating_sub(1)),
-                    Page::Back => None,
-                };
-            }
-        }
-        if keys.is_some_and(|k| k.just_pressed(KeyCode::Escape)) {
-            notes.current = None;
-        }
-        if let Some(index) = notes.current
-            && text.0 != notes.pages[index]
-        {
-            text.0.clone_from(&notes.pages[index]);
-        }
-    }
-    let display = if notes.current.is_some() {
+    let display = if available {
         Display::Flex
     } else {
         Display::None
     };
-    if notes_panel.display != display {
-        notes_panel.display = display;
-        for (entity, _, state, mut color) in &mut pages {
-            if state.pressed() {
-                commands.entity(entity).remove::<Pressed>();
-            }
-            color.0 = BUTTON;
-        }
-    }
-
-    let root = available && notes.current.is_none();
-    let display = if root { Display::Flex } else { Display::None };
     let reset = panel.display != display;
     if reset {
         panel.display = display;
@@ -398,7 +285,7 @@ pub(super) fn update(
             continue;
         }
         color.set_if_neq(BackgroundColor(shade(state.pressed(), state.hovered())));
-        if !root || !state.just_pressed() {
+        if !available || !state.just_pressed() {
             continue;
         }
         match choice {
@@ -417,7 +304,6 @@ pub(super) fn update(
                 menu.open = false;
             }
             Choice::Replays => theater.show(settings::replays_dir()),
-            Choice::Changelog => notes.open(),
             Choice::Settings => prefs.open = true,
             Choice::Quit => {
                 exit.write(AppExit::Success);
@@ -564,6 +450,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_menu_leaves_the_loading_screen_over_the_world() {
+        let mut app = App::new();
+        app.insert_resource(MainMenu { open: true })
+            .add_systems(Update, hide_hud);
+        let screen = app
+            .world_mut()
+            .spawn((Node::default(), super::super::loading_screen::Root))
+            .id();
+        let veil = app
+            .world_mut()
+            .spawn((Node::default(), super::super::loading_screen::Veil))
+            .id();
+        app.update();
+        for node in [screen, veil] {
+            assert_eq!(
+                app.world().get::<Visibility>(node),
+                Some(&Visibility::Inherited)
+            );
+        }
+    }
+
     fn app() -> App {
         let mut app = App::new();
         app.add_message::<AppExit>()
@@ -694,26 +602,6 @@ mod tests {
         app.update();
         assert!(!app.world().resource::<MainMenu>().open);
         assert!(!shown(&mut app));
-    }
-
-    #[test]
-    fn changelog_returns_to_menu_on_escape() {
-        let mut app = app();
-        press(&mut app, Choice::Changelog);
-        app.update();
-        assert!(!shown(&mut app));
-        let world = app.world_mut();
-        let text = world
-            .query_filtered::<&Text, With<Notes>>()
-            .single(world)
-            .unwrap();
-        assert!(text.0.starts_with("CHANGELOG"));
-        let mut keys = ButtonInput::default();
-        keys.press(KeyCode::Escape);
-        app.insert_resource(keys);
-        app.update();
-        app.update();
-        assert!(shown(&mut app));
     }
 
     #[test]

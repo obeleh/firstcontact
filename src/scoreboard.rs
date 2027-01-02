@@ -173,7 +173,8 @@ pub fn summary(game: Option<Match>, map: &str, players: usize) -> String {
     format!("GOLD {gold} : {blue} BLUE  |  {time}  |  {map}")
 }
 
-fn status(hp: Option<u8>) -> (String, Color) {
+/// How a soldier is doing and its colour, here and over their head with O.
+pub fn status(hp: Option<u8>) -> (String, Color) {
     let (label, tint) = match hp {
         None => ("-", TEXT_DIM),
         Some(0) => ("DEAD", Color::srgba(0.50, 0.55, 0.55, 0.6)),
@@ -825,9 +826,11 @@ mod tests {
         for role in crate::sim::UnitRole::ALL {
             for rifle in role.rifles() {
                 let label = rifle.specs().label;
-                use crate::sim::RifleVariant::{SniperBolt, SniperHeavy};
+                use crate::sim::RifleVariant::{SniperBolt, SniperHeavy, Suppressed};
                 let icon = if matches!(rifle, SniperBolt | SniperHeavy) {
                     Icon::Sniper
+                } else if *rifle == Suppressed {
+                    Icon::Suppressed
                 } else {
                     Icon::Rifle
                 };

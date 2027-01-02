@@ -180,10 +180,10 @@ at one or select the relevant IDs through MCP. These local placement
 shortcuts search flat native maps. The agent can also design its own geometry
 directly using world coordinates.
 
-The F7 history shows the current step and nearby changes. Use undo and redo
-repeatedly to move through up to 64 changes, including edits made at other
-pins. A new accepted change drops the redo branch. The history lasts for
-the editing session. Saving stores the map, never the undo stack. F6 has its
+F7 and MCP share the latest 100 edits per layer across all pins and admins.
+A new edit after undo drops the redo branch. Appending a 101st edit drops
+the oldest entry. History lasts for the editing session.
+Saving stores the map, never the undo stack. F6 has its
 own undo stack. Switching between F6 geometry edits and F7 starts fresh history.
 
 ## Where you give the instruction
@@ -421,9 +421,9 @@ a translucent pool detail for the surface.
 
 Use `models`, `plants` and `lights` to append placements. Remove instances
 with `remove_models`, `remove_plants`, `remove_lights` or `remove_details`.
-Removing a model leaves its separate collision untouched. Check the
-collision layer before committing. Refresh indices after each edit because
-the last instance may move into a deleted slot. Split large requests if
+Removing models or loose details leaves separate collision untouched.
+Check the collision hit and nearby compounds before removing visuals.
+Refresh indices after each edit because the last instance may move into a deleted slot. Split large requests if
 the edit or inverse exceeds the network budget.
 
 ### Edit structures with separate collision and visible parts
@@ -436,18 +436,23 @@ candidate detail's `id`, shape, texture, centre `offset` and full
 membership in the view before selecting them. Omit unrelated objects
 and assign each detail to only one box.
 
+Use `preview_object(selection, operation)` for both compound operations.
 Pass up to 256 components to `remove_compound`, including tilted pieces.
 Only upright boxes support `level_compound`, limited to 16 components.
-Each component accepts up to 64 details. On dense maps, move the pin
+Each removal needs 1–64 ungrouped static details per box. Together they
+must span the body and reach the upper part of the box. A bare collision
+box cannot be removed this way. On dense maps, move the pin
 closer to find candidates omitted from the first 768 matches. These examples use IDs from the original bundled Temple map.
-Read fresh IDs on other layouts or after any change.
+Read fresh IDs on other layouts or after any change. The removal example
+shows the full tool arguments. Replace the selection with your current ticket.
 
 ```json
-{"kind":"remove_compound","components":[{"solid":"solid-238","parts":["detail-1911","detail-1912","detail-1913","detail-1914","detail-1915"]},{"solid":"solid-239","parts":["detail-1916","detail-1917","detail-1918","detail-1919","detail-1920"]}]}
+{"selection":123,"operation":{"kind":"remove_compound","components":[{"solid":"solid-238","parts":["detail-1911","detail-1912","detail-1913","detail-1914","detail-1915"]},{"solid":"solid-239","parts":["detail-1916","detail-1917","detail-1918","detail-1919","detail-1920"]}]}}
 ```
 
 This removes two collision boxes and exactly the listed details. Include
 every visual layer you want gone. Independent rock models stay in place.
+For leveling, pass the following as the `operation` argument.
 
 ```json
 {"kind":"level_compound","components":[{"solid":"solid-294","parts":["detail-2343"],"translate":["detail-2344","detail-2345","detail-2346","detail-2347","detail-2348"]},{"solid":"solid-295","parts":["detail-2353"],"translate":["detail-2354","detail-2355","detail-2356","detail-2357","detail-2358"]}],"top_m":3.08}

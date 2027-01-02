@@ -405,9 +405,9 @@ pub(super) fn draw(
     shadow: Res<ShadowOnlyMaterial>,
 ) {
     for (entity, parent, mut sling, mut visible, mesh) in &mut slings {
-        let shown = looks
-            .iter()
-            .any(|(l, v)| l.owner == sling.owner && *v != Visibility::Hidden);
+        let shown = looks.iter().any(|(l, v)| {
+            l.owner == sling.owner && l.look != super::Look::Pistol && *v != Visibility::Hidden
+        });
         visible.set_if_neq(if shown {
             Visibility::Inherited
         } else {

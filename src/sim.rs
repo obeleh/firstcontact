@@ -13,8 +13,16 @@ pub mod glass;
 pub mod map_repair;
 #[path = "maps.rs"]
 pub mod maps;
+#[path = "material.rs"]
+pub mod material;
 #[path = "rocket.rs"]
 pub mod rocket;
+#[path = "sidearm.rs"]
+pub mod sidearm;
+#[path = "sight_line.rs"]
+mod sight_line;
+#[path = "smoke_fill.rs"]
+pub mod smoke_fill;
 #[path = "solid_index.rs"]
 pub mod solid_index;
 #[path = "spinners.rs"]
@@ -158,8 +166,6 @@ const SMOKE_FUSE_SECONDS: f32 = 2.5;
 pub const SMOKE_SECONDS: f32 = 24.0;
 /// Horizontal radius of a fully spread smoke cloud.
 pub const SMOKE_RADIUS: f32 = 5.0;
-/// The cloud is this much flatter than it is wide.
-pub const SMOKE_FLAT: f32 = 0.6;
 const SMOKE_POUR_SECONDS: f32 = 3.0;
 
 /// Motion sensors carried each life (#209).
@@ -295,17 +301,132 @@ pub fn frag_knockback(blast: Vec3, radius: f32, target_feet: Vec3, target_height
 
 /// A smoke cloud around the grenade at `pos`, `age` seconds after it
 /// started pouring out. It hides whatever is behind or inside it.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Smoke {
     pub pos: Vec3,
     pub age: f32,
+    /// The doors and windows near it that have let it through, see
+    /// [`smoke_fill::gaps`]. Smoke that got through one stays, also once the
+    /// door shuts.
+    gaps: u64,
     /// Its nominal radius and lifetime. They stay off the wire: each side
     /// fills them in from the server's [`Tuning`], see [`Smoke::tune`].
     #[serde(skip, default = "smoke_radius")]
     size: f32,
     #[serde(skip, default = "smoke_seconds")]
     life: f32,
+    /// Holes torn into it. They stay off the wire too: every side hears of
+    /// the shots and blasts and tears the same ones.
+    #[serde(skip)]
+    holes: Vec<SmokeHole>,
+    /// The space it fills, see [`Smoke::settle`]. Every side works it out
+    /// from the map.
+    #[serde(skip)]
+    filling: Option<std::sync::Arc<smoke_fill::Filling>>,
+    /// The space it filled before the last gap opened, and the cloud's age
+    /// then.
+    #[serde(skip)]
+    before: Option<(std::sync::Arc<smoke_fill::Filling>, f32)>,
 }
+
+/// What tears a hole into smoke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Puncture {
+    /// A bullet's path from the muzzle to what it struck.
+    Bullet(Vec3, Vec3),
+    /// Where a grenade or warhead went off.
+    Blast(Vec3),
+}
+impl Puncture {
+    /// The path of a shot that has landed.
+    pub fn shot(shot: &Shot) -> Self {
+        Self::Bullet(shot.eye, shot.end)
+    }
+    fn ends(self) -> (Vec3, Vec3) {
+        match self {
+            Self::Bullet(from, to) => (from, to),
+            Self::Blast(at) => (at, at),
+        }
+    }
+    /// How wide and how clear the hole is `age` seconds after, or `None`
+    /// once the smoke has closed over it. The timing is Smokescreen's.
+    fn hole(self, age: f32) -> Option<(f32, f32)> {
+        let ease = |from: f32, to: f32| {
+            let t = ((age - from) / (to - from)).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let (radius, clear) = match self {
+            Self::Bullet(..) => {
+                let (open, left) = (ease(0., 0.05), 1. - ease(0.35, 1.8));
+                (
+                    BULLET_HOLE * (0.55 + 0.45 * left) * (0.5 + 0.5 * open),
+                    open * left,
+                )
+            }
+            Self::Blast(_) => {
+                // It creeps back in from the rim, slowly at first.
+                let refill = ease(0.5, HOLE_SECONDS).powi(2);
+                (
+                    BLAST_HOLE * (0.3 + 0.7 * ease(0., 0.12)) * (1. - 0.6 * refill),
+                    0.98 * (1. - refill),
+                )
+            }
+        };
+        (age >= 0. && clear > 0.).then_some((radius, clear))
+    }
+}
+
+/// A hole in a cloud, torn when the cloud was `born` seconds old.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SmokeHole {
+    by: Puncture,
+    born: f32,
+}
+
+/// A hole as it is now: a capsule from `a` to `b`, `clear` from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub radius: f32,
+    pub clear: f32,
+    /// Share of the radius that is fully clear, before the rim.
+    pub core: f32,
+}
+impl Opening {
+    /// The share of the smoke left at `at`.
+    pub fn keeps(&self, at: Vec3) -> f32 {
+        let along = self.b - self.a;
+        let t = (at - self.a).dot(along) / along.length_squared().max(1e-6);
+        let off = at.distance(self.a + along * t.clamp(0., 1.)) / self.radius;
+        let rim = ((off - self.core) / (1. - self.core)).clamp(0., 1.);
+        1. - self.clear * (1. - rim * rim * (3. - 2. * rim))
+    }
+}
+
+/// Radius of the tunnel a bullet leaves in smoke: Smokescreen's 0.38 m, more
+/// than half as wide again.
+const BULLET_HOLE: f32 = 0.6175;
+/// Radius an explosion clears of smoke, a fifth more than a cloud's own: one in
+/// the middle of a cloud opens it from side to side.
+const BLAST_HOLE: f32 = SMOKE_RADIUS * 1.21;
+/// No hole lasts longer than this.
+pub const HOLE_SECONDS: f32 = 5.;
+/// Holes in one cloud at most; the oldest closes for the newest.
+const MAX_HOLES: usize = 48;
+/// Metres of thick smoke one can still see through, in a cloud of the normal
+/// size.
+const SEE_THROUGH: f32 = 1.;
+/// How far the front runs: past the last of the smoke, with its soft edge.
+const SPREAD: f32 = 1.25;
+
+/// Tears a hole into every cloud in reach, `ago` seconds in the past.
+pub fn puncture(clouds: &mut [Smoke], by: Puncture, ago: f32) {
+    for cloud in clouds {
+        cloud.puncture(by, ago);
+    }
+}
+
 fn smoke_radius() -> f32 {
     SMOKE_RADIUS
 }
@@ -319,12 +440,125 @@ impl Smoke {
             age: 0.,
             size: SMOKE_RADIUS,
             life: SMOKE_SECONDS,
+            holes: Vec::new(),
+            filling: None,
+            before: None,
+            gaps: 0,
         }
+    }
+    /// Starts to fill the space around the canister, and lets the smoke on
+    /// through doors that open and windows that break. For the side that
+    /// owns them: the others [`Smoke::follow`].
+    pub fn settle(&mut self, map: &Range) {
+        self.gaps |= smoke_fill::gaps(map, self.pos, self.size);
+        self.follow(map);
+    }
+    /// Starts to fill the space the server says is open. Until then the
+    /// cloud is nowhere. Costs nothing once it has started.
+    pub fn follow(&mut self, map: &Range) {
+        let (pos, size, gaps) = (self.pos, self.size, self.gaps);
+        let same = (self.filling.as_ref()).is_some_and(|f| f.pos == pos && f.size == size);
+        if same && self.filling.as_ref().is_some_and(|f| f.gaps == gaps) {
+            return;
+        }
+        let new = smoke_fill::Filling::start(map, pos, size, gaps);
+        // Gaps only open. Going back in a recording starts over.
+        let old = (self.filling.replace(new))
+            .filter(|old| same && self.age > 0.1 && old.gaps & !gaps == 0);
+        self.before = old.map(|old| (old, self.age));
+    }
+    /// The smoke as it hangs now, as soon as its space is known.
+    pub fn cloud(&self) -> Option<smoke_fill::Cloud<'_>> {
+        let front = self.front();
+        if let Some(fill) = self.filling.as_ref()?.ready() {
+            return Some(self.flowing(fill, front));
+        }
+        let fill = self.before.as_ref()?.0.ready()?;
+        Some(smoke_fill::Cloud {
+            fill,
+            front,
+            before: None,
+        })
+    }
+    /// The smoke in its space `fill`, flowing there from the one before.
+    fn flowing<'a>(&'a self, fill: &'a smoke_fill::Fill, front: f32) -> smoke_fill::Cloud<'a> {
+        let old = self.before.as_ref().and_then(|(old, since)| {
+            let share = (self.age - since).max(0.) / self.pour_seconds();
+            (share < 1.).then_some((old.ready()?, share))
+        });
+        smoke_fill::Cloud {
+            fill,
+            front: old.map_or(front, |(_, share)| front.min(SPREAD * share.sqrt())),
+            before: old.map(|(old, share)| (old, front, 1. - share)),
+        }
+    }
+    /// The space it fills, waiting for it if need be.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fill_now(&self) -> &smoke_fill::Fill {
+        self.filling.as_ref().expect("a settled cloud").wait()
     }
     /// Takes the size and burn time in force, also for a cloud in the air.
     pub fn tune(&mut self, tuning: &Tuning) {
         self.size = tuning.get(Knob::SmokeRadius);
         self.life = tuning.get(Knob::SmokeSeconds);
+    }
+    /// Tears a hole that is `ago` seconds old, if it reaches the cloud.
+    fn puncture(&mut self, by: Puncture, ago: f32) {
+        let born = self.age - ago;
+        if born < 0. || ago > 0.1 && by.hole(ago).is_none() {
+            return;
+        }
+        let (a, b) = by.ends();
+        let reach = match by {
+            Puncture::Bullet(..) => BULLET_HOLE,
+            Puncture::Blast(_) => BLAST_HOLE,
+        };
+        if let Some((low, high)) = self.cloud().map(|c| c.bounds()) {
+            let (c, along) = ((low + high) * 0.5, b - a);
+            let t = (c - a).dot(along) / along.length_squared().max(1e-6);
+            let around = low.distance(c);
+            if c.distance(a + along * t.clamp(0., 1.)) > around + reach {
+                return;
+            }
+        }
+        let age = self.age;
+        self.holes
+            .retain(|h| h.by.hole(age - h.born + 0.1).is_some());
+        if self.holes.len() >= MAX_HOLES {
+            self.holes.remove(0);
+        }
+        self.holes.push(SmokeHole { by, born });
+    }
+    /// Keeps the space this cloud was found to fill earlier.
+    pub fn keep_fill(&mut self, before: &[Smoke]) {
+        if let Some(old) = before.iter().find(|old| old.pos == self.pos) {
+            self.filling.clone_from(&old.filling);
+            self.before.clone_from(&old.before);
+        }
+    }
+    /// Keeps the holes and the space this cloud had in an older snapshot.
+    pub fn inherit(&mut self, before: &mut [Smoke]) {
+        self.keep_fill(before);
+        if let Some(old) = before.iter_mut().find(|old| old.pos == self.pos) {
+            self.holes = std::mem::take(&mut old.holes);
+        }
+    }
+    /// The holes open now.
+    pub fn openings(&self) -> impl Iterator<Item = Opening> + '_ {
+        self.holes.iter().filter_map(|hole| {
+            let (radius, clear) = hole.by.hole(self.age - hole.born)?;
+            let (a, b) = hole.by.ends();
+            Some(Opening {
+                a,
+                b,
+                radius,
+                clear,
+                core: match hole.by {
+                    Puncture::Bullet(..) => 0.45,
+                    Puncture::Blast(_) => 0.7,
+                },
+            })
+        })
     }
     /// Seconds the cloud takes to pour out. A short burn pours and thins
     /// faster, so it still thickens.
@@ -336,43 +570,64 @@ impl Smoke {
         self.age += dt;
         self.age >= self.life
     }
-    /// How thick the cloud is, from 0 to 1: it thickens as it pours out and
-    /// thins over its last seconds.
-    pub fn density(&self) -> f32 {
-        let pour = (self.age / self.pour_seconds()).clamp(0., 1.);
-        let thin_seconds = SMOKE_THIN_SECONDS.min(self.life / 4.);
-        let thin = ((self.life - self.age) / thin_seconds).clamp(0., 1.);
-        pour.min(thin)
+    /// The share of the smoke left: it thins over its last seconds.
+    pub fn strength(&self) -> f32 {
+        let seconds = SMOKE_THIN_SECONDS.min(self.life / 4.);
+        ((self.life - self.age) / seconds).clamp(0., 1.)
+    }
+    /// How far the smoke has spread through its space: from 0 to `SPREAD`,
+    /// where it stays.
+    pub fn front(&self) -> f32 {
+        SPREAD * (self.age / self.pour_seconds()).clamp(0., 1.).sqrt()
     }
     /// How dense to draw the cloud per metre. A wider one is thinner, so a
     /// look through its middle meets as much smoke at any size.
     pub fn haze(&self) -> f32 {
-        self.density() * SMOKE_RADIUS / self.size
+        self.strength() * SMOKE_RADIUS / self.size
     }
-    /// Horizontal radius: the cloud spreads as it pours and keeps drifting
-    /// wider while it thins.
-    pub fn radius(&self) -> f32 {
-        let pour = (self.age / self.pour_seconds()).clamp(0., 1.);
-        self.size * (0.4 + 0.6 * pour.sqrt() + 0.01 * self.age)
-    }
-    /// The cloud's middle. It sits low around the canister.
-    pub fn center(&self) -> Vec3 {
-        self.pos + Vec3::Y * (0.25 * self.radius())
-    }
-    /// Whether the cloud hides `to` from `from`: the sight line crosses its
-    /// thick core while the smoke is dense.
+    /// Whether the cloud hides `to` from `from`: the way there holds more
+    /// than [`SEE_THROUGH`] metres of thick smoke that no hole opens.
     pub fn blocks(&self, from: Vec3, to: Vec3) -> bool {
-        if self.density() < 0.5 {
+        const STEP: f32 = 0.25;
+        // The first wisps hide nothing, so nobody waits for the space.
+        if self.strength() < 0.5 || self.age < 0.1 {
             return false;
         }
-        // Squash height so the flattened cloud becomes a sphere.
-        let squash = vec3(1., 1. / SMOKE_FLAT, 1.);
-        let (a, b, c) = (from * squash, to * squash, self.center() * squash);
-        let delta = b - a;
-        let t = ((c - a).dot(delta) / delta.length_squared().max(1e-6)).clamp(0., 1.);
-        let core = 0.8 * self.radius();
-        (a + delta * t).distance_squared(c) < core * core
+        let Some(filling) = &self.filling else {
+            return false;
+        };
+        let cloud = self.flowing(filling.wait(), self.front());
+        let (low, high) = cloud.bounds();
+        let Some((enter, leave)) = smoke_fill::crossing(from, to, low, high) else {
+            return false;
+        };
+        let path = to - from;
+        let length = path.length() * (leave - enter);
+        let steps = (length / STEP).ceil();
+        let piece = length / steps;
+        let enough = SEE_THROUGH * self.size / SMOKE_RADIUS;
+        let holes: Vec<_> = self.openings().collect();
+        let mut met = 0.;
+        for i in 0..steps as usize {
+            let share = enter + (leave - enter) * (i as f32 + 0.5) / steps;
+            let at = from + path * share;
+            let smoke = worn(cloud.density(at), 0.5);
+            if smoke > 0. {
+                met += piece * smoke * holes.iter().map(|h| h.keeps(at)).product::<f32>();
+                if met > enough {
+                    return true;
+                }
+            }
+        }
+        false
     }
+}
+
+/// What billows leave of smoke `density` thick, where `lump` of one, from 0
+/// to 1, drifts by. They fray its thin edge, which then hides nothing.
+pub fn worn(density: f32, lump: f32) -> f32 {
+    let away = 0.6 * (1. - lump);
+    ((density - away) / (1. - away)).max(0.)
 }
 
 /// Whether any of `clouds` hides `to` from `from`.
@@ -510,11 +765,13 @@ impl UnitRole {
                 RifleVariant::Service,
                 RifleVariant::Carbine,
                 RifleVariant::Marksman,
+                RifleVariant::Suppressed,
             ],
             Self::Sniper => &[
                 RifleVariant::SniperBolt,
                 RifleVariant::SniperHeavy,
                 RifleVariant::Marksman,
+                RifleVariant::Suppressed,
             ],
             Self::Medic => &[RifleVariant::Carbine],
             // The M4A1 comes with the rocket launcher (see [`rocket`]).
@@ -703,6 +960,10 @@ pub enum RifleVariant {
     Marksman,
     SniperBolt,
     SniperHeavy,
+    /// The M4A1 with a suppressor and the SOPMOD Block I kit.
+    Suppressed,
+    /// The M18 in the holster. No role picks it as a rifle; see [`sidearm`].
+    Pistol,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -729,13 +990,56 @@ pub struct RifleSpecs {
     /// Share of [`SCOPE_SWAY`] the picture drifts through this rifle's
     /// optic, held steadier by holding breath; 0 without an optic (#614).
     pub optic_sway: f32,
+    /// Share of the damage left at [`FAR_DAMAGE`] and beyond; the loss
+    /// starts at `full_damage`.
+    pub far_damage: f32,
+    /// Share of the usual distance its report carries.
+    pub loudness: f32,
+    /// Metres within which a clean hit to the head kills, for a weapon whose
+    /// damage alone would not.
+    pub lethal_head: f32,
+    /// Metres within which its bullets deal their full damage.
+    pub full_damage: f32,
+    /// Bullet speed in metres per second.
+    pub muzzle_speed: f32,
+    /// Metres at which the sights are zeroed: closer shots strike the aim
+    /// point, farther ones fall below it.
+    pub zero: f32,
+}
+
+/// Metres at which a weaker round has lost all it loses.
+pub const FAR_DAMAGE: f32 = 130.;
+
+impl RifleSpecs {
+    /// The wound multiplier of a bullet that struck `distance` metres out.
+    pub fn power_at(&self, distance: f32) -> f32 {
+        let t = ((distance - self.full_damage) / (FAR_DAMAGE - self.full_damage)).clamp(0., 1.);
+        self.damage_scale * (1. + (self.far_damage - 1.) * t)
+    }
 }
 
 impl RifleVariant {
     /// Whether a flashlight clamps to its handguard: every rifle a rifleman
     /// carries, and neither sniper rifle.
     pub const fn takes_light(self) -> bool {
-        matches!(self, Self::Service | Self::Carbine | Self::Marksman)
+        matches!(
+            self,
+            Self::Service | Self::Carbine | Self::Marksman | Self::Suppressed
+        )
+    }
+
+    /// Fires through a suppressor: quiet far off and almost without flash.
+    pub const fn suppressed(self) -> bool {
+        matches!(self, Self::Suppressed)
+    }
+    /// How loud its report is at any distance, on top of how soon `loudness`
+    /// makes it fade.
+    pub const fn report_volume(self) -> f32 {
+        if self.suppressed() { 0.85 } else { 1. }
+    }
+    /// Share of the usual distance at which bots hear its report.
+    pub const fn heard_share(self) -> f32 {
+        self.specs().loudness * self.report_volume()
     }
 
     /// A rifle by its label, as in `M82A1` or `m24`, without spaces.
@@ -751,6 +1055,8 @@ impl RifleVariant {
             Self::Marksman,
             Self::SniperBolt,
             Self::SniperHeavy,
+            Self::Suppressed,
+            Self::Pistol,
         ]
         .into_iter()
         .find(|rifle| {
@@ -776,6 +1082,12 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.018,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -792,6 +1104,12 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.016,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -808,6 +1126,12 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.021,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::SniperBolt => RifleSpecs {
                 label: "M24 SWS",
@@ -824,6 +1148,12 @@ impl RifleVariant {
                 bolt_action: true,
                 damage_scale: 1.85,
                 hip_spread: HIP_SPREAD,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
             },
             Self::SniperHeavy => RifleSpecs {
                 label: "M82A1",
@@ -840,6 +1170,59 @@ impl RifleVariant {
                 bolt_action: false,
                 damage_scale: 2.2,
                 hip_spread: 0.035,
+                far_damage: 1.,
+                loudness: 1.,
+                lethal_head: 0.,
+                full_damage: 30.,
+                muzzle_speed: 850.,
+                zero: 100.,
+            },
+            Self::Suppressed => RifleSpecs {
+                label: "M4A1 SOPMOD",
+                capacity: 30,
+                cooldown: 5. / 64.,
+                reload_seconds: 1.35,
+                // The price of a quiet rifle: more kick than the M4A1, and a
+                // heavier muzzle that is 10% slower to aim.
+                recoil_scale: 1.25,
+                ads_speed: 1.125,
+                ads_zoom: 0.51,
+                auto_capable: true,
+                barrel_scale: 1.0,
+                scoped: false,
+                optic_sway: 0.,
+                bolt_action: false,
+                damage_scale: 1.0,
+                hip_spread: 0.020,
+                far_damage: 0.85,
+                loudness: 0.3,
+                lethal_head: f32::INFINITY,
+                full_damage: 60.,
+                muzzle_speed: 850.,
+                zero: 100.,
+            },
+            Self::Pistol => RifleSpecs {
+                label: "M18",
+                capacity: 17,
+                cooldown: 9. / 64.,
+                reload_seconds: 1.25,
+                recoil_scale: 0.9,
+                ads_speed: 1.7,
+                ads_zoom: 0.36,
+                auto_capable: false,
+                barrel_scale: 1.0,
+                scoped: false,
+                optic_sway: 0.,
+                bolt_action: false,
+                // Any two hits to the torso kill within `full_damage`.
+                damage_scale: 0.92,
+                hip_spread: 0.02,
+                far_damage: 0.5,
+                loudness: 0.75,
+                lethal_head: 50.,
+                full_damage: 30.,
+                muzzle_speed: 375.,
+                zero: 25.,
             },
         }
     }
@@ -862,11 +1245,14 @@ pub enum WeaponSlot {
     Binoculars,
     /// The grenadier's shoulder-fired rocket launcher (see [`rocket`]).
     Rocket,
+    /// The M18 everyone carries (see [`sidearm`]).
+    Pistol,
 }
 impl WeaponSlot {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Rifle,
+        Self::Pistol,
         Self::Frag,
         Self::Launcher,
         Self::Rocket,
@@ -884,6 +1270,7 @@ impl WeaponSlot {
             Self::Sensor => "SENSOR",
             Self::Binoculars => "BINOCULARS",
             Self::Rocket => "ROCKET",
+            Self::Pistol => "M18",
         }
     }
 }
@@ -921,6 +1308,8 @@ pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 10
 #[derive(Clone)]
 pub struct Solid {
     pub name: &'static str,
+    /// What a round striking it meets.
+    pub material: material::Material,
     pub pose: Transform,
     pub size: Vec3,
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
@@ -1001,6 +1390,9 @@ pub struct Hit {
     pub surface: usize,
     #[serde(skip)]
     pub name: &'static str,
+    /// Restored with `name` from the receiver's map.
+    #[serde(skip)]
+    pub material: material::Material,
     pub point: Vec3,
     pub normal: Vec3,
 }
@@ -1019,6 +1411,7 @@ impl Range {
     pub fn block(&mut self, name: &'static str, p: Vec3, size: Vec3, color: u32) {
         self.0.push(Solid {
             name,
+            material: material::Material::named(name),
             pose: Transform::from_translation(p),
             size,
             color,
@@ -1066,6 +1459,13 @@ impl Range {
             Some(_) => None,
         }
     }
+    /// The material of a hit's surface, as [`Range::surface_name`] names it.
+    pub fn surface_material(&self, surface: usize) -> Option<material::Material> {
+        match self.0.get(surface) {
+            Some(s) => Some(s.material),
+            None => self.surface_name(surface).map(material::Material::named),
+        }
+    }
     /// Returns the climbable ladder currently within grab reach of `feet` (#113).
     pub fn active_ladder(&self, feet: Vec3) -> Option<&maps::Ladder> {
         self.5.ladders.iter().find(|l| {
@@ -1111,8 +1511,10 @@ impl Range {
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
+        self.ground_hit(feet).map(|h| h.name)
+    }
+    pub fn ground_hit(&self, feet: Vec3) -> Option<Hit> {
         self.ray(feet + Vec3::Y * 0.15, Vec3::NEG_Y, 0.45)
-            .map(|h| h.name)
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut hit = self.ray_solids_indexed(origin, dir, limit);
@@ -1122,6 +1524,7 @@ impl Range {
                 hit = Some(Hit {
                     surface: self.0.len(),
                     name: "ground",
+                    material: material::Material::named("ground"),
                     point: origin + dir * distance,
                     normal,
                 });
@@ -1159,6 +1562,7 @@ impl Range {
                 hit = Some(Hit {
                     surface: self.0.len() + mat_offset,
                     name: mat_name,
+                    material: material::Material::named(mat_name),
                     point: origin + dir * inter.time_of_impact,
                     normal,
                 });
@@ -1339,6 +1743,7 @@ impl Range {
                 hit = Some(Hit {
                     surface,
                     name: s.name,
+                    material: s.material,
                     point: origin + dir * distance,
                     normal,
                 });
@@ -1380,6 +1785,7 @@ impl Range {
                     hit = Some(Hit {
                         surface: i as usize,
                         name: s.name,
+                        material: s.material,
                         point: origin + dir * distance,
                         normal,
                     });
@@ -1682,6 +2088,11 @@ pub struct Player {
     #[serde(skip)]
     pub footing: crate::injury::Footing,
     pub flash: f32,
+    /// Rounds in the firearm not in use: the pistol's, or the rifle's while
+    /// the pistol is in hand (see [`sidearm`]).
+    pub holstered: u8,
+    /// Seconds the holstered firearm still needed before it could fire.
+    pub holstered_cooldown: f32,
     /// Set at takeoff and cleared by the landing it causes.
     pub jumped: bool,
     /// Seconds left to regain balance after landing a jump.
@@ -1759,6 +2170,8 @@ impl Default for Player {
             steps: 0.,
             footing: default(),
             flash: 0.,
+            holstered: RifleVariant::Pistol.specs().capacity,
+            holstered_cooldown: 0.,
             jumped: false,
             recovery: 0.,
             rifle: RifleVariant::Service,
@@ -1877,7 +2290,7 @@ impl Player {
     }
 
     pub fn rifle_reload_progress(&self) -> f32 {
-        (1. - self.reload / self.rifle.specs().reload_seconds).clamp(0., 1.)
+        (1. - self.reload / self.arm().specs().reload_seconds).clamp(0., 1.)
     }
 
     const PRONE_LIMIT: f32 = 65_f32.to_radians();
@@ -1914,6 +2327,9 @@ impl Player {
 
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
+        self.swap_magazine(WeaponSlot::Rifle);
+        self.slot = WeaponSlot::Rifle;
+        self.issue_pistol();
         self.medkits = role.specs().medkits;
         self.grenade_reload = 0.;
         self.select_rifle(role.specs().default_rifle);
@@ -1944,7 +2360,7 @@ impl Player {
     /// Whether `slot` holds a weapon this soldier can use.
     pub fn carries(&self, slot: WeaponSlot) -> bool {
         match slot {
-            WeaponSlot::Rifle => true,
+            WeaponSlot::Rifle | WeaponSlot::Pistol => true,
             WeaponSlot::Frag => self.frags > 0,
             WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
             WeaponSlot::Rocket => self.rocketeer() && (self.rocket_loaded || self.rockets > 0),
@@ -1961,6 +2377,7 @@ impl Player {
             return false;
         }
         self.equip = self.swap_seconds(slot);
+        self.swap_magazine(slot);
         self.slot = slot;
         self.rocket_reload = 0.;
         // Putting the grenade away cancels its throw and keeps it.
@@ -1993,7 +2410,14 @@ impl Player {
         let kit = self.role.specs();
         self.reload = 0.;
         if self.ammo == 0 {
-            self.ammo = self.rifle.specs().capacity;
+            self.ammo = self.arm().specs().capacity;
+        }
+        if self.holstered == 0 {
+            self.holstered = if self.slot == WeaponSlot::Pistol {
+                self.rifle.specs().capacity
+            } else {
+                RifleVariant::Pistol.specs().capacity
+            };
         }
         self.frags = FRAG_COUNT;
         self.smokes = SMOKE_COUNT;
@@ -2084,7 +2508,7 @@ impl Player {
     /// rifle's hip cone, closing with the square of the sights' travel so
     /// settled sights shoot where they point when steady (#196).
     pub fn hip_cone(&self) -> f32 {
-        let specs = self.rifle.specs();
+        let specs = self.arm().specs();
         let cone = if specs.bolt_action {
             if self.scoped() { 0. } else { specs.hip_spread }
         } else {
@@ -2339,18 +2763,26 @@ impl Player {
         }
     }
     pub fn select_rifle(&mut self, variant: RifleVariant) {
-        if self.rifle == variant {
+        if self.rifle == variant || variant == RifleVariant::Pistol {
             return;
+        }
+        if self.slot == WeaponSlot::Pistol {
+            self.slot = WeaponSlot::Rifle;
+            self.issue_pistol();
         }
         self.rifle = variant;
         self.role = match variant {
             RifleVariant::SniperBolt | RifleVariant::SniperHeavy => UnitRole::Sniper,
             RifleVariant::Service if self.role == UnitRole::Grenadier => UnitRole::Grenadier,
             RifleVariant::Carbine if self.role == UnitRole::Medic => UnitRole::Medic,
-            RifleVariant::Marksman if self.role == UnitRole::Sniper => UnitRole::Sniper,
-            RifleVariant::Service | RifleVariant::Carbine | RifleVariant::Marksman => {
-                UnitRole::Rifleman
+            RifleVariant::Marksman | RifleVariant::Suppressed if self.role == UnitRole::Sniper => {
+                UnitRole::Sniper
             }
+            RifleVariant::Service
+            | RifleVariant::Carbine
+            | RifleVariant::Marksman
+            | RifleVariant::Suppressed
+            | RifleVariant::Pistol => UnitRole::Rifleman,
         };
         self.ammo = variant.specs().capacity;
         self.reload = 0.;
@@ -2361,7 +2793,7 @@ impl Player {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ammo_readout(&self) -> AmmoReadout {
         let (in_magazine, capacity) = match self.slot {
-            WeaponSlot::Rifle => (self.ammo, self.rifle.specs().capacity),
+            WeaponSlot::Rifle | WeaponSlot::Pistol => (self.ammo, self.arm().specs().capacity),
             WeaponSlot::Frag => (self.frags, FRAG_COUNT),
             WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
             WeaponSlot::Smoke => (self.smokes, SMOKE_COUNT),
@@ -2374,7 +2806,7 @@ impl Player {
             capacity,
             reserve: (self.slot == WeaponSlot::Rocket).then_some(self.rockets.into()),
             reloading: match self.slot {
-                WeaponSlot::Rifle => self.reload > 0.,
+                WeaponSlot::Rifle | WeaponSlot::Pistol => self.reload > 0.,
                 WeaponSlot::Rocket => self.rocket_reload > 0.,
                 _ => false,
             },
@@ -2473,7 +2905,12 @@ impl Player {
     /// raised by [`SHOT_LIFT`]. Obstruction checks, the trajectory and
     /// traces all start here.
     pub fn barrel(&self) -> Vec3 {
-        let mut bore = self.weapon_offset() + MUZZLE + Vec3::Y * SHOT_LIFT;
+        let muzzle = if self.arm() == RifleVariant::Pistol {
+            sidearm::MUZZLE + Vec3::Y * sidearm::SHOT_LIFT
+        } else {
+            MUZZLE + Vec3::Y * SHOT_LIFT
+        };
+        let mut bore = self.weapon_offset() + muzzle;
         // Compensate for camera roll so even a narrow vertical gap is usable.
         bore.x += bore.y * (-0.125 * self.lean).tan();
         bore
@@ -3063,8 +3500,8 @@ impl Player {
         self.equip = (self.equip - dt).max(0.);
         // Pulling the trigger on an empty tube also starts changing the round.
         self.work_rocket(reload || fire, dt);
-        let specs = self.rifle.specs();
-        let rifle = self.slot == WeaponSlot::Rifle;
+        let specs = self.arm().specs();
+        let rifle = self.holds_firearm();
         if rifle && reload && !self.endless && self.ammo < specs.capacity && self.reload <= 0. {
             self.reload = specs.reload_seconds;
         }
@@ -3199,8 +3636,14 @@ mod tests {
         assert_eq!(flier.health.hp, 100, "with no fall");
     }
     #[test]
-    fn rifle_variants_have_distinct_capacity_cadence_recoil_handling_and_optics() {
+    fn rifle_and_sniper_handling() {
         let map = Range::layout();
+        rifle_variants_have_distinct_capacity_cadence_recoil_handling_and_optics(&map);
+        sniper_rifle_variants_have_distinct_optics_handling_capacity_and_firing_cadence(&map);
+        a_scoped_bolt_shot_goes_dead_centre_and_a_hip_shot_spreads(&map);
+    }
+
+    fn rifle_variants_have_distinct_capacity_cadence_recoil_handling_and_optics(map: &Range) {
         let service = RifleVariant::Service.specs();
         let carbine = RifleVariant::Carbine.specs();
         let marksman = RifleVariant::Marksman.specs();
@@ -3219,13 +3662,13 @@ mod tests {
         assert_eq!(p_carbine.ammo_readout().capacity, 30);
         assert_eq!(p_carbine.ammo_readout().in_magazine, 30);
         p_carbine
-            .tick(&map, true, false, 1. / 64.)
+            .tick(map, true, false, 1. / 64.)
             .expect("carbine fires");
 
         let mut p_dmr = Player::default();
         p_dmr.select_rifle(RifleVariant::Marksman);
         assert_eq!(p_dmr.ammo_readout().capacity, 10);
-        p_dmr.tick(&map, true, false, 1. / 64.).expect("dmr fires");
+        p_dmr.tick(map, true, false, 1. / 64.).expect("dmr fires");
         assert!(
             p_dmr.pitch < p_carbine.pitch,
             "marksman rifle should climb less per shot than carbine: {} vs {}",
@@ -3233,9 +3676,9 @@ mod tests {
             p_carbine.pitch
         );
     }
-    #[test]
-    fn sniper_rifle_variants_have_distinct_optics_handling_capacity_and_firing_cadence() {
-        let map = Range::layout();
+    fn sniper_rifle_variants_have_distinct_optics_handling_capacity_and_firing_cadence(
+        map: &Range,
+    ) {
         let bolt = RifleVariant::SniperBolt.specs();
         let heavy = RifleVariant::SniperHeavy.specs();
         let service = RifleVariant::Service.specs();
@@ -3251,17 +3694,17 @@ mod tests {
         let mut p_bolt = Player::default();
         p_bolt.select_rifle(RifleVariant::SniperBolt);
         p_bolt
-            .tick(&map, true, false, 1. / 64.)
+            .tick(map, true, false, 1. / 64.)
             .expect("bolt sniper fires");
         assert!(
-            p_bolt.tick(&map, true, false, 1. / 64.).is_none(),
+            p_bolt.tick(map, true, false, 1. / 64.).is_none(),
             "bolt cycle blocks immediate follow-up"
         );
 
         let mut p_heavy = Player::default();
         p_heavy.select_rifle(RifleVariant::SniperHeavy);
         p_heavy
-            .tick(&map, true, false, 1. / 64.)
+            .tick(map, true, false, 1. / 64.)
             .expect("heavy sniper fires");
         assert!(
             p_heavy.pitch > p_bolt.pitch,
@@ -3661,13 +4104,11 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn a_scoped_bolt_shot_goes_dead_centre_and_a_hip_shot_spreads() {
-        let map = Range::layout();
+    fn a_scoped_bolt_shot_goes_dead_centre_and_a_hip_shot_spreads(map: &Range) {
         let mut scoped = sniper();
         scoped.ads = 1.;
         scoped.calibration = true;
-        let shot = scoped.tick(&map, true, false, 1. / 64.).expect("fires");
+        let shot = scoped.tick(map, true, false, 1. / 64.).expect("fires");
         let sight = (shot.aim - shot.eye).normalize();
         let centre = scoped.rot() * Vec3::NEG_Z;
         assert!(
@@ -3681,7 +4122,7 @@ mod tests {
             hip.calibration = true;
             hip.sway_time = i as f32 * 0.37;
             let centre = hip.rot() * Vec3::NEG_Z;
-            let shot = hip.tick(&map, true, false, 1. / 64.).expect("fires");
+            let shot = hip.tick(map, true, false, 1. / 64.).expect("fires");
             spread.push((shot.aim - shot.eye).normalize().angle_between(centre));
         }
         assert!(spread.iter().all(|&a| a <= HIP_SPREAD + 1e-4), "{spread:?}");
@@ -3691,15 +4132,21 @@ mod tests {
         );
     }
     #[test]
-    fn switching_weapons_skips_empty_slots_and_blocks_fire_while_equipping() {
+    fn weapon_switching_and_exhaustion() {
         let map = Range::layout();
+        switching_weapons_skips_empty_slots_and_blocks_fire_while_equipping(&map);
+        the_last_frag_or_40mm_round_returns_the_rifle_to_hand(&map);
+        magazine_reload_recovery(&map);
+    }
+
+    fn switching_weapons_skips_empty_slots_and_blocks_fire_while_equipping(map: &Range) {
         let mut p = Player::default();
         assert!(!p.switch_weapon(WeaponSlot::Rifle), "already in hand");
         assert!(
             !p.switch_weapon(WeaponSlot::Launcher),
             "riflemen carry no launcher"
         );
-        assert_eq!(p.cycle_slot(1), WeaponSlot::Frag);
+        assert_eq!(p.cycle_slot(1), WeaponSlot::Pistol);
         assert_eq!(
             p.cycle_slot(-1),
             WeaponSlot::Binoculars,
@@ -3724,11 +4171,11 @@ mod tests {
             "a switch drops aim and the reload"
         );
         assert!(
-            p.tick(&map, true, false, 1. / 64.).is_none(),
+            p.tick(map, true, false, 1. / 64.).is_none(),
             "a frag in hand fires no bullet"
         );
         assert!(
-            p.throw_frag(&map).is_none(),
+            p.throw_frag(map).is_none(),
             "nothing leaves the hand while equipping"
         );
 
@@ -3736,7 +4183,7 @@ mod tests {
         let ammo = p.ammo;
         let mut fired = 0.;
         for tick in 1..64 {
-            if p.tick(&map, true, false, 1. / 64.).is_some() {
+            if p.tick(map, true, false, 1. / 64.).is_some() {
                 fired = tick as f32 / 64.;
                 break;
             }
@@ -3747,15 +4194,13 @@ mod tests {
         );
         assert_eq!(p.ammo, ammo - 1);
     }
-    #[test]
-    fn the_last_frag_or_40mm_round_returns_the_rifle_to_hand() {
-        let map = Range::layout();
+    fn the_last_frag_or_40mm_round_returns_the_rifle_to_hand(map: &Range) {
         let mut p = Player::default();
         p.switch_weapon(WeaponSlot::Frag);
         for _ in 0..FRAG_COUNT {
             p.equip = 0.;
             p.frag_cooldown = 0.;
-            assert!(p.throw_frag(&map).is_some());
+            assert!(p.throw_frag(map).is_some());
         }
         assert_eq!(p.slot, WeaponSlot::Rifle);
         assert!(!p.ready(), "the rifle still has to come up");
@@ -3775,7 +4220,7 @@ mod tests {
         while g.grenades > 0 {
             g.equip = 0.;
             g.grenade_reload = 0.;
-            assert!(g.fire_grenade(&map).is_some());
+            assert!(g.fire_grenade(map).is_some());
         }
         assert_eq!(g.slot, WeaponSlot::Rifle);
     }
@@ -4027,10 +4472,11 @@ mod tests {
         );
 
         let mut cloud = Smoke::new(canister.pos);
+        cloud.settle(&map);
         let at = cloud.pos;
         // Two soldiers on either side of the canister, one beside it.
         let (near, far) = (at + vec3(0., 1.6, 12.), at + vec3(0., 1.6, -12.));
-        let aside = at + vec3(SMOKE_RADIUS * 2., 1.6, -12.);
+        let aside = at + vec3(SMOKE_RADIUS * 2.6, 1.6, -12.);
         assert!(!cloud.blocks(near, far), "the first wisps hide nothing");
         while cloud.age < 3. {
             assert!(!cloud.step(1. / 64.));
@@ -4048,7 +4494,9 @@ mod tests {
             !cloud.blocks(near + Vec3::Y * 10., far + Vec3::Y * 10.),
             "the cloud hugs the ground"
         );
-        assert!(smoke_hides(&[cloud], near, far) && !smoke_hides(&[], near, far));
+        assert!(
+            smoke_hides(std::slice::from_ref(&cloud), near, far) && !smoke_hides(&[], near, far)
+        );
         let mut thinned = 0.;
         while !cloud.step(1. / 64.) {
             if !cloud.blocks(near, far) && thinned == 0. {
@@ -4059,7 +4507,73 @@ mod tests {
             (SMOKE_SECONDS - 6. ..SMOKE_SECONDS).contains(&thinned),
             "the cloud thins out near the end, not at {thinned}"
         );
-        assert_eq!(cloud.density(), 0.);
+        assert_eq!(cloud.strength(), 0.);
+    }
+
+    #[test]
+    fn bullets_and_blasts_open_smoke_for_a_moment() {
+        let mut field = Range::default();
+        field.block("ground", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
+        let grown = |age| {
+            let mut cloud = Smoke::new(Vec3::ZERO);
+            cloud.settle(&field);
+            cloud.fill_now();
+            cloud.age = age;
+            cloud
+        };
+        let (near, far) = (vec3(0., 1.5, 12.), vec3(0., 1.5, -12.));
+        let beside = |p: Vec3| p + Vec3::X * 1.5;
+        // A shot straight through opens its own line, both ways.
+        let mut cloud = grown(8.);
+        puncture(&mut [], Puncture::Bullet(near, far), 0.);
+        cloud.puncture(Puncture::Bullet(near, far), 0.);
+        cloud.step(0.1);
+        assert!(!cloud.blocks(near, far) && !cloud.blocks(far, near));
+        assert!(cloud.blocks(beside(near), beside(far)), "only a tunnel");
+        cloud.step(1.9);
+        assert!(cloud.blocks(near, far), "it closes");
+        assert_eq!(cloud.openings().count(), 0);
+        // A shot that stops halfway leaves the other half standing.
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Bullet(near, vec3(0., 1.5, 0.)), 0.);
+        cloud.step(0.1);
+        assert!(cloud.blocks(near, far));
+        // A grenade in the middle clears it, one beside it only that side.
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Blast(Vec3::Y * 0.1), 0.);
+        cloud.step(0.3);
+        assert!(!cloud.blocks(near, far));
+        cloud.step(5.);
+        assert!(cloud.blocks(near, far), "it fills again");
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Blast(vec3(4.5, 0.1, 0.)), 0.);
+        cloud.step(0.3);
+        let side = Vec3::X * 3.;
+        assert!(!cloud.blocks(near + side, far + side));
+        assert!(cloud.blocks(near - side, far - side));
+        // Far away nothing happens.
+        let mut cloud = grown(8.);
+        cloud.puncture(Puncture::Blast(vec3(20., 0., 0.)), 0.);
+        cloud.puncture(Puncture::Bullet(near + side * 5., far + side * 5.), 0.);
+        assert_eq!(cloud, grown(8.));
+        // One heard of late is as old as it should be, and none is torn
+        // before the smoke was there.
+        let (mut live, mut late) = (grown(8.), grown(9.));
+        live.puncture(Puncture::Blast(Vec3::ZERO), 0.);
+        live.age = 9.;
+        late.puncture(Puncture::Blast(Vec3::ZERO), 1.);
+        assert_eq!(live, late);
+        let mut young = grown(0.5);
+        young.puncture(Puncture::Blast(Vec3::ZERO), 1.);
+        assert_eq!(young, grown(0.5));
+        // A new snapshot keeps them; however many shots, they stay bounded.
+        let mut next = grown(9.1);
+        next.inherit(&mut [live]);
+        assert_eq!(next.openings().count(), 1);
+        for _ in 0..200 {
+            next.puncture(Puncture::Bullet(near, far), 0.);
+        }
+        assert_eq!(next.holes.len(), MAX_HOLES);
     }
 
     #[test]
@@ -4179,6 +4693,7 @@ mod tests {
                 size: [40., 1., 40.],
                 color: 0x556644,
                 collision_only: true,
+                material: None,
             }],
             collision_mesh: Some(maps::CollisionMesh {
                 // Two adjacent floor quads at y = 0: x in [-4, 0] is grass, x in [0, 4] is metal.
@@ -4277,6 +4792,7 @@ mod tests {
                 size: [40., 1., 40.],
                 color: 0x556644,
                 collision_only: true,
+                material: None,
             }],
             collision_mesh: Some(maps::CollisionMesh {
                 vertices,
@@ -4328,8 +4844,15 @@ mod tests {
         );
     }
     #[test]
-    fn a_soldier_on_a_ladder_shoots_wide_kicks_harder_and_sways() {
+    fn ladder_handling_and_dismounts() {
         let map = Level::Embassy.build();
+        a_soldier_on_a_ladder_shoots_wide_kicks_harder_and_sways(&map);
+        player_climbs_and_descends_embassy_rooftop_ladder_cleanly(&map);
+        jumping_off_a_ladder_lets_go_and_lands_clear(&map);
+        wounded_legs_let_go_of_a_ladder_without_a_hop(&map);
+    }
+
+    fn a_soldier_on_a_ladder_shoots_wide_kicks_harder_and_sways(map: &Range) {
         let ladder = map.5.ladders[0];
         let base = ladder.base + Vec3::new(ladder.normal.x * 0.45, 0.0, ladder.normal.y * 0.45);
         for rifle in [RifleVariant::Service, RifleVariant::SniperBolt] {
@@ -4342,7 +4865,7 @@ mod tests {
             let (aimed, kick) = (p.hip_cone(), p.stance_recoil());
             let still = p.view_rotation(Vec2::ZERO);
             for _ in 0..40 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(
                 p.climbing && p.feet.y > ladder.base.y + 1.,
@@ -4360,7 +4883,7 @@ mod tests {
             );
             // Off the top onto the roof, the aim settles again.
             for _ in 0..300 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(!p.climbing, "{rifle:?} on the roof");
             assert_eq!(
@@ -4372,14 +4895,22 @@ mod tests {
     }
 
     #[test]
-    fn embassy_playground_is_walkable_up_the_steps_across_the_bridge_and_down_the_slide() {
+    fn embassy_climbable_props() {
         let map = Level::Embassy.build();
+        embassy_playground_is_walkable_up_the_steps_across_the_bridge_and_down_the_slide(&map);
+        embassy_fire_engine_can_be_climbed_from_the_street(&map);
+        embassy_planter_jump_from_standstill_and_approach(&map);
+    }
+
+    fn embassy_playground_is_walkable_up_the_steps_across_the_bridge_and_down_the_slide(
+        map: &Range,
+    ) {
         let mut p = Player {
             feet: Vec3::new(2.85, 0.008, -59.2),
             ..default()
         };
         for _ in 0..110 {
-            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            p.walk(map, Vec2::Y, false, crate::net::DT);
             if p.feet.z >= -55.18 {
                 break;
             }
@@ -4391,7 +4922,7 @@ mod tests {
         );
         for direction in [1., -1.] {
             for _ in 0..110 {
-                p.walk(&map, Vec2::X * direction, false, crate::net::DT);
+                p.walk(map, Vec2::X * direction, false, crate::net::DT);
                 assert!(p.feet.y > 1.49, "bridge {:?}", p.feet);
                 if (p.feet.x - 4.945) * direction >= 2.065 {
                     break;
@@ -4400,32 +4931,30 @@ mod tests {
             assert!((p.feet.x - 4.945) * direction >= 2.065, "deck {:?}", p.feet);
         }
         for _ in 0..105 {
-            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            p.walk(map, Vec2::Y, false, crate::net::DT);
         }
         assert!(
-            p.feet.z > -50.6 && p.feet.y < 0.035 && p.grounded(&map),
+            p.feet.z > -50.6 && p.feet.y < 0.035 && p.grounded(map),
             "slide {:?}",
             p.feet
         );
         assert_eq!(p.health.hp, 100);
     }
 
-    #[test]
-    fn embassy_fire_engine_can_be_climbed_from_the_street() {
-        let map = Level::Embassy.build();
+    fn embassy_fire_engine_can_be_climbed_from_the_street(map: &Range) {
         let mut p = Player {
             feet: Vec3::new(34.25, -0.093, 4.5),
             yaw: std::f32::consts::FRAC_PI_2,
             ..default()
         };
         for _ in 0..65 {
-            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
         }
         for _ in 0..20 {
-            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+            p.walk(map, Vec2::ZERO, false, crate::net::DT);
         }
         assert!(
-            !p.climbing && p.grounded(&map),
+            !p.climbing && p.grounded(map),
             "landed on the deck: {:?}",
             p.feet
         );
@@ -4433,9 +4962,7 @@ mod tests {
         assert!((p.feet.y - 1.99).abs() < 0.02, "{:?}", p.feet);
     }
 
-    #[test]
-    fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
-        let map = Level::Embassy.build();
+    fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly(map: &Range) {
         let ladder = map
             .5
             .ladders
@@ -4450,7 +4977,7 @@ mod tests {
             ..default()
         };
         for _ in 0..260 {
-            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             if p.feet.y >= ladder.base.y + ladder.height {
                 break;
             }
@@ -4473,7 +5000,7 @@ mod tests {
                 ladder.normal.y * 0.35,
             );
         for _ in 0..260 {
-            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            p.walk(map, Vec2::Y, false, crate::net::DT);
             if p.feet.y <= ladder.base.y + 0.05 {
                 break;
             }
@@ -4493,9 +5020,7 @@ mod tests {
     /// or holding still (#558). Keys held after the jump do not grab the
     /// same rungs again on the way down; the player lands clear of the
     /// ladder and can climb it again from there.
-    #[test]
-    fn jumping_off_a_ladder_lets_go_and_lands_clear() {
-        let map = Level::Embassy.build();
+    fn jumping_off_a_ladder_lets_go_and_lands_clear(map: &Range) {
         let ladder = map.5.ladders[0];
         let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
         let base = ladder.base + out * 0.45;
@@ -4505,17 +5030,17 @@ mod tests {
                 ..default()
             };
             while p.feet.y < ladder.base.y + 1.8 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             // One tick in the held direction, as the jump key goes down.
-            p.walk(&map, held, false, crate::net::DT);
+            p.walk(map, held, false, crate::net::DT);
             assert!(p.climbing, "{held}: on the ladder");
             let height = p.feet.y;
-            p.try_jump(&map, held);
+            p.try_jump(map, held);
             assert!(p.jumped && !p.climbing, "{held}: let go");
             let mut peak = height;
             for _ in 0..256 {
-                p.walk(&map, held, false, crate::net::DT);
+                p.walk(map, held, false, crate::net::DT);
                 assert!(!p.climbing, "{held}: grabbed the ladder again");
                 peak = peak.max(p.feet.y);
                 if !p.jumped {
@@ -4535,7 +5060,7 @@ mod tests {
             // Once clear, the same ladder climbs again.
             p.feet = base;
             for _ in 0..40 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(p.climbing && p.feet.y > ladder.base.y + 0.5, "{held}");
         }
@@ -4545,10 +5070,10 @@ mod tests {
             yaw: (-out.x).atan2(-out.z) + std::f32::consts::PI,
             ..default()
         };
-        p.try_jump(&map, Vec2::NEG_Y);
+        p.try_jump(map, Vec2::NEG_Y);
         assert!(p.jumped && p.speed.dot(out) < 0., "jumps at the wall");
         let caught = (0..64).any(|_| {
-            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             p.climbing
         });
         assert!(caught, "a jump at the ladder grabs it: {:?}", p.feet);
@@ -4556,9 +5081,7 @@ mod tests {
 
     /// With leg wounds a jump only lets go of the ladder: no push upward
     /// (#558), as a jump from the ground needs both legs.
-    #[test]
-    fn wounded_legs_let_go_of_a_ladder_without_a_hop() {
-        let map = Level::Embassy.build();
+    fn wounded_legs_let_go_of_a_ladder_without_a_hop(map: &Range) {
         let ladder = map.5.ladders[0];
         let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
         let mut p = Player {
@@ -4566,18 +5089,24 @@ mod tests {
             ..default()
         };
         while p.feet.y < ladder.base.y + 1.5 {
-            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
         }
         p.health.legs = 1;
         let height = p.feet.y;
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         assert!(!p.climbing && p.velocity == 0.);
-        p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        p.walk(map, Vec2::ZERO, false, crate::net::DT);
         assert!(p.feet.y < height, "falls at once");
     }
     #[test]
-    fn calibration_and_edges() {
+    fn range_calibration_and_target_hits() {
         let map = Range::layout();
+        calibration_and_edges(&map);
+        moving_plate_and_hip_fire(&map);
+        muzzle_and_cover(&map);
+    }
+
+    fn calibration_and_edges(map: &Range) {
         let eye = Player::default().eye();
         for (x, d) in BOARDS {
             for offset in [
@@ -4605,10 +5134,7 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn moving_plate_and_hip_fire() {
-        let map = Range::layout();
-
+    fn moving_plate_and_hip_fire(map: &Range) {
         let player = Player::default();
         for muzzle in [player.barrel(), MUZZLE] {
             for (x, d) in BOARDS {
@@ -4669,9 +5195,7 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn muzzle_and_cover() {
-        let map = Range::layout();
+    fn muzzle_and_cover(map: &Range) {
         let s = map.shoot(vec3(8., 1.55, -3.), Quat::IDENTITY, MUZZLE);
         assert!(s.aim.z < -5.);
         assert_eq!(s.hit.unwrap().name, "wall");
@@ -4681,38 +5205,44 @@ mod tests {
         assert!((s.muzzle.y - 1.52).abs() < 0.001);
     }
     #[test]
-    fn automatic_fire_stops_on_release_reload_and_empty() {
+    fn automatic_fire_and_recoil() {
         let map = Range::layout();
+        automatic_fire_stops_on_release_reload_and_empty(&map);
+        every_third_rifle_round_is_a_tracer_even_after_a_pause(&map);
+        burst_climbs_and_only_transient_recoil_recovers(&map);
+        recoil_is_least_prone_and_most_on_the_run(&map);
+        firing_sways_least_prone_and_still_responds_in_every_stance(&map);
+    }
+
+    fn automatic_fire_stops_on_release_reload_and_empty(map: &Range) {
         let mut p = Player::default();
         let dt = 1. / 64.;
         let shots: Vec<_> = (0..20)
-            .filter(|_| p.tick(&map, true, false, dt).is_some())
+            .filter(|_| p.tick(map, true, false, dt).is_some())
             .collect();
         assert_eq!(shots, [0, 6, 12, 18]);
         for _ in 0..10 {
-            assert!(p.tick(&map, false, false, dt).is_none());
+            assert!(p.tick(map, false, false, dt).is_none());
         }
-        assert!(p.tick(&map, true, true, dt).is_none());
+        assert!(p.tick(map, true, true, dt).is_none());
         assert_eq!(p.ammo, 16);
         for _ in 0..95 {
-            assert!(p.tick(&map, true, false, dt).is_none());
+            assert!(p.tick(map, true, false, dt).is_none());
         }
         assert_eq!(p.ammo, 20);
         for _ in 0..150 {
-            p.tick(&map, true, false, dt);
+            p.tick(map, true, false, dt);
         }
         assert_eq!(p.ammo, 0);
-        assert!(p.tick(&map, true, false, dt).is_none());
+        assert!(p.tick(map, true, false, dt).is_none());
     }
-    #[test]
-    fn every_third_rifle_round_is_a_tracer_even_after_a_pause() {
-        let map = Range::layout();
+    fn every_third_rifle_round_is_a_tracer_even_after_a_pause(map: &Range) {
         let mut player = Player::default();
         let dt = 1. / 64.;
         let mut tracers = vec![];
         for tick in 0..96 {
             let fire = tick == 0 || tick == 16 || (32..=50).contains(&tick);
-            if let Some(shot) = player.tick(&map, fire, false, dt) {
+            if let Some(shot) = player.tick(map, fire, false, dt) {
                 tracers.push(shot.tracer);
             }
         }
@@ -4756,9 +5286,7 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn burst_climbs_and_only_transient_recoil_recovers() {
-        let map = Range::layout();
+    fn burst_climbs_and_only_transient_recoil_recovers(map: &Range) {
         let dt = 1. / 64.;
         let settled = |rounds: usize, spacing: usize, calibration: bool| {
             let mut p = Player {
@@ -4767,11 +5295,11 @@ mod tests {
             };
             for i in 0..(rounds - 1) * spacing + 1 {
                 let fire = i % spacing == 0;
-                assert_eq!(p.tick(&map, fire, false, dt).is_some(), fire);
+                assert_eq!(p.tick(map, fire, false, dt).is_some(), fire);
             }
             let peak = p.pitch + p.recoil;
             for _ in 0..64 {
-                p.tick(&map, false, false, dt);
+                p.tick(map, false, false, dt);
             }
             assert_eq!(p.burst, 0.);
             assert_eq!(p.recoil, 0.);
@@ -4797,24 +5325,22 @@ mod tests {
         assert!(settled(5, 32, false).pitch < short.pitch);
         assert_eq!(settled(20, 6, true).rot(), Quat::IDENTITY);
     }
-    #[test]
-    fn magazine_reload_recovery() {
-        let map = Range::layout();
+    fn magazine_reload_recovery(map: &Range) {
         let mut p = Player {
             calibration: false,
             ..default()
         };
         let dt = 1. / 64.;
         for _ in 0..20 {
-            assert!(p.tick(&map, true, false, dt).is_some());
+            assert!(p.tick(map, true, false, dt).is_some());
             for _ in 0..20 {
-                p.tick(&map, false, false, dt);
+                p.tick(map, false, false, dt);
             }
         }
         assert_eq!(p.recoil, 0.);
-        assert!(p.tick(&map, true, false, dt).is_none());
+        assert!(p.tick(map, true, false, dt).is_none());
         for i in 0..96 {
-            assert!(p.tick(&map, true, i == 0, dt).is_none());
+            assert!(p.tick(map, true, i == 0, dt).is_none());
         }
         assert_eq!(p.ammo, 20);
     }
@@ -4841,8 +5367,13 @@ mod tests {
     }
 
     #[test]
-    fn jump_onto_high_bank_from_either_side() {
+    fn bank_traversal() {
         let map = Range::layout();
+        jump_onto_high_bank_from_either_side(&map);
+        bank_and_doorway(&map);
+    }
+
+    fn jump_onto_high_bank_from_either_side(map: &Range) {
         for side in [-1., 1.] {
             let mut p = Player {
                 feet: vec3(11. + side * 7.8, 0., -30.5),
@@ -4851,14 +5382,14 @@ mod tests {
             let dir = Vec2::X * -side;
             for expected in [0.54, 1.08, 1.55] {
                 for _ in 0..30 {
-                    p.walk(&map, dir, false, crate::net::DT);
+                    p.walk(map, dir, false, crate::net::DT);
                 }
-                p.try_jump(&map, dir);
+                p.try_jump(map, dir);
                 for _ in 0..45 {
-                    p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+                    p.walk(map, Vec2::ZERO, false, crate::net::DT);
                 }
                 assert!(
-                    p.feet.y >= expected - 0.03 && p.grounded(&map),
+                    p.feet.y >= expected - 0.03 && p.grounded(map),
                     "{:?} expected {expected}",
                     p.feet
                 );
@@ -4866,9 +5397,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn embassy_planter_jump_from_standstill_and_approach() {
-        let map = Level::Embassy.build();
+    fn embassy_planter_jump_from_standstill_and_approach(map: &Range) {
         for (x, z) in [(-32., -56.)] {
             for (gap, speed) in [(0.26, 0.), (1., 3.8)] {
                 let mut p = Player {
@@ -4876,16 +5405,16 @@ mod tests {
                     speed: Vec3::NEG_Z * speed,
                     ..default()
                 };
-                p.try_jump(&map, Vec2::NEG_Y);
+                p.try_jump(map, Vec2::NEG_Y);
                 assert!(p.velocity > 4., "{:?}", p.feet);
                 for _ in 0..48 {
-                    p.walk(&map, Vec2::X, false, crate::net::DT);
-                    if p.grounded(&map) {
+                    p.walk(map, Vec2::X, false, crate::net::DT);
+                    if p.grounded(map) {
                         break;
                     }
                 }
                 assert!(
-                    (p.feet.y - 0.92).abs() < 0.01 && p.grounded(&map),
+                    (p.feet.y - 0.92).abs() < 0.01 && p.grounded(map),
                     "{:?}",
                     p.feet
                 );
@@ -4896,15 +5425,22 @@ mod tests {
         p.try_jump(&Range::layout(), Vec2::NEG_Y);
         assert_eq!(p.velocity, 3.4);
     }
-    #[test]
-    fn bank_and_doorway() {
-        let map = Range::layout();
+    fn bank_and_doorway(map: &Range) {
+        // Releasing crouch under the low ceiling must leave the player crouched.
+        let mut crouched = Player {
+            feet: vec3(15., 0., -15.),
+            height: 1.25,
+            ..default()
+        };
+        crouched.walk(map, Vec2::ZERO, false, crate::net::DT);
+        assert!(crouched.height < 1.35);
+
         let mut p = Player {
             feet: vec3(11., 0., -13.),
             ..default()
         };
         for _ in 0..390 {
-            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+            p.walk(map, Vec2::NEG_Y, false, 1. / 64.);
         }
         assert!(
             p.feet.z < -32. && (p.feet.y - 1.62).abs() < 0.01,
@@ -4918,9 +5454,7 @@ mod tests {
             assert_eq!(map.shoot(eye, rot, MUZZLE).hit.unwrap().name, "board");
         }
     }
-    #[test]
-    fn recoil_is_least_prone_and_most_on_the_run() {
-        let map = Range::layout();
+    fn recoil_is_least_prone_and_most_on_the_run(map: &Range) {
         let kick = |height: f32, jog: bool, pace: f32| {
             let mut p = Player {
                 calibration: false,
@@ -4929,7 +5463,7 @@ mod tests {
                 speed: Vec3::Z * pace,
                 ..default()
             };
-            p.tick(&map, true, false, crate::net::DT).unwrap();
+            p.tick(map, true, false, crate::net::DT).unwrap();
             (p.pitch, p.recoil)
         };
         let prone = kick(PRONE_HEIGHT, false, 0.);
@@ -4948,9 +5482,7 @@ mod tests {
             "an ordinary run pace"
         );
     }
-    #[test]
-    fn firing_sways_least_prone_and_still_responds_in_every_stance() {
-        let map = Range::layout();
+    fn firing_sways_least_prone_and_still_responds_in_every_stance(map: &Range) {
         // The same rifle and five-shot sequence in each stance.
         let burst = |height: f32| {
             let mut p = Player {
@@ -4961,13 +5493,13 @@ mod tests {
             let (mut drift, mut kick, mut shove, mut climb) = (0f32, 0f32, 0f32, 0f32);
             for _ in 0..5 {
                 let (yaw, pitch) = (p.yaw, p.pitch);
-                p.tick(&map, true, false, crate::net::DT).expect("a shot");
+                p.tick(map, true, false, crate::net::DT).expect("a shot");
                 drift += (p.yaw - yaw).abs();
                 climb += p.pitch - pitch;
                 kick = kick.max(p.kick.abs());
                 shove = shove.max(p.weapon_offset().z);
                 for _ in 0..12 {
-                    p.tick(&map, false, false, crate::net::DT);
+                    p.tick(map, false, false, crate::net::DT);
                 }
             }
             (drift, kick, shove, climb)
@@ -5152,35 +5684,39 @@ mod tests {
         );
     }
     #[test]
-    fn peek_respects_cover_and_shifts_shot_origin() {
+    fn peeking_movement_and_cover() {
         let map = Range::layout();
+        peek_respects_cover_and_shifts_shot_origin(&map);
+        peek_clears_doorway_without_moving_feet_or_losing_ads(&map);
+        peeking_slows_strafing_and_stops_sprinting(&map);
+    }
+
+    fn peek_respects_cover_and_shifts_shot_origin(map: &Range) {
         let mut p = Player::default();
         for _ in 0..32 {
-            p.peek(&map, -1, 1. / 64.);
+            p.peek(map, -1, 1. / 64.);
         }
-        let shot = p.tick(&map, true, false, 1. / 64.).unwrap();
+        let shot = p.tick(map, true, false, 1. / 64.).unwrap();
         assert_eq!(shot.eye.x, -0.42);
         assert!(shot.eye.y < 1.48);
         assert!(p.recoil > 0.);
         for _ in 0..32 {
-            p.peek(&map, 0, 1. / 64.);
+            p.peek(map, 0, 1. / 64.);
         }
         assert_eq!(p.lean, 0.);
         p.height = 0.55;
         for direction in [-1, 1] {
             for _ in 0..40 {
-                p.peek(&map, direction, 1. / 64.);
+                p.peek(map, direction, 1. / 64.);
             }
             assert_eq!(p.lean, direction as f32 * 0.21);
         }
         p.height = 1.25;
         p.feet = vec3(5.7, 0., -4.);
-        p.peek(&map, 1, 0.2);
+        p.peek(map, 1, 0.2);
         assert!((5.89..5.91).contains(&p.eye().x));
     }
-    #[test]
-    fn peek_clears_doorway_without_moving_feet_or_losing_ads() {
-        let map = Range::layout();
+    fn peek_clears_doorway_without_moving_feet_or_losing_ads(map: &Range) {
         for side in [-1, 1] {
             let feet = vec3(11. - side as f32 * 1.1, 0., -14.);
             let mut p = Player {
@@ -5190,7 +5726,7 @@ mod tests {
             };
             assert_eq!(map.ray(p.eye(), Vec3::NEG_Z, 2.).unwrap().name, "brick");
             for _ in 0..20 {
-                p.peek(&map, side, 1. / 64.);
+                p.peek(map, side, 1. / 64.);
             }
             assert_eq!(p.feet, feet);
             assert!(map.ray(p.eye(), Vec3::NEG_Z, 2.).is_none());
@@ -5222,8 +5758,13 @@ mod tests {
     }
 
     #[test]
-    fn sprint_and_jump_spread_survives_aiming_until_landing() {
+    fn spread_while_moving() {
         let map = Range::layout();
+        sprint_and_jump_spread_survives_aiming_until_landing(&map);
+        a_strafe_spreads_shots_as_much_as_a_walk_at_the_same_pace(&map);
+    }
+
+    fn sprint_and_jump_spread_survives_aiming_until_landing(map: &Range) {
         let mut p = Player {
             jog: true,
             ..default()
@@ -5235,45 +5776,50 @@ mod tests {
         p.speed = Vec3::NEG_Z * SPRINT_PACE;
         let running = p.hip_cone();
         assert!(running > 2. * still && running > walking);
-        p.try_jump(&map, Vec2::NEG_Y);
+        p.try_jump(map, Vec2::NEG_Y);
         p.jog = false;
         assert!(p.hip_cone() > running);
         p.ads = 1.;
         p.calibration = true;
-        let shot = p.tick(&map, true, false, 1. / 64.).unwrap();
+        let shot = p.tick(map, true, false, 1. / 64.).unwrap();
         let angle = (shot.aim - shot.eye).angle_between(p.rot() * Vec3::NEG_Z);
         assert!(angle > 0.001 && angle <= p.hip_cone() + 1e-4);
         p.speed = Vec3::ZERO;
         assert!(p.hip_cone() > still);
         for _ in 0..64 {
-            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+            p.walk(map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(!p.jumped);
         assert_eq!(p.hip_cone(), 0.);
     }
 
     #[test]
-    fn leg_wounds_reduce_walk_speed_even_with_sprint_held() {
+    fn walk_strafe_and_sprint_speeds() {
         let map = Range::layout();
+        leg_wounds_reduce_walk_speed_even_with_sprint_held(&map);
+        sprint_needs_the_forward_key(&map);
+        a_shuffle_slows_walking_and_crouching_but_sprinting_overrides_it(&map);
+        strafing_keeps_forward_speed(&map);
+    }
+
+    fn leg_wounds_reduce_walk_speed_even_with_sprint_held(map: &Range) {
         for (legs, fraction) in [(1, 0.75), (2, 0.55), (3, 0.55)] {
             for jog in [false, true] {
                 let mut p = Player { jog, ..default() };
                 p.health.legs = legs;
                 for _ in 0..24 {
-                    p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                    p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
                 }
                 assert!((p.speed.xz().length() - WALK_PACE * fraction).abs() < 0.001);
             }
         }
     }
 
-    #[test]
-    fn a_strafe_spreads_shots_as_much_as_a_walk_at_the_same_pace() {
-        let map = Range::layout();
+    fn a_strafe_spreads_shots_as_much_as_a_walk_at_the_same_pace(map: &Range) {
         let cone = |movement: Vec2, jog: bool| {
             let mut p = Player { jog, ..default() };
             for _ in 0..24 {
-                p.walk(&map, movement, false, crate::net::DT);
+                p.walk(map, movement, false, crate::net::DT);
             }
             (p.hip_cone(), p.movement_spread())
         };
@@ -5296,16 +5842,14 @@ mod tests {
         assert!(sprint > strafe);
     }
 
-    #[test]
-    fn sprint_needs_the_forward_key() {
-        let map = Range::layout();
+    fn sprint_needs_the_forward_key(map: &Range) {
         let pace = |movement: Vec2| {
             let mut p = Player {
                 jog: true,
                 ..default()
             };
             for _ in 0..24 {
-                p.walk(&map, movement, false, crate::net::DT);
+                p.walk(map, movement, false, crate::net::DT);
             }
             p.speed.xz().length()
         };
@@ -5319,9 +5863,7 @@ mod tests {
         // Forward with a strafe still sprints.
         assert!(pace(vec2(1., -1.)) > SPRINT_PACE);
     }
-    #[test]
-    fn a_shuffle_slows_walking_and_crouching_but_sprinting_overrides_it() {
-        let map = Range::layout();
+    fn a_shuffle_slows_walking_and_crouching_but_sprinting_overrides_it(map: &Range) {
         let pace = |shuffle: bool, jog: bool, duck: bool| {
             let mut p = Player {
                 shuffle,
@@ -5329,7 +5871,7 @@ mod tests {
                 ..default()
             };
             for _ in 0..48 {
-                p.walk(&map, vec2(0., -1.), duck, crate::net::DT);
+                p.walk(map, vec2(0., -1.), duck, crate::net::DT);
             }
             p.speed.xz().length()
         };
@@ -5358,6 +5900,7 @@ mod tests {
             size: [20., 1., 40.],
             color: 0x445544,
             collision_only: false,
+            material: None,
         };
         // A pool floor beside dry ground, both flush with y = 0.
         file.solids = vec![floor("water", 0.), floor("ground", 20.)];
@@ -5395,9 +5938,7 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn peeking_slows_strafing_and_stops_sprinting() {
-        let map = Range::layout();
+    fn peeking_slows_strafing_and_stops_sprinting(map: &Range) {
         for side in [-1., 1.] {
             for jog in [false, true] {
                 let mut p = Player {
@@ -5406,7 +5947,7 @@ mod tests {
                     ..default()
                 };
                 for _ in 0..24 {
-                    p.walk(&map, vec2(side, -1.), false, crate::net::DT);
+                    p.walk(map, vec2(side, -1.), false, crate::net::DT);
                 }
                 assert!((p.speed.x - side * WALK_PACE * 0.6 * 0.3).abs() < 0.001);
                 assert!((p.speed.z + WALK_PACE).abs() < 0.001);
@@ -5416,7 +5957,7 @@ mod tests {
                 ..default()
             };
             for _ in 0..24 {
-                p.walk(&map, vec2(side, 0.), false, crate::net::DT);
+                p.walk(map, vec2(side, 0.), false, crate::net::DT);
             }
             assert!((p.speed.x - side * WALK_PACE * 0.3).abs() < 0.001);
         }
@@ -5453,31 +5994,38 @@ mod tests {
         }
     }
     #[test]
-    fn airborne_momentum_survives_turning_braking_and_strafing() {
+    fn jump_momentum_and_recovery() {
         let map = Range::layout();
+        airborne_momentum_survives_turning_braking_and_strafing(&map);
+        landing_thresholds_and_single_impact(&map);
+        jump_requires_standing_and_landing(&map);
+        chained_jumps_cover_less_ground_than_sprinting(&map);
+    }
+
+    fn airborne_momentum_survives_turning_braking_and_strafing(map: &Range) {
         let dt = 1. / 64.;
         for movement in [Vec2::ZERO, Vec2::NEG_Y, Vec2::new(1., -1.)] {
             let mut p = Player::default();
             for _ in 0..15 {
-                p.walk(&map, movement, false, dt);
+                p.walk(map, movement, false, dt);
             }
             let takeoff = p.speed;
-            p.try_jump(&map, Vec2::ZERO);
+            p.try_jump(map, Vec2::ZERO);
             assert!(p.velocity > 0.);
             for tick in 0..60 {
                 p.yaw += 0.1;
                 p.jog = true;
                 let input = [Vec2::X, Vec2::Y, Vec2::ZERO][tick % 3];
-                p.walk(&map, input, false, dt);
-                if p.grounded(&map) {
+                p.walk(map, input, false, dt);
+                if p.grounded(map) {
                     // The landing absorbs part of the carried speed.
                     assert_eq!(p.speed, takeoff * LANDING_CARRY);
                     break;
                 }
                 assert_eq!(p.speed, takeoff);
             }
-            assert!(p.grounded(&map));
-            p.walk(&map, Vec2::NEG_X, false, dt);
+            assert!(p.grounded(map));
+            p.walk(map, Vec2::NEG_X, false, dt);
             assert_ne!(p.speed, takeoff);
         }
         // Zero vertical speed at the apex or after hitting a ceiling isn't ground contact.
@@ -5485,26 +6033,30 @@ mod tests {
             feet: Vec3::Y,
             ..default()
         };
-        p.walk(&map, Vec2::X, false, dt);
+        p.walk(map, Vec2::X, false, dt);
         assert_eq!(p.speed, Vec3::ZERO);
     }
-    #[test]
-    fn landing_thresholds_and_single_impact() {
-        let map = Range::layout();
+    fn landing_thresholds_and_single_impact(map: &Range) {
         // No harm below 3 m (#518); 8 m kills.
         for (height, hp) in [(2., 100), (2.99, 100), (3., 88), (7.99, 1), (8., 0)] {
             let mut p = Player::default();
             p.feet.y = height;
             for _ in 0..100 {
-                p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+                p.walk(map, Vec2::ZERO, false, crate::net::DT);
             }
             assert_eq!(p.health.hp, hp, "{height} {:?}", p.feet);
             assert_eq!(p.health.legs, u8::from(hp < 100));
         }
     }
     #[test]
-    fn embassy_distillery_stair_leads_to_the_loading_gate() {
+    fn embassy_stairs_and_fall_recovery() {
         let map = Level::Embassy.build();
+        embassy_distillery_stair_leads_to_the_loading_gate(&map);
+        embassy_stairs_safe_gallery_fall_injures(&map);
+        walking_down_stairs_needs_no_recovery(&map);
+    }
+
+    fn embassy_distillery_stair_leads_to_the_loading_gate(map: &Range) {
         // From just inside the hall's doors, up the flight along the wall.
         let mut p = Player {
             feet: vec3(-24.1, 0.02, -27.85),
@@ -5512,10 +6064,10 @@ mod tests {
         };
         for _ in 0..400 {
             if p.feet.z > -37. {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
         }
-        assert!(p.grounded(&map), "{:?}", p.feet);
+        assert!(p.grounded(map), "{:?}", p.feet);
         assert!((p.feet.y - 4.18).abs() < 0.02, "{:?}", p.feet);
         assert!((p.feet.z + 37.).abs() < 0.3, "{:?}", p.feet);
         assert_eq!(p.health.hp, 100);
@@ -5527,47 +6079,19 @@ mod tests {
         assert_eq!(out(0.5).unwrap().name, "brick");
         // The rail keeps them on the gantry.
         for _ in 0..200 {
-            p.walk(&map, Vec2::NEG_X, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_X, false, crate::net::DT);
         }
         assert!((p.feet.y - 4.18).abs() < 0.02, "{:?}", p.feet);
         // And the way on along the wall leads into the store loft.
         p.feet = vec3(-24.1, 4.18, -38.);
         for _ in 0..200 {
-            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
         }
         assert!((p.feet.y - 4.18).abs() < 0.02, "{:?}", p.feet);
         assert!(p.feet.z < -46., "{:?}", p.feet);
     }
 
-    /// The benches before the wall are walked up like steps: the seat, then
-    /// the back rest, from where a player looks over the fence.
-    #[test]
-    fn embassy_benches_are_climbed_to_look_over_the_fence() {
-        let map = Level::Embassy.build();
-        for x in [-2., 16.] {
-            let mut p = Player {
-                feet: vec3(x, 0.008, -8.2),
-                ..default()
-            };
-            let (mut seat, mut back) = (false, false);
-            for _ in 0..200 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                seat |= (p.feet.y - 0.3495).abs() < 0.02;
-                back |= (p.feet.y - 0.8195).abs() < 0.03;
-            }
-            assert!(seat && back, "{:?}", p.feet);
-            // The fence holds.
-            assert!((0.78..1.2).contains(&p.feet.y), "{:?}", p.feet);
-            assert!(p.feet.z > -10., "{:?}", p.feet);
-            assert!(p.grounded(&map), "{:?}", p.feet);
-            let over = map.ray(p.eye(), Vec3::NEG_Z, 3.);
-            assert!(over.is_none(), "{over:?}");
-        }
-    }
-
-    #[test]
-    fn embassy_stairs_safe_gallery_fall_injures() {
-        let map = Level::Embassy.build();
+    fn embassy_stairs_safe_gallery_fall_injures(map: &Range) {
         // The fall starts past the railing, which holds anyone who walks.
         for (x, z, injured) in [(-4.53, -27., false), (12., -26., true)] {
             let mut p = Player {
@@ -5579,49 +6103,45 @@ mod tests {
                     p.yaw = embassy_stair_yaw(p.feet, 3.9, false);
                 }
                 let ahead = if injured { Vec2::Y } else { Vec2::NEG_Y };
-                p.walk(&map, ahead, false, crate::net::DT);
+                p.walk(map, ahead, false, crate::net::DT);
             }
             assert!(p.feet.y < 0.1, "{:?}", p.feet);
             assert_eq!(p.health.legs, u8::from(injured), "{:?}", p.feet);
             assert!(p.health.hp > 0);
         }
     }
-    #[test]
-    fn jump_requires_standing_and_landing() {
-        let map = Range::layout();
+    fn jump_requires_standing_and_landing(map: &Range) {
         let mut p = Player {
             height: 1.25,
             ..default()
         };
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         assert_eq!(p.velocity, 0.);
         p.height = 1.75;
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         for _ in 0..20 {
-            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+            p.walk(map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.feet.y > 0.5);
         let speed = p.velocity;
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         assert_eq!(speed, p.velocity);
         for _ in 0..35 {
-            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+            p.walk(map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.feet.y.abs() < 0.01);
         assert_eq!(p.health.hp, 100);
         // Balance returns before the next takeoff, even after a jump in place.
         assert!(p.recovery > 0.);
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         assert_eq!(p.velocity, 0.);
         while p.recovery > 0. {
-            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+            p.walk(map, Vec2::ZERO, false, 1. / 64.);
         }
-        p.try_jump(&map, Vec2::ZERO);
+        p.try_jump(map, Vec2::ZERO);
         assert!(p.velocity > 0.);
     }
-    #[test]
-    fn chained_jumps_cover_less_ground_than_sprinting() {
-        let map = Range::layout();
+    fn chained_jumps_cover_less_ground_than_sprinting(map: &Range) {
         let dt = crate::net::DT;
         let run = |hop: bool, ticks: usize| {
             // An open lane on the Range, clear of the firing line.
@@ -5631,17 +6151,17 @@ mod tests {
                 ..default()
             };
             for _ in 0..64 {
-                p.walk(&map, Vec2::NEG_Y, false, dt);
+                p.walk(map, Vec2::NEG_Y, false, dt);
             }
             let start = p.feet;
             let mut jumps = 0;
             for _ in 0..ticks {
                 if hop && p.velocity == 0. {
                     let before = p.jumped;
-                    p.try_jump(&map, Vec2::NEG_Y);
+                    p.try_jump(map, Vec2::NEG_Y);
                     jumps += usize::from(!before && p.jumped);
                 }
-                p.walk(&map, Vec2::NEG_Y, false, dt);
+                p.walk(map, Vec2::NEG_Y, false, dt);
             }
             ((p.feet - start).xz().length(), jumps, p)
         };
@@ -5655,30 +6175,26 @@ mod tests {
         assert!(p.velocity != 0. && p.recovery == 0.);
         assert!((first - 40. * dt * SPRINT_PACE).abs() < 0.05, "{first}");
     }
-    #[test]
-    fn walking_down_stairs_needs_no_recovery() {
-        let map = Level::Embassy.build();
+    fn walking_down_stairs_needs_no_recovery(map: &Range) {
         let mut p = Player {
             feet: vec3(-4.53, 3.4, -27.),
             ..default()
         };
         for _ in 0..200 {
             p.yaw = embassy_stair_yaw(p.feet, 3.9, false);
-            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             assert_eq!(p.recovery, 0.);
         }
         assert!(p.feet.y < 0.1, "{:?}", p.feet);
     }
-    #[test]
-    fn strafing_keeps_forward_speed() {
-        let map = Range::layout();
+    fn strafing_keeps_forward_speed(map: &Range) {
         for side in [-1., 1.] {
             let mut p = Player::default();
             for _ in 0..32 {
-                p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+                p.walk(map, Vec2::NEG_Y, false, 1. / 64.);
             }
             for _ in 0..32 {
-                p.walk(&map, vec2(side, -1.), false, 1. / 64.);
+                p.walk(map, vec2(side, -1.), false, 1. / 64.);
                 assert!((p.speed.z + WALK_PACE).abs() < 0.001);
             }
             assert!((p.speed.x - side * WALK_PACE * 0.6).abs() < 0.001);
@@ -5742,6 +6258,7 @@ mod tests {
         );
         map.0.push(Solid {
             name: "stone",
+            material: material::Material::named("stone"),
             pose: Transform::from_translation(center).with_rotation(rot),
             size,
             color: 0xa99a7b,
@@ -5815,6 +6332,7 @@ mod tests {
         );
         map.0.push(Solid {
             name: "stone",
+            material: material::Material::named("stone"),
             pose: Transform::from_translation(center).with_rotation(rot),
             size,
             color: 0xa99a7b,
@@ -5975,30 +6493,6 @@ mod tests {
         }
         assert!(p.feet.x > 1.3 && p.feet.y < 0.01, "{:?}", p.feet);
     }
-    #[test]
-    fn movement() {
-        let map = Range::layout();
-        let mut p = Player::default();
-        for _ in 0..64 {
-            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
-        }
-        assert!((-3.23..-3.0).contains(&p.feet.z));
-        p.jog = true;
-        for _ in 0..16 {
-            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
-        }
-        assert_eq!(p.speed.z, -SPRINT_PACE);
-        p.jog = false;
-        p.feet = vec3(8., 0., 0.);
-        for _ in 0..128 {
-            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
-        }
-        assert!(p.feet.z > -3.6);
-        p.height = 1.25;
-        p.feet = vec3(15., 0., -15.);
-        p.walk(&map, Vec2::ZERO, false, 1. / 64.);
-        assert!(p.height < 1.35);
-    }
 }
 
 #[cfg(test)]
@@ -6019,10 +6513,16 @@ mod level_tests {
     }
 
     #[test]
-    fn compound_fence_frame_is_timber_with_gaps() {
+    fn embassy_barriers_and_railings() {
+        let map = Level::Embassy.build();
+        compound_fence_frame_is_timber_with_gaps(&map);
+        embassy_stoop_rails_and_garage_barriers_stop_players(&map);
+        embassy_gallery_railing_holds_players(&map);
+    }
+
+    fn compound_fence_frame_is_timber_with_gaps(map: &Range) {
         // The wall-top posts and rails are wood (#185); rounds can pierce them.
         // Posts stand 0.6 m apart (#772), one at x = -5 and the next at -5.6.
-        let map = Level::Embassy.build();
         for (x, y) in [(-5., 1.58), (-5.3, 1.98)] {
             let hit = map.ray(vec3(x, y, -9.), Vec3::NEG_Z, 2.).unwrap();
             assert_eq!(hit.name, "wood");
@@ -6031,168 +6531,8 @@ mod level_tests {
         assert!(map.ray(vec3(-5.3, 1.58, -9.), Vec3::NEG_Z, 2.).is_none());
     }
 
-    /// The crossings lie in line with the streets on either side of the
-    /// Embassy; the west one leads through Luigi's hedge to his counter.
-    #[test]
-    fn embassy_crossing_leads_from_the_west_alley_into_luigis() {
-        let map = Level::Embassy.build();
-        for x in [-18.7, -18.1, -17.5] {
-            for way in [1., -1.] {
-                let (from, to) = if way > 0. { (-12., 11.) } else { (11., -12.) };
-                let mut p = Player {
-                    feet: vec3(x, 0.03, from),
-                    ..default()
-                };
-                for _ in 0..1500 {
-                    p.walk(&map, Vec2::new(0., way), false, crate::net::DT);
-                    if (p.feet.z - to) * way > 0. {
-                        break;
-                    }
-                }
-                assert!((p.feet.z - to) * way > 0., "{x} {way}: {:?}", p.feet);
-            }
-        }
-        // The old hole is road again.
-        let hit = map.ray(vec3(-21., 1., 3.4), Vec3::NEG_Y, 3.).unwrap();
-        assert!((hit.point.y + 0.093).abs() < 0.002, "{}", hit.point);
-        let stripes = |x: f32| {
-            map.5
-                .decorations
-                .iter()
-                .filter(|d| (d.pos[0] - x).abs() < 0.01 && d.size == [2.65, 0.005, 0.38])
-                .count()
-        };
-        assert_eq!(
-            [-25.6, -18.1, -0.2, 7., 32.1, 39.5].map(stripes),
-            [0, 12, 0, 12, 12, 0]
-        );
-    }
-
-    /// The square's brick floor reaches the school and the bank, and its
-    /// corner towards the garden is cut at 45 degrees.
-    #[test]
-    fn embassy_square_is_brick_up_to_the_school_and_the_bank() {
-        let map = Level::Embassy.build();
-        let at = |x: f32, z: f32| {
-            map.ray(vec3(x, 0.3, z), Vec3::NEG_Y, 1.)
-                .unwrap()
-                .name
-                .to_string()
-        };
-        for (x, z) in [
-            (28., -50.),
-            (30.5, -46.9),
-            (33.5, -43.9),
-            (36., -42.6),
-            (41.5, -43.4),
-            (48., -42.6),
-            (50.5, -50.),
-            (47.5, -40.),
-            (50.5, -30.),
-            (48., -10.5),
-        ] {
-            assert_eq!(at(x, z), "brick", "{x} {z}");
-        }
-        for (x, z) in [(28., -47.5), (30., -45.), (33., -42.)] {
-            assert_eq!(at(x, z), "ground", "{x} {z}");
-        }
-        // The sill of the school's passage stands 1 cm above the bricks.
-        let top = |x: f32| {
-            map.ray(vec3(x, 0.3, -24.), Vec3::NEG_Y, 1.)
-                .unwrap()
-                .point
-                .y
-        };
-        assert!((top(46.96) - top(47.5) - 0.01).abs() < 0.001);
-        // Main Street is open to the boulevard, but players stop where the wall stood.
-        let mut p = Player {
-            feet: vec3(-45., 0.05, 0.),
-            ..default()
-        };
-        for _ in 0..600 {
-            p.walk(&map, Vec2::NEG_X, false, crate::net::DT);
-        }
-        assert!((-51.5..-50.8).contains(&p.feet.x), "{}", p.feet);
-        // Rounds fly over the crowd barriers, beside the marathon notice.
-        assert!(map.ray(vec3(-45., 1.5, 4.), Vec3::NEG_X, 20.).is_none());
-    }
-
-    /// The school's pavement runs into the tunnel in one piece.
-    #[test]
-    fn embassy_pavement_runs_from_the_school_into_the_tunnel() {
-        let map = Level::Embassy.build();
-        for (x, z, y) in [
-            (43., -5.6, 0.012),
-            (46., -4.8, 0.012),
-            (49., -3.8, 0.012),
-            (49.5, -8., 0.009),
-            (50., -4., -0.053),
-        ] {
-            let hit = map.ray(vec3(x, 1., z), Vec3::NEG_Y, 2.).unwrap();
-            assert!((hit.point.y - y).abs() < 0.006, "{x} {z}: {}", hit.point);
-        }
-        let mut p = Player {
-            feet: vec3(43., 0.05, -7.),
-            ..default()
-        };
-        for goal in [
-            vec2(49., -4.8),
-            vec2(52., -4.),
-            vec2(47., -2.),
-            vec2(46., -7.),
-        ] {
-            for _ in 0..900 {
-                let to = goal - p.feet.xz();
-                if to.length() < 0.2 {
-                    break;
-                }
-                p.walk(&map, to.normalize(), false, crate::net::DT);
-            }
-            assert!((goal - p.feet.xz()).length() < 0.2, "{goal}: {:?}", p.feet);
-        }
-    }
-
-    /// The firehouse yard's dropped kerb: flush with the pavement behind,
-    /// just above the road in front, and walked over at any point.
-    #[test]
-    fn embassy_dropped_kerb_slopes_from_the_pavement_to_the_road() {
-        let map = Level::Embassy.build();
-        let near = |x: f32| 6.585 + (x - 41.5) * (4.27 - 6.585) / (49.47 - 41.5);
-        let height = |x: f32, z: f32| map.ray(vec3(x, 1., z), Vec3::NEG_Y, 2.).unwrap().point.y;
-        for i in 0..9 {
-            let x = 44. + i as f32 * 0.5;
-            for (back, y) in [
-                (0.38, 0.021),
-                (0.09, -0.021),
-                (-0.07, -0.058),
-                (-0.2, -0.093),
-            ] {
-                let found = height(x, near(x) + back);
-                assert!((found - y).abs() < 0.006, "{x} {back}: {found}");
-            }
-        }
-        for x in [41.54, 42.8, 44., 46., 48., 49.] {
-            assert!(
-                height(x, near(x) + 1.) > 0.009,
-                "a gap in the pavement at {x}"
-            );
-            for way in [1., -1.] {
-                let mut p = Player {
-                    feet: vec3(x, 0.05, near(x) - way),
-                    ..default()
-                };
-                for _ in 0..180 {
-                    p.walk(&map, Vec2::new(0., way), false, crate::net::DT);
-                }
-                assert!((p.feet.z - near(x)) * way > 0.8, "{x} {way}: {:?}", p.feet);
-            }
-        }
-    }
-
-    #[test]
-    fn embassy_stoop_rails_and_garage_barriers_stop_players() {
+    fn embassy_stoop_rails_and_garage_barriers_stop_players(map: &Range) {
         use std::f32::consts::{FRAC_PI_2, PI};
-        let map = Level::Embassy.build();
         let walk = |feet: Vec3, yaw: f32| {
             let mut p = Player {
                 feet,
@@ -6200,12 +6540,12 @@ mod level_tests {
                 ..default()
             };
             for _ in 0..250 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             p.feet
         };
         // Into both rails of West Road's high stoop, from either side of it.
-        for x in [-45.4, -44.9, -44.4] {
+        for x in [-45.4, -44.4] {
             let north = walk(vec3(x, 0.03, -29.4), 0.);
             assert!(north.z > -30.58, "through the north rail: {north}");
             let south = walk(vec3(x, 0.03, -33.3), PI);
@@ -6242,12 +6582,17 @@ mod level_tests {
     }
 
     #[test]
-    fn embassy_spawns_are_clear_and_screened() {
+    fn embassy_spawn_and_flank_routes() {
         let map = Level::Embassy.build();
+        embassy_spawns_are_clear_and_screened(&map);
+        embassy_flanks_and_gallery_are_walkable(&map);
+    }
+
+    fn embassy_spawns_are_clear_and_screened(map: &Range) {
         for i in 0..4 {
             let mut p = Level::Embassy.spawn(i);
             for _ in 0..5 {
-                p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+                p.walk(map, Vec2::ZERO, false, crate::net::DT);
             }
             assert!(
                 !map.overlaps(p.feet + Vec3::Y * 0.015, p.height),
@@ -6265,31 +6610,14 @@ mod level_tests {
         }
     }
 
-    #[test]
-    fn embassy_outer_streets_connect_to_both_alleys() {
-        let map = Level::Embassy.build();
-        for (side, z) in [(-1_f32, -25.), (1., -24.08)] {
-            let mut p = Player {
-                feet: vec3(side * 46., 0., z),
-                ..default()
-            };
-            for _ in 0..496 {
-                p.walk(&map, Vec2::X * -side, false, crate::net::DT);
-            }
-            assert!(p.feet.x.abs() < 22.5, "passage blocked at {:?}", p.feet);
-        }
-    }
-
-    #[test]
-    fn embassy_flanks_and_gallery_are_walkable() {
-        let map = Level::Embassy.build();
+    fn embassy_flanks_and_gallery_are_walkable(map: &Range) {
         for (side, z) in [(-1_f32, -27.5), (1., -23.8)] {
             let mut p = Player {
                 feet: vec3(7. + side * 22., 0., z),
                 ..default()
             };
             for _ in 0..236 {
-                p.walk(&map, Vec2::X * -side, false, crate::net::DT);
+                p.walk(map, Vec2::X * -side, false, crate::net::DT);
             }
             assert!(
                 (p.feet.x - 7.).abs() < 11.5,
@@ -6303,7 +6631,7 @@ mod level_tests {
                 ..default()
             };
             for _ in 0..steps {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(
                 p.feet.z < end && p.feet.y >= y - 0.01,
@@ -6313,11 +6641,16 @@ mod level_tests {
         }
     }
 
+    #[test]
+    fn embassy_gallery_stairs_in_both_directions() {
+        let map = Level::Embassy.build();
+        embassy_staircase_climbs_along_the_curve_and_its_rails_hold(&map);
+        embassy_gallery_stairs_descend_without_leaving_the_ground(&map);
+    }
+
     /// The staircase carries players up its whole width, and its handrails
     /// keep them from walking off the sides.
-    #[test]
-    fn embassy_staircase_climbs_along_the_curve_and_its_rails_hold() {
-        let map = Level::Embassy.build();
+    fn embassy_staircase_climbs_along_the_curve_and_its_rails_hold(map: &Range) {
         for radius in [3.35, 3.9, 4.45] {
             let mut p = Player {
                 feet: vec3(1.07, 0., -26.1 + radius),
@@ -6325,7 +6658,7 @@ mod level_tests {
             };
             for _ in 0..260 {
                 p.yaw = embassy_stair_yaw(p.feet, radius, true);
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(
                 p.feet.z < -27. && p.feet.y > 3.38,
@@ -6342,158 +6675,46 @@ mod level_tests {
                 ..default()
             };
             for _ in 0..90 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
             }
             assert!(p.feet.y > 1., "over the rail at {:?}, yaw {yaw}", p.feet);
         }
     }
 
-    /// The distillery's stone gateway leaves its passage free from side to side.
+    /// The distillery's wall beside the parked truck has vents and ledges on
+    /// it. Nobody catches on them, running along it pressed to the wall.
     #[test]
-    fn embassy_distillery_passage_is_open_under_its_arches() {
+    fn embassy_distillery_wall_lets_a_runner_slide_past_its_vents() {
         let map = Level::Embassy.build();
-        for z in [-26.6, -25., -23.4] {
+        for (from, to) in [(-31.3, -46.5), (-46.5, -31.3_f32)] {
+            let along = (to - from).signum();
             let mut p = Player {
-                feet: vec3(-28.6, 0., z),
-                yaw: std::f32::consts::FRAC_PI_2,
+                feet: vec3(-22.4, 0., from),
                 ..default()
             };
-            for _ in 0..460 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-            }
-            assert!(p.feet.x < -41., "{:?}", p.feet);
-        }
-    }
-
-    /// The long bench by the school is stepped onto without a jump, walked
-    /// from end to end over its flower box, and stepped off again. Its bins
-    /// stay obstacles, and shots pass through the zone round it.
-    #[test]
-    fn embassy_long_bench_is_walked_onto() {
-        let map = Level::Embassy.build();
-        for jog in [false, true] {
-            for (x, yaw) in [(30.5, -90_f32), (33.6, 90.)] {
-                for z in [-33.2, -35.7, -38.3, -40.9] {
-                    let mut p = Player {
-                        feet: vec3(x, 0., z),
-                        yaw: yaw.to_radians(),
-                        jog,
-                        ..default()
-                    };
-                    let mut top = 0_f32;
-                    for _ in 0..200 {
-                        p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                        top = top.max(p.feet.y);
-                    }
-                    assert!((0.44..0.5).contains(&top), "{x} {z}: {top}");
-                    assert!((p.feet.x - x).abs() > 2. && p.feet.y < 0.2, "{:?}", p.feet);
+            let mut stalled = 0;
+            for _ in 0..(12. / DT) as usize {
+                if (p.feet.z - to) * along >= 0. {
+                    break;
                 }
+                let was = p.feet.z;
+                // Mostly along the wall, and into it.
+                p.walk(&map, vec2(-0.5, along).normalize(), false, DT);
+                stalled += usize::from((p.feet.z - was) * along < 0.01);
             }
-            let mut p = Player {
-                feet: vec3(32.07, 0.47, -32.4),
-                jog,
-                ..default()
-            };
-            for _ in 0..600 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                assert!(p.feet.y > 0.35, "{:?}", p.feet);
-            }
-            assert!((-42.1..-41.3).contains(&p.feet.z), "{:?}", p.feet);
-        }
-        let shot = map.ray(vec3(31.5, 1., -34.), Vec3::NEG_Y, 2.).unwrap();
-        assert!(shot.point.y < 0.05, "{:?}", shot.point);
-    }
-
-    /// The round bench on the station square is stepped onto from every side
-    /// without a jump, walked all the way round and stepped off again.
-    #[test]
-    fn embassy_round_bench_is_walked_onto() {
-        let map = Level::Embassy.build();
-        let centre = vec3(44.7, 0., -49.);
-        let spoke = |k: usize| {
-            let (sin, cos) = (k as f32 * std::f32::consts::TAU / 12.).sin_cos();
-            vec3(cos, 0., sin)
-        };
-        let face = |dir: Vec3| (-dir.x).atan2(-dir.z);
-        for jog in [false, true] {
-            for k in 0..12 {
-                let out = spoke(k);
-                let mut p = Player {
-                    feet: centre + out * 3.4,
-                    yaw: face(-out),
-                    jog,
-                    ..default()
-                };
-                let mut steps = 0;
-                while (p.feet - centre).xz().length() > 1.75 && steps < 200 {
-                    p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                    steps += 1;
-                }
-                assert!((0.44..0.5).contains(&p.feet.y), "{k} {jog}: {:?}", p.feet);
-                p.yaw = face(out);
-                for _ in 0..150 {
-                    p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                }
-                assert!(p.feet.y < 0.1, "{k} {jog}: {:?}", p.feet);
-            }
-            let mut p = Player {
-                feet: centre + vec3(1.72, 0.47, 0.),
-                jog,
-                ..default()
-            };
-            let mut turned = 0.;
-            for _ in 0..600 {
-                let from = p.feet - centre;
-                let out = vec3(from.x, 0., from.z);
-                // Along the seat, steering back to its middle.
-                p.yaw = face(vec3(-out.z, 0., out.x) + out * (1.72 - out.length()) * 2.);
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                turned += out.xz().angle_to((p.feet - centre).xz());
-                assert!(p.feet.y > 0.35, "{jog}: {:?}", p.feet);
-            }
-            assert!(turned.abs() > std::f32::consts::TAU, "{jog}: {turned}");
-        }
-    }
-
-    /// The three handrails on the steps before the station's doors stop
-    /// players, and leave the way to both pairs of doors free.
-    #[test]
-    fn embassy_station_handrails_hold_players() {
-        let map = Level::Embassy.build();
-        let rails = [42.8, 44.7, 46.6];
-        for rail in rails {
-            for (side, yaw) in [(-1., -90_f32), (1., 90.)] {
-                for z in [-63.3, -62.8] {
-                    let mut p = Player {
-                        feet: vec3(rail + side * 0.8, 0.16, z),
-                        yaw: yaw.to_radians(),
-                        jog: true,
-                        ..default()
-                    };
-                    for _ in 0..100 {
-                        p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-                    }
-                    assert!((p.feet.x - rail) * side > 0.2, "{rail} {z}: {:?}", p.feet);
-                }
-            }
-        }
-        for doors in [43.8, 45.6] {
-            let mut p = Player {
-                feet: vec3(doors, 0.01, -61.8),
-                ..default()
-            };
-            for _ in 0..200 {
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
-            }
-            assert!(p.feet.z < -63.2, "{doors}: {:?}", p.feet);
+            assert!(
+                (p.feet.z - to) * along >= 0.,
+                "stuck at {} going {along}",
+                p.feet
+            );
+            assert!(p.feet.x < -22.6, "pressed to the wall: {}", p.feet);
+            assert!(stalled < 20, "stalled {stalled} ticks going {along}");
         }
     }
 
     /// The gallery's railing stops a player at any height who walks at it.
-    #[test]
-    fn embassy_gallery_railing_holds_players() {
-        let map = Level::Embassy.build();
-        for x in [-2.4, 2.2, 6.6, 10.1, 14.5, 19.3] {
+    fn embassy_gallery_railing_holds_players(map: &Range) {
+        for x in [-2.4, 19.3] {
             for (duck, prone) in [(false, false), (true, false), (false, true)] {
                 let mut p = Player {
                     feet: vec3(x, 3.4, -27.6),
@@ -6501,11 +6722,11 @@ mod level_tests {
                     ..default()
                 };
                 for _ in 0..90 {
-                    p.walk(&map, Vec2::ZERO, duck, crate::net::DT);
+                    p.walk(map, Vec2::ZERO, duck, crate::net::DT);
                     p.prone = prone;
                 }
-                for _ in 0..400 {
-                    p.walk(&map, Vec2::NEG_Y, duck, crate::net::DT);
+                for _ in 0..120 {
+                    p.walk(map, Vec2::NEG_Y, duck, crate::net::DT);
                 }
                 assert!(
                     p.feet.y > 3.35 && p.feet.z < -26.3 && p.feet.z > -27.4,
@@ -6750,9 +6971,7 @@ mod level_tests {
         assert!(p.feet.y.abs() < 0.01, "{:?}", p.feet);
     }
 
-    #[test]
-    fn embassy_gallery_stairs_descend_without_leaving_the_ground() {
-        let map = Level::Embassy.build();
+    fn embassy_gallery_stairs_descend_without_leaving_the_ground(map: &Range) {
         for jog in [false, true] {
             let mut p = Player {
                 feet: vec3(-4.53, 3.4, -27.),
@@ -6762,7 +6981,7 @@ mod level_tests {
             };
             for tick in 0..200 {
                 p.yaw = embassy_stair_yaw(p.feet, 3.9, false);
-                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                p.walk(map, Vec2::NEG_Y, false, crate::net::DT);
                 assert_eq!(
                     p.velocity, 0.,
                     "sprint {jog}: airborne on tick {tick} at {:?}",

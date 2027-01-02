@@ -273,7 +273,8 @@ pub fn update(
     } else if let Some((_, killer)) = killcam.view_weapon() {
         killer.torch
     } else {
-        torch.on && p.can_light()
+        // A demo's free camera leaves the lamp with the soldier.
+        watch.loose.is_none() && torch.on && p.can_light()
     };
     let ahead = throw(&map, camera.translation, camera.forward()).clamp(CONVERGE.0, CONVERGE.1);
     let (now, meet) = eased.get_or_insert((torch.spread, ahead));
