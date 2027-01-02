@@ -97,7 +97,7 @@ impl Leg {
         // clear the other boot before it can lie flat behind the hip.
         self.height = c.y.lerp(self.height, weight);
         self.line = (c - b).lerp(self.line, weight);
-        self.line.x += side * 0.022 * ease(t / 0.24) * (1. - ease((t - 0.20) / 0.24));
+        self.line.x += side * 0.018 * ease(t / 0.24) * (1. - ease((t - 0.20) / 0.24));
         if free {
             self.line.x += side
                 * (if side > 0. { 0.124 } else { 0.088 })
@@ -209,11 +209,14 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
             travel * phase(i).0 + Vec3::X * side * 0.028 * lifted
         };
         let thigh = reach(reach(axis(i), dy) + track, dy);
-        let height = if free { 0.105 } else { 0.134 + 0.046 * lifted };
+        // The inside edge of the boot rests about 104 mm below the ankle.
+        // Leave the wounded foot there. Only the sound foot clears the
+        // ground on recovery, with the shank following the opening thigh.
+        let height = if free { 0.105 } else { 0.104 + 0.042 * lifted };
         let line = if free {
             vec3(side * 0.032, 0., 0.40)
         } else {
-            thigh - Vec3::X * side * if hurt.is_none() { 0.070 } else { 0.108 }
+            thigh - Vec3::X * side * if hurt.is_none() { 0.057 } else { 0.081 }
         };
         let hip =
             f.chest.translation + sockets[i] * weight + Vec3::X * side * 0.103 * (1. - weight);
@@ -292,6 +295,8 @@ mod tests {
                     if (knee.y - PAD).abs() < 1e-5 {
                         let world = player.feet + Quat::from_rotation_y(yaw) * knee;
                         let anchor = *planted.get_or_insert(world);
+                        let up = f.boot(SIDES[good]).inverse() * Vec3::Y;
+                        assert!((f.shins[good].end().y - clearance(up)).abs() < 0.008);
                         assert!(world.distance(anchor) < 1e-5);
                         samples += 1;
                     }
