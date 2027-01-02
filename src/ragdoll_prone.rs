@@ -208,15 +208,22 @@ pub(super) fn legs(f: &mut Figure, p: &Pose) {
         } else {
             travel * phase(i).0 + Vec3::X * side * 0.028 * lifted
         };
-        let thigh = reach(reach(axis(i), dy) + track, dy);
+        let rest = reach(axis(i), dy);
+        let thigh = reach(rest + track, dy);
         // The inside edge of the boot rests about 104 mm below the ankle.
         // Leave the wounded foot there. Only the sound foot clears the
         // ground on recovery, with the shank following the opening thigh.
         let height = if free { 0.105 } else { 0.104 + 0.042 * lifted };
         let line = if free {
             vec3(side * 0.032, 0., 0.40)
+        } else if hurt.is_none() {
+            thigh - Vec3::X * side * 0.057
         } else {
-            thigh - Vec3::X * side * if hurt.is_none() { 0.057 } else { 0.081 }
+            // The stance knee and boot have separate ground contacts.
+            // Turning the shin with the sweeping thigh would scrub the
+            // boot sideways. Open the toe a little on a moving pull.
+            let fixed = if blend == 0. { thigh } else { rest };
+            fixed - Vec3::X * side * (0.081 - 0.046 * blend)
         };
         let hip =
             f.chest.translation + sockets[i] * weight + Vec3::X * side * 0.103 * (1. - weight);
@@ -294,7 +301,9 @@ mod tests {
                     high = high.max(knee.y);
                     if (knee.y - PAD).abs() < 1e-5 {
                         let world = player.feet + Quat::from_rotation_y(yaw) * knee;
-                        let anchor = *planted.get_or_insert(world);
+                        let boot = player.feet + Quat::from_rotation_y(yaw) * f.shins[good].end();
+                        let (anchor, foot) = *planted.get_or_insert((world, boot));
+                        assert!(boot.distance(foot) < 1e-5);
                         let up = f.boot(SIDES[good]).inverse() * Vec3::Y;
                         assert!((f.shins[good].end().y - clearance(up)).abs() < 0.008);
                         assert!(world.distance(anchor) < 1e-5);
