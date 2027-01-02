@@ -1113,6 +1113,18 @@ mod tests {
                     "missed by {} m",
                     ring.distance(hook)
                 );
+                // Both held fuses put the spoon on the negative Z side
+                // of the grip. Allow for the wider smoke spoon (32 mm)
+                // plus the gloved pad (10 mm) over the body of the fuse.
+                let origin = grip.transform_point(super::super::frag::ring_in_glove(0.));
+                let outward = grip.rotation * Vec3::NEG_Z;
+                for j in [FINGER3_3_L, FINGER4_3_L, FINGER5_3_L] {
+                    let tip = b[j].transform_point(BONES[j].tail - BONES[j].head);
+                    for at in [b[j - 1].translation, b[j].translation, tip] {
+                        let clearance = (at - origin).dot(outward);
+                        assert!(clearance > 0.042, "frame {i} bone {j}: {clearance}");
+                    }
+                }
                 pulls += usize::from(pull > 0.);
             }
             if i == 98 {

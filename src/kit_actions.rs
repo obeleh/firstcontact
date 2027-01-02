@@ -204,12 +204,16 @@ fn hook(f: &mut Figure, pull: f32, weight: f32) {
         Transform::from_translation(f.hands[1]).with_rotation(right * grip_rotation(1.).inverse());
     let ring = grip.transform_point(super::frag::ring_in_glove(pull));
     let wrist = wrist(-1., f.hands[0], left);
-    let goal = wrist.lerp(ring - left * *INDEX, weight);
+    // Turn the free knuckles away from the spoon about the hooked
+    // index. Unwind the palm as the hands part.
+    let turn = Quat::from_scaled_axis(grip.rotation * vec3(0.40, 0.36, -0.18) * weight);
+    f.rolls[0] = turn * f.rolls[0];
+    let goal = wrist.lerp(ring - turn * left * *INDEX, weight);
     f.elbows[0] = elbow(f.shoulders[0], goal, f.elbows[0]);
-    f.hands[0] += goal - wrist;
+    f.hands[0] = goal + turn * (f.hands[0] - wrist);
 }
 
-pub(super) const HOOK: f32 = 0.55;
+pub(super) const HOOK: f32 = 0.85;
 
 /// Load the rear shoulder, turn through the hips and extend the arm
 /// overhand. Only start crossing down after the glove releases.

@@ -547,7 +547,7 @@ pub(super) fn grenade_grip(d: &mut Drivers, draw: f32, through: f32) {
     d.rifle = (draw < 1. && grip_angle(d, rifle) < RELEASE_ARC).then_some(rifle);
     let start = [support(d, rifle), PISTOL_GRIP];
     let end = [
-        [0.4, super::actions::HOOK, 0.38, 0.4, 0.42],
+        [0.4, super::actions::HOOK, 0.32, 0.43, 0.48],
         [0.55, 0.65, 0.75, 0.8, 0.85],
     ];
     d.fingers = std::array::from_fn(|i| std::array::from_fn(|j| start[i][j].lerp(end[i][j], draw)));
