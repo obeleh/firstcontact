@@ -550,6 +550,7 @@ pub fn local_shadow(
             .breath
             .advance(dt, injury::IdleProfile::of(0.).breath_hz, p.speed.length());
         actor.breath.apply(&mut figure, time.elapsed_secs(), 0.);
+        settle_neck(&mut figure);
         actor.motion.sample(&figure, p.yaw, dt);
         let handling = actor.handling;
         let props = actor.magazine.props(**root, &figure, handling, dt, &map);
@@ -1116,6 +1117,7 @@ pub fn remotes(
                 flinch.apply(&root, &mut figure);
                 collapse::stagger(flinch, &root, &mut figure);
             }
+            settle_neck(&mut figure);
             actor.motion.sample(&figure, pose.yaw, dt);
             let handling = actor.handling;
             let props = actor.magazine.props(*root, &figure, handling, dt, &map);
@@ -1452,6 +1454,23 @@ fn relax_support(f: &mut Figure, phase: f32, speed: f32) {
     f.elbows[0] = crate::skeleton::elbow(f.shoulders[0], wrist, f.elbows[0]);
 }
 
+/// The prone trunk cannot be fully counter-rotated by the neck. The
+/// muzzle already has its pitch. Let the eyes take the rest of the look
+/// before seating the stock, including the last few degrees of nod.
+fn settle_neck(f: &mut Figure) {
+    let relative = f.chest.rotation.inverse() * f.head().rotation;
+    let pitch = relative.to_euler(EulerRot::YXZ).1;
+    // Leave room for breathing and for the jacket's counter-turn.
+    let limit = 44_f32.to_radians();
+    if pitch.abs() > limit {
+        // Measure the neutral pitch separately. A very high prone
+        // request can already be at Figure::head_pitch's upper stop.
+        let goal = f.head_pitch() + pitch.clamp(-limit, limit) - pitch;
+        f.look = 0.;
+        f.look = (goal - f.head_pitch()) / 0.9;
+    }
+}
+
 /// Keep 78–98 mm of eye relief. The sight raise already fades to
 /// zero at full prone, where the head rests against the stock.
 fn seat_stock(f: &mut Figure) {
@@ -1521,11 +1540,13 @@ impl AimSpring {
     }
 
     fn pose_with(&self, f: &mut Figure, held: f32, habit: Option<(f32, f32)>) {
+        let pitch = f.look;
+        settle_neck(f);
         self.grip(f, held);
         if let Some((phase, pace)) = habit {
             relax_support(f, phase, pace);
         }
-        contact::carry(f);
+        contact::carry(f, pitch);
         if f.hold.is_none() && !f.climbing {
             align_firing_wrist(f);
         }
@@ -2246,6 +2267,19 @@ mod tests {
             assert!(roll.abs().to_degrees() <= 80.);
         }
         bend
+    }
+
+    #[test]
+    fn prone_neck_reaches_the_sight_without_overextension() {
+        for step in 0..32 {
+            let stride = step as f32 * TAU / 32.;
+            let mut f = Figure::new(&Rig::new(0.68, 0., 0.), stride, Vec3::NEG_Z * 0.55, 0.);
+            AimSpring::default().pose(&mut f, 0.);
+            let relative = Joint::Chest.pose(&f).rotation.inverse() * f.head().rotation;
+            let pitch = relative.to_euler(EulerRot::YXZ).1.to_degrees();
+            assert!(pitch.abs() <= 45., "{pitch} degrees");
+            check_rifle_contacts(&f, true);
+        }
     }
 
     #[test]

@@ -47,9 +47,9 @@ fn outside_elbow(shoulder: Vec3, wrist: Vec3, hint: Vec3, x: f32, weight: f32) -
 /// Seat the stock above the plate and wrap the loaded sleeve around its
 /// outside edge. Move the rifle and both gloves as a unit, then solve both
 /// arms from the jacket. The shooting ray belongs to the simulation.
-pub(super) fn carry(f: &mut injury::Figure) {
+pub(super) fn carry(f: &mut injury::Figure, pitch: f32) {
     // Give the original shoulder pivot back to steep vertical shots.
-    let level = (1. - f.look.abs() / 0.65).clamp(0., 1.);
+    let level = (1. - pitch.abs() / 0.65).clamp(0., 1.);
     let grip = (1. - injury::reload_phases(f.reload).0)
         * (1. - f.prone)
         * level
