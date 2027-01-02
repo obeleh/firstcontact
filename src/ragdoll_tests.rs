@@ -2188,3 +2188,54 @@ fn the_unloaded_shin_falls_after_the_knee_catches_on_a_step() {
         audit.verify("stairs");
     }
 }
+
+#[test]
+fn prone_flinches_yield_without_lifting_the_base_or_losing_the_rifle() {
+    use crate::client::wounds::{FLINCH_DURATION, FlinchState};
+    let root = Transform::IDENTITY;
+    let dt = 1. / 60.;
+    let rig = Rig::new(crate::sim::PRONE_HEIGHT, 0., 0.);
+    let mut peak = 0f32;
+    for speed in [0., 0.55] {
+        let v = Vec3::NEG_Z * speed;
+        for region in REGIONS {
+            for n in 0..8 {
+                let mut history = History::default();
+                let mut moved = 0f32;
+                let mut last = Quat::IDENTITY;
+                for frame in 0..=80 {
+                    let t = frame as f32 * dt;
+                    let mut f = Figure::new(&rig, t * 4.8 * speed, v, 0.);
+                    let live = f;
+                    let second = frame >= 12;
+                    let hit = FlinchState {
+                        region,
+                        point: vec3(0.20, 0.15, -0.5),
+                        dir: Quat::from_rotation_y(
+                            (n as f32 + if second { 2. } else { 0. }) * std::f32::consts::FRAC_PI_4,
+                        ) * Vec3::Z,
+                        elapsed: (if second { t - 0.2 } else { t }).min(FLINCH_DURATION),
+                        last_trigger: if second { 0.2 } else { 0. },
+                    };
+                    history.react(&hit, &root, &mut f, speed, dt);
+                    let q = f.chest.rotation * live.chest.rotation.inverse();
+                    assert!((q * last.inverse()).to_scaled_axis().length() < limits::RATE * dt);
+                    last = q;
+                    assert_eq!(f.hands, live.hands);
+                    for i in 0..2 {
+                        assert_eq!(f.shins[i].end(), live.shins[i].end());
+                        let delta = f.drivers().held[i].distance(live.drivers().held[i]);
+                        moved = moved.max(delta);
+                        assert!(delta < 0.023, "{region:?}: {delta}");
+                        if frame == 80 {
+                            assert!(delta < 0.0001);
+                        }
+                    }
+                }
+                assert!(moved > 0.001, "{region:?} {n}: {moved}");
+                peak = peak.max(moved);
+            }
+        }
+    }
+    println!("Prone peak held displacement {peak:.5} m");
+}

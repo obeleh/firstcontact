@@ -129,6 +129,18 @@ impl Reaction {
         let roll = self
             .pelvis
             .track((goal.pelvis * f.pelvis.inverse()).to_scaled_axis(), 30., dt);
+        // The elbow pads and hips take the load in prone. Let the
+        // shoulders recoil more across the ground than into it. Apply
+        // the restraint to the motor output, including any momentum
+        // carried down from a hit while crouching or a repeated shot.
+        let brace = super::super::ease(f.prone);
+        let free = 1. - brace;
+        let turn = turn.lerp(
+            (turn * vec3(0.06, 0.10, 0.12)).clamp_length_max(0.022),
+            brace,
+        );
+        let shift = shift * free;
+        let roll = roll * free;
         let q = Quat::from_scaled_axis(turn);
         f.look += self.neck.track(Vec3::X * (goal.look - f.look), 32., dt).x;
         f.arms.translation =
@@ -148,8 +160,8 @@ impl Reaction {
             let i = usize::from(at(1) < at(0));
             twist[i] = -SIDES[i] * 0.12 * hit.angle();
         }
-        let swivel = self.elbows.track(twist, 38., dt);
-        let buckle = self.buckle.track(yield_angles, 30., dt);
+        let swivel = self.elbows.track(twist, 38., dt) * (1. - 0.65 * brace);
+        let buckle = self.buckle.track(yield_angles, 30., dt) * free;
         for (i, side) in SIDES.into_iter().enumerate() {
             let shoulder = f.shoulders[i];
             let wrist = skeleton::wrist(side, f.hands[i], f.hand_rotations()[i]);
@@ -159,12 +171,13 @@ impl Reaction {
 
             let start = f.thighs[i].at.translation;
             let foot = f.shins[i].end();
-            let travel = self.hips[i].track(goal.thighs[i].at.translation - start, 30., dt);
+            let travel = self.hips[i].track(goal.thighs[i].at.translation - start, 30., dt) * free;
             let mut step = self.feet[i].track(goal.shins[i].end() - foot, 30., dt);
             // A second impact can reverse a loaded step before the
             // authored return arc. Unweight the boot as it travels.
             let sweep = self.feet[i].velocity.xz().length();
             step.y = step.y.max(0.035 * super::super::ease(sweep / 1.2));
+            step *= free;
             let pivot = f.shins[i].at.translation;
             let bent = pivot + Quat::from_rotation_x(buckle[i]) * (start - pivot);
             if travel.length_squared() + step.length_squared() < 1e-12 {
