@@ -118,6 +118,12 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 
 ## Development
 
+The game uses the committed soldier models. To regenerate the face shapes or
+mouth, first run `python3 scripts/fetch-face-sources.py` from the repository
+root. Run `python3 scripts/fetch-face-sources.py --check` to verify the local
+[MakeHuman](assets-src/makehuman/) and [ICT-FaceKit](assets-src/ict-facekit/)
+inputs offline.
+
 ```sh
 # Run client and headless test suites
 cargo test --locked --offline

@@ -84,6 +84,7 @@ const EYEPIECE: Vec3 = vec3(-0.098, 0.062, -0.1);
 /// Hands on the pistol grip and the fore grip.
 const GRIP: Vec3 = vec3(0., -0.115, -0.2);
 const FORE: Vec3 = vec3(0., -0.115, -0.4);
+
 const WRIST: Vec3 = vec3(0.07, -0.04, 0.06);
 
 fn smooth(t: f32) -> f32 {
@@ -183,23 +184,123 @@ fn view_pose(raise: f32, equip: f32, left: f32) -> Transform {
     pose
 }
 
-/// A third-person soldier's launcher in the `Joint::Arms` frame.
-fn worn_pose(left: f32) -> Transform {
-    let shouldered = Transform::from_xyz(0.185, 0.56, -0.02);
-    between(shouldered, across(vec3(-0.02, 0.3, -0.36)), lowered(left))
+const SHOULDER: Transform = Transform::from_xyz(0.185, 0.56, -0.02);
+
+// The skinned soldier has fixed arm lengths. Turn the breech across
+// the chest within reach, with time to clear the fore grip both ways.
+pub(super) fn off_grip(left: f32) -> f32 {
+    // Bound the cruise speed even when three 20 ms wire increments
+    // arrive at once. Ease into and out of the turn over 130 ms.
+    const RAMP: f32 = 0.13;
+    const TRAVEL: f32 = 0.68;
+    let t = (rocket::RELOAD_SECONDS - left).min(left).clamp(0., TRAVEL);
+    let ease = |t: f32| 0.5 * t * t / (RAMP * (TRAVEL - RAMP));
+    if t < RAMP {
+        ease(t)
+    } else if t > TRAVEL - RAMP {
+        1. - ease(TRAVEL - t)
+    } else {
+        (t - RAMP * 0.5) / (TRAVEL - RAMP)
+    }
+}
+
+const LOW_ANGLES: Vec3 = vec3(-1.25, 0.1, 0.12);
+
+fn tube_turn(angles: Vec3) -> Quat {
+    Quat::from_euler(EulerRot::YXZ, angles.x, angles.y, angles.z)
+}
+
+fn lowered_tube() -> Transform {
+    let turn = tube_turn(LOW_ANGLES);
+    let latch = vec3(-0.04, 0.33, -0.36);
+    Transform::from_translation(latch - turn * (Vec3::Z * LATCH)).with_rotation(turn)
+}
+
+pub(super) fn worn_pose(left: f32) -> Transform {
+    // The case projects 70 cm behind the shoulder. Push out and tip
+    // the muzzle down to clear the helmet before swinging across the
+    // chest. Bring the breech down in front of the support sleeve.
+    let t = off_grip(left);
+    let u = 1. - t;
+    let cubic = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
+        a * (u * u * u) + b * (3. * u * u * t) + c * (3. * u * t * t) + d * (t * t * t)
+    };
+    let position = cubic(
+        SHOULDER.translation,
+        vec3(0.36, 0.69, -0.515),
+        vec3(0.15, 0.63, -0.71),
+        lowered_tube().translation,
+    );
+    let angles = cubic(
+        Vec3::ZERO,
+        vec3(0., -1.11, -0.055),
+        vec3(-1.19, -0.68, 0.2),
+        LOW_ANGLES,
+    );
+    Transform::from_translation(position).with_rotation(tube_turn(angles))
+}
+
+// Displacement of the case in the left hand, in tube axes. After
+// unlatching, let the empty fall independently while the glove dips
+// for the replacement. Both meet at the same point during Load.
+fn exchange(left: f32) -> (Vec3, Option<Transform>) {
+    let (stage, t) = Stage::at(left);
+    let (turn, slide, dip) = match stage {
+        Stage::Unlatch => (
+            smooth((t - 0.51) / 0.19),
+            smooth((t - 0.66) / 0.28),
+            smooth((t - 0.88) / 0.50),
+        ),
+        Stage::Load => (
+            1.,
+            1. - smooth((t - 0.62) / 0.33),
+            smooth((t + 0.06) / 0.25) * (1. - smooth((t - 0.20) / 0.40)),
+        ),
+        Stage::Lock => (1. - smooth((t - 0.05) / 0.33), 0., 0.),
+    };
+    let hand = vec3(0., -0.15 * dip, 0.125 * slide);
+    let case = match stage {
+        Stage::Load if t < 0.20 => None,
+        _ => {
+            let fall = if stage == Stage::Unlatch {
+                ((t - 0.88) / 0.12).max(0.).powi(2)
+            } else {
+                0.
+            };
+            Some(
+                Transform::from_translation(hand - Vec3::Y * 0.45 * fall).with_rotation(
+                    Quat::from_rotation_z(TWIST * turn) * Quat::from_rotation_x(0.5 * fall),
+                ),
+            )
+        }
+    };
+    (hand, case)
 }
 
 /// Puts a third-person soldier's hands on the launcher.
 pub fn hold(figure: &mut injury::Figure, carry: Carry) {
+    use crate::skeleton::{grip_rotation, hand_turn};
+    use kit::contact::{UPRIGHT_PALM, brace, upright};
     let worn = worn_pose(carry.left);
+    let reach = off_grip(carry.left);
+    let pad = UPRIGHT_PALM.with_x(-UPRIGHT_PALM.x);
+    let start = SHOULDER.transform_point(FORE + pad);
+    let rear =
+        lowered_tube().transform_point(exchange(carry.left).0 + vec3(0.018, -0.052, LATCH + 0.12));
+    // Travel below the grips in the arms frame. A path along the
+    // rotating tube drives the left elbow through the right arm.
+    let clear = vec3(-0.025, -0.04, 0.01) * (4. * reach * (1. - reach));
+    let cradle = hand_turn(-1., vec3(0.90, 0.45, 0.30), vec3(0.44, -0.06, -0.85));
     figure.raise = Vec3::ZERO;
-    figure.hands[1] = worn.transform_point(GRIP);
-    figure.hands[0] = worn.transform_point(left_hand(carry.left).translation);
-    for (i, side) in [(0, -1.), (1, 1.)] {
-        let from = injury::shoulder(side);
-        let hang = vec3(side * 0.1, -0.14, 0.02);
-        figure.elbows[i] = from.lerp(figure.hands[i], 0.48) + hang;
-    }
+    figure.hands = [
+        start.lerp(rear, reach) + clear,
+        worn.transform_point(GRIP + UPRIGHT_PALM),
+    ];
+    figure.rolls = [
+        upright(-1.).slerp(cradle, reach) * grip_rotation(-1.).inverse(),
+        worn.rotation * upright(1.) * grip_rotation(1.).inverse(),
+    ];
+    brace(figure);
 }
 
 /// The scenes of `kit/rocket-launcher.glb`, made by
@@ -316,7 +417,10 @@ pub fn show(
         let Some(carry) = carried(round.0, &p, &held) else {
             continue;
         };
-        let at = round_pose(carry.left);
+        let at = match round.0 {
+            Holder::View => round_pose(carry.left),
+            Holder::Soldier(_) => exchange(carry.left).1,
+        };
         visibility.set_if_neq(if at.is_some() {
             Visibility::Inherited
         } else {

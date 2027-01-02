@@ -77,9 +77,19 @@ fn draw(
     map: Res<Range>,
     player: Res<Player>,
     link: Option<Res<net::Client>>,
+    shots: Option<Res<dev_shot::Shots>>,
     mut bodies: Gizmos<Hitboxes>,
     mut collision: Gizmos<Collision>,
 ) {
+    // Offline screenshots can show the server's volumes on the paraded
+    // soldiers, to compare them with the drawn bodies.
+    if std::env::var_os("FC_SHOT_HITBOXES").is_some()
+        && let Some(parade) = shots.and_then(|shots| shots.parade())
+    {
+        for pose in parade.iter().filter(|pose| pose.alive()) {
+            draw_body(&mut bodies, fc_server::rewind::body(pose));
+        }
+    }
     if !controls.debug || !authorized(link.as_deref()) {
         return;
     }

@@ -1,0 +1,341 @@
+{
+ "license": "CC0-1.0",
+ "files": {
+  "faceunits01/eyeBlinkLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeBlinkLeft.target",
+   "sha256": "53d35e0a8357140d4e37277a674f211bdaf97be011b61cfcdff618f0bfea0ec8"
+  },
+  "faceunits01/eyeLookDownLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookDownLeft.target",
+   "sha256": "df824a8a46447e95bc465b198ea9e49f10db8429c94531568dfbc512811f3f07"
+  },
+  "faceunits01/eyeLookInLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookInLeft.target",
+   "sha256": "d0774cb36def532a3be8576fc62cc23ad10bcc6f668365fcf387fe52a83155a0"
+  },
+  "faceunits01/eyeLookOutLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookOutLeft.target",
+   "sha256": "9dd01ff6424676eb3abd4cfcd13ecfa3ffe87ea4feb8eeb252fd06aeb441be1e"
+  },
+  "faceunits01/eyeLookUpLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookUpLeft.target",
+   "sha256": "3c8b3e2ac2bb82561f72deb94bb3d58e3876675cd3b87262967df812bcd6acb9"
+  },
+  "faceunits01/eyeSquintLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeSquintLeft.target",
+   "sha256": "4f7298dec327d91f53fe9525bf07ef17cf02776c4228da8baaef4b19079fd311"
+  },
+  "faceunits01/eyeWideLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeWideLeft.target",
+   "sha256": "40c1f1ba32e511609828e1da2280158db4e515fa0294892c08b4a6a863f08fab"
+  },
+  "faceunits01/eyeBlinkRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeBlinkRight.target",
+   "sha256": "00d159a70fad650b336eb6f739a1a6a47f916da4331ef9848fb0eef989ca5cc5"
+  },
+  "faceunits01/eyeLookDownRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookDownRight.target",
+   "sha256": "568da82dd1a31eb5eb6a46025d56dbf13e6e9a9cb7950f0546111af0781d3f4c"
+  },
+  "faceunits01/eyeLookInRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookInRight.target",
+   "sha256": "de9123797cbca735fa2d12853723dc1eb88d9ad435033465b713dc5e64511a28"
+  },
+  "faceunits01/eyeLookOutRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookOutRight.target",
+   "sha256": "c25852238d3833d9f8977d7fac66942f810e4a24b0c90f584894d3c76c626ae7"
+  },
+  "faceunits01/eyeLookUpRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeLookUpRight.target",
+   "sha256": "4b91cf96e42c527179e8b7f60f0c69ae9d3dec0abe4ce475ceca0c95f8cd9cc0"
+  },
+  "faceunits01/eyeSquintRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeSquintRight.target",
+   "sha256": "f8563d6a34269f97110b1b0513b79bf98153125a7d179135f1ef206d0b0f2504"
+  },
+  "faceunits01/eyeWideRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/eyeWideRight.target",
+   "sha256": "be06515fd73d078639871d33ae4770a61bee41ffacd06d619913319054832839"
+  },
+  "faceunits01/jawForward.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/jawForward.target",
+   "sha256": "c87b4893f82e6908601cb766e5362d0534a73310f1c072ea4041ad2f1cc9d39e"
+  },
+  "faceunits01/jawLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/jawLeft.target",
+   "sha256": "21cf8350d2310e237ac0cf941a1928f67589c9166d71ae254d3a0d1079f25426"
+  },
+  "faceunits01/jawRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/jawRight.target",
+   "sha256": "8473c887d979b98b4d5f37f034028a246d03131d6350ce76a338951f99dd5794"
+  },
+  "faceunits01/jawOpen.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/jawOpen.target",
+   "sha256": "2439e703e434f999b58a1d26cffdb6b2fd5f30941b8ff19cac70b75392d4de6f"
+  },
+  "faceunits01/mouthClose.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthClose.target",
+   "sha256": "965135637c90019c9f91ddd7540405124da7274b3a5b6b6a2201fa97956773f5"
+  },
+  "faceunits01/mouthFunnel.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthFunnel.target",
+   "sha256": "b273e870938c798357b314dac22f388b4030d9f4b782fd2179991c9f7831d32a"
+  },
+  "faceunits01/mouthPucker.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthPucker.target",
+   "sha256": "3d90b495088fac29e5db4022842860d0b0f10f875e201670d559e37db4da67ae"
+  },
+  "faceunits01/mouthLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthLeft.target",
+   "sha256": "0a90cd34d70f1b858d029189ed00a134566053a92d78e681b75c46027ed9deeb"
+  },
+  "faceunits01/mouthRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthRight.target",
+   "sha256": "170b71c2fe038248e7edd50e417dda4096f3cf620fec75a0f5b66b4c04edd69f"
+  },
+  "faceunits01/mouthSmileLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthSmileLeft.target",
+   "sha256": "11cabf2fa6f9664c4d0b9f8f0cadaf4b2a1a9625b72c7593262465ce8d4cb9a2"
+  },
+  "faceunits01/mouthSmileRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthSmileRight.target",
+   "sha256": "70578981892db13c02512455583c2f9743683d5c571c1e2624b09638cf37bedd"
+  },
+  "faceunits01/mouthFrownLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthFrownLeft.target",
+   "sha256": "39d0c7cc1305ac62bdf989522f00f1b820ade8e1762a738f7398926bf6f91cd4"
+  },
+  "faceunits01/mouthFrownRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthFrownRight.target",
+   "sha256": "a14b45427d3f78ddb8a05604b6c353bddcda49376588097809797c4a51714767"
+  },
+  "faceunits01/mouthDimpleLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthDimpleLeft.target",
+   "sha256": "8d36c4877b39adffefd0f29ec19e9aae56ab3fe69733bf569b9c8c5c900062f7"
+  },
+  "faceunits01/mouthDimpleRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthDimpleRight.target",
+   "sha256": "3aa3934cc294b9c6666ab9f6034b569ea9cc111cf7342aa7442918f33fc82ab0"
+  },
+  "faceunits01/mouthStretchLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthStretchLeft.target",
+   "sha256": "0b3622bfc1d922c9d686523800babd217e06d865338cb979485c2b22efd63c4d"
+  },
+  "faceunits01/mouthStretchRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthStretchRight.target",
+   "sha256": "b866286fc0b607b07c6191c36c458c6f197ad19ce26c66218b8df37c1a283b38"
+  },
+  "faceunits01/mouthRollLower.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthRollLower.target",
+   "sha256": "69cff9c045c3c461eee4be855883c2f1b79ddb645ca7bf499c35a95b3adbb055"
+  },
+  "faceunits01/mouthRollUpper.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthRollUpper.target",
+   "sha256": "c5965de076f01d5b227d28d233be58e40180ed63a302fb9869e74ab6f93d1fb7"
+  },
+  "faceunits01/mouthShrugLower.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthShrugLower.target",
+   "sha256": "0948e2b311179b563692c24d64435e1770bb9e6c60bd8df63ca284d349a57739"
+  },
+  "faceunits01/mouthShrugUpper.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthShrugUpper.target",
+   "sha256": "2991fcd27cf7ca215e222d30c31a23c79c6ee744a59501e336ea063a280b5b47"
+  },
+  "faceunits01/mouthPressLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthPressLeft.target",
+   "sha256": "00613a25981f172decf2f95f0871dda1cb775bfcba65088e9e0978b441ca5b5a"
+  },
+  "faceunits01/mouthPressRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthPressRight.target",
+   "sha256": "27d1cf1610d2565be0fb99e1ff2e96dc8e58531e05309a69f961a638fa1a39a2"
+  },
+  "faceunits01/mouthLowerDownLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthLowerDownLeft.target",
+   "sha256": "493600ee77f3c8f06113d49e7b6d9cda75fb1fe9dfd9df602e7f90f55b5477eb"
+  },
+  "faceunits01/mouthLowerDownRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthLowerDownRight.target",
+   "sha256": "08be0c2158339981e6bf9533666c734cf030c08fa7bed2a931aa965d01aaff44"
+  },
+  "faceunits01/mouthUpperUpLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthUpperUpLeft.target",
+   "sha256": "db4e4f0d22b5488c139a6a6434e0ba1599e30211fbd577796b071a409a19b075"
+  },
+  "faceunits01/mouthUpperUpRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/mouthUpperUpRight.target",
+   "sha256": "5919a0772f665cb275097e0d291d3e7a9269ee2ffd3a4340e8f1c3093b78e6c4"
+  },
+  "faceunits01/browDownLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/browDownLeft.target",
+   "sha256": "095b8e45fc918aa17f845ea6490561644e10d83d3a5aa42790488a6806b2ccf1"
+  },
+  "faceunits01/browDownRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/browDownRight.target",
+   "sha256": "f092d3c8446b9e1bdf523b039465796e629b6cf9e20ac3f8fb853f98e890f105"
+  },
+  "faceunits01/browInnerUp.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/browInnerUp.target",
+   "sha256": "84c8be8c1cade46a51486786244c1a80dfbf6e1915bf1f5a72b74ef8eb951f6d"
+  },
+  "faceunits01/browOuterUpLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/browOuterUpLeft.target",
+   "sha256": "9821d5a8279c0ba8751d4595e0333ef5d1a041fad6d85ffffdae7b5044908fa0"
+  },
+  "faceunits01/browOuterUpRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/browOuterUpRight.target",
+   "sha256": "770fd5cb608adbeb778e17ab39e085f9472191d65056cebe0df5f3e4d6cab364"
+  },
+  "faceunits01/cheekPuff.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/cheekPuff.target",
+   "sha256": "fb99e2ab7e923be84cf2387a10d198d410b6b4135a14d58a1111b55edd624894"
+  },
+  "faceunits01/cheekSquintLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/cheekSquintLeft.target",
+   "sha256": "2ec68e1aca9ecd24019db58af53d7998f10e4964dda2729fd0f319597f734d75"
+  },
+  "faceunits01/cheekSquintRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/cheekSquintRight.target",
+   "sha256": "7daf855b7d23d2b95ae4e75ed0994b4951d8d9ec6d82a9a6aec8742df033bdbc"
+  },
+  "faceunits01/noseSneerLeft.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/noseSneerLeft.target",
+   "sha256": "c205f9972e41f5147525b74d543b7617e51bba80dbfe601456711cb2f265b9c8"
+  },
+  "faceunits01/noseSneerRight.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/noseSneerRight.target",
+   "sha256": "51039beca77f3ccaf505645ec9db19438b96102ddd3fba6cbd72ec9280dee685"
+  },
+  "faceunits01/tongueOut.target": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/targets/faceunits/tongueOut.target",
+   "sha256": "d153f31b458c309671cab9222652d60d238218561695dfc8b3678ab3e8482e19"
+  },
+  "faceunits01.json": {
+   "repo": "makehumancommunity/extra-targets",
+   "commit": "a9495580a47b79017e04dd60b00af2e1b6e6650b",
+   "path": "assets/faceunits01/packs/faceunits01.json",
+   "sha256": "fd647a088691ddd9193ce9600df3377bb9ccf69c2904f0a7773a3c246d234c18"
+  },
+  "base.obj": {
+   "repo": "makehumancommunity/makehuman",
+   "commit": "3c701a8e52f09e69922e8b598d23be2d7dfc49e3",
+   "path": "makehuman/data/3dobjs/base.obj",
+   "sha256": "8e761e6624b8f54536409135d1636da63b32486a90d4897f84e121d144f6fb4c"
+  },
+  "face-poseunits.bvh": {
+   "repo": "makehumancommunity/makehuman",
+   "commit": "3c701a8e52f09e69922e8b598d23be2d7dfc49e3",
+   "path": "makehuman/data/poseunits/face-poseunits.bvh",
+   "sha256": "42a8e69692e30010371ee6993a6e5d3b468d35065559ec0953c936e31b8d903f"
+  },
+  "face-poseunits.json": {
+   "repo": "makehumancommunity/makehuman",
+   "commit": "3c701a8e52f09e69922e8b598d23be2d7dfc49e3",
+   "path": "makehuman/data/poseunits/face-poseunits.json",
+   "sha256": "28e1e18d5b7f6d959dc55ef0d751d75099f3d072043b1f9eac4ea92a2f294878"
+  }
+ }
+}

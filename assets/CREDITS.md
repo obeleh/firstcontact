@@ -54,7 +54,7 @@ WhiteFire43's [Clothing Ruffle 03-1](https://freesound.org/people/WhiteFire43/so
 
 [Infinite, 3D Head Scan by Lee Perry-Smith](https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/LeePerrySmith), based on work at [Triplegangers](https://www.triplegangers.com/). The [source license](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/LeePerrySmith/LeePerrySmith_License.txt) is [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/). Modification and redistribution are permitted with attribution. Keep these credits with the game and any redistribution of the adapted model.
 
-The head is independently posed in the second scene of `kit/torso.glb` with vertex shading for the jaw and brow. The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions. The helmeted soldier uses a separate OpenAI ImageGen adaptation of the credited face color texture with stubble and a cheek scar, remapped to the scan. The veteran uses a separate OpenAI ImageGen adaptation of the credited color texture, based on the earlier veteran skin and a character reference generated from in-game views. Its UVs and vertex shading were adjusted for the open eyes, brow, nose and silver moustache. The tapered crew cut follows the scan and uses the original ImageGen hair texture. The fitted earpieces, radio lead and stitched collar webbing are original geometry.
+The head is independently posed in the second scene of `kit/torso.glb` with vertex shading for the jaw and brow. The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions. The helmeted soldier uses a separate OpenAI ImageGen adaptation of the credited face color texture with stubble and a cheek scar, remapped to the scan. We painted his clipped back-and-sides into that texture. The veteran uses a separate OpenAI ImageGen adaptation of the credited color texture, based on the earlier veteran skin and a character reference generated from in-game views. Its UVs and vertex shading were adjusted for the open eyes, brow, nose and silver moustache. We replaced the folded normals round its eyes with those of a relaxed copy of the surface and averaged the normals across its UV seams. `scripts/give-veteran-eyeballs.py` set two original eyeballs behind his lids, with irises taken from the credited color texture, sank the painted eyes behind them and wrapped the lids round them. We painted short grey hair from the crop texture onto the scalp along the crop's edge, toned down the crop texture's brightest strands, and recoloured and shortened its strand cards. We kept his blink in the lids, off the brows, and closed his squeezed lids in front of each other. We arched his upper lids over the irises. We lowered the crop's edge onto the scalp and painted thinning grey hair for about 2 cm beyond it at the temples and sides. The tapered crew cut follows the scan and uses the original ImageGen hair texture. The fitted earpieces, radio lead and stitched collar webbing are original geometry.
 
 The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures. Their JPEGs are saved again at quality 90, and the unused second trunk texture set is left out.
 
@@ -106,6 +106,24 @@ The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](h
 - `privet-far.glb` — Reduced distant mesh derived from the same original privet, with simplified branches and larger leaf clusters.
 - `privet-distant.glb` — First Contact's own `privet-far.glb` with eight larger folded leaf clusters per branch for distant shrubs.
 - `bamboo.png` and `bamboo-leaf.png` — Original First Contact procedural bamboo culm and leaf-spray textures for Temple (#767), drawn by `scripts/make-bamboo-textures.py`. No third-party source art.
+
+The skinned soldier body `kit/soldier.glb` (jacket, trousers, gloves and neck
+on one 58-bone skeleton) is fitted by `scripts/make-skinned-soldier.py` from the
+[MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, its
+default skeleton, weights and macro targets, at the commit pinned in the script.
+MakeHuman's bundled assets are [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+(`LICENSE.ASSETS.md` in that repository), which permits modification and
+redistribution without attribution. The cloth shaping, folds and fit to First
+Contact's proportions are original.
+The rigid jacket in `kit/torso.glb` was trimmed to its collar so the skinned
+jacket and trousers show. See `scripts/ARCHIVED.md` in the source tree for
+the baked jacket and head edits.
+
+The soldiers’ heel strike, toe-off, pelvis and shoulder motion use measurements
+from subject 16 of the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/).
+NSF grant EIA-0196217 supported data collection. The database is free to use.
+Only fitted values ship with the game. See `scripts/cmu-gait-reference.py`
+for the gait measurements.
 
 The weighted jacket and trouser meshes (near and far), twill and brushed-metal
 maps are original procedural assets. Rebuild them with the command in
@@ -372,6 +390,41 @@ The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for Firs
 `embassy-portico.glb` contains original procedural stonework and bronze lanterns from `scripts/make-embassy-portico.py`. The embedded limestone texture was generated for First Contact with OpenAI ImageGen. Run the script with Python 3.10+ from the repository root to reuse the embedded texture, or pass a replacement JPEG path.
 
 `embassy-interior.glb` contains original wallpaper and panelling from `scripts/make-embassy-interior.py`. The damask pattern is drawn by the script.
+
+## Soldier faces, speech and motion
+
+The soldiers’ face shapes use the [MakeHuman faceunits01 targets](https://github.com/makehumancommunity/extra-targets)
+by Mika Suominen and the MakeHuman base mesh under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+The body credits and CC0 terms above also apply to the base mesh.
+
+The following work is covered by the MIT License reproduced below.
+
+- [ICT-FaceKit](https://github.com/ICT-VGL/ICT-FaceKit) — The mouth socket, gums, tongue, teeth and jaw motion in `kit/torso.glb` derive from the ICT Face Model Light neutral and jawOpen meshes.
+  Copyright (c) 2020 USC Institute for Creative Technologies
+- [TalkingHead](https://github.com/met4citizen/TalkingHead) — `src/face_speech.rs` ports the English lip-sync rules, viseme timing, ramps, strengths and ARKit weights.
+  Copyright (c) 2023-2024 Mika Suominen
+- [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) — Measurements informed the seat weights in `kit/soldier.glb` and the gait, turn and idle settings in `characters/*.json`. The reference clips and parade ghost paths are development fixtures.
+  Copyright (c) 2020 Microsoft
+
+### MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ## Loading screen
 

@@ -12,6 +12,8 @@ mod auto_lod;
 mod binoculars;
 #[path = "callout.rs"]
 mod callout;
+#[path = "character_profile_client.rs"]
+mod character_profile;
 #[path = "console.rs"]
 mod console;
 #[path = "debug_geometry.rs"]
@@ -77,6 +79,15 @@ mod security_gate;
 mod shards;
 #[path = "sign.rs"]
 mod sign;
+use character_profile::Profiles;
+#[path = "eye_optics.rs"]
+mod eye_optics;
+#[path = "face_material.rs"]
+mod face_material;
+#[path = "skin.rs"]
+mod skin;
+#[path = "trace.rs"]
+mod trace;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]
@@ -101,6 +112,8 @@ mod killcam;
 mod kit;
 #[path = "kit_menu.rs"]
 mod kit_menu;
+#[path = "kit_morphs.rs"]
+mod kit_morphs;
 #[path = "rifle_models.rs"]
 mod rifle_models;
 #[path = "spectate.rs"]
@@ -1349,6 +1362,13 @@ fn launch(
         if std::env::var_os("FC_SHOT_TIMING_ONLY").is_some() {
             app.insert_resource(bevy::winit::WinitSettings::continuous());
         }
+        if std::env::var_os("FC_SHOT_FRAMES").is_some() {
+            trace::install(&mut app);
+            // Step the game clock evenly however long each saved frame takes.
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f32(1. / dev_shot::RECORDING_RATE),
+            ));
+        }
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);
@@ -1392,6 +1412,8 @@ fn launch(
     app.add_systems(Last, decals::resolve_imported);
     app.init_resource::<auto_lod::LodCache>()
         .init_resource::<escape_menu::EscapeMenu>()
+        .init_resource::<skin::Speech>()
+        .add_observer(kit_morphs::preserve)
         .init_resource::<watch::Veiled>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
@@ -1487,6 +1509,7 @@ fn launch(
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<minimap::Drawn>()
+        .init_resource::<Profiles>()
         .init_resource::<minimap::Contacts>()
         .init_resource::<minimap::KillerView>()
         .init_resource::<frag::Grenades>()
@@ -1556,6 +1579,8 @@ fn launch(
         .add_plugins((
             view_finish::plugin,
             garment::plugin,
+            eye_optics::plugin,
+            face_material::plugin,
             foliage::wind_plugin,
             foliage::glow_plugin,
             instances::plugin,
@@ -1635,6 +1660,7 @@ fn launch(
                 dev_shot::rustle.before(dev_shot::update),
                 dev_shot::fire.before(dev_shot::update),
                 dev_shot::launch.before(dev_shot::update),
+                dev_shot::flinch.before(kit::remotes),
                 fullscreen::toggle,
             ),
         )
@@ -1647,7 +1673,7 @@ fn launch(
                 kit::shadow_casters,
                 (
                     kit::remotes,
-                    binoculars::in_hand,
+                    (binoculars::in_hand, frag::remote_items),
                     (binoculars::view, rocket_launcher::show),
                     rifle_models::attach,
                     flashlight::attach,
@@ -1675,7 +1701,22 @@ fn launch(
                     (binoculars::update, rocket_launcher::hud),
                     binoculars::draw_marks.after(binoculars::update),
                 ),
-                kit::react,
+                (
+                    kit::react,
+                    skin::bare,
+                    skin::flex_boots
+                        .after(kit::remotes)
+                        .after(kit::local_shadow)
+                        .after(kit::react),
+                    skin::pose
+                        .after(kit::remotes)
+                        .after(kit::local_shadow)
+                        .after(kit::react),
+                    skin::callouts.after(kit::remotes).before(skin::face),
+                    // Lids and brows read the gaze that eyes writes for this frame.
+                    skin::face.after(skin::eyes),
+                    skin::eyes.after(kit::remotes),
+                ),
                 (
                     respawn_message,
                     doors,
@@ -3391,11 +3432,9 @@ struct DeathView {
     base: Transform,
 }
 impl DeathView {
-    fn new(p: &Player, start: Transform) -> Self {
+    fn new(p: &Player, start: Transform, link: Option<&net::Client>) -> Self {
         Self {
-            fall: kit::collapse::Collapse::new(p.health.last, p.speed, p.yaw)
-                .with_stance(p.height)
-                .with_stride(p.stride),
+            fall: kit::collapse::Collapse::local(p, link),
             start,
             base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
         }
@@ -3947,7 +3986,7 @@ fn display(
         });
     }
     if dead {
-        let view = death.get_or_insert_with(|| DeathView::new(&p, *camera.0));
+        let view = death.get_or_insert_with(|| DeathView::new(&p, *camera.0, link.as_deref()));
         *camera.0 = view.pose(&map, time.delta_secs());
     } else {
         *death = None;
@@ -4324,7 +4363,7 @@ mod tests {
     fn death_camera_settles_at_the_head_and_duplicate_hits_are_silent() {
         let map = Range::layout();
         let p = Player::default();
-        let mut view = DeathView::new(&p, Transform::from_translation(p.eye()));
+        let mut view = DeathView::new(&p, Transform::from_translation(p.eye()), None);
         assert_eq!(view.pose(&map, 0.).translation, p.eye());
         for _ in 0..180 {
             view.pose(&map, 1. / 60.);
@@ -5094,6 +5133,8 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         glasses: false,
         torch: false,
         rocket: false,
+        limp: crate::injury::Limp::None,
+        action: Default::default(),
         pistol: false,
     };
     let eye = Vec3::Y * 1.6;
@@ -5171,6 +5212,8 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: crate::injury::Limp::None,
+            action: Default::default(),
             pistol: false,
         };
         for x in [-1., -0.2, 0.7] {
@@ -5212,6 +5255,8 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         glasses: false,
         torch: false,
         rocket: false,
+        limp: crate::injury::Limp::None,
+        action: Default::default(),
         pistol: false,
     };
     let eye = Vec3::Y * 1.6;

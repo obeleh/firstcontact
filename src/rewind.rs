@@ -17,6 +17,10 @@ use crate::sim::{Player, Range, Shot};
 use bevy::prelude::*;
 use std::collections::{HashMap, VecDeque};
 
+#[path = "ragdoll_prone.rs"]
+mod prone;
+pub use prone::{brace_rifle, rifle_pitch};
+
 /// The furthest back a shot can rewind by default, 16 ticks or 250 ms at 64 Hz.
 pub const MAX_TICKS: u64 = 16;
 /// The largest rewind `FC_MAX_REWIND_MS` may ask for, one second.
@@ -238,7 +242,7 @@ impl History {
         let bodies = others.filter(|(_, p)| p.health.hp > 0).map(|(id, p)| {
             self.sample(id, tick, clock)
                 .as_ref()
-                .map_or_else(|| Body::player(p), body)
+                .map_or_else(|| live_body(p), body)
         });
         injury::launch(map, shot, bodies)
     }
@@ -276,7 +280,7 @@ impl History {
             });
             Some((
                 id,
-                start.as_ref().map_or_else(|| Body::player(p), body),
+                start.as_ref().map_or_else(|| live_body(p), body),
                 end,
                 &mut p.health,
             ))
@@ -328,6 +332,7 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
         yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
         pitch: p.pitch.lerp(q.pitch, t),
         recoil: p.recoil.lerp(q.recoil, t),
+        action: p.action.blend(q.action, t),
         // Do not blend across the start or end of a reload.
         reload: if p.reload > 0. && q.reload > 0. {
             p.reload + (q.reload - p.reload) * t
@@ -338,8 +343,33 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
     }
 }
 
+// Even without a buffered tick, use the same crawl as a displayed
+// snapshot. Keep the continuous local sight and reload values.
+fn live_body(p: &Player) -> Body {
+    let mut body = Body::player(p);
+    if body.figure.prone > 0. {
+        let pose = Pose::of(0, p);
+        prone::legs(&mut body.figure, &pose);
+        brace_rifle(&mut body.figure, &pose);
+    }
+    body
+}
+
 pub fn body(p: &Pose) -> Body {
-    Body::from_pose(
+    body_with_aim(p, f32::from(p.aiming))
+}
+
+/// Playback eases the rifle onto the sights. Binoculars always follow the
+/// snapshot flag, just like the held prop and the server's rewind.
+pub fn body_with_aim(p: &Pose, rifle_aim: f32) -> Body {
+    let mut body = body_with_gait(p, rifle_aim, fc_sim::character_profile::standard().gait);
+    brace_rifle(&mut body.figure, p);
+    body
+}
+
+/// Shared base pose. Renderers finish with [brace_rifle] after weapon handling.
+pub fn body_with_gait(p: &Pose, rifle_aim: f32, gait: fc_sim::character_profile::Gait) -> Body {
+    let mut body = Body::from_pose_limping(
         p.feet,
         p.yaw,
         p.height,
@@ -347,8 +377,18 @@ pub fn body(p: &Pose) -> Body {
         p.stride,
         injury::gait_velocity(p.speed, p.yaw, p.jumped),
         p.rifle_reload(),
-        if p.aiming { 1. } else { 0. },
-    )
+        if p.glasses {
+            f32::from(p.aiming)
+        } else {
+            rifle_aim
+        },
+        p.pitch,
+        p.glasses,
+        p.limp,
+        gait,
+    );
+    prone::legs(&mut body.figure, p);
+    body
 }
 
 fn find(poses: &[Pose], id: u64) -> Option<&Pose> {
@@ -388,6 +428,59 @@ mod tests {
             torch: false,
             rocket: false,
             pistol: false,
+            limp: injury::Limp::None,
+            action: Default::default(),
+        }
+    }
+
+    #[test]
+    fn replay_and_live_shots_follow_both_binocular_holds_across_the_wire() {
+        for ads in [0., 0.49, 0.5, 1.] {
+            let player = Player {
+                feet: vec3(3., 1., -7.),
+                yaw: 0.73,
+                pitch: 0.28,
+                slot: crate::sim::WeaponSlot::Binoculars,
+                ads,
+                ..default()
+            };
+            let sent = Pose::of(7, &player);
+            let mut history = History::default();
+            history.record(1, &[sent]);
+            let received = history.frames[0].1[0];
+            assert!(received.glasses);
+            assert_eq!(received.aiming, ads >= 0.5);
+            // The later snapshot has switched back to the rifle. Playback
+            // and rewind retain the earlier equipment until that tick.
+            let shown = blend_pose(
+                &received,
+                &Pose {
+                    glasses: false,
+                    ..received
+                },
+                0.75,
+            );
+            let live = Body::player(&player);
+            let rewound = body(&shown);
+            let mut arms = 0;
+            rewound.visit_volumes(|v| {
+                if !matches!(v.region, injury::Region::Forearm | injury::Region::UpperArm) {
+                    return;
+                }
+                live.visit_volumes(|expected| {
+                    if v.region == expected.region && v.right == expected.right {
+                        // Only the wire's pitch quantization may separate them.
+                        assert!(
+                            v.a.distance(expected.a) < 0.005,
+                            "{ads} {:?} start",
+                            v.region
+                        );
+                        assert!(v.b.distance(expected.b) < 0.005, "{ads} {:?} end", v.region);
+                        arms += 1;
+                    }
+                });
+            });
+            assert_eq!(arms, 4);
         }
     }
 

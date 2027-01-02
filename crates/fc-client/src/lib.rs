@@ -10,7 +10,7 @@
 #[cfg(feature = "client")]
 pub use fc_server::{map_art, net, playback, replay, weather};
 #[cfg(feature = "client")]
-pub use fc_sim::{injury, sim};
+pub use fc_sim::{injury, reference, sim, skeleton};
 
 #[cfg(feature = "client")]
 #[path = "../../../src/client.rs"]

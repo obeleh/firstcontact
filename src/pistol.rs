@@ -58,16 +58,29 @@ pub fn glove(progress: f32) -> (Transform, f32) {
     (Transform::from_translation(hand), reach)
 }
 
+/// Centre of the support glove against the firing fingers.
+pub(super) const WRAP_PAD: Vec3 = vec3(-0.048, -0.046, -0.012);
+
+/// Keep the heel behind the back strap, clear of the support fingertips.
+pub(super) const FIRING_PAD: Vec3 = vec3(0.023, -0.026, 0.012);
+
 /// Brings both hands and the elbows to the pistol, held out in front.
 pub fn hold(figure: &mut Figure) {
     figure.pistol = true;
-    let grip = RIFLE + GRIP + figure.raise;
+    use crate::skeleton::grip_rotation;
+    use kit::contact::{brace, upright};
+    let origin = RIFLE + figure.raise;
+    let (reach, _) = injury::reload_phases(figure.reload);
     let (_, _, support) = support(figure.reload);
-    figure.hands = [RIFLE + support.translation + figure.raise, grip];
-    for (i, side) in [(0, -1.), (1, 1.)] {
-        let shoulder = injury::shoulder(side);
-        figure.elbows[i] = shoulder.lerp(figure.hands[i], 0.48) + vec3(side * 0.05, -0.09, 0.02);
-    }
+    let wrap = GRIP + WRAP_PAD;
+    figure.hands = [
+        origin + wrap.lerp(support.translation, reach),
+        origin + GRIP + FIRING_PAD,
+    ];
+    // Keep the existing magazine tilt and cant during the exchange.
+    let [left, right] = [-1., 1.].map(|s| upright(s) * grip_rotation(s).inverse());
+    figure.rolls = [left.slerp(support.rotation, reach), right];
+    brace(figure);
 }
 
 #[cfg(test)]

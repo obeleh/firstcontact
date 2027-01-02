@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "sources": [
+    "rocketbox"
+  ],
+  "body": {
+    "height_m": 1.75,
+    "leg_length_m": 0.855,
+    "hip_width_m": 0.206,
+    "shoulder_width_m": 0.416
+  },
+  "head": {
+    "scene": 1,
+    "face": "face1",
+    "mouth": "face1 mouth",
+    "eyes": [
+      "face1 eye L",
+      "face1 eye R"
+    ],
+    "shapes": "arkit52",
+    "double_sided": false,
+    "neck_linear": [
+      0.12,
+      0.047,
+      0.021
+    ]
+  },
+  "kit": {
+    "vest_scene": 0,
+    "carrier": "carrier",
+    "ripstop_srgb": [
+      0.86,
+      0.86,
+      0.84
+    ],
+    "knit_collar": false,
+    "radio_whip": true,
+    "strap": true,
+    "ghillie": {
+      "hood": false,
+      "cape": false,
+      "legs": false
+    }
+  },
+  "gait": {
+    "pelvis_roll_rad": 0.061,
+    "shift_m": 0.014,
+    "mid_stance_m": 0.008,
+    "shoulder_turn_rad": 0.095,
+    "forward_vault_m": 0.017
+  },
+  "turn": {
+    "step_s": 0.66,
+    "lift_m": 0.036,
+    "trigger_rad": 0.42,
+    "anticipate_s": 0.5,
+    "reach_rad": 1.6,
+    "outside_arc": 0.2,
+    "inside_arc": 0.15,
+    "pelvis_lag": 0.25,
+    "shift_m": 0.055
+  },
+  "idle": {
+    "load": [
+      0.4,
+      0.35
+    ],
+    "sink_m": 0.02,
+    "yaw_rad": 0.14,
+    "shift_period_s": [
+      6.0,
+      8.0
+    ],
+    "shift_depth_m": [
+      0.005,
+      0.005
+    ],
+    "breath_hz": [
+      0.22,
+      0.08
+    ],
+    "sink_bias_m": 0.0,
+    "scan_rate": 1.18,
+    "muzzle_rad": [
+      0.095,
+      0.3
+    ]
+  },
+  "movement": {
+    "tactical_drop_m": 0.016,
+    "stride_reach_m": 0.008,
+    "tactical_dip_rad": 0.075,
+    "brake_rate": 1.08,
+    "recovery_s": 3.5
+  },
+  "face_driver": {
+    "rest_pitch_rad": 0.0,
+    "lid_pitch_rad": 0.23,
+    "lid_drift": 0.1,
+    "blink_gap_s": [
+      2.5,
+      3.0
+    ],
+    "breath_hz": 0.26,
+    "jaw_open": 0.015,
+    "brow_outer": 0.8,
+    "brow_inner": 0.6,
+    "brow_down": 0.35,
+    "squint": 0.5,
+    "cheek": 0.4,
+    "mouth_roll": 0.2,
+    "press": 0.15,
+    "fixation_scale": 0.88
+  }
+}

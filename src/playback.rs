@@ -461,6 +461,8 @@ mod tests {
                     glasses: false,
                     torch: false,
                     rocket: false,
+                    limp: crate::injury::Limp::None,
+                    action: Default::default(),
                     pistol: false,
                 };
                 playback.push_at(tick, vec![pose], arrivals[next].1);
@@ -635,6 +637,8 @@ mod tests {
                     glasses: false,
                     torch: false,
                     rocket: false,
+                    limp: crate::injury::Limp::None,
+                    action: Default::default(),
                     pistol: false,
                 }],
             );
@@ -672,6 +676,8 @@ mod tests {
             glasses: false,
             torch: false,
             rocket: false,
+            limp: crate::injury::Limp::None,
+            action: Default::default(),
             pistol: false,
         };
         let mut recording = Recording::default();

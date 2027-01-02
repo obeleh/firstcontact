@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "sources": [
+    "rocketbox"
+  ],
+  "body": {
+    "height_m": 1.82,
+    "leg_length_m": 0.8892,
+    "hip_width_m": 0.206,
+    "shoulder_width_m": 0.416
+  },
+  "head": {
+    "scene": 1,
+    "face": "face1",
+    "mouth": "face1 mouth",
+    "eyes": [
+      "face1 eye L",
+      "face1 eye R"
+    ],
+    "shapes": "arkit52",
+    "double_sided": false,
+    "neck_linear": [
+      0.12,
+      0.047,
+      0.021
+    ]
+  },
+  "kit": {
+    "vest_scene": 4,
+    "carrier": "Veteran 20",
+    "ripstop_srgb": [
+      0.6,
+      0.69,
+      0.58
+    ],
+    "knit_collar": true,
+    "radio_whip": true,
+    "strap": true,
+    "ghillie": {
+      "hood": false,
+      "cape": false,
+      "legs": false
+    }
+  },
+  "gait": {
+    "pelvis_roll_rad": 0.056,
+    "shift_m": 0.013,
+    "mid_stance_m": 0.008,
+    "shoulder_turn_rad": 0.083,
+    "forward_vault_m": 0.019
+  },
+  "turn": {
+    "step_s": 0.58,
+    "lift_m": 0.029,
+    "trigger_rad": 0.34,
+    "anticipate_s": 0.55,
+    "reach_rad": 1.6,
+    "outside_arc": 0.2,
+    "inside_arc": 0.15,
+    "pelvis_lag": 0.25,
+    "shift_m": 0.045
+  },
+  "idle": {
+    "load": [
+      0.46,
+      0.22
+    ],
+    "sink_m": 0.016,
+    "yaw_rad": 0.14,
+    "shift_period_s": [
+      4.5,
+      4.0
+    ],
+    "shift_depth_m": [
+      0.005,
+      0.004
+    ],
+    "breath_hz": [
+      0.265,
+      0.055
+    ],
+    "sink_bias_m": -0.005,
+    "scan_rate": 1.4,
+    "muzzle_rad": [
+      0.08,
+      0.09
+    ]
+  },
+  "movement": {
+    "tactical_drop_m": 0.022,
+    "stride_reach_m": 0.021,
+    "tactical_dip_rad": 0.043,
+    "brake_rate": 1.28,
+    "recovery_s": 2.65
+  },
+  "face_driver": {
+    "rest_pitch_rad": 0.0,
+    "lid_pitch_rad": 0.23,
+    "lid_drift": 0.08,
+    "blink_gap_s": [
+      3.0,
+      2.0
+    ],
+    "breath_hz": 0.26,
+    "jaw_open": 0.015,
+    "brow_outer": 0.6,
+    "brow_inner": 0.6,
+    "brow_down": 0.35,
+    "squint": 0.5,
+    "cheek": 0.3,
+    "mouth_roll": 0.2,
+    "press": 0.15,
+    "fixation_scale": 0.74
+  }
+}

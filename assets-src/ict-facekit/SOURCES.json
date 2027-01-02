@@ -1,0 +1,23 @@
+{
+ "license": "MIT",
+ "files": {
+  "generic_neutral_mesh.obj": {
+   "repo": "ICT-VGL/ICT-FaceKit",
+   "commit": "da5f95a607f5e6b37755b38d3385d7f2853732e5",
+   "path": "FaceXModel/generic_neutral_mesh.obj",
+   "sha256": "eedbc2576d8e5ea57f55255b8f98263213a1efb5431d8bfceed1d7aef10271f9"
+  },
+  "jawOpen.obj": {
+   "repo": "ICT-VGL/ICT-FaceKit",
+   "commit": "da5f95a607f5e6b37755b38d3385d7f2853732e5",
+   "path": "FaceXModel/jawOpen.obj",
+   "sha256": "8d84355e10f48b05550980cee385bcd426f4797090da76a20de0535bb2f99f4a"
+  },
+  "LICENSE": {
+   "repo": "ICT-VGL/ICT-FaceKit",
+   "commit": "da5f95a607f5e6b37755b38d3385d7f2853732e5",
+   "path": "LICENSE",
+   "sha256": "b20a78d8fc51657e14f3e00c8abb538d786ad00aa63210328c22565e583167e1"
+  }
+ }
+}
