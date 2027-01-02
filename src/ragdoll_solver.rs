@@ -368,6 +368,7 @@ impl<'a> Constraint<'a> {
 pub(super) struct Recovery {
     pub ankles: [Vec3; 2],
     pub palms: [Vec3; 2],
+    pub elbows: Option<[Vec3; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -435,6 +436,9 @@ pub(super) fn step(
                     18.
                 },
             ),
+            (true, Joint::Elbow(_)) if matches!(step, Step::Handoff { recovery: Some(r) } if r.elbows.is_some()) => {
+                (l.at.translation, 28.)
+            }
             (true, Joint::Elbow(_)) if arm_overlap => (l.at.translation, 8.),
             // A second impact during recovery must not undo the
             // powered grip. Minimize displacement at the palm contact
@@ -453,6 +457,9 @@ pub(super) fn step(
             let goal = match (step, l.joint) {
                 (Step::Handoff { recovery: Some(r) }, Joint::Ankle) => {
                     r.ankles[usize::from(i == THIGH[1] + 2)]
+                }
+                (Step::Handoff { recovery: Some(r) }, Joint::Elbow(s)) => {
+                    r.elbows.map_or(centre, |e| e[usize::from(s > 0.)])
                 }
                 (Step::Handoff { recovery: Some(r) }, Joint::Wrist(s)) => {
                     r.palms[usize::from(s > 0.)]

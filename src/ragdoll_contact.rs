@@ -23,7 +23,7 @@ pub(super) struct Contact {
 }
 
 impl Shape {
-    fn new(link: usize, a: Vec3, z: Vec3, radius: f32) -> Self {
+    pub(super) fn new(link: usize, a: Vec3, z: Vec3, radius: f32) -> Self {
         let capsule = if a == z {
             Collider::sphere(radius)
         } else {

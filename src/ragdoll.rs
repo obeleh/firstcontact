@@ -17,6 +17,7 @@ mod collision;
 pub(in crate::client::kit) mod fingers;
 #[path = "ragdoll_props.rs"]
 mod props;
+pub(in crate::client::kit) use props::launchers;
 #[path = "ragdoll_reaction.rs"]
 mod reaction;
 #[path = "ragdoll_rig.rs"]
@@ -56,12 +57,13 @@ fn free_shin(b: &RigBodies, contacts: &[Contact], shin: usize) -> bool {
 #[derive(Default)]
 pub(in crate::client::kit) struct History {
     support: arm::Support,
+    launcher: Option<props::LauncherHistory>,
     reaction: Option<Box<reaction::Reaction>>,
     last: Option<(Figure, f32)>,
     previous: Option<(Figure, f32, f32)>,
 }
 impl History {
-    // At a remote fatal cut, the new snapshot may already have advanced
+    // At a fatal cut, the new snapshot may already have advanced
     // the root since the last live sample. The island integrates that
     // same velocity on its first tick. Remove only the shared travel,
     // keeping a stationary replay or a corrected snapshot in place.
@@ -72,7 +74,7 @@ impl History {
         speed: Vec3,
         dt: f32,
     ) -> Vec3 {
-        if self.last.is_none() || self.reaction.is_none() || !(0. ..=0.15).contains(&dt) {
+        if self.last.is_none() || !(0. ..=0.15).contains(&dt) {
             return feet;
         }
         let travel = speed.with_y(0.) * dt;
@@ -277,6 +279,7 @@ impl Collapse {
                 self.island.as_mut().unwrap().recovery = Some(solver::Recovery {
                     ankles: d.ankles,
                     palms: d.held,
+                    elbows: None,
                 });
             }
         }
@@ -295,7 +298,22 @@ impl Collapse {
         if let Some((f, _)) = last
             && let Some(island) = c.island.as_mut()
         {
-            island.props = props::Props::take(island, &f, action, held, c.speed, previous);
+            // While changing an item the animated hand can be quite
+            // far from the neutral weapon socket. Use its last contact
+            // as a positional goal, just as on an interrupted flinch.
+            if history.launcher.is_some() || !action.at_rifle() || held.is_some() {
+                let d = f.drivers();
+                island.recovery = Some(solver::Recovery {
+                    ankles: d.ankles,
+                    palms: d.held,
+                    elbows: Some([0, 1].map(|i| limits::elbow_of(&d, i).0)),
+                });
+            }
+            if let Some(tube) = history.launcher.take() {
+                island.props = tube.release(island, c.speed, previous);
+            } else {
+                island.props = props::Props::take(island, &f, action, held, c.speed, previous);
+            }
         }
         c
     }
@@ -580,7 +598,7 @@ impl Collapse {
             for (i, grip) in island.grips.iter_mut().enumerate() {
                 grip.pull(b, i, &c, self.elapsed);
             }
-            if !island.optics {
+            if !island.optics && !island.props.launcher() {
                 collision::sling(&mut c, b);
             }
             island.plants.update(&mut c, b);

@@ -2,7 +2,9 @@
 #[path = "ragdoll.rs"]
 mod ragdoll;
 pub use ragdoll::{Collapse, collapsed_rig};
-pub(super) use ragdoll::{History, SLING, arm_capsules, chest_capsules, dressed, fingers};
+pub(super) use ragdoll::{
+    History, SLING, arm_capsules, chest_capsules, dressed, fingers, launchers,
+};
 
 #[path = "kit_joint_limits.rs"]
 pub(super) mod limits;
@@ -76,11 +78,13 @@ pub(super) fn show_prop(
             .and_then(|r| r.collapse.as_ref())
             .or_else(|| shadow.and_then(|s| s.collapse.as_ref()));
         let optics = fall.is_some_and(Collapse::has_optics);
-        let hidden = optics && (shadow.is_some() || fall.and_then(Collapse::stowed).is_none());
+        let launcher = fall.is_some_and(Collapse::has_launcher);
+        let hidden =
+            launcher || (optics && (shadow.is_some() || fall.and_then(Collapse::stowed).is_none()));
         // Only this system hides the mount. The inventory systems
         // restore the pair and magazines on respawn.
         if hidden || (optics && matches!(part, Binoculars)) || matches!(part, Rifle) {
-            visible.set_if_neq(if hidden && !matches!(part, Binoculars) {
+            visible.set_if_neq(if launcher || (hidden && !matches!(part, Binoculars)) {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited

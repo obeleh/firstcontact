@@ -391,7 +391,12 @@ pub fn shadow_only_plugin(app: &mut App) {
     );
     app.add_systems(
         PostUpdate,
-        (collapse::fingers::unload, collapse::show_prop, sling::draw)
+        (
+            collapse::fingers::unload,
+            collapse::launchers,
+            collapse::show_prop,
+            sling::draw,
+        )
             .chain()
             .before(bevy::transform::TransformSystems::Propagate),
     );
@@ -606,7 +611,10 @@ pub fn local_shadow(
     } else {
         actor.retained = None;
         if actor.alive || actor.collapse.is_none() {
-            actor.rest_feet = p.feet;
+            actor.rest_feet =
+                actor
+                    .motion
+                    .interruption_origin(actor.rest_feet, p.feet, p.speed, dt);
             actor.rest_yaw = p.yaw;
             let action = actor.handling;
             let dropped = actor.dropped;

@@ -1823,11 +1823,46 @@ fn the_glasses_descend_with_the_loaded_gloves_before_release() {
     }
 }
 
+fn interrupted_action(action: &str, t: f32) -> kit::Handling {
+    use kit::{Handling, Item};
+    match action {
+        "reload" => Handling {
+            reload: t,
+            ..default()
+        },
+        "bolt" => Handling {
+            bolt: t,
+            ..default()
+        },
+        "lift" | "lower" => Handling {
+            item: Item::Glasses,
+            draw: 1.,
+            lift: if action == "lift" { t } else { 1. - t },
+            ..default()
+        },
+        "wind" => Handling {
+            item: Item::Grenade,
+            draw: 1.,
+            charge: t,
+            ..default()
+        },
+        "throw" => Handling {
+            item: Item::Grenade,
+            draw: 1.,
+            charge: 1.,
+            through: t,
+            ..default()
+        },
+        "rocket" => Handling::default(),
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
     use crate::client::{
         frag,
-        kit::{ArmJoint, Handling, Item},
+        kit::{ArmJoint, Handling},
     };
     let map = floor();
     let speed = vec3(0.35, 0., -1.2);
@@ -1845,43 +1880,15 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
     let mag = |f: &Figure| f.arms * ArmJoint::Magazine.pose(f);
     let mut count = 0;
     for t in [0.09, 0.28, 0.42, 0.54, 0.60, 0.83] {
-        for name in ["reload", "bolt", "raise", "lower", "throw", "released"] {
-            let at = |t: f32| match name {
-                "reload" => Handling {
-                    reload: t,
-                    ..default()
-                },
-                "bolt" => Handling {
-                    bolt: t,
-                    ..default()
-                },
-                "raise" | "lower" => Handling {
-                    item: Item::Glasses,
-                    draw: 1.,
-                    lift: if name == "raise" { t } else { 1. - t },
-                    ..default()
-                },
-                "throw" => Handling {
-                    item: Item::Grenade,
-                    draw: 1.,
-                    charge: t,
-                    ..default()
-                },
-                _ => Handling {
-                    item: Item::Grenade,
-                    draw: 1.,
-                    charge: 1.,
-                    through: t,
-                    ..default()
-                },
-            };
+        for name in ["reload", "bolt", "lift", "lower", "wind", "throw"] {
+            let at = |t| interrupted_action(name, t);
             let h = at(t);
             let f = sample(h);
             let old = sample(at(t - H));
             let mut history = History::default();
             history.sample(&old, 0., H);
             history.sample(&f, 0., H);
-            let held = (name == "throw").then_some((frag::Held::Grenade, mount));
+            let held = (name == "wind").then_some((frag::Held::Grenade, mount));
             let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), speed, 0., 1)
                 .interrupt(&mut history, h, held);
             let island = c.island.as_ref().unwrap();
@@ -1891,7 +1898,7 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
             assert_eq!(b[GUN].at, now[GUN].at);
             let v = speed + ((now[GUN].centre() - was[GUN].centre()) / H).clamp_length_max(8.);
             assert!(b[GUN].body.linear_velocity.distance(v) < 1e-4);
-            let optics = matches!(name, "raise" | "lower");
+            let optics = matches!(name, "lift" | "lower");
             assert_eq!(c.stowed().is_some(), optics);
             if let Some(at) = c.stowed() {
                 let mount = b[CHEST].at * at;
@@ -1904,7 +1911,7 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
                         < 1e-5
                 );
             }
-            if matches!(name, "throw" | "released") {
+            if matches!(name, "wind" | "throw") {
                 assert!(island.grips.iter().all(|g| g.broken));
             }
             let loose = name == "reload" && matches!(t, 0.28 | 0.54 | 0.60);
@@ -1916,13 +1923,13 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
                 let figure = c.figure(&Rig::new(STAND_HEIGHT, 0., 0.));
                 let chest = c.island.as_ref().unwrap().links[CHEST].at;
                 let item = c.held(&figure);
-                assert_eq!(item.is_some(), name == "throw");
+                assert_eq!(item.is_some(), name == "wind");
                 if let Some((_, local)) = item {
                     return Some(chest * ArmJoint::GripHand.pose(&figure) * local);
                 }
                 c.magazine().map(|at| chest * at)
             };
-            if loose || name == "throw" {
+            if loose || name == "wind" {
                 let (a, b) = if loose {
                     (mag(&old), mag(&f))
                 } else {
@@ -1960,7 +1967,7 @@ fn lethal_interruptions_keep_the_sampled_prop_and_velocity() {
                 c.advance(&map, Transform::IDENTITY, 0.22);
             }
             assert_eq!(c.pose().fingers, [SLACK; 2]);
-            if loose || name == "throw" {
+            if loose || name == "wind" {
                 let landed = position(&c).unwrap();
                 assert!(
                     (0.04..0.19).contains(&landed.translation.y),
@@ -2598,4 +2605,254 @@ fn paired_contacts_follow_posed_segments_in_each_stance() {
         }
     }
     println!("{count} paired limb samples");
+}
+
+#[test]
+fn every_interrupted_grip_unloads_from_all_thirty_fitted_bones() {
+    use crate::client::{
+        Controls, frag, killcam::Killcam, rocket_launcher as rocket, skin::SkinnedBody,
+        watch::Watch,
+    };
+    use crate::sim::{Player, WeaponSlot, rocket::RELOAD_SECONDS};
+    use kit::{ArmJoint, LocalShadowBody};
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<WorldAsset>()
+        .init_asset::<bevy::gltf::Gltf>()
+        .init_resource::<Player>()
+        .init_resource::<Controls>()
+        .init_resource::<Watch>()
+        .init_resource::<Killcam>()
+        .init_resource::<rocket::Held>()
+        .add_systems(Update, (rocket::show, fingers::sample))
+        .add_systems(
+            PostUpdate,
+            (fingers::unload, props::launchers, super::super::show_prop).chain(),
+        );
+    let assets = app.world().resource::<AssetServer>().clone();
+    let actor = app
+        .world_mut()
+        .commands()
+        .spawn((LocalShadowBody::default(), Transform::default()))
+        .with_children(|body| kit::soldier(body, &assets, None, kit::Owner::Local, &default(), 0))
+        .id();
+    app.world_mut().flush();
+    let world = app.world_mut();
+    let skin = world
+        .query_filtered::<Entity, With<SkinnedBody>>()
+        .single(world)
+        .unwrap();
+    let digits: Vec<_> = skeleton::BONES
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.name.starts_with("finger"))
+        .map(|(i, b)| {
+            (
+                i,
+                world
+                    .spawn((ChildOf(skin), Name::new(b.name), Transform::default()))
+                    .id(),
+            )
+        })
+        .collect();
+    assert_eq!(digits.len(), 30);
+    let read = |app: &mut App| {
+        let w = app.world_mut();
+        let (tube, vis) = w
+            .query_filtered::<(&Transform, &Visibility), With<rocket::Launcher>>()
+            .single(w)
+            .unwrap();
+        let tube = (*vis != Visibility::Hidden).then_some(*tube);
+        let (round, vis) = w
+            .query_filtered::<(&Transform, &Visibility), With<rocket::Round>>()
+            .single(w)
+            .unwrap();
+        (tube, (*vis != Visibility::Hidden).then_some(*round))
+    };
+    let same = |a: Transform, b: Transform| {
+        assert!(a.translation.distance(b.translation) < 1e-5);
+        assert!(a.scale.distance(b.scale) < 1e-5);
+        assert!(
+            (a.rotation * b.rotation.inverse())
+                .to_scaled_axis()
+                .length()
+                < 1e-4
+        );
+    };
+    let map = floor();
+    let speed = vec3(0.35, 0., -1.2);
+    let mount = Transform::from_xyz(-0.02, 0.045, -0.035);
+    let mut count = 0;
+    let mut peak = Vec3::ZERO;
+    for action in ["reload", "bolt", "lift", "lower", "wind", "throw", "rocket"] {
+        let launcher = action == "rocket";
+        let ready = launcher.then_some(0.);
+        for progress in ready.into_iter().chain([0.09, 0.18, 0.30, 0.49, 0.90]) {
+            let mut last = None;
+            let mut prev = None;
+            let interval = if launcher { H / RELOAD_SECONDS } else { H };
+            for t in [progress - interval, progress] {
+                let h = interrupted_action(action, t);
+                let mut player = Player::default();
+                if launcher {
+                    player.slot = WeaponSlot::Rocket;
+                    if progress > 0. {
+                        player.rocket_reload = (1. - t) * RELOAD_SECONDS;
+                    }
+                }
+                let pose = crate::net::Pose::of(1, &player);
+                let mut f = h.pose(
+                    &pose,
+                    fc_sim::character_profile::standard().gait,
+                    &kit::AimSpring::default(),
+                    0.,
+                    None,
+                );
+                if let Some(carry) = rocket::Carry::local(&player) {
+                    f = injury::Body::player(&player).figure;
+                    rocket::hold(&mut f, carry);
+                }
+                app.insert_resource(player);
+                let mut a = app.world_mut().get_mut::<LocalShadowBody>(actor).unwrap();
+                a.collapse = None;
+                a.motion.arm_support(&mut f, &pose, None, None, H);
+                a.motion.sample(&f, 0., H);
+                app.update();
+                prev = last.replace((h, f, read(&mut app)));
+            }
+            let (h, f, (tube, case)) = last.unwrap();
+            let (_, old, (prior, prior_case)) = prev.unwrap();
+            let mut d = f.drivers();
+            if action == "reload" || action == "bolt" {
+                d.rifle = Some((f.arms * ArmJoint::Rifle.pose(&f)).rotation);
+            }
+            let mut live = skeleton::local(&kit::contact::solve_grip(&d));
+            for &(i, id) in &digits {
+                // A fitted pose can differ from the nominal Drivers.
+                live[i].rotation *= Quat::from_rotation_x(0.07);
+                live[i].scale.x *= 1.01;
+                *app.world_mut().get_mut::<Transform>(id).unwrap() = live[i];
+            }
+            app.world_mut().resource_mut::<Player>().health.hp = 0;
+            let mut a = app.world_mut().get_mut::<LocalShadowBody>(actor).unwrap();
+            let held = (action == "wind").then_some((frag::Held::Grenade, mount));
+            let mut c = Collapse::with_impact(Some(Region::Chest), Some(Vec3::Z), speed, 0., 1)
+                .interrupt(&mut a.motion, h, held);
+            assert_eq!(c.has_launcher(), launcher);
+            assert_eq!(c.held(&f).is_some(), action == "wind");
+            assert_eq!(c.has_optics(), matches!(action, "lift" | "lower"));
+            assert_eq!(tube.is_some(), launcher);
+            if let Some(tube) = tube {
+                let island = c.island.as_ref().unwrap();
+                let gun = &island.links[GUN];
+                same(gun.at, f.arms * tube);
+                let expected = speed
+                    + ((gun.centre() - (old.arms * prior.unwrap()).transform_point(gun.com)) / H)
+                        .clamp_length_max(8.);
+                assert!(expected.distance(gun.body.linear_velocity) < 1e-4);
+                assert_eq!(case.is_some(), progress != 0.30);
+            }
+            let initial = c.island.as_ref().unwrap().links[GUN].at;
+            c.advance(&map, Transform::IDENTITY, 0.);
+            let b = &c.island.as_ref().unwrap().links;
+            let fit = drivers(b);
+            for i in [0, 1] {
+                // Compare with the fixed-length arm the skin draws,
+                // not its pole hint. Exclude the ensuing impact tick.
+                let (elbow, wrist) = limits::elbow_of(&d, i);
+                let error = vec3(
+                    fit.held[i].distance(d.held[i]),
+                    fit.elbows[i].distance(elbow),
+                    b[ARM[i] + 2].at.translation.distance(wrist),
+                );
+                peak = peak.max(error);
+                assert!(
+                    error.cmplt(vec3(0.005, 0.025, 0.040)).all(),
+                    "{action} {progress} {i} {error:?}"
+                );
+            }
+            same(initial, b[GUN].at);
+            a.collapse = Some(c);
+            app.update();
+            let mut previous = live;
+            for step in 0..=72 {
+                let c = app
+                    .world()
+                    .get::<LocalShadowBody>(actor)
+                    .unwrap()
+                    .collapse
+                    .as_ref()
+                    .unwrap();
+                let island = c.island.as_ref().unwrap();
+                assert_eq!(island.fingers.as_ref().unwrap().len(), 30);
+                for &(i, id) in &digits {
+                    let at = *app.world().get::<Transform>(id).unwrap();
+                    if step == 0 {
+                        same(at, live[i]);
+                    }
+                    assert!(at.rotation.angle_between(previous[i].rotation) < 0.12);
+                    previous[i] = at;
+                }
+                if launcher {
+                    let at = island.links[CHEST].at;
+                    let gun = island.links[GUN].at;
+                    let (drawn, shown) = read(&mut app);
+                    same(at * drawn.unwrap(), gun);
+                    assert_eq!(shown.is_some(), case.is_some());
+                    if step == 0
+                        && let Some(local) = case
+                    {
+                        same(shown.unwrap(), local);
+                    }
+                    if let Some(local) = case {
+                        if local.translation.length() < 0.001 {
+                            same(local, shown.unwrap());
+                        } else if step == 1 {
+                            // A detached case integrates from its centre,
+                            // independent of the motion of the tube.
+                            let centre = |at: Transform| at.transform_point(Vec3::Z * 0.4125);
+                            let now = centre(f.arms * tube.unwrap() * local);
+                            let old = centre(old.arms * prior.unwrap() * prior_case.unwrap());
+                            let actual = centre(gun * shown.unwrap());
+                            let expected = now
+                                + (speed + ((now - old) / H).clamp_length_max(8.)) * H
+                                - Vec3::Y * (4.905 * H * H);
+                            assert!(actual.distance(expected) < 1e-5);
+                        }
+                    }
+                    let w = app.world_mut();
+                    assert!(
+                        w.query::<(&ArmJoint, &Visibility)>()
+                            .iter(w)
+                            .filter(|(p, _)| matches!(
+                                p,
+                                ArmJoint::Rifle | ArmJoint::Magazine | ArmJoint::Binoculars
+                            ))
+                            .all(|(_, v)| *v == Visibility::Hidden)
+                    );
+                }
+                let mut a = app.world_mut().get_mut::<LocalShadowBody>(actor).unwrap();
+                a.collapse
+                    .as_mut()
+                    .unwrap()
+                    .advance(&map, Transform::IDENTITY, H);
+                app.update();
+            }
+            let mut relaxed = skeleton::rest_drivers();
+            relaxed.fingers = [SLACK; 2];
+            let slack = skeleton::local(&skeleton::solve(&relaxed));
+            for &(i, id) in &digits {
+                same(*app.world().get::<Transform>(id).unwrap(), slack[i]);
+            }
+            count += 1;
+        }
+    }
+    println!(
+        "{count} fatal cuts with all {} fitted finger transforms, max palm/elbow/wrist {:?} mm",
+        digits.len(),
+        peak * 1000.
+    );
 }

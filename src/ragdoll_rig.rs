@@ -127,7 +127,7 @@ pub(super) struct Link {
 }
 
 impl Link {
-    fn new(
+    pub(super) fn new(
         joint: Joint,
         parent: usize,
         socket: Vec3,

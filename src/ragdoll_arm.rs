@@ -112,6 +112,41 @@ impl History {
         dt: f32,
     ) {
         fc_server::rewind::brace_rifle(f, p);
+        if p.rocket {
+            // The changing hand travels from the foregrip to the rear
+            // of the tube. Let the clavicle follow the forward reach,
+            // keeping the elbow outside the front of the plate. When
+            // the case falls away, the empty hand stops at arm's length.
+            let forward = ((f.hands[0].x + 0.19) / 0.37).clamp(0., 1.);
+            f.shoulders[0] += vec3(0.026, 0., -0.058) * forward;
+            let from = f.shoulders[0];
+            // Unroll the palm as the arm reaches down for a fresh
+            // case. A palm held upwards here would fold the wrist back.
+            let low = super::super::ease((0.20 - f.hands[0].y) / 0.44);
+            let dir = (f.hands[0] - from).normalize_or(Vec3::NEG_Y);
+            let down = skeleton::hand_turn(-1., Vec3::X, dir);
+            let wrist = f.hand_rotations()[0].slerp(down, low);
+            f.rolls[0] = wrist * skeleton::grip_rotation(-1.).inverse();
+            let to = skeleton::wrist(-1., f.hands[0], wrist) - from;
+            let reach = to.clamp_length_max(skeleton::UPPER_ARM + skeleton::FOREARM - 0.003);
+            f.hands[0] += reach - to;
+            let pole = from + reach * 0.5 + vec3(-0.15, -0.14, -0.18 * forward);
+            f.elbows[0] = skeleton::elbow(from, from + reach, pole);
+        }
+        if f.hold.is_some() {
+            // As the rifle swings across the chest, make room for the
+            // lifting sleeve alongside the plate. Keep the glove on its
+            // barrel and the elbow on the same two-bone circle.
+            let turn = f.chest.rotation.inverse() * f.arms.rotation;
+            let load = super::super::ease((0.82 - (turn * Vec3::Z).z) / 0.56) * (1. - f.prone);
+            let from = f.shoulders[1];
+            let to = skeleton::wrist(1., f.hands[1], f.hand_rotations()[1]);
+            let elbow = skeleton::elbow(from, to, f.elbows[1]);
+            let at =
+                f.chest.rotation.inverse() * (f.arms.transform_point(elbow) - f.chest.translation);
+            let pole = elbow + turn.inverse() * Vec3::X * ((0.255 - at.x).clamp(0., 0.15) * load);
+            f.elbows[1] = skeleton::elbow(from, to, pole);
+        }
         let state = &mut self.support;
         if let Some(h) = local {
             let wounded = [false, true].map(|right| {

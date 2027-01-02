@@ -53,7 +53,11 @@ pub(in crate::client::kit) fn sample(
                 });
             }
         }
-        island.fingers = Some(fingers);
+        // An asset which is still loading has no descendants yet.
+        // Leave the sample pending until the hand bones are present.
+        if !fingers.is_empty() {
+            island.fingers = Some(fingers);
+        }
     }
 }
 
@@ -61,6 +65,7 @@ impl Finger {
     fn pose(&self, t: f32) -> Transform {
         Transform::from_translation(self.from.translation.lerp(self.to.translation, t))
             .with_rotation(self.from.rotation.slerp(self.to.rotation, t))
+            .with_scale(self.from.scale.lerp(self.to.scale, t))
     }
 }
 
